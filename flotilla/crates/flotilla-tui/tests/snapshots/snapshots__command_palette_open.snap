@@ -1,0 +1,34 @@
+---
+source: crates/flotilla-tui/tests/snapshots.rs
+expression: output
+---
+ ⚓  flotilla  | my-project | [+]
+┌─────────────────────────────────────────────────────────────────── ⚙ ┐┌ Preview ─────────────────────────────────────┐
+│      Source     Path  Descriptio Branc WT  WS  PR   SS   Issues Git  ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+│                                                                      ││                                              │
+/                            <ENT> RUN  <TAB> FILL  <ESC> CLOSE                                   ◫ auto   @local
+  search     filter items in view                                                                                 /
+  refresh    refresh active repo                                                                                  r
+  branch     create a new branch                                                                                  n
+  help       show key bindings                                                                                    ?
+  quit       exit flotilla                                                                                        q
+  layout     cycle view layout                                                                                    l
+  host       cycle target host                                                                                    h
+  theme      cycle color theme
