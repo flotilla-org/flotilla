@@ -1,0 +1,86 @@
+# Feeders
+
+A feeder is one process per harness, in whatever language its SDK needs. It
+speaks JSON Lines on stdio, and the `fearnought` server serves what it writes
+over the Agent View protocol (flotilla-org/wheelhouse#691). This page is the
+contract a feeder implements; `crates/fearnought/src/bin/fearnought-test-feeder.rs`
+is the smallest one.
+
+```sh
+fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
+  --feeder 'fearnought-test-feeder --thread t1' --feeder 'fearnought-test-feeder --thread t2'
+```
+
+The server starts only the feeders it is given, with `--feeder` or
+`POST /feeders` (`{"argv": [...]}` or `{"command": "<line>"}`, and an optional
+`cwd`). `GET /feeders` lists them and their state. A feeder inherits the
+server's environment, and is killed when the server goes.
+
+## stdout
+
+Every line is one JSON object: a contract event, or a reply.
+
+- **The declaration** comes first: a `Hello` with no `threadId`, carrying the
+  contract version (`2`) and the feeder's capabilities. A feeder whose first
+  line is anything else, or whose contract differs, is refused and killed.
+
+  ```json
+  {"type":"Hello","contract":2,"capabilities":{"input":true,"modes":["steer","queue"],"commands":true,"roots":[{"path":"/w","local":true,"search":true}]}}
+  ```
+
+  A root with `"search": true` is searched through the server, which names
+  the route in the `Hello` it serves. Capabilities left out are off: a
+  watch-only feeder, such as a log translator, declares none (or
+  `"input": false`), and then gets nothing on stdin.
+- **A thread's declaration** is a `Hello` naming its `threadId`. Its
+  `capabilities` replace the feeder's for that thread, as a subagent's
+  `"input": false`. Its `title`, `cwd` and `parent` are what `GET /threads`
+  lists. A feeder may send it again as they change.
+- **Events** are the contract's (`crates/conversation-events`), each naming
+  its `threadId`: runs, messages, tool calls, interrupts, and state documents
+  (`status`, `checklist`, `tasks`, `commands`). The server numbers each
+  thread's events itself, so a `seq` a feeder writes is replaced. A thread is
+  served from its first event.
+- **Replies** answer controls. They carry the control's `id` and no `type`:
+  `{"id":"7","result":…}`, or `{"id":"7","error":{"kind":…,"reason":"…"}}`
+  with `kind` one of `refused` (400), `not_found` (404), `conflict` (409),
+  `unavailable` (503) or `internal` (500). A reply with `"more": true` is
+  followed by more replies to the same id.
+
+## stdin
+
+Controls, one per line, each with an `id` the feeder answers with exactly one
+reply (or a run of them, ending with one without `more`). A feeder answers a
+control it doesn't know with `not_found`.
+
+| `control` | Fields | Result |
+|---|---|---|
+| `run` | `threadId`, `input`: the body of `POST /threads/{id}/run`, as AG-UI's `RunAgentInput` (`messages`, `resume`, `mode`) | anything; the server answers 202 |
+| `stop` | `threadId` | `{"stopped": bool}` |
+| `stop-task` | `threadId`, `taskId` | `{"stopped": bool}` |
+| `read-output` | `threadId`, `taskId` | `{"data": "…", "mediaType": "text/x-ansi"}`, in as many replies as it likes; the first names the media type |
+| `search` | `threadId`, `query`, `limit` (1 to 500) | `[{"path": "src/lib.rs", "kind": "file"}]` |
+
+The server checks a run before passing it on: a message to a thread that
+takes no input, an answer to an interrupt it never saw, and a second answer
+to one interrupt are refused there. The first answer wins, whichever watcher
+sends it, and the feeder sees only that one. An answer the feeder refuses can
+be given again.
+
+## stderr
+
+Diagnostics only. The server passes it through to its own.
+
+## When a feeder exits
+
+Its threads stay served, read-only. A run it left open, or a run waiting on
+an interrupt, ends with a `RunError` (`"code": "feeder_exited"`), and a
+`status` other than `idle` becomes `idle`, so no thread stops silently.
+
+## History
+
+The server keeps each thread's newest `--buffer` events (100,000 by default).
+A watcher resuming after an event it still keeps gets the events since; one
+resuming from older, or from another server's numbering, starts over from a
+snapshot of the newest `--page` bytes (256 KiB) of whole turns, restating the
+latest of each state document. Pages back stop at the oldest kept event.

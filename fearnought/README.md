@@ -2,11 +2,11 @@
 
 Fearnought was the heavy woollen cloth sailors' coats were made from: the gear that let a crew work in any weather. This repo equips agent harnesses (Claude Code, the Claude Agent SDK, Codex and others) so that any surface can watch and talk to them: Wheelhouse, Flotilla, a script.
 
-It is planned to hold:
+It holds:
 
-- **The Agent View protocol:** the conversation event contract and its client. These move here from flotilla-org/wheelhouse (`conversation-events`, `wheelhouse-agent`).
-- **The server:** one server per account or vessel. It holds many conversations, with many routes into each, and redirects history it no longer keeps to wherever that history was offloaded.
-- **Feeders:** one process per harness, in whatever language its SDK needs. A feeder writes contract events as JSON lines on stdout and reads input and controls on stdin. The server serves them. Translators, which turn a harness's native session log into contract events, are watch-only feeders.
+- **The Agent View protocol:** the conversation event contract (`conversation-events`) and its client (`fearnought-client`).
+- **The server** (`fearnought`): one server per account or vessel. It holds many conversations from many feeders, keyed by thread id, and serves them on a Local Endpoint. Redirecting history it no longer keeps to wherever that history was offloaded comes later.
+- **Feeders:** one process per harness, in whatever language its SDK needs. A feeder writes contract events as JSON lines on stdout and reads input and controls on stdin; [docs/feeders.md](docs/feeders.md) is the interface. Translators, which turn a harness's native session log into contract events, are watch-only feeders.
 
 No harness is reached in only one way. Several routes (SDK, TUI, app-server, followed logs) can serve the same conversation, together or one after another.
 
