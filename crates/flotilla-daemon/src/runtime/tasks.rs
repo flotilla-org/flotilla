@@ -1201,6 +1201,13 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
             )
             .await;
             runtime_health.clear_convoy_ensure_timeout();
+            // The pass is judged with the time it deferred to: one that cannot be read fails it.
+            let due = state.daemon.convoy_ensure_next_due(&namespace).await;
+            let result = result.and_then(|changes| match &due {
+                Ok(_) => Ok(changes),
+                Err(error) => Err(format!("the next due ensure could not be read: {error}")),
+            });
+            let due = due.ok().flatten();
             let retry = match result {
                 Ok(changes) => {
                     failures = 0;
@@ -1218,10 +1225,6 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                     }
                 }
             };
-            let due = state.daemon.convoy_ensure_next_due(&namespace).await.unwrap_or_else(|error| {
-                warn!(%error, "standing convoy ensure due time is unavailable");
-                None
-            });
             let mut restart_watches = dependency_events.is_empty();
             // Measured on the daemon's clock.
             let due_wait = due.map(|due| (due - clock.now()).to_std().unwrap_or_default());
