@@ -1,0 +1,2 @@
+# Compared byte for byte; keep LF on Windows
+crates/*/fixtures/** text eol=lf
