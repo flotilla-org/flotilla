@@ -28,7 +28,7 @@ pub struct OutputRead {
     pub end: Option<Result<(), String>>,
 }
 
-/// A task's output, followed while it runs (#700 D4): its file, when the
+/// A task's output, followed while it runs (flotilla-org/wheelhouse#700 D4): its file, when the
 /// producer names one on this machine, or else its `url` on the producer's
 /// endpoint. Dropping it stops reading.
 pub struct Output {
@@ -135,7 +135,7 @@ impl Output {
     fn file(path: PathBuf, running: bool, wake: Wake) -> Output {
         let shared = Output::shared(running, wake);
         let tailing = shared.clone();
-        let tail = thread::Builder::new().name("wheelhouse-task-output".into()).spawn(move || tail(&path, &tailing));
+        let tail = thread::Builder::new().name("fearnought-task-output".into()).spawn(move || tail(&path, &tailing));
         match tail {
             Ok(tail) => Output { shared, tail: Some(tail), _endpoint: None },
             Err(error) => {

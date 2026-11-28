@@ -2,12 +2,12 @@ use std::ops::Range;
 
 use conversation_events::{AgentCommand, FileKind, FileMatch};
 
-/// The most rows a popup shows at once; it scrolls past that (#701 D5).
+/// The most rows a popup shows at once; it scrolls past that (flotilla-org/wheelhouse#701 D5).
 pub const VISIBLE_ROWS: usize = 8;
 /// The most files a search is asked for.
 pub const FILE_LIMIT: u32 = 50;
 
-/// Which popup is open (wheelhouse#694 C7–C9).
+/// Which popup is open (flotilla-org/wheelhouse#694 C7–C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Popup {
     /// `/` as the field's first character: the Agent Commands.
@@ -121,7 +121,7 @@ struct Shown {
     hint: Option<(usize, String)>,
 }
 
-/// The Composer's `/` and `@` completion, as a pure model (wheelhouse#694
+/// The Composer's `/` and `@` completion, as a pure model (flotilla-org/wheelhouse#694
 /// C7–C9, #701 D5). The host feeds it the field and the thread's data, asks
 /// a root's search when it says, and applies the edits it returns. Text is
 /// always sent as typed: nothing here touches what is sent.

@@ -1,4 +1,4 @@
-//! The conversation event contract, decided on wheelhouse#548: AG-UI's
+//! The conversation event contract, decided on flotilla-org/wheelhouse#548: AG-UI's
 //! event set with its names and camelCase fields, plus our additions. Readers
 //! skip unknown events and unknown fields; changes within a major version are
 //! additive only.
@@ -111,7 +111,7 @@ impl Event {
 }
 
 /// A stream's first event. A session log's has no thread and no
-/// capabilities; a watch stream's names both (wheelhouse#691).
+/// capabilities; a watch stream's names both (flotilla-org/wheelhouse#691).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
@@ -152,7 +152,7 @@ pub struct Root {
     #[serde(default)]
     pub local: bool,
     /// Where the root's files are searched (`GET {search}?q=…&limit=…`); a
-    /// root without one offers no completion (wheelhouse#694).
+    /// root without one offers no completion (flotilla-org/wheelhouse#694).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
 }
@@ -337,7 +337,7 @@ pub struct TextMessageStart {
 }
 
 /// Who a message came from when it isn't the session's own user or agent
-/// (#693): its kind and the producer's scalar attribution fields.
+/// (flotilla-org/wheelhouse#693): its kind and the producer's scalar attribution fields.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Origin {
     pub kind: OriginKind,
@@ -748,7 +748,7 @@ pub const STATUS_RUNNING: &str = "running";
 pub const STATUS_REQUIRES_ACTION: &str = "requires_action";
 
 /// The `checklist` document: [`ChecklistItem`]s, always the whole list
-/// (wheelhouse#692). A subagent's is its own thread's.
+/// (flotilla-org/wheelhouse#692). A subagent's is its own thread's.
 pub const CHECKLIST: &str = "checklist";
 pub const CHECKLIST_MEDIA_TYPE: &str = "application/vnd.flotilla.checklist+json";
 
@@ -778,7 +778,7 @@ pub enum ChecklistStatus {
 }
 
 /// The `tasks` document: every [`AgentTask`] the thread started, finished
-/// ones kept with their final status (wheelhouse#692).
+/// ones kept with their final status (flotilla-org/wheelhouse#692).
 pub const TASKS: &str = "tasks";
 pub const TASKS_MEDIA_TYPE: &str = "application/vnd.flotilla.tasks+json";
 
@@ -856,7 +856,7 @@ pub struct TaskOutput {
 }
 
 /// The `commands` document: the [`AgentCommand`]s the Composer may insert
-/// (wheelhouse#694), sent whole and then patched.
+/// (flotilla-org/wheelhouse#694), sent whole and then patched.
 pub const COMMANDS: &str = "commands";
 pub const COMMANDS_MEDIA_TYPE: &str = "application/vnd.flotilla.commands+json";
 

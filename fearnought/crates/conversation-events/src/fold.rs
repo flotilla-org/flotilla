@@ -1,4 +1,4 @@
-//! From the stream form to the record form (#548, decision 1).
+//! From the stream form to the record form (flotilla-org/wheelhouse#548, decision 1).
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;

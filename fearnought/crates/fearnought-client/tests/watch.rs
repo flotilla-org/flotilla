@@ -395,7 +395,7 @@ fn watches_and_posts_of_one_endpoint_share_it_while_it_is_in_use() {
     watcher.until("snapshot", has_seq(3));
 }
 
-/// The ssh forwards go through: a script on `WHEELHOUSE_SSH` that logs
+/// The ssh forwards go through: a script on `FEARNOUGHT_SSH` that logs
 /// each start under its host, fails as an unresolvable host would for one
 /// named `unreachable-*`, and otherwise runs [`fake_ssh`].
 fn fake_ssh_dir() -> &'static std::path::Path {
@@ -420,7 +420,7 @@ FAKE_SSH_ARGS=$(printf '%s\n' "$@") exec "{exe}" --exact fake_ssh --nocapture --
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        std::env::set_var("WHEELHOUSE_SSH", &script);
+        std::env::set_var("FEARNOUGHT_SSH", &script);
         dir
     })
 }
@@ -478,7 +478,7 @@ fn retrying_with(text: &'static str) -> impl Fn(&[Update]) -> bool {
     move |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Retrying { why, .. }) if why.contains(text)))
 }
 
-// One forward serves every watch and post of a producer over ssh (#737); a
+// One forward serves every watch and post of a producer over ssh (flotilla-org/wheelhouse#737); a
 // forward that dies is started again under the watch's retry, which
 // resumes, and the last user's going ends it.
 #[test]
@@ -509,7 +509,7 @@ fn watches_and_posts_over_ssh_share_one_forward_that_is_restarted_and_ends_with_
 }
 
 // An endpoint that can't be reached says why, in the watch's connection
-// state and a post's failure, and the watch keeps trying (#737).
+// state and a post's failure, and the watch keeps trying (flotilla-org/wheelhouse#737).
 #[test]
 fn an_unreachable_producer_over_ssh_shows_why_and_is_retried() {
     fake_ssh_dir();

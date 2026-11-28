@@ -1,6 +1,6 @@
-//! A client of the Agent View protocol, decided on wheelhouse#691: HTTP on a
+//! A client of the Agent View protocol, decided on flotilla-org/wheelhouse#691: HTTP on a
 //! Local Endpoint, one watch stream per thread, older pages on request.
-//! A producer on another host is reached over an ssh forward (#737).
+//! A producer on another host is reached over an ssh forward (flotilla-org/wheelhouse#737).
 mod completion;
 mod forward;
 mod output;
@@ -124,7 +124,7 @@ impl Endpoint {
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let handle = runtime.handle().clone();
         let (stop, stopped) = oneshot::channel::<()>();
-        let thread = thread::Builder::new().name("wheelhouse-agent".into()).spawn(move || {
+        let thread = thread::Builder::new().name("fearnought-client".into()).spawn(move || {
             let _ = runtime.block_on(stopped);
             // Not a plain drop, which would wait on a stream that never ends.
             runtime.shutdown_background();

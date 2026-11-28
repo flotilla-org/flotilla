@@ -18,7 +18,7 @@ pub struct SearchAnswer {
     pub matches: Result<Vec<FileMatch>, String>,
 }
 
-/// A root's search endpoint (wheelhouse#694 C8): the latest query wins, and
+/// A root's search endpoint (flotilla-org/wheelhouse#694 C8): the latest query wins, and
 /// an answer to any earlier one is dropped.
 pub struct Search {
     endpoint: Endpoint,

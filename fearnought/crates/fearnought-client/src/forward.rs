@@ -1,5 +1,5 @@
 //! A producer's socket on an ssh destination, forwarded to one here with
-//! OpenSSH's unix-socket forwarding (wheelhouse#737), so the far host needs
+//! OpenSSH's unix-socket forwarding (flotilla-org/wheelhouse#737), so the far host needs
 //! nothing but sshd. The user's ssh configuration is the authentication, as
 //! for the Cleat ssh route.
 use std::io::{BufRead, BufReader};
@@ -129,7 +129,7 @@ impl Forward {
         {
             return Err(format!("can't clear {}: {error}", self.local.display()));
         }
-        let program = env::var_os("WHEELHOUSE_SSH").unwrap_or_else(|| "ssh".into());
+        let program = env::var_os("FEARNOUGHT_SSH").unwrap_or_else(|| "ssh".into());
         // BatchMode fails with a reason instead of prompting: there is no
         // terminal to ask on. Keepalives end an ssh whose network went away
         // silently, which the next request then starts again.
@@ -267,7 +267,7 @@ mod tests {
     use super::*;
 
     // A runtime directory whose socket path ssh's -L would split, or that
-    // is too long to bind, gives way to the scratch directory (#741).
+    // is too long to bind, gives way to the scratch directory (flotilla-org/wheelhouse#741).
     #[test]
     fn a_forward_listens_where_ssh_and_the_platform_can_both_take_the_path() {
         let base = env::temp_dir().join(format!("wh-forward-{}", process::id()));
