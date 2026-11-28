@@ -351,6 +351,16 @@ async fn a_merge_another_host_observes_lands_the_convoy_beside_its_hosts_stale_c
     a.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
 }
 
+// A host that no longer observes a change request's source deletes the copy it wrote while it did.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_stops_observing_a_change_request_deletes_its_copy() {
+    let (a, _b, _convoy, _peering) = observed_elsewhere().await;
+    let mut changes = a.watch_table("change_request").await;
+    while !a.rows("change_request", "").await.is_empty() {
+        changes.next().await;
+    }
+}
+
 /// Two hosts, each with its own dummy forge, on which their convoys open the same change request
 /// number of the same repository. `b`'s Project is declared first, so once the hosts peer it
 /// observes that request; its forge merges the request a few minutes in. `a`, whose forge keeps
