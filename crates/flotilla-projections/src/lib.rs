@@ -19,8 +19,8 @@ use tokio::sync::broadcast;
 mod aggregator;
 mod issue_materializer;
 
+pub use aggregator::OriginHostResolver;
 use aggregator::{Aggregator, AggregatorResolvers};
-pub use aggregator::{ConvoyChangeRequestResolver, OriginHostResolver};
 pub use issue_materializer::{IssueMaterializationResolver, IssuePollingHealth};
 pub mod aggregator_projection;
 pub mod awareness_projection;
@@ -66,7 +66,6 @@ pub fn run(
         .with_discovered_checkouts(context.discovered, namespace)
         .with_agent_sessions(context.agent_sessions)
         .with_standing_roles(context.standing_roles)
-        .with_change_request_resolver_arc(context.change_requests)
         .with_issue_resolver_arc(context.issues)
         .with_issue_polling_health(issue_polling)
         .with_engine_namespace(namespace)
@@ -101,7 +100,6 @@ pub struct AggregatorContext {
     pub events: broadcast::Receiver<DaemonEvent>,
     /// The host each replica origin is.
     pub origins: Arc<dyn OriginHostResolver>,
-    pub change_requests: Arc<dyn ConvoyChangeRequestResolver>,
     pub issues: Arc<dyn IssueMaterializationResolver>,
     /// The engine's provisioning readings.
     pub lifecycles: Arc<dyn ports::LifecycleReads>,

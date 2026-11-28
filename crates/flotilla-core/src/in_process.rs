@@ -2448,6 +2448,12 @@ impl InProcessDaemon {
         self.accounts.clone()
     }
 
+    /// A tick whenever any home's change request records change: the forge observers' writes,
+    /// what their branch probes find among them.
+    pub async fn change_request_record_changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
+        self.observation_records.get().ok_or("the change request records are not installed")?.changes().await
+    }
+
     /// Serves ChangeRequest and Issue from the engine's records, and has
     /// the observers write only what they observe. Records nothing demands after one lease are
     /// swept.
@@ -3290,25 +3296,6 @@ impl InProcessDaemon {
     /// Successful lookups are written even when another repository lookup fails;
     /// the first error is returned after those writes.
     pub async fn discover_convoy_branch_subjects(&self, namespace: &str, convoy_name: &str, branch: &str) -> Result<(), String> {
-        self.discover_convoy_branch_subjects_with_resolution(namespace, convoy_name, branch, None).await
-    }
-
-    pub async fn refresh_convoy_branch(
-        &self,
-        repository_keys: &[RepositoryKey],
-        branch: &str,
-        binding: Option<&flotilla_resources::BoundChangeRequest>,
-    ) -> flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh {
-        self.admission.refresh_convoy_branch(repository_keys, branch, binding).await
-    }
-
-    pub async fn discover_convoy_branch_subjects_with_resolution(
-        &self,
-        namespace: &str,
-        convoy_name: &str,
-        branch: &str,
-        resolution: Option<&flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh>,
-    ) -> Result<(), String> {
         let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
         let convoy = match convoys.get(convoy_name).await {
             Ok(convoy) => convoy,
@@ -3382,26 +3369,6 @@ impl InProcessDaemon {
             // branch/upstream facts. The provisioning ref is no longer evidence
             // of the branch the crew is working on, even before it opens a PR.
             if checkouts.values().any(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
-                continue;
-            }
-            if let Some((_, result)) =
-                resolution.and_then(|refresh| refresh.repositories.iter().find(|(key, _)| key == &repository.repo_ref))
-            {
-                match result {
-                    Ok(Some(request))
-                        if matches!(
-                            request.status,
-                            flotilla_protocol::ChangeRequestStatus::Open | flotilla_protocol::ChangeRequestStatus::Draft
-                        ) =>
-                    {
-                        let subject = remote_change_request_subject(&repository.url, &request.id, &forges)?;
-                        if should_discover(&subject) {
-                            subjects.push((subject, flotilla_protocol::Relationship::Produces));
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => errors.push(error.clone()),
-                }
                 continue;
             }
             match self.resolve_convoy_change_request(std::slice::from_ref(&repository.repo_ref), branch, None).await {

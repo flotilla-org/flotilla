@@ -1,4 +1,3 @@
-use flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -10,47 +9,14 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_discovery::environment_manager::EnvironmentManager;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_projections::{
-    ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, ConvoyChangeRequestResolver, IssueMaterializationResolver,
-    OriginHostResolver,
+    ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver, OriginHostResolver,
 };
-use flotilla_protocol::{EnvironmentInfo, HostName, IssueSource, NodeId, QueryScope, RepositoryKey, ToolInventory};
+use flotilla_protocol::{EnvironmentInfo, HostName, IssueSource, NodeId, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::{BoundChangeRequest, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
+use flotilla_resources::{LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
 
 use super::InProcessDaemon;
 use flotilla_crew::leaf_engine::LeafSubscriptionTable;
-
-#[async_trait]
-impl ConvoyChangeRequestResolver for InProcessDaemon {
-    async fn refresh_branch(
-        &self,
-        repositories: &[RepositoryKey],
-        branch: &str,
-        binding: Option<&BoundChangeRequest>,
-    ) -> ConvoyBranchRefresh {
-        self.refresh_convoy_branch(repositories, branch, binding).await
-    }
-
-    async fn discover_branch_subjects(
-        &self,
-        namespace: &str,
-        convoy: &str,
-        branch: &str,
-        resolution: ConvoyBranchRefresh,
-    ) -> Result<(), String> {
-        self.discover_convoy_branch_subjects_with_resolution(namespace, convoy, branch, Some(&resolution)).await
-    }
-
-    async fn change_request_changes(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
-        match self.observation_records.get()?.changes().await {
-            Ok(changes) => Some(changes),
-            Err(error) => {
-                tracing::warn!(%error, "follow the change request records; convoys without a change request are not looked up again");
-                None
-            }
-        }
-    }
-}
 
 #[async_trait]
 impl OriginHostResolver for InProcessDaemon {
