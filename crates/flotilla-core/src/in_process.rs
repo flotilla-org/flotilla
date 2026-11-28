@@ -632,10 +632,11 @@ pub async fn discover_repo_for_environment(
     repo_path: &Path,
     repository_spec: Option<&RepositorySpec>,
 ) -> Result<DiscoveryResult, String> {
-    let mut host_bag =
+    let environment_bag =
         environment_manager.environment_bag(environment_id).ok_or_else(|| format!("environment not found: {environment_id}"))?;
     let runner =
         environment_manager.environment_runner(environment_id).ok_or_else(|| format!("environment runner not found: {environment_id}"))?;
+    let mut host_bag = environment_bag.clone();
     if let Some(spec) = repository_spec {
         host_bag =
             repository_discovery::repository_provider_bag(resource_backend, config, environment_manager, environment_id, namespace, spec)
@@ -645,7 +646,8 @@ pub async fn discover_repo_for_environment(
     let remote_env = StaticEnvVars::from_bag(&host_bag);
     let env: &dyn EnvVars = if environment_id == local_environment_id { &*discovery.env } else { &remote_env };
 
-    let host_scoped = discovery.discover_host_scoped(environment_id, &host_bag, config, &ee_path, Arc::clone(&runner)).await;
+    // Host-scoped providers are probed from the environment's own facts, never a repository's.
+    let host_scoped = discovery.discover_host_scoped(environment_id, &environment_bag, config, &ee_path, Arc::clone(&runner)).await;
     Ok(discover_checkout_with_host_scoped(
         &host_bag,
         &ee_path,
