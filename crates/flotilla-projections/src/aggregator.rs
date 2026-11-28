@@ -1989,12 +1989,8 @@ impl Aggregator {
             .hosts
             .values()
             .filter_map(|host| {
-                let description = host.status.as_ref()?.description.as_ref()?;
-                let name = description
-                    .host_name
-                    .clone()
-                    .or_else(|| (!host.spec.display_name.is_empty()).then(|| HostName::new(&host.spec.display_name)))?;
-                Some((description.node.node_id.clone(), name))
+                let (node, name) = host_naming(host)?;
+                Some((node.clone(), name.clone()?))
             })
             .collect();
     }

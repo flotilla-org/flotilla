@@ -532,7 +532,8 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
             .build(),
         &Default::default(),
     );
-    // feta's Host, describing it as its heartbeat does: kiwi names feta's rows by it.
+    // feta's Host as its seed and heartbeat write it: its display name is its host name, which
+    // kiwi names feta's rows by.
     let description = feta.local_host_description().await;
     let feta_host_id = description.environment_id.host_id().expect("feta host id").to_string();
     let hosts = feta.resource_backend().using::<Host>("flotilla");
