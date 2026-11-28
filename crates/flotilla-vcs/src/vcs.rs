@@ -152,7 +152,7 @@ pub struct CheckoutMaterialisation {
     pub provenance: CheckoutBranchProvenance,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutPreservationReason {
     CommitsPastBase,
     CheckedOutElsewhere,
@@ -161,6 +161,8 @@ pub enum CheckoutPreservationReason {
     DirtyCheckout,
     /// The worktree registration was pruned; its contents cannot be verified.
     OrphanedCheckout,
+    /// A probe the guard needs failed, with its error.
+    ProbeFailed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -851,6 +853,7 @@ impl FlotillaVcs {
                 if error.contains("not a git repository") {
                     return Ok(None);
                 }
+                // A detached HEAD has no branch to read: it is on no branch of the convoy's.
                 return Ok(preserve(CheckoutPreservationReason::DifferentBranch));
             }
             Ok(current) => current,
@@ -862,11 +865,15 @@ impl FlotillaVcs {
         if current.trim() != branch {
             let remote_ref = format!("refs/heads/{}", current.trim());
             let head = backend.head_commit_text().await?;
-            let pushed = backend.remote_heads("origin", &remote_ref).await.ok().is_some_and(|advertised| {
-                advertised
-                    .lines()
-                    .any(|line| line.split_once('\t').is_some_and(|(sha, reference)| sha == head.trim() && reference == remote_ref))
-            });
+            let advertised = match backend.remote_heads("origin", &remote_ref).await {
+                Ok(advertised) => advertised,
+                Err(error) => {
+                    return Ok(preserve(CheckoutPreservationReason::ProbeFailed(format!("read origin's {remote_ref}: {error}"))));
+                }
+            };
+            let pushed = advertised
+                .lines()
+                .any(|line| line.split_once('\t').is_some_and(|(sha, reference)| sha == head.trim() && reference == remote_ref));
             if !pushed {
                 return Ok(preserve(CheckoutPreservationReason::DifferentBranch));
             }
