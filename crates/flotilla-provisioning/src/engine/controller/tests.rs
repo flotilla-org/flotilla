@@ -93,6 +93,8 @@ struct Script {
     realise: BTreeMap<String, VecDeque<Result<String, ProviderFailure>>>,
     /// What observe finds, by key; absent when unset.
     present: BTreeMap<String, String>,
+    /// Each key's observations that fail, in turn, before observe finds what `present` says.
+    unobservable: BTreeMap<String, VecDeque<Cause>>,
     /// The keys whose provider a fact reports.
     with_fact: BTreeSet<String>,
     realised: Vec<String>,
@@ -138,6 +140,9 @@ impl Scripted {
 #[async_trait]
 impl Actuator<EnvironmentKind> for Scripted {
     async fn observe(&self, _: &str, request: &EnvironmentRequest) -> Result<Backing, Cause> {
+        if let Some(cause) = self.script().unobservable.get_mut(&key(request)).and_then(VecDeque::pop_front) {
+            return Err(cause);
+        }
         Ok(match self.script().present.get(&key(request)) {
             Some(identity) => Backing::Present { identity: identity.clone() },
             None => Backing::Absent { reason: None },
@@ -606,6 +611,33 @@ async fn start_adopts_and_loses_backings() {
     world.until("adopted", |world| world.state("adopted") == LifecycleState::Realised { identity: "found".into() }).await;
     world.until("lost", |world| world.state("lost").gone()).await;
     assert!(world.actuator.script().realised.is_empty(), "nothing is made at start");
+}
+
+// An observation of a realised resource that fails is made again on the backoff, with no event:
+// a backing gone meanwhile is lost then.
+#[tokio::test(start_paused = true)]
+async fn a_failed_observation_is_made_again_on_the_backoff() {
+    let mut world = World::open();
+    world.request("lost");
+    world.environments.step("lost", &Step::Realised { identity: "old".into() }, World::now()).expect("realised before");
+    world.actuator.script().unobservable.insert("lost".into(), VecDeque::from([Cause::new(CauseCategory::Transient, "unreachable")]));
+    world.start();
+    world.until("lost", |world| world.state("lost").gone()).await;
+    assert!(world.actuator.script().unobservable["lost"].is_empty(), "the failed observation was made");
+}
+
+// A release that fails naming no time of its own is tried again on the backoff, with no event.
+#[tokio::test(start_paused = true)]
+async fn a_failed_release_with_no_time_is_tried_again_on_the_backoff() {
+    let mut world = World::open();
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(failure("kill failed", true))]));
+    world.record("holder-a");
+    world.start();
+    world.request("a");
+    world.until("a realised", |world| world.state("a").realised()).await;
+    world.record_step("holder-a", Step::Released);
+    world.until("a released at its second try", |world| world.state("a").gone()).await;
+    assert_eq!(world.actuator.script().release_tries, ["a", "a"]);
 }
 
 // A pushed backing fact is recorded: a realised resource whose backing died is lost.
