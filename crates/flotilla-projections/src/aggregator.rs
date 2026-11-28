@@ -71,8 +71,6 @@ type ConvoyKey = (String, String, Option<flotilla_protocol::NodeId>);
 type EnsureKey = (String, String, Option<flotilla_protocol::NodeId>);
 type SessionKey = (String, String, Option<flotilla_protocol::NodeId>);
 const CONVOY_PROJECTION_COALESCE_INTERVAL: Duration = Duration::from_millis(25);
-/// How soon a convoy whose engine read failed is projected again.
-const ENGINE_READ_RETRY: Duration = Duration::from_secs(1);
 
 const CHANGE_REQUEST_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// A lookup that runs longer fails, so a hung resolver cannot hold a convoy's
@@ -1677,22 +1675,12 @@ impl Aggregator {
         let salience_changed = self.rebuild_salience_projection().await;
         let mut local_replacement = HashMap::new();
         let mut replica_replacements: HashMap<HostName, HashMap<ResourceRef, ConvoyRow>> = HashMap::new();
-        // A convoy whose engine read failed keeps its row until a retried projection reads it.
-        let mut unread: Vec<(ResourceRef, ResourceProvenance)> = Vec::new();
         for (reference, convoy) in effective_convoys {
-            let viewed = match self.viewed(&convoy) {
-                Ok(viewed) => viewed,
-                Err(error) => {
-                    tracing::warn!(convoy = %reference.name, %error, "the engine convoy did not read; its row stays until a retry");
-                    unread.push((reference, convoy.provenance.clone()));
-                    continue;
-                }
-            };
             let Some(home) = reference.host.clone() else {
                 tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
                 continue;
             };
-            let row = self.summarize(&reference, home, &viewed);
+            let row = self.summarize_read(&reference, home, &convoy);
             match convoy.provenance {
                 ResourceProvenance::Local => {
                     local_replacement.insert(row.resource.clone(), row);
@@ -1704,7 +1692,6 @@ impl Aggregator {
             }
         }
 
-        let mut retry = Vec::new();
         let updates = if full {
             Vec::new()
         } else {
@@ -1712,18 +1699,10 @@ impl Aggregator {
                 .filter_map(|key| {
                     let reference = self.convoy_key_ref(key)?;
                     let row = match self.effective_convoy_key(key) {
-                        Some(item) => match self.viewed(item) {
-                            Ok(viewed) => match reference.host.clone() {
-                                Some(home) => Some(self.summarize(&reference, home, &viewed)),
-                                None => {
-                                    tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
-                                    return None;
-                                }
-                            },
-                            Err(error) => {
-                                // Keep the row as it is, and project it again.
-                                tracing::warn!(convoy = %reference.name, %error, "the engine convoy did not read; its row stays until a retry");
-                                retry.push(key.clone());
+                        Some(item) => match reference.host.clone() {
+                            Some(home) => Some(self.summarize_read(&reference, home, item)),
+                            None => {
+                                tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
                                 return None;
                             }
                         },
@@ -1733,14 +1712,6 @@ impl Aggregator {
                 })
                 .collect::<Vec<_>>()
         };
-        if !retry.is_empty() || !unread.is_empty() {
-            // Project the unread convoys again shortly; their rows stay meanwhile.
-            self.projection_keys.extend(retry);
-            self.projection_full |= !unread.is_empty();
-            if let ConvoyProjectionDelivery::Coalesced { deadline } = &mut self.projection_delivery {
-                deadline.get_or_insert_with(|| Instant::now() + ENGINE_READ_RETRY);
-            }
-        }
         let (changed, removed, result_set) = {
             let mut view = self.state.write().await;
             let mut incremental_changed = Vec::new();
@@ -1759,22 +1730,6 @@ impl Aggregator {
                         }
                         None if rows.remove(&reference).is_some() => incremental_removed.push(reference),
                         _ => {}
-                    }
-                }
-            }
-            // An unread convoy keeps its prior row: neither changed nor removed.
-            for (reference, provenance) in &unread {
-                match provenance {
-                    ResourceProvenance::Local => {
-                        if let Some(row) = view.local_rows.get(reference) {
-                            local_replacement.insert(reference.clone(), row.clone());
-                        }
-                    }
-                    ResourceProvenance::Replica { .. } => {
-                        let Some(host) = reference.host.clone() else { continue };
-                        if let Some(row) = view.replica_rows.get(&host).and_then(|rows| rows.get(reference)) {
-                            replica_replacements.entry(host).or_default().insert(reference.clone(), row.clone());
-                        }
                     }
                 }
             }
@@ -2720,19 +2675,19 @@ impl Aggregator {
         flotilla_resources::convoy::engine::viewed_read(&self.convoy_engine, read)
     }
 
+    /// The row of `read`; a convoy whose engine read fails shows as unreadable, with the error.
+    fn summarize_read(&self, resource: &ResourceRef, home: HostName, read: &ReadResourceObject<Convoy>) -> ConvoyRow {
+        match self.viewed(read) {
+            Ok(viewed) => self.summarize(resource, home, &viewed),
+            Err(error) => unreadable_row(resource, home, &read.object, error),
+        }
+    }
+
     fn summarize(&self, resource: &ResourceRef, home: HostName, convoy: &ResourceObject<Convoy>) -> ConvoyRow {
         #[cfg(test)]
         self.summarized_convoys.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(reason) = unreadable_reason(convoy) {
-            return ConvoyRow::builder()
-                .resource(resource.clone())
-                .home(home)
-                .name(&convoy.metadata.name)
-                .unreadable(reason.clone())
-                .generation(convoy.spec.generation)
-                .workflow_ref(&convoy.spec.workflow_ref)
-                .project_ref(&convoy.spec.project_ref)
-                .build();
+            return unreadable_row(resource, home, convoy, reason.clone());
         }
         let name = if convoy.spec.role.is_empty() { &convoy.metadata.name } else { &convoy.spec.role };
         let status = convoy.status.as_ref();
@@ -3319,6 +3274,18 @@ fn is_independent_session(session: &ResourceObject<TerminalSession>) -> bool {
 /// and the reason; a launch they read always has a status, and never carries the reason.
 fn unreadable_reason(convoy: &ResourceObject<Convoy>) -> Option<&String> {
     convoy.metadata.annotations.get(CONVOY_UNREADABLE_ANNOTATION).filter(|_| convoy.status.is_none())
+}
+
+fn unreadable_row(resource: &ResourceRef, home: HostName, convoy: &ResourceObject<Convoy>, reason: String) -> ConvoyRow {
+    ConvoyRow::builder()
+        .resource(resource.clone())
+        .home(home)
+        .name(&convoy.metadata.name)
+        .unreadable(reason)
+        .generation(convoy.spec.generation)
+        .workflow_ref(&convoy.spec.workflow_ref)
+        .project_ref(&convoy.spec.project_ref)
+        .build()
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
@@ -8217,6 +8184,29 @@ mod tests {
             ConvoyStatus { phase: ResourceConvoyPhase::Failed, message: Some("missing input 'topic'".into()), ..Default::default() };
 
         assert!(!convoy_is_initializing(Some(&status)));
+    }
+
+    // Behaviour: a convoy whose engine read fails is published as unreadable with the read's
+    // error, in place of its last row.
+    #[tokio::test(start_paused = true)]
+    async fn a_convoy_the_engine_cannot_read_shows_why() {
+        let state = AggregatorProjectionState::new();
+        let (event_tx, _) = broadcast::channel(8);
+        let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
+        let mut convoy = convoy_with_vessel("standing").await;
+        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
+        let result = state.result_set().await;
+        let rows = result.rows.as_convoys().expect("convoys");
+        assert_eq!(rows[0].unreadable, None, "{rows:?}");
+
+        // A standing convoy with no recorded ensure role has no engine name to read it by.
+        convoy.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.to_owned(), "standing".to_owned());
+        aggregator.apply_convoy_event(WatchEvent::Modified(convoy)).await;
+        let result = state.result_set().await;
+        let rows = result.rows.as_convoys().expect("convoys");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].unreadable.as_deref(), Some("standing convoy `standing` has no recorded ensure role"), "{rows:?}");
+        assert_eq!(rows[0].phase, None, "{rows:?}");
     }
 
     fn resource_resolvers(d: &ResourceBackend) -> AggregatorResolvers {
