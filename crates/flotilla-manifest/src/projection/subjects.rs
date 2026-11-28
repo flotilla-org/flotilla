@@ -130,7 +130,7 @@ pub(super) fn project_role_attempts(catalog: &mut Catalog, role: &StandingRoleRo
         (KEY_ROLE_DESIRED_STATE, MetadataValue::text("running")),
         (
             KEY_ROLE_STATE,
-            MetadataValue::text(if role.state_unknown {
+            MetadataValue::text(if role.state_unknown.is_some() {
                 "unknown"
             } else if role.hold.is_some() {
                 "held"
@@ -139,7 +139,7 @@ pub(super) fn project_role_attempts(catalog: &mut Catalog, role: &StandingRoleRo
             }),
         ),
     ];
-    if !role.state_unknown {
+    if role.state_unknown.is_none() {
         facts.push((KEY_ROLE_RESTART_COUNT, MetadataValue::Integer(i64::from(role.strikes))));
     }
     if let Some(next) = role.next_attempt {

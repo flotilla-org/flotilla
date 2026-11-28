@@ -211,7 +211,7 @@ pub struct Aggregator {
     /// The last reading of each declared role, by its ensure's namespace and name; `None` when
     /// it did not read.
     #[builder(skip)]
-    standing_readings: HashMap<(String, String), Option<crate::ports::StandingRoleReading>>,
+    standing_readings: HashMap<(String, String), Result<crate::ports::StandingRoleReading, String>>,
     repositories: HashMap<RepositoryKey, ResourceObject<Repository>>,
     repository_sources: BTreeMap<RepositorySourceKey, ReadResourceObject<Repository>>,
     /// The checkouts this host's refresh discovered, as Checkouts in `discovered_namespace`.
@@ -2101,8 +2101,12 @@ impl Aggregator {
 
     async fn publish_standing_roles(&mut self, declared: &BTreeMap<(String, String), ResourceObject<ConvoyEnsure>>) {
         self.standing_readings.retain(|key, _| declared.contains_key(key));
-        let rows =
-            declared.iter().map(|(key, ensure)| standing_role_row(ensure, self.standing_readings.get(key).cloned().flatten())).collect();
+        let rows = declared
+            .iter()
+            .map(|(key, ensure)| {
+                standing_role_row(ensure, self.standing_readings.get(key).cloned().unwrap_or_else(|| Err("not read yet".into())))
+            })
+            .collect();
         let deltas = self.state.replace_standing_role_rows(rows).await;
         self.emit_store_deltas(deltas).await;
     }
@@ -3212,8 +3216,8 @@ fn same_host_authority(left: &ResourceObject<flotilla_resources::Host>, right: &
     left.spec.display_name == right.spec.display_name && left.spec.connection == right.spec.connection
 }
 
-/// `ensure`'s row, its state from `reading`; with none the state is unknown.
-fn standing_role_row(ensure: &ResourceObject<ConvoyEnsure>, reading: Option<crate::ports::StandingRoleReading>) -> StandingRoleRow {
+/// `ensure`'s row, its state from `reading`; without one the state is unknown, with why.
+fn standing_role_row(ensure: &ResourceObject<ConvoyEnsure>, reading: Result<crate::ports::StandingRoleReading, String>) -> StandingRoleRow {
     let row = StandingRoleRow::builder()
         .resource(ResourceRef::new(
             api_version(ConvoyEnsure::API_PATHS),
@@ -3225,14 +3229,14 @@ fn standing_role_row(ensure: &ResourceObject<ConvoyEnsure>, reading: Option<crat
         .role(&ensure.spec.role)
         .maybe_presents_as(ensure.spec.presents_as.clone());
     match reading {
-        Some(reading) => row
+        Ok(reading) => row
             .maybe_convoy_ref(reading.convoy_ref)
             .maybe_hold(reading.hold)
             .strikes(reading.strikes)
             .maybe_next_attempt(reading.next_attempt)
             .maybe_last_failure(reading.last_failure)
             .build(),
-        None => row.state_unknown(true).build(),
+        Err(reason) => row.state_unknown(reason).build(),
     }
 }
 
@@ -4641,9 +4645,9 @@ mod tests {
 
     #[async_trait]
     impl crate::ports::StandingRoles for ScriptedStandingRoles {
-        async fn reading(&self, _: &str, project: &str, role: &str) -> Option<crate::ports::StandingRoleReading> {
+        async fn reading(&self, _: &str, project: &str, role: &str) -> Result<crate::ports::StandingRoleReading, String> {
             assert_eq!((project, role), ("widgets", "governor"), "the role is asked for by its project and name");
-            self.0.lock().expect("scripted reading").clone()
+            self.0.lock().expect("scripted reading").clone().ok_or_else(|| "the controller is not reading".to_string())
         }
     }
 
@@ -4670,7 +4674,11 @@ mod tests {
         assert_eq!(rows[0].role, "governor");
         assert_eq!(rows[0].project_ref, "widgets");
         assert_eq!(rows[0].presents_as.as_deref(), Some("fleet"));
-        assert!(rows[0].state_unknown, "a role that did not read is unknown");
+        assert_eq!(
+            rows[0].state_unknown.as_deref(),
+            Some("the controller is not reading"),
+            "a role that did not read is unknown, with why"
+        );
         assert_eq!(rows[0].hold, None);
 
         // A generation's change re-reads its role.
@@ -4691,7 +4699,7 @@ mod tests {
         assert_eq!(row.ensured_from.as_deref(), Some("ensure-governor"));
         let set = state.result_set_for(&query).await.expect("standing roles result set");
         let rows = set.rows.as_standing_roles().expect("standing role rows");
-        assert!(!rows[0].state_unknown);
+        assert_eq!(rows[0].state_unknown, None);
         assert_eq!(rows[0].convoy_ref.as_deref(), Some("convoy-a"));
         assert_eq!(rows[0].hold, Some(StandingRoleHold::RestartLimit));
         assert_eq!(rows[0].strikes, 3);

@@ -176,19 +176,21 @@ impl flotilla_projections::ports::AgentSessions for InProcessDaemon {
 }
 
 /// Standing roles as the installed ConvoyEnsure controller derives them from their generations
-/// (#3108). Without the controller, or when the read fails, a role is unknown.
+/// (#3108). Without the controller, or when the read fails, a role is unknown, with why.
 #[async_trait]
 impl flotilla_projections::ports::StandingRoles for InProcessDaemon {
-    async fn reading(&self, namespace: &str, project: &str, role: &str) -> Option<flotilla_projections::ports::StandingRoleReading> {
-        let reconciler = self.convoy_ensure_reconciler().await.ok()?;
-        let standing = match reconciler.standing_role(namespace, project, role).await {
-            Ok(standing) => standing?,
-            Err(error) => {
-                tracing::debug!(%error, namespace, project, role, "standing role did not read");
-                return None;
-            }
-        };
-        Some(flotilla_projections::ports::StandingRoleReading {
+    async fn reading(
+        &self,
+        namespace: &str,
+        project: &str,
+        role: &str,
+    ) -> Result<flotilla_projections::ports::StandingRoleReading, String> {
+        let reconciler = self.convoy_ensure_reconciler().await?;
+        let standing = reconciler
+            .standing_role(namespace, project, role)
+            .await?
+            .ok_or_else(|| format!("no ConvoyEnsure declares role {role} of project {project}"))?;
+        Ok(flotilla_projections::ports::StandingRoleReading {
             convoy_ref: standing.convoy,
             hold: standing.hold.map(|hold| match hold {
                 flotilla_admission::standing::StandingHold::BackingUnverified => flotilla_protocol::StandingRoleHold::BackingUnverified,
