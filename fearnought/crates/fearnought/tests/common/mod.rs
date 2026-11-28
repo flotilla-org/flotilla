@@ -64,10 +64,15 @@ fn endpoint(name: &str) -> PathBuf {
 impl Served {
     /// The server, once it says it is serving, with `feeders` and `flags`.
     pub fn start(feeders: &[String], flags: &[&str]) -> Served {
+        Served::start_with(feeders, flags, &[])
+    }
+
+    /// As [`Served::start`], with `env` set for the server and its feeders.
+    pub fn start_with(feeders: &[String], flags: &[&str], env: &[(&str, &str)]) -> Served {
         static STARTED: AtomicU32 = AtomicU32::new(0);
         let socket = endpoint(&STARTED.fetch_add(1, Ordering::Relaxed).to_string());
         let mut command = Command::new(SERVER);
-        command.arg("serve").arg("--socket").arg(&socket).args(flags);
+        command.arg("serve").arg("--socket").arg(&socket).args(flags).envs(env.iter().copied());
         for feeder in feeders {
             command.arg("--feeder").arg(feeder);
         }

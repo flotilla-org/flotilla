@@ -3,12 +3,14 @@
 //! unless asked for, as ci/test-feeders.sh asks.
 mod common;
 
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::env::temp_dir;
+use std::fs::{copy, create_dir_all, read_dir, read_to_string, remove_dir_all, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{id, Child, Command, Stdio};
 
 use common::{is_text, prompt, settle, waker, Served, Watcher, WITHIN};
-use conversation_events::TaskOutput;
+use conversation_events::{Capabilities, Hello, TaskOutput};
 use fearnought_client::{Output, PostStatus, Update};
 use serde_json::{json, Value};
 
@@ -31,7 +33,7 @@ impl Drop for Killed {
     }
 }
 
-fn hello_of(watcher: &Watcher) -> conversation_events::Hello {
+fn hello_of(watcher: &Watcher) -> Hello {
     watcher.seen.iter().find_map(|u| if let Update::Hello(h) = u { Some(h.clone()) } else { None }).expect("a hello")
 }
 
@@ -115,4 +117,95 @@ fn the_codex_feeder_serves_through_the_client() {
     let (status, page) = served.get(&format!("/threads/th-main/events?before={}&limit=1", u64::MAX));
     assert_eq!(status, 200);
     assert_eq!(page["events"][0]["type"], "RunStarted", "a page starts at a turn: {page:#}");
+}
+
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_claude_sdk_feeder_serves_through_the_client() {
+    let sdk = feeders().join("claude-sdk");
+    let fake = sdk.join("fake-sdk.mjs");
+    let feeder = sdk.join("claude-sdk-feeder.mjs");
+    let env = [("FEARNOUGHT_CLAUDE_SDK", fake.to_str().unwrap())];
+    let served = Served::start_with(&[line(&["node", feeder.to_str().unwrap(), "--new", "--cwd", "/w"])], &[], &env);
+    let listed = served.until("/threads", "the session", |v| v[0]["title"] == "Synthetic session");
+    let thread = listed[0]["threadId"].as_str().unwrap().to_owned();
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, &thread);
+    watcher.until_event("the commands", |e| e["type"] == "StateSnapshot" && e["key"] == "commands");
+    let capabilities = hello_of(&watcher).capabilities.unwrap();
+    assert!(capabilities.input && capabilities.commands && capabilities.roots[0].search.is_none(), "{capabilities:?}");
+
+    assert_eq!(prompt(&endpoint, &thread, "hello"), PostStatus::Accepted);
+    watcher.until_event("the echo", is_text("echo: hello"));
+
+    assert_eq!(prompt(&endpoint, &thread, "ask"), PostStatus::Accepted);
+    let won = first_answer_wins(&served, &thread, [json!({"decision": "allow"}), json!({"decision": "deny"})]);
+    let result = watcher.until_event("the call's result", |e| e["type"] == "ToolCallResult");
+    assert_eq!(result["status"], ["ok", "failed"][won]);
+
+    assert_eq!(prompt(&endpoint, &thread, "task"), PostStatus::Accepted);
+    let tasks = watcher.until_event("the ended task", |e| {
+        e["type"] == "StateSnapshot" && e["key"] == "tasks" && e["snapshot"][0]["status"] == "completed"
+    });
+    let mut output: TaskOutput = serde_json::from_value(tasks["snapshot"][0]["output"].clone()).unwrap();
+    // Through the server, not the file the task names.
+    output.local = false;
+    assert_eq!(output_of(&served, &output), "serving\n");
+    assert_eq!(settle(endpoint.stop_task(&thread, "k1")), PostStatus::Accepted);
+}
+
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_claude_log_feeder_follows_a_transcript_through_the_client() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../conversation-events/fixtures/claude-code");
+    let case = temp_dir().join(format!("fn-log-{}", id()));
+    let _ = remove_dir_all(&case);
+    copy_dir(&fixtures.join("subagent"), &case);
+    let main = "55555555-5555-4555-8555-555555555555";
+    let transcript = case.join(format!("{main}.jsonl"));
+    let translator = feeders().join("claude-log/claude-to-events.py");
+    let served = Served::start(&[line(&["python3", translator.to_str().unwrap(), transcript.to_str().unwrap(), "--follow"])], &[]);
+    let listed = served.until("/threads", "the session and its subagents", |v| v.as_array().is_some_and(|t| t.len() == 3));
+    assert_eq!(listed[0]["threadId"], main);
+    assert_eq!(listed[1]["parent"], json!({"threadId": main, "toolCallId": "toolu_spawn"}));
+    assert_eq!(listed[2]["parent"], json!({"threadId": "agent-a1b2c3", "toolCallId": "toolu_child_spawn"}));
+
+    // What the translator writes for each thread, the server serves.
+    let golden = read_to_string(fixtures.join("subagent.events.jsonl")).unwrap();
+    let golden: Vec<Value> = golden.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let endpoint = served.endpoint();
+    for thread in [main, "agent-a1b2c3", "agent-d4e5f6"] {
+        let texts = |events: &[Value]| -> Vec<String> {
+            events
+                .iter()
+                .filter(|e| e["threadId"] == thread && e["type"] == "TextMessageContent")
+                .map(|e| e["delta"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let expected = texts(&golden);
+        let mut watcher = Watcher::open(&endpoint, thread);
+        watcher.until_event("the last message", is_text(expected.last().unwrap()));
+        assert_eq!(texts(&watcher.events()), expected, "{thread}");
+        assert_eq!(hello_of(&watcher).capabilities.unwrap(), Capabilities::default());
+    }
+    assert_eq!(prompt(&endpoint, main, "hello"), PostStatus::Failed(json!({"error": format!("thread {main} takes no input")}).to_string()));
+
+    let mut watcher = Watcher::open(&endpoint, main);
+    let record = json!({"type": "user", "uuid": "later-1", "message": {"role": "user", "content": "One more synthetic prompt."}});
+    let mut file = OpenOptions::new().append(true).open(&transcript).unwrap();
+    file.write_all(format!("{record}\n").as_bytes()).unwrap();
+    watcher.until_event("the appended prompt, followed", is_text("One more synthetic prompt."));
+    let _ = remove_dir_all(&case);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    create_dir_all(to).unwrap();
+    for entry in read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
 }

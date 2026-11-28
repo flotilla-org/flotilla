@@ -100,6 +100,8 @@ latest of each state document. Pages back stop at the oldest kept event.
 | Feeder | Harness | Run it |
 |---|---|---|
 | [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs --url ws://127.0.0.1:PORT (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
+| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M]` |
+| [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
 The Codex feeder needs Node 22 or later, for its WebSocket. It trusts the
 app-server it is pointed at, so `--url` should stay on loopback, and it stops
