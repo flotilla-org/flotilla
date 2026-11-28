@@ -139,6 +139,7 @@ pub(crate) async fn probe_kind(
         image: target.image.map(|image| image.to_string().into()),
         observed_at: flotilla_resources::clock::now(),
         free_vessel_slots: capacity_fact(pool_available),
+        crew_pool_missing: Some(!pool_available),
         ..Default::default()
     };
     if matches!(spec.realisation, FulfilmentRealisation::DockerPerVessel { .. }) {

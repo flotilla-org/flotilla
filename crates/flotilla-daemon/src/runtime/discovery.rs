@@ -350,7 +350,7 @@ pub(super) async fn apply_ssh_host_observation(
                 .read()
                 .await
                 .iter()
-                .filter(|(_, probed)| probed.free_vessel_slots == Some(0))
+                .filter(|(_, probed)| probed.crew_pool_missing == Some(true))
                 .map(|(kind, _)| kind.clone())
                 .collect();
             Some(SshVesselSlots { free: occupancy.free_slots(cap), pool_missing })
@@ -666,7 +666,12 @@ pub(super) async fn observe_fulfilment_facts(
             FulfilmentRealisation::DockerPerVessel { image: None } => {
                 facts.insert(
                     kind.metadata.name.clone(),
-                    FulfilmentFacts { observed_at: flotilla_resources::clock::now(), free_vessel_slots, ..Default::default() },
+                    FulfilmentFacts {
+                        observed_at: flotilla_resources::clock::now(),
+                        free_vessel_slots,
+                        crew_pool_missing: Some(!pool_available),
+                        ..Default::default()
+                    },
                 );
                 continue;
             }
@@ -683,6 +688,7 @@ pub(super) async fn observe_fulfilment_facts(
                 image: image.map(Into::into),
                 observed_at: flotilla_resources::clock::now(),
                 free_vessel_slots,
+                crew_pool_missing: Some(!pool_available),
                 ..Default::default()
             };
             facts.insert(kind.metadata.name.clone(), unknown);
