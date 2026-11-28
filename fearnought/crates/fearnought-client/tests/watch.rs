@@ -16,12 +16,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use conversation_events::{Event, Hello, Page, Snapshot, TextMessageContent, CONTRACT};
+use fearnought_client::{Connection, Endpoint, PostStatus, Route, Update, Watch, MOST_PENDING};
 use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::Encoding;
 use serde::Deserialize;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
-use wheelhouse_agent::{Connection, Endpoint, PostStatus, Route, Update, Watch, MOST_PENDING};
 
 const THREAD: &str = "t1";
 
@@ -466,7 +466,7 @@ fn signal(pid: &str, signal: &str) -> bool {
     std::process::Command::new("kill").args([signal, pid]).status().unwrap().success()
 }
 
-fn settle(post: wheelhouse_agent::Post) -> PostStatus {
+fn settle(post: fearnought_client::Post) -> PostStatus {
     let deadline = Instant::now() + Duration::from_secs(5);
     while post.status() == PostStatus::Sending && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));

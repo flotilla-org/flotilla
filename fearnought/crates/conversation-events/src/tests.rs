@@ -301,7 +301,7 @@ fn unknown_events_are_not_written() {
 
 #[test]
 fn the_claude_translators_goldens_read_as_version_two() {
-    let goldens = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/claude-code");
+    let goldens = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/claude-code");
     let mut origins = vec![];
     let mut checklists = vec![];
     let mut tasks = vec![];

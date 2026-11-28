@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/conversation-events", "crates/fearnought-client"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Declared by branch, as rigging's README asks; Cargo.lock holds the commit.
+flotilla-cbor = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+rigging-http-client = { git = "https://github.com/flotilla-org/rigging", branch = "main", default-features = false }
+rigging-http-wire = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+conversation-events = { path = "crates/conversation-events" }

@@ -14,9 +14,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use conversation_events::{FileKind, FileMatch, TaskOutput};
+use fearnought_client::{Endpoint, Output, OutputRead, PostStatus, Route, Search, SEARCH_DEBOUNCE, TAIL_EVERY};
 use serde::Deserialize;
 use tokio::net::UnixListener;
-use wheelhouse_agent::{Endpoint, Output, OutputRead, PostStatus, Route, Search, SEARCH_DEBOUNCE, TAIL_EVERY};
 
 #[derive(Default)]
 struct Producer {
@@ -94,7 +94,7 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn settled(post: &wheelhouse_agent::Post) -> PostStatus {
+fn settled(post: &fearnought_client::Post) -> PostStatus {
     until("answer", || Some(post.status()).filter(|s| *s != PostStatus::Sending))
 }
 
@@ -111,7 +111,7 @@ fn read_until(output: &Output, seen: &mut OutputRead, done: impl Fn(&OutputRead)
     })
 }
 
-fn no_wake() -> wheelhouse_agent::Wake {
+fn no_wake() -> fearnought_client::Wake {
     Arc::new(|| {})
 }
 
@@ -217,7 +217,7 @@ fn local_output_tails_its_file_directly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn answer(search: &Search) -> wheelhouse_agent::SearchAnswer {
+fn answer(search: &Search) -> fearnought_client::SearchAnswer {
     until("an answer", || search.take())
 }
 

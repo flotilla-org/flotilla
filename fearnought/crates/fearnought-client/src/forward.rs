@@ -148,7 +148,7 @@ impl Forward {
         let stderr = child.stderr.take().unwrap();
         let heard = said.clone();
         thread::Builder::new()
-            .name("wheelhouse-agent-ssh".into())
+            .name("fearnought-client-ssh".into())
             .spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     let line = line.trim();
@@ -208,7 +208,7 @@ fn end(child: &mut Child) {
 /// Where a forward listens: `name` under the runtime directory, or this
 /// process's scratch directory when that path wouldn't do.
 fn local_path(runtime: Option<PathBuf>, name: &str) -> io::Result<PathBuf> {
-    if let Some(local) = runtime.map(|dir| dir.join("wheelhouse-agent").join(name)).filter(|local| usable(local)) {
+    if let Some(local) = runtime.map(|dir| dir.join("fearnought-client").join(name)).filter(|local| usable(local)) {
         fs::DirBuilder::new().recursive(true).mode_private().create(local.parent().unwrap())?;
         return Ok(local);
     }
@@ -238,7 +238,7 @@ fn scratch_dir() -> io::Result<&'static Path> {
     let mut attempt = 0u32;
     let dir = loop {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
-        let dir = base.join(format!("wheelhouse-agent-{}-{nanos:x}", process::id()));
+        let dir = base.join(format!("fearnought-client-{}-{nanos:x}", process::id()));
         match fs::DirBuilder::new().mode_private().create(&dir) {
             Ok(()) => break dir,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 8 => attempt += 1,
