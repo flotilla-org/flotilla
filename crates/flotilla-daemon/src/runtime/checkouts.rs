@@ -222,9 +222,9 @@ impl HolderInputs for ConvoyHolderInputs {
         })
     }
 
-    /// The convoy's branch is searched for its change request now, when this daemon has not
-    /// searched it since it started: the search is noted in memory, and the aggregator does not
-    /// search an ended convoy's branch again (d11 finding 1). Only the convoy released is searched.
+    /// The convoy's branch is searched for its change request now, unless it is bound to one or its
+    /// branch scan is recorded: branch discovery does not search an ended convoy's branch. Only the
+    /// convoy released is searched.
     async fn associate(&self, holder: Option<&CheckoutHolder>) {
         let Some(CheckoutHolder::Convoy(launch)) = holder else { return };
         let convoy = match self.backend.including_replicas::<Convoy>(&self.namespace).get(launch).await {

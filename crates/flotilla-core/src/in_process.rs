@@ -3392,7 +3392,7 @@ impl InProcessDaemon {
             self.link_convoy_subjects(&convoy, subjects, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan").await?;
         }
         // A convoy whose status admission has not written yet still records
-        // its scan; otherwise the next scan waits a whole refresh interval.
+        // its scan, which its landing waits for.
         if errors.is_empty()
             && convoy
                 .status
