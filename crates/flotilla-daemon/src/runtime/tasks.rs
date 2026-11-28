@@ -27,7 +27,7 @@ use flotilla_discovery::registry::{command_provider_registry, ProviderRegistry};
 use flotilla_environment::environment::EnvironmentInput;
 use flotilla_resources::{
     Artifact, Convoy, CredentialSpec, FulfilmentFacts, Host, HostStatusPatch, ModelProbeState, Resource, ResourceError, RetryBackoff,
-    TerminalSession, Vessel,
+    TerminalSession, Vessel, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::{
     load_metrics::{attributed, caller, inherit},
@@ -748,30 +748,40 @@ pub(super) async fn apply_host_heartbeat(
     apply_host_heartbeat_with_credentials(daemon, namespace, profile, None, health, &RuntimeHealth::default()).await
 }
 
-pub(super) fn spawn_host_description_projection_task(
-    daemon: Arc<InProcessDaemon>,
-    namespace: String,
-    interval: Duration,
-) -> JoinHandle<()> {
+/// Projects the host descriptions on each change of a Host record. A failed pass is retried on
+/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change; a
+/// watch that fails or ends is made again on that backoff, and the pass runs again then.
+pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("host description projection"), async move {
-        let mut resync = tokio::time::interval(interval);
-        resync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut lost = 0;
         loop {
+            if lost > 0 {
+                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
+            }
             let mut watch = match daemon.resource_backend().including_replicas::<Host>(&namespace).watch().await {
                 // Drain ready bursts together so replicated heartbeat fan-in
                 // causes one projection pass per batch, not one scan per event.
                 Ok(watch) => watch.ready_chunks(64),
                 Err(error) => {
-                    warn!(%error, "watch host descriptions failed");
-                    resync.tick().await;
+                    lost += 1;
+                    warn!(%error, lost, "watch host descriptions failed");
                     continue;
                 }
             };
             // Subscribe before listing so an update during projection cannot be lost.
+            let mut failures = 0;
             loop {
-                if let Err(error) = daemon.refresh_resource_host_summaries().await {
-                    warn!(%error, "project host descriptions failed");
-                }
+                let retry = match daemon.refresh_resource_host_summaries().await {
+                    Ok(()) => {
+                        failures = 0;
+                        None
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        warn!(%error, failures, "project host descriptions failed");
+                        (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
+                    }
+                };
                 tokio::select! {
                     event = watch.next() => {
                         match event {
@@ -780,14 +790,15 @@ pub(super) fn spawn_host_description_projection_task(
                                     warn!(%error, "host description watch failed; resubscribing");
                                     break;
                                 }
+                                lost = 0;
                             }
                             None => break,
                         }
                     }
-                    _ = resync.tick() => {}
+                    () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
                 }
             }
-            resync.tick().await;
+            lost += 1;
         }
     }))
 }
