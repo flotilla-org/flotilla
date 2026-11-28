@@ -1280,8 +1280,8 @@ async fn described(router: &Router, table: &str) -> DescribedSource {
 // Behaviour (#4438 acceptance): a binnacle-described client finds what a surface opens from the
 // tables alone. The listing names the session subject table and the facet tables. An agent's
 // running launch is a facet of its session and opens its cleat session at its pool and home; an
-// ended one is unreachable and says why. A session's parent is its convoy, and its attach
-// command renders with its address.
+// ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
+// and its attach command renders with its address.
 #[tokio::test]
 async fn a_described_client_finds_subjects_parents_and_facets() {
     let directory = tempfile::tempdir().unwrap();
@@ -1293,14 +1293,32 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let ended = terminals.request(&TerminalsFixture::agent("v1", "review", "env-a"));
     terminals.ready(&ended, "cleat-8", &Default::default());
     terminals.lost(&ended, "pool restarted");
+    let backend = engine_home_backend();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
+        &service,
+        "default",
+        &backend,
+        Arc::new(flotilla_resources::SystemClock),
+        engine.reads(),
+    );
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
+    let launched = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
+        .await;
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
-    let convoy = Ref::new("convoy-a#1", "home");
+    let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
         let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
+        .backend(backend)
         .table_store(service)
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
         .build()
@@ -1334,10 +1352,15 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let agents = described(&router, "agent_session").await;
     let session = key(&agents, &running);
     let parent = agents.row_parent(session).expect("a session's parent");
-    assert_eq!((parent.resource(), parent.values.clone()), (Some("convoy"), vec![&text("home"), &text("convoy-a#1")]));
+    assert_eq!((parent.resource(), parent.values.clone()), (Some("convoys"), vec![&text(&launched)]));
+    let convoy_rows = described(&router, "convoys").await;
+    let convoy_row = convoy_rows.row_key(&[Wire::Text(launched.clone())]).expect("the parent key reaches a convoy row");
+    let convoy_address =
+        flotilla_schema::Address::project("flotilla").and_then(|project| project.child(flotilla_address::Kind::Convoy, &launched));
+    assert_eq!(convoy_rows.row_subject(convoy_row), Some(convoy_address.unwrap().as_str()));
     assert_eq!(agents.row_related(session, &Relation::FacetOf), None);
     let address = agents.row_subject(session).expect("a session's address").to_owned();
-    assert_eq!(address, format!("host:home/convoy:convoy-a%231/role:coder/session:{}", running.replace('#', "%23")));
+    assert_eq!(address, format!("host:home/convoy:{}/role:coder/session:{}", launched.replace('#', "%23"), running.replace('#', "%23")));
     let attach = agents.row_facets(session).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), address]));
 }

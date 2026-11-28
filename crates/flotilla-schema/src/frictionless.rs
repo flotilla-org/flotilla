@@ -109,7 +109,9 @@ impl Table {
                     let mut key = json!({"fields":fields,"reference":{"resource":target,"fields":keys}});
                     for mark in &this.described {
                         match *mark {
-                            Described::Parent(name) if name == column.name => key["relation"] = json!("parent"),
+                            Described::Parent { column: name, table, key: field } if name == column.name => {
+                                key = json!({"fields":[name],"reference":{"resource":table,"fields":[field]},"relation":"parent"});
+                            }
                             Described::FacetOf(name) if name == column.name => key["relation"] = json!("facet-of"),
                             _ => {}
                         }

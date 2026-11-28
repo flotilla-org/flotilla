@@ -267,7 +267,8 @@ pub struct AgentSessionRequest {
 impl Machine for AgentSession {
     const NAME: &'static str = "AgentSession";
     const DESCRIBED: &'static [Described] = &[
-        Described::Parent("convoy"),
+        // The convoy subject table is the resource view, keyed by the launch's name.
+        Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "activity", role: "badge" },
     ];
