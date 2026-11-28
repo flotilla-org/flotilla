@@ -28,7 +28,7 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     if let Err(message) = resolve_command_repositories(&*daemon, &mut command).await {
         exit_command_error(message, format);
     }
-    if let Err(message) = complete_command_convoy(daemon.clone(), &mut command).await {
+    if let Err(message) = complete_command_convoy(&mut command) {
         exit_command_error(message, format);
     }
     let result = match crate::cli::run_command(&*daemon, command, format).await {
