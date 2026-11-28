@@ -922,6 +922,50 @@ impl HostStatusPublish for CountedPublish {
     }
 }
 
+/// Keeps each capability map the heartbeat publishes, passing each patch on to the store.
+#[derive(Default)]
+struct RecordedPublish(std::sync::Mutex<Vec<std::collections::BTreeMap<String, serde_json::Value>>>);
+
+#[async_trait]
+impl HostStatusPublish for RecordedPublish {
+    async fn publish(
+        &self,
+        hosts: &flotilla_store::TypedResolver<Host>,
+        name: &str,
+        patch: &flotilla_resources::HostStatusPatch,
+    ) -> Result<(), flotilla_resources::ResourceError> {
+        if let flotilla_resources::HostStatusPatch::Heartbeat { capabilities, .. } = patch {
+            self.0.lock().expect("published").push(capabilities.clone());
+        }
+        flotilla_store::observe_status(hosts, name, patch).await
+    }
+}
+
+// Behaviour: the heartbeat publishes environment providers only once this process has probed
+// them, never the profile's in their place.
+#[tokio::test(start_paused = true)]
+async fn environment_providers_are_published_only_once_probed() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"unprobed-providers-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let profile = manual_profile(&host_id, true);
+    assert!(!profile.environment_providers.is_empty(), "the profile names providers");
+    let published = Arc::new(RecordedPublish::default());
+    let runtime_health = RuntimeHealth { heartbeat_publish: HeartbeatPublish(published.clone()), ..RuntimeHealth::default() };
+    let health = test_health_identity();
+    let providers = || {
+        published.0.lock().expect("published").last().expect("a publish").get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY).cloned()
+    };
+
+    apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &health, &runtime_health).await.expect("heartbeat");
+    assert_eq!(providers(), None, "nothing probed, nothing published");
+
+    runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
+    apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &health, &runtime_health).await.expect("heartbeat");
+    assert_eq!(providers(), Some(serde_json::json!(profile.environment_providers)), "the probed providers are published");
+}
+
 // Behaviour: heartbeat ticks that observe what was last published make no patch and publish
 // nothing, though the store would also write nothing for them.
 #[tokio::test(start_paused = true)]
