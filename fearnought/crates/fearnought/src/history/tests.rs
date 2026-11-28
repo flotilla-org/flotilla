@@ -1,6 +1,6 @@
 use hegel::generators as gs;
 use hegel::TestCase;
-use serde_json::{json, Value};
+use serde_json::{json, to_string, Value};
 
 use super::*;
 
@@ -102,7 +102,7 @@ fn a_watch_resumes_while_it_can_and_otherwise_starts_from_a_snapshot(tc: TestCas
     }
     latest.retain(|event| ((seq(event) - BASE - 1) as usize) < first);
     assert_eq!(events[..restated].iter().collect::<Vec<_>>(), latest);
-    let bytes: usize = fed.all[first..].iter().map(|e| serde_json::to_string(e).unwrap().len() + 1).sum();
+    let bytes: usize = fed.all[first..].iter().map(|e| to_string(e).unwrap().len() + 1).sum();
     assert!(bytes >= page_bytes || first == fed.kept_from(), "at least a page of bytes, unless all that is kept");
 }
 

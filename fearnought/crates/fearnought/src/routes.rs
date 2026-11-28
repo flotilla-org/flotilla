@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::io;
 use std::iter::once;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use conversation_events::Event;
 use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::{Encoding, Wire};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{from_value, json, to_value, Value};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -81,12 +82,15 @@ impl IntoResponse for Unanswered {
 /// Asks `feeder` and waits for its first reply: its result, the reply and
 /// the replies that may follow.
 async fn ask(feeder: &Feeder, kind: ControlKind) -> Result<(Value, Reply, mpsc::UnboundedReceiver<Reply>), Unanswered> {
-    let mut replies =
+    let (id, mut replies) =
         feeder.ask(kind).map_err(|why| Unanswered(StatusCode::SERVICE_UNAVAILABLE, format!("the feeder can't be asked: {why}")))?;
     let reply = match timeout(REPLY_WITHIN, replies.recv()).await {
         Ok(Some(reply)) => reply,
         Ok(None) => return Err(Unanswered(StatusCode::SERVICE_UNAVAILABLE, "the feeder exited before it answered".into())),
-        Err(_) => return Err(Unanswered(StatusCode::GATEWAY_TIMEOUT, "the feeder didn't answer".into())),
+        Err(_) => {
+            feeder.forget(&id);
+            return Err(Unanswered(StatusCode::GATEWAY_TIMEOUT, "the feeder didn't answer".into()));
+        }
     };
     if let Some(error) = &reply.error {
         return Err(Unanswered(status_of(error.kind), error.reason.clone()));
@@ -124,9 +128,12 @@ async fn events(
         Ok(encoding) => encoding,
         Err(refusal) => return refusal.respond(&headers),
     };
-    let after = number("after").and_then(Result::ok);
+    let after = match number("after").transpose() {
+        Ok(after) => after,
+        Err(_) => return refuse(StatusCode::BAD_REQUEST, "after takes a seq"),
+    };
     let Some(watch) = server.watch(&id, after) else { return refuse(StatusCode::NOT_FOUND, format!("no thread {id}")) };
-    let hello = serde_json::to_value(Event::Hello(watch.hello)).unwrap_or_default();
+    let hello = to_value(Event::Hello(watch.hello)).unwrap_or_default();
     let head = stream::iter(once(Arc::new(hello)).chain(watch.events));
     let live = stream::unfold(watch.live, |mut live| async move { live.recv().await.map(|event| (event, live)) });
     let body = head
@@ -153,11 +160,17 @@ async fn run(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(inp
         Ok(feeder) => feeder,
         Err(refusal) => return refused(&id, refusal),
     };
-    let asked = ask(&feeder, ControlKind::Run { thread_id: id.clone(), input }).await;
-    server.settle(&id, &resume, asked.is_ok());
-    match asked {
-        Ok(_) => (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response(),
-        Err(unanswered) => unanswered.into_response(),
+    // Settled apart from this request, so an answer whose sender lets go
+    // still settles as the feeder takes it, rather than staying held.
+    let settling = tokio::spawn(async move {
+        let asked = ask(&feeder, ControlKind::Run { thread_id: id.clone(), input }).await;
+        server.settle(&id, &resume, asked.is_ok());
+        asked.map(|_| ())
+    });
+    match settling.await {
+        Ok(Ok(())) => (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response(),
+        Ok(Err(unanswered)) => unanswered.into_response(),
+        Err(error) => refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
 
@@ -214,17 +227,26 @@ async fn output(State(server): State<Arc<Server>>, Path((id, task)): Path<(Strin
         Ok(asked) => asked,
         Err(unanswered) => return unanswered.into_response(),
     };
-    let first: OutputPart = serde_json::from_value(first).unwrap_or_default();
+    let Ok(first) = from_value::<OutputPart>(first) else {
+        return refuse(StatusCode::BAD_GATEWAY, "the feeder's output is not an output part");
+    };
     let media_type = first.media_type.as_deref().unwrap_or("text/plain");
     let content_type = format!("{media_type}; charset=utf-8");
-    let rest = (reply.more).then_some(rest);
-    let rest = stream::unfold(rest, |rest| async move {
+    // A part that fails, or a feeder that exits before the last part, aborts
+    // the body rather than ending it, so a cut output never reads as whole.
+    let rest = stream::unfold(reply.more.then_some(rest), |rest| async move {
         let mut rest = rest?;
-        let reply = rest.recv().await?;
-        let part: OutputPart = reply.result.and_then(|result| serde_json::from_value(result).ok()).unwrap_or_default();
-        Some((part.data, reply.more.then_some(rest)))
+        let part = match rest.recv().await {
+            None => Err("the feeder exited mid-output".to_owned()),
+            Some(Reply { error: Some(error), .. }) => Err(error.reason),
+            Some(reply) => match reply.result.map(from_value::<OutputPart>) {
+                Some(Ok(part)) => return Some((Ok(Bytes::from(part.data)), reply.more.then_some(rest))),
+                _ => Err("the feeder's output is not an output part".to_owned()),
+            },
+        };
+        Some((part.map_err(io::Error::other), None))
     });
-    let body = stream::iter([first.data]).chain(rest).map(|data| Ok::<_, Infallible>(Bytes::from(data)));
+    let body = stream::iter([Ok(Bytes::from(first.data))]).chain(rest);
     ([(CONTENT_TYPE, content_type)], Body::from_stream(body)).into_response()
 }
 

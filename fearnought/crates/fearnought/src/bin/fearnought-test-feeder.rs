@@ -4,14 +4,18 @@
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
-//! `task`, which starts task `k1`; and `exit`, which exits mid-run.
+//! `task`, which starts task `k1`; `flood`, which writes thousands of events;
+//! and `exit`, which exits mid-run. An answer of `slow` is refused after a
+//! second, and task `cut`'s output fails after its first part.
 use std::collections::HashSet;
 use std::io::{stdin, stdout, BufRead, Write};
 use std::process::exit;
+use std::thread::sleep;
+use std::time::Duration;
 
 use fearnought::feeder::{Control, ControlKind, RefusalKind, Reply};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, to_writer, Value};
 
 struct Feeder {
     runs: u64,
@@ -21,7 +25,7 @@ struct Feeder {
 
 fn write(line: &impl Serialize) {
     let mut out = stdout().lock();
-    let _ = serde_json::to_writer(&mut out, line);
+    let _ = to_writer(&mut out, line);
     let _ = out.write_all(b"\n");
     let _ = out.flush();
 }
@@ -72,6 +76,10 @@ impl Feeder {
                 write(&Reply { more: true, ..Reply::ok(id, json!({"data": "part one\n", "mediaType": "text/x-ansi"})) });
                 Reply::ok(id, json!({"data": "part two\n"}))
             }
+            ControlKind::ReadOutput { task_id, .. } if task_id == "cut" => {
+                write(&Reply { more: true, ..Reply::ok(id, json!({"data": "part one\n"})) });
+                Reply::refused(id, RefusalKind::Unavailable, "the output went away")
+            }
             ControlKind::StopTask { task_id, .. } | ControlKind::ReadOutput { task_id, .. } => {
                 Reply::refused(id, RefusalKind::NotFound, format!("no task {task_id}"))
             }
@@ -88,6 +96,10 @@ impl Feeder {
             let interrupt = entry["interruptId"].as_str().unwrap_or_default().to_owned();
             if !self.waiting.contains(&(thread.to_owned(), interrupt.clone())) {
                 return Reply::refused(id, RefusalKind::NotFound, format!("no interrupt {interrupt}"));
+            }
+            if entry["payload"]["decision"] == "slow" {
+                sleep(Duration::from_secs(1));
+                return Reply::refused(id, RefusalKind::Refused, "too slow");
             }
             if entry["status"] != "cancelled" && !matches!(entry["payload"]["decision"].as_str(), Some("allow" | "deny")) {
                 return Reply::refused(id, RefusalKind::Refused, format!("no such choice for {interrupt}"));
@@ -120,6 +132,13 @@ impl Feeder {
                 let interrupts = json!([{"id": interrupt, "reason": "approval", "message": "Run the tests?", "responseSchema": schema}]);
                 emit(thread, "RunFinished", json!({"runId": run, "outcome": {"type": "interrupt", "interrupts": interrupts}}));
                 status(thread, "requires_action");
+            }
+            "flood" => {
+                for n in 0..20_000 {
+                    emit(thread, "TextMessageContent", json!({"messageId": format!("{run}-u"), "delta": format!("flood {n} ")}));
+                }
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
             }
             "exit" => {
                 write(&Reply::ok(id, json!({})));
@@ -164,7 +183,8 @@ fn main() {
         threads.push("t1".to_owned());
     }
     if watch_only {
-        write(&json!({"type": "Hello", "contract": 2}));
+        // A root that would search, were the feeder taking controls.
+        write(&json!({"type": "Hello", "contract": 2, "capabilities": {"input": false, "roots": [{"path": "/w", "search": true}]}}));
     } else {
         let roots = json!([{"path": "/w", "local": true, "search": true}]);
         write(

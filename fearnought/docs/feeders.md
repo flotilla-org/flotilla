@@ -29,9 +29,11 @@ Every line is one JSON object: a contract event, or a reply.
   ```
 
   A root with `"search": true` is searched through the server, which names
-  the route in the `Hello` it serves. Capabilities left out are off: a
-  watch-only feeder, such as a log translator, declares none (or
-  `"input": false`), and then gets nothing on stdin.
+  the route in the `Hello` it serves. Capabilities left out are off. A
+  feeder's own `input` says whether it takes controls at all: a watch-only
+  feeder, such as a log translator, declares none (or `"input": false`) and
+  gets nothing on stdin, so none of its threads take input, stop, search a
+  root or serve a task's output.
 - **A thread's declaration** is a `Hello` naming its `threadId`. Its
   `capabilities` replace the feeder's for that thread, as a subagent's
   `"input": false`. Its `title`, `cwd` and `parent` are what `GET /threads`
@@ -40,7 +42,8 @@ Every line is one JSON object: a contract event, or a reply.
   its `threadId`: runs, messages, tool calls, interrupts, and state documents
   (`status`, `checklist`, `tasks`, `commands`). The server numbers each
   thread's events itself, so a `seq` a feeder writes is replaced. A thread is
-  served from its first event.
+  served from its first event. Thread ids are one namespace across feeders:
+  a thread's controls go to the feeder that wrote to it last.
 - **Replies** answer controls. They carry the control's `id` and no `type`:
   `{"id":"7","result":…}`, or `{"id":"7","error":{"kind":…,"reason":"…"}}`
   with `kind` one of `refused` (400), `not_found` (404), `conflict` (409),
@@ -71,9 +74,16 @@ be given again.
 
 Diagnostics only. The server passes it through to its own.
 
+Feeders are trusted: the server bounds neither a line's length nor how
+much a feeder writes. Its endpoint is owner-only, since `POST /feeders` runs
+a command: a Unix socket at mode 0600 in a directory only its owner can
+reach, or a named pipe whose default DACL lets only its creator, SYSTEM and
+Administrators write.
+
 ## When a feeder exits
 
-Its threads stay served, read-only. A run it left open, or a run waiting on
+So does one that closes its stdout: it is given a second to exit, and is
+then killed. Its threads stay served, read-only. A run it left open, or a run waiting on
 an interrupt, ends with a `RunError` (`"code": "feeder_exited"`), and a
 `status` other than `idle` becomes `idle`, so no thread stops silently.
 

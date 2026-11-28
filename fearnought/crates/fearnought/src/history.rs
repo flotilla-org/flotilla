@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use conversation_events::Snapshot;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{to_string, Value};
 
 /// Wheelhouse counts these as items, for a snapshot's earlier count and a
 /// page's limit.
@@ -65,7 +65,7 @@ impl History {
         let kind = event["type"].as_str().unwrap_or_default();
         let item = ITEM_STARTS.contains(&kind);
         let document = (kind == "StateSnapshot").then(|| event["key"].as_str().map(str::to_owned)).flatten();
-        let bytes = serde_json::to_string(&event).map_or(0, |line| line.len() + 1);
+        let bytes = to_string(&event).map_or(0, |line| line.len() + 1);
         let event = Arc::new(event);
         if let Some(key) = document {
             self.documents.insert(key, (index, event.clone()));

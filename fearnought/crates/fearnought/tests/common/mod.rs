@@ -1,8 +1,7 @@
 //! The real server, run as its binary, and a client of it.
 #![allow(dead_code)]
 
-use std::env::{temp_dir, var};
-use std::fs::{create_dir_all, remove_dir_all, set_permissions, Permissions};
+use std::env::var;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::id;
@@ -15,7 +14,7 @@ use std::time::{Duration, Instant};
 use fearnought_client::{Endpoint, Post, PostStatus, Route, Update, Wake, Watch};
 use reqwest::{Method, Request, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
-use serde_json::{json, Value};
+use serde_json::{from_slice, json, to_value, to_vec, Value};
 use tokio::runtime::Builder;
 
 pub const SERVER: &str = env!("CARGO_BIN_EXE_fearnought");
@@ -45,6 +44,8 @@ impl Drop for Served {
 
 #[cfg(unix)]
 fn endpoint(name: &str) -> PathBuf {
+    use std::env::temp_dir;
+    use std::fs::{create_dir_all, remove_dir_all, set_permissions, Permissions};
     use std::os::unix::fs::PermissionsExt;
 
     // Short, for macOS's 104-byte socket paths.
@@ -90,19 +91,28 @@ impl Served {
         self.call(Method::POST, path, Some(body))
     }
 
+    /// A POST given up on after `within`.
+    pub fn post_within(&self, path: &str, body: Value, within: Duration) -> Result<(u16, Value), String> {
+        self.send(Method::POST, path, Some(body), Some(within))
+    }
+
     fn call(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.send(method, path, body, None).unwrap()
+    }
+
+    fn send(&self, method: Method, path: &str, body: Option<Value>, within: Option<Duration>) -> Result<(u16, Value), String> {
         let client = ReqwestHttpClient::local(&self.socket).unwrap();
         let mut request = Request::new(method.clone(), Url::parse("http://agent/").unwrap().join(path).unwrap());
         if let Some(body) = body {
             request.headers_mut().insert("content-type", "application/json".parse().unwrap());
-            *request.body_mut() = Some(serde_json::to_vec(&body).unwrap().into());
+            *request.body_mut() = Some(to_vec(&body).unwrap().into());
         }
+        *request.timeout_mut() = within;
         let label = http_channel_label(method.as_str(), path);
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let response = runtime.block_on(client.execute(request, &label)).unwrap();
-        let value =
-            serde_json::from_slice(response.body()).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(response.body()).into_owned()));
-        (response.status().as_u16(), value)
+        let response = runtime.block_on(client.execute(request, &label))?;
+        let value = from_slice(response.body()).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(response.body()).into_owned()));
+        Ok((response.status().as_u16(), value))
     }
 
     /// Waits for `done` to hold of what `path` answers.
@@ -147,11 +157,11 @@ impl Watcher {
 
     /// The events seen, as JSON.
     pub fn events(&self) -> Vec<Value> {
-        self.seen.iter().filter_map(|u| if let Update::Event(e) = u { serde_json::to_value(e).ok() } else { None }).collect()
+        self.seen.iter().filter_map(|u| if let Update::Event(e) = u { to_value(e).ok() } else { None }).collect()
     }
 
     pub fn until_event(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
-        self.until(what, |seen| seen.iter().any(|u| matches!(u, Update::Event(e) if serde_json::to_value(e).is_ok_and(|e| matches(&e)))));
+        self.until(what, |seen| seen.iter().any(|u| matches!(u, Update::Event(e) if to_value(e).is_ok_and(|e| matches(&e)))));
         self.events().into_iter().find(|e| matches(e)).unwrap()
     }
 }

@@ -4,18 +4,27 @@ use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use conversation_events::CONTRACT;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{from_str, from_value, json, to_string, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
+use tokio::select;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 use crate::feeder::{Control, ControlKind, Reply};
 use crate::server::Server;
 
-/// One feeder process, which the server started because it was asked to.
+#[cfg(target_os = "linux")]
+use rigging_process::dies_with_parent;
+
+/// How long a feeder has to finish one of exiting and closing its stdout
+/// once it has done the other.
+const GRACE: Duration = Duration::from_secs(1);
+
 pub struct Feeder {
     pub id: u64,
     pub argv: Vec<String>,
@@ -58,7 +67,7 @@ impl Feeder {
             command.current_dir(cwd);
         }
         #[cfg(target_os = "linux")]
-        rigging_process::dies_with_parent(&mut command);
+        dies_with_parent(&mut command);
         let mut child = command.spawn()?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let (controls, mut lines) = mpsc::unbounded_channel::<String>();
@@ -83,7 +92,7 @@ impl Feeder {
         let (server, serving) = (server.clone(), feeder.clone());
         tokio::spawn(async move {
             let why = match stdout {
-                Some(stdout) => serving.read(&server, stdout, &mut child).await,
+                Some(stdout) => serving.serve(&server, stdout, &mut child).await,
                 None => None,
             };
             let status = child.wait().await;
@@ -96,9 +105,33 @@ impl Feeder {
         Ok(feeder)
     }
 
+    /// Serves the feeder's stdout until it ends and the feeder has exited;
+    /// Some says why it was killed.
+    async fn serve(self: &Arc<Self>, server: &Server, stdout: ChildStdout, child: &mut Child) -> Option<String> {
+        let reading = self.read(server, stdout);
+        tokio::pin!(reading);
+        let refusal = select! {
+            refusal = &mut reading => refusal,
+            // What it wrote before it exited is still read, unless a process
+            // it started holds its stdout open.
+            _ = child.wait() => timeout(GRACE, &mut reading).await.unwrap_or(None),
+        };
+        if refusal.is_some() {
+            let _ = child.start_kill();
+            return refusal;
+        }
+        // A feeder that closed its stdout can write nothing more, so it is
+        // not left running as though it could.
+        if timeout(GRACE, child.wait()).await.is_err() {
+            let _ = child.start_kill();
+            return Some("it closed its stdout".into());
+        }
+        None
+    }
+
     /// Reads the feeder's stdout until it ends; Some says why the feeder
-    /// was refused, as it is killed.
-    async fn read(self: &Arc<Self>, server: &Server, stdout: ChildStdout, child: &mut Child) -> Option<String> {
+    /// is refused.
+    async fn read(self: &Arc<Self>, server: &Server, stdout: ChildStdout) -> Option<String> {
         let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
         loop {
@@ -114,12 +147,11 @@ impl Feeder {
             if line.trim().is_empty() {
                 continue;
             }
-            let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&line) else {
+            let Ok(Value::Object(object)) = from_str::<Value>(&line) else {
                 self.warn("skipping a line that is not a JSON object");
                 continue;
             };
             if let Err(refusal) = self.take(server, object) {
-                let _ = child.start_kill();
                 return Some(refusal);
             }
         }
@@ -148,7 +180,7 @@ impl Feeder {
             }
             return Ok(());
         }
-        match serde_json::from_value::<Reply>(Value::Object(object)) {
+        match from_value::<Reply>(Value::Object(object)) {
             Ok(reply) => {
                 let mut pending = self.pending.lock().unwrap();
                 let more = reply.more;
@@ -175,6 +207,7 @@ impl Feeder {
     /// once it has exited.
     pub fn capabilities(&self) -> Result<Value, String> {
         match &*self.state.lock().unwrap() {
+            // Until it declares itself it takes nothing, as a watch-only feeder.
             FeederState::Starting => Ok(json!({})),
             FeederState::Running { capabilities } => Ok(capabilities.clone()),
             FeederState::Exited { why } => Err(why.clone()),
@@ -185,11 +218,11 @@ impl Feeder {
         FeederEntry { id: self.id, argv: self.argv.clone(), state: self.state.lock().unwrap().clone() }
     }
 
-    /// Writes `kind` to the feeder's stdin; its replies come on the receiver,
-    /// which ends early if the feeder exits.
-    pub fn ask(&self, kind: ControlKind) -> Result<mpsc::UnboundedReceiver<Reply>, String> {
+    /// Writes `kind` to the feeder's stdin under a new id; its replies come
+    /// on the receiver, which ends early if the feeder exits.
+    pub fn ask(&self, kind: ControlKind) -> Result<(String, mpsc::UnboundedReceiver<Reply>), String> {
         let id = self.next_control.fetch_add(1, Ordering::Relaxed).to_string();
-        let mut line = serde_json::to_string(&Control { id: id.clone(), kind }).map_err(|error| error.to_string())?;
+        let mut line = to_string(&Control { id: id.clone(), kind }).map_err(|error| error.to_string())?;
         line.push('\n');
         let (sender, replies) = mpsc::unbounded_channel();
         {
@@ -203,7 +236,12 @@ impl Feeder {
             self.pending.lock().unwrap().remove(&id);
             return Err("its stdin is closed".into());
         }
-        Ok(replies)
+        Ok((id, replies))
+    }
+
+    /// Stops waiting for replies to `id`, as when they come too late.
+    pub fn forget(&self, id: &str) {
+        self.pending.lock().unwrap().remove(id);
     }
 }
 

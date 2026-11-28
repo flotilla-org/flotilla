@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use conversation_events::{Hello, Snapshot, CONTRACT, STATUS, STATUS_IDLE};
-use serde_json::{json, Map, Value};
+use serde_json::{from_value, json, Map, Value};
 use tokio::sync::mpsc;
 
 use crate::feeders::Feeder;
@@ -16,7 +16,6 @@ const WATCH_QUEUE: usize = 4096;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
-    /// Events kept per thread.
     pub buffer: usize,
     /// A snapshot holds at least this many bytes of whole turns.
     pub page_bytes: usize,
@@ -40,7 +39,6 @@ pub struct Server {
 #[derive(Default)]
 struct State {
     threads: HashMap<String, Thread>,
-    /// Thread ids in the order they first appeared.
     order: Vec<String>,
     feeders: Vec<Arc<Feeder>>,
 }
@@ -146,11 +144,10 @@ impl Server {
         let mut state = self.state.lock().unwrap();
         for thread in state.threads.values_mut().filter(|t| Arc::ptr_eq(&t.feeder, feeder)) {
             if thread.run_open || thread.waiting {
-                let mut error = json!({"type": "RunError", "message": format!("the feeder exited: {why}"), "code": "feeder_exited"});
-                error["threadId"] = thread.thread_id();
-                let error = error.as_object().cloned().unwrap_or_default();
-                thread.track(&error);
-                thread.publish(Value::Object(error), false);
+                thread.write(
+                    "RunError",
+                    [("message", Value::from(format!("the feeder exited: {why}"))), ("code", Value::from("feeder_exited"))],
+                );
             }
             for answer in thread.interrupts.values_mut() {
                 if matches!(answer, Answer::Open | Answer::Passing(_)) {
@@ -158,11 +155,9 @@ impl Server {
                 }
             }
             if thread.status.as_deref().is_some_and(|status| status != STATUS_IDLE) {
-                let mut idle = json!({"type": "StateSnapshot", "key": STATUS, "mediaType": "application/json", "snapshot": STATUS_IDLE});
-                idle["threadId"] = thread.thread_id();
-                let idle = idle.as_object().cloned().unwrap_or_default();
-                thread.track(&idle);
-                thread.publish(Value::Object(idle), false);
+                let fields =
+                    [("key", Value::from(STATUS)), ("mediaType", Value::from("application/json")), ("snapshot", Value::from(STATUS_IDLE))];
+                thread.write("StateSnapshot", fields);
             }
         }
     }
@@ -249,8 +244,12 @@ impl Server {
 }
 
 impl Thread {
-    fn thread_id(&self) -> Value {
-        Value::from(self.id.as_str())
+    /// An event of the server's own on the thread.
+    fn write<const N: usize>(&mut self, kind: &str, fields: [(&str, Value); N]) {
+        let mut event = Map::from_iter([("type".to_owned(), Value::from(kind)), ("threadId".to_owned(), Value::from(self.id.as_str()))]);
+        event.extend(fields.map(|(key, value)| (key.to_owned(), value)));
+        self.track(&event);
+        self.publish(Value::Object(event), false);
     }
 
     /// Follows the thread's runs and interrupts; whether `event` starts a turn.
@@ -319,10 +318,12 @@ impl Thread {
     }
 
     /// What a watcher may do now: nothing that needs the feeder once it has
-    /// exited. A root that searches is searched through this server.
+    /// exited, or if it takes no controls. A root that searches is searched
+    /// through this server.
     fn hello(&self, snapshot: Option<Snapshot>) -> Hello {
         let id = self.id.as_str();
         let exited = self.feeder.capabilities().is_err();
+        let controlled = self.controller().is_ok();
         let mut capabilities = match self.declared.get("capabilities") {
             Some(own) => own.clone(),
             None => self.feeder.capabilities().unwrap_or_else(|_| json!({})),
@@ -334,14 +335,14 @@ impl Thread {
         if let Some(roots) = capabilities.get_mut("roots").and_then(Value::as_array_mut) {
             for root in roots.iter_mut().filter_map(Value::as_object_mut) {
                 match root.remove("search") {
-                    Some(Value::Bool(true)) if !exited => {
+                    Some(Value::Bool(true)) if controlled => {
                         root.insert("search".into(), Value::from(format!("/threads/{}/files", encode_segment(id))));
                     }
                     _ => {}
                 }
             }
         }
-        Hello { contract: CONTRACT, thread_id: id.to_owned(), capabilities: serde_json::from_value(capabilities).ok(), snapshot }
+        Hello { contract: CONTRACT, thread_id: id.to_owned(), capabilities: from_value(capabilities).ok(), snapshot }
     }
 }
 

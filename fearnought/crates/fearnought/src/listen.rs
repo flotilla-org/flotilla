@@ -42,7 +42,10 @@ mod pipe {
     use tokio::time::sleep;
 
     /// rigging-http-serve listens on Unix only; this is its named-pipe twin
-    /// until it grows one. Pipes refuse remote clients by default.
+    /// until it grows one. It stays owner-only without a descriptor of its
+    /// own: a pipe's default DACL gives full control to its creator, SYSTEM
+    /// and Administrators, and Everyone only read, which can't send a
+    /// request; remote clients are refused by default.
     pub struct Endpoint {
         path: PathBuf,
         next: NamedPipeServer,

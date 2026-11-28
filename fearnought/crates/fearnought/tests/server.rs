@@ -6,9 +6,9 @@ use std::thread;
 use std::time::Duration;
 
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
-use conversation_events::{Capabilities, FileKind, Hello, TaskOutput};
+use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
 use fearnought_client::{Connection, Output, PostStatus, Update};
-use serde_json::{json, Value};
+use serde_json::{from_value, json, Value};
 
 fn hello_of(watcher: &Watcher) -> Hello {
     watcher.seen.iter().find_map(|u| if let Update::Hello(h) = u { Some(h.clone()) } else { None }).expect("a hello")
@@ -170,7 +170,7 @@ fn tasks_stop_and_stream_their_output_and_roots_search() {
     let tasks = watcher.until_event("the task", |e| e["type"] == "StateSnapshot" && e["key"] == "tasks");
     assert_eq!(settle(endpoint.stop_task("t1", "k1")), PostStatus::Accepted);
     assert_eq!(settle(endpoint.stop_task("t1", "k2")), PostStatus::Failed(json!({"error": "no task k2"}).to_string()));
-    let output: TaskOutput = serde_json::from_value(tasks["snapshot"][0]["output"].clone()).unwrap();
+    let output: TaskOutput = from_value(tasks["snapshot"][0]["output"].clone()).unwrap();
     let (wake, woken) = waker();
     let reading = Output::open(Some(&endpoint), &output, false, wake).unwrap();
     let mut text = String::new();
@@ -204,8 +204,94 @@ fn a_watch_only_feeder_is_served_but_takes_no_input() {
     let endpoint = served.endpoint();
     let mut watcher = Watcher::open(&endpoint, "log");
     watcher.until_event("its history", is_text("answer 2"));
-    assert_eq!(hello_of(&watcher).capabilities.unwrap(), Capabilities::default());
+    // Its root would search, but a feeder that takes no controls can't.
+    let root = Root { path: "/w".into(), ..Root::default() };
+    assert_eq!(hello_of(&watcher).capabilities.unwrap(), Capabilities { roots: vec![root], ..Capabilities::default() });
     assert_eq!(prompt(&endpoint, "log", "hello"), PostStatus::Failed(json!({"error": "thread log takes no input"}).to_string()));
     assert_eq!(served.post("/threads/log/stop", json!({})).0, 409);
     assert_eq!(served.get("/threads/log/files?q=x").0, 409);
+}
+
+#[test]
+fn an_answer_whose_sender_lets_go_is_still_settled_by_its_feeder() {
+    let served = Served::start(&[test_feeder("--thread t1")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "t1");
+    assert_eq!(prompt(&endpoint, "t1", "ask"), PostStatus::Accepted);
+    let finished = watcher.until_event("the interrupt", |e| e["type"] == "RunFinished" && e["outcome"]["type"] == "interrupt");
+    let interrupt = finished["outcome"]["interrupts"][0]["id"].clone();
+    let answer = |decision: &str| json!({"resume": [{"interruptId": interrupt, "status": "resolved", "payload": {"decision": decision}}]});
+    assert!(served.post_within("/threads/t1/run", answer("slow"), Duration::from_millis(200)).is_err(), "a slow answer given up on");
+    // The feeder refuses the slow answer after its sender has gone, which
+    // leaves the interrupt open for another.
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(served.post("/threads/t1/run", answer("allow")), (202, json!({"accepted": true})));
+    watcher.until_event("the answer's effect", is_text("answered: allow"));
+}
+
+#[test]
+fn cursors_that_are_not_seqs_are_refused_and_limits_clamped() {
+    let served = Served::start(&[test_feeder("--thread t1 --history 3")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    assert_eq!(served.get("/threads/t1/events?before=abc"), (400, json!({"error": "before takes a seq"})));
+    assert_eq!(served.get("/threads/t1/events?after=-1"), (400, json!({"error": "after takes a seq"})));
+    let everything =
+        |limit: &str| served.get(&format!("/threads/t1/events?before={}&limit={limit}", u64::MAX)).1["events"].as_array().unwrap().len();
+    // Three turns of eight events, and the status document after them.
+    assert_eq!([everything("0"), everything("x"), everything("99999")], [25, 25, 25]);
+    assert_eq!(everything("2"), 9, "the newest turn holds two items, from its start");
+    assert_eq!(served.get("/threads/nope/events?before=1").0, 404);
+}
+
+#[test]
+fn a_task_output_cut_short_fails_rather_than_reading_as_whole() {
+    let served = Served::start(&[test_feeder("--thread t1")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    let output = TaskOutput { url: Some("/threads/t1/tasks/cut/output".into()), ..TaskOutput::default() };
+    let (wake, woken) = waker();
+    let reading = Output::open(Some(&served.endpoint()), &output, false, wake).unwrap();
+    let end = loop {
+        if let Some(end) = reading.take().end {
+            break end;
+        }
+        woken.recv_timeout(WITHIN).expect("the output's end");
+    };
+    assert!(end.is_err(), "{end:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watcher_too_far_behind_loses_its_stream() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let served = Served::start(&[test_feeder("--thread t1")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    let mut stream = UnixStream::connect(&served.socket).unwrap();
+    stream.write_all(b"GET /threads/t1/events HTTP/1.1\r\nHost: agent\r\n\r\n").unwrap();
+    // Thousands of events while this watcher reads none: more than the
+    // socket and the server hold for it.
+    assert_eq!(served.post("/threads/t1/run", json!({"messages": [{"id": "m1", "role": "user", "content": "flood"}]})).0, 202);
+    thread::sleep(Duration::from_millis(500));
+    stream.set_read_timeout(Some(WITHIN)).unwrap();
+    // A cut stream ends cleanly, its last chunk sent, for the watcher to
+    // resume; the connection itself stays open.
+    let (mut body, mut chunk) = (vec![], [0; 65536]);
+    while !body.ends_with(b"0\r\n\r\n") {
+        let read = stream.read(&mut chunk).expect("the stream ends rather than waiting");
+        assert!(read > 0, "the connection closed");
+        body.extend_from_slice(&chunk[..read]);
+    }
+    assert!(!String::from_utf8_lossy(&body).contains("flood 19999"), "not every event reached a watcher so far behind");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_feeder_that_closes_its_stdout_is_ended() {
+    let served = Served::start(&[], &[]);
+    let script = r#"echo '{"type":"Hello","contract":2}'; exec >&-; sleep 30"#;
+    assert_eq!(served.post("/feeders", json!({"argv": ["sh", "-c", script]})).0, 201);
+    let feeders = served.until("/feeders", "the feeder ended", |v| v[0]["state"] == "exited");
+    assert_eq!(feeders[0]["why"], "it closed its stdout");
 }
