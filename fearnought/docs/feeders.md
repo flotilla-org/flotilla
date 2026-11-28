@@ -94,3 +94,13 @@ A watcher resuming after an event it still keeps gets the events since; one
 resuming from older, or from another server's numbering, starts over from a
 snapshot of the newest `--page` bytes (256 KiB) of whole turns, restating the
 latest of each state document. Pages back stop at the oldest kept event.
+
+## The feeders here
+
+| Feeder | Harness | Run it |
+|---|---|---|
+| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs --url ws://127.0.0.1:PORT (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
+
+`ci/test-feeders.sh` runs each feeder's tests, against a scripted stand-in
+for its harness, and then `fearnought-client` against the server running
+each one.
