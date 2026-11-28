@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use flotilla_protocol::{DaemonEvent, LeafAddress, LeafFire, WaitSubscriptionRequest};
+use flotilla_protocol::{DaemonEvent, LeafAddress, LeafFire, LeafWaitFailure, WaitSubscriptionRequest};
 use flotilla_resources::{
     admit_leaf, evaluate_leaf, Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, Forge,
     ForgeSpec, Issue, IssueLeafSubject, LeafMaker, ResourceError, ResourceObject, ThreeValue, Vessel, VesselLeafSubject, WorkLeafSubject,
@@ -79,8 +79,13 @@ impl LeafSubscriptionTable {
         }
         let table = self.clone();
         let task = tokio::spawn(async move {
-            if let Err(error) = table.watch_row(row).await {
-                tracing::warn!(subscription_id = %id, %error, "leaf subscription watch ended");
+            if let Err(reason) = table.watch_row(row).await {
+                tracing::warn!(subscription_id = %id, %reason, "leaf subscription watch ended");
+                table.inner.event_sink.emit(DaemonEvent::LeafWaitFailed(LeafWaitFailure {
+                    subscription_id: id,
+                    watcher_id: connection_id,
+                    reason,
+                }));
                 table.finish(id).await;
             }
         });
@@ -163,7 +168,8 @@ impl LeafSubscriptionTable {
     }
 
     // Internal store-read seam; retry whole addressed reads after transient I/O
-    // so partially loaded evidence cannot fire a condition.
+    // so partially loaded evidence cannot fire a condition. Past
+    // LOCAL_RETRY_LIMIT failed reads in a row the watch ends with the last one.
     pub(super) async fn watch_registered_row<F, Fut>(
         &self,
         row: LeafSubscriptionRow,
@@ -179,13 +185,21 @@ impl LeafSubscriptionTable {
         let mut last_retry_deadline = None;
         let mut recovery = LeafWatchRecovery::default();
         let mut started = tokio::time::Instant::now();
+        let mut failures = 0;
         loop {
             changes.borrow_and_update();
             let Some(current_row) = self.inner.rows.lock().await.get(&row.id).cloned() else { return Ok(()) };
             let subjects = match load().await {
-                Ok(subjects) => subjects,
+                Ok(subjects) => {
+                    failures = 0;
+                    subjects
+                }
                 Err(error @ (ResourceError::Other { .. } | ResourceError::Conflict { .. } | ResourceError::WatchExpired { .. })) => {
-                    tracing::warn!(subscription_id = %row.id, %error, "leaf addressed read failed; retrying");
+                    failures += 1;
+                    if failures > flotilla_resources::LOCAL_RETRY_LIMIT {
+                        return Err(ResourceError::other(format!("its leaves could not be read {failures} times in a row: {error}")));
+                    }
+                    tracing::warn!(subscription_id = %row.id, %error, failures, "leaf addressed read failed; retrying");
                     recovery.wait_before_retry(started.elapsed()).await;
                     // Include the next read's latency in its healthy interval,
                     // while excluding time spent waiting in recovery backoff.

@@ -14,8 +14,9 @@ use async_trait::async_trait;
 pub use endpoint::{DaemonEndpoint, SshEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
-    Command, ConnectionRole, DaemonEvent, LeafFire, Message, NodeId, QueryCursor, QueryId, ReplayCursor, RepoInfo, Request, Response,
-    ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse, PROTOCOL_FINGERPRINT, PROTOCOL_VERSION,
+    Command, ConnectionRole, DaemonEvent, LeafFire, LeafWaitFailure, Message, NodeId, QueryCursor, QueryId, ReplayCursor, RepoInfo,
+    Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse, PROTOCOL_FINGERPRINT,
+    PROTOCOL_VERSION,
 };
 #[cfg(unix)]
 use flotilla_transport::message::connect_unix_message_session;
@@ -201,11 +202,14 @@ pub async fn shutdown_existing_or_absent(socket_path: &Path, state_dir: &Path) -
     Ok(ShutdownOutcome::Requested)
 }
 
+/// How a connection-owned wait ended: its condition fired, or the wait failed and why.
+pub type WaitEnd = Result<LeafFire, LeafWaitFailure>;
+
 pub struct SocketDaemon {
     session: Arc<MessageSession>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ResponseResult>>>>,
     event_tx: broadcast::WeakSender<DaemonEvent>,
-    wait_event_tx: broadcast::WeakSender<LeafFire>,
+    wait_event_tx: broadcast::WeakSender<WaitEnd>,
     next_id: Arc<AtomicU64>,
     reader_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Local snapshot seq per repo, for gap detection.
@@ -443,7 +447,7 @@ impl SocketDaemon {
     pub async fn subscribe_wait(
         &self,
         subscription: flotilla_protocol::WaitSubscriptionRequest,
-    ) -> Result<(uuid::Uuid, broadcast::Receiver<LeafFire>), String> {
+    ) -> Result<(uuid::Uuid, broadcast::Receiver<WaitEnd>), String> {
         let events = match self.wait_event_tx.upgrade() {
             Some(event_tx) => event_tx.subscribe(),
             None => {
@@ -1095,7 +1099,7 @@ struct EventContext {
     local_seqs: Arc<SeqMap>,
     subscribed_queries: Arc<QuerySet>,
     event_tx: broadcast::WeakSender<DaemonEvent>,
-    wait_event_tx: broadcast::WeakSender<LeafFire>,
+    wait_event_tx: broadcast::WeakSender<WaitEnd>,
     session: Arc<MessageSession>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ResponseResult>>>>,
     next_id: Arc<AtomicU64>,
@@ -1107,7 +1111,7 @@ fn send_event(event_tx: &broadcast::WeakSender<DaemonEvent>, event: DaemonEvent)
     }
 }
 
-fn send_wait_event(event_tx: &broadcast::WeakSender<LeafFire>, event: LeafFire) {
+fn send_wait_event(event_tx: &broadcast::WeakSender<WaitEnd>, event: WaitEnd) {
     if let Some(event_tx) = event_tx.upgrade() {
         let _ = event_tx.send(event);
     }
@@ -1177,7 +1181,11 @@ fn handle_event(event: DaemonEvent, ctx: &EventContext) {
             send_event(event_tx, event);
         }
         DaemonEvent::LeafFired(fire) => {
-            send_wait_event(wait_event_tx, fire.clone());
+            send_wait_event(wait_event_tx, Ok(fire.clone()));
+            send_event(event_tx, event);
+        }
+        DaemonEvent::LeafWaitFailed(failure) => {
+            send_wait_event(wait_event_tx, Err(failure.clone()));
             send_event(event_tx, event);
         }
     }
@@ -1312,7 +1320,8 @@ impl DaemonHandle for SocketDaemon {
                     | DaemonEvent::PeerStatusChanged { .. }
                     | DaemonEvent::ResultSet(_)
                     | DaemonEvent::ResultDelta(_)
-                    | DaemonEvent::LeafFired(_) => continue,
+                    | DaemonEvent::LeafFired(_)
+                    | DaemonEvent::LeafWaitFailed(_) => continue,
                 };
                 seqs.entry(stream_key).and_modify(|s| *s = (*s).max(seq)).or_insert(seq);
             }
