@@ -289,7 +289,7 @@ impl CleatTerminalPool {
         tags: &[TerminalSessionTag],
         initial_size: Option<TerminalSize>,
     ) -> Result<(), String> {
-        let existing = self.list_sessions().await.unwrap_or_default();
+        let existing = self.list_sessions().await?;
         if existing.iter().any(|session| session.session_name == session_name) {
             return Ok(());
         }
@@ -804,6 +804,21 @@ mod tests {
             calls[1].1,
             vec!["launch", "--env-clear", "--json", "--record", "my-session", "--cwd", "/repo", "--cmd", "bash", "--env", "LANG=C.UTF-8"]
         );
+    }
+
+    // A listing that fails is not an empty pool: ensure reports it and launches nothing.
+    #[tokio::test]
+    async fn ensure_reports_a_failed_listing_and_launches_nothing() {
+        let runner = Arc::new(MockRunner::new(vec![Err("cleat daemon unreachable".into())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
+
+        let error = pool
+            .ensure_session("my-session", "bash", &ExecutionEnvironmentPath::new("/repo"), &vec![], &[])
+            .await
+            .expect_err("the listing failed");
+
+        assert!(error.contains("cleat daemon unreachable"), "{error}");
+        assert_eq!(logical_calls(&runner).len(), 1, "no launch follows a failed listing");
     }
 
     // A cleat that does not take a launch argument refuses the launch, and its error is the result.
