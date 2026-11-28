@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     future::Future,
     pin::pin,
     sync::{Arc, Mutex},
@@ -109,8 +108,7 @@ fn possibly_delivered(outcome: &TransportOutcome) -> bool {
 // Behaviour (ADR 0059 §4, #3545): each delivery goes through one transport,
 // never two where that can be avoided, and at least one delivers when any
 // eligible transport can; the router reports the transport whose outcome it
-// returns, and a transport the session's build refused is never chosen
-// again for that session. Generator: 1-3 registered transports, offered in
+// returns, and every transport it moved past with why. Generator: 1-3 registered transports, offered in
 // a drawn order (with duplicates and unregistered offers), each scripted
 // with every outcome variant, with and without accepted repeats, over a
 // sequence of 1-4 deliveries to one session. Invariants are checked after
@@ -138,15 +136,14 @@ fn router_delivers_through_one_transport(tc: hegel::TestCase) {
     for (index, outcome) in outcomes.iter().enumerate() {
         router = router.with_transport(Arc::new(ScriptedTransport { id: name(index), outcome: outcome.clone(), calls: calls.clone() }));
     }
-    let mut refused = BTreeSet::new();
     for step in 0..deliveries {
         let text = format!("message-{step}");
         let routed = block_on(router.submit(&delivery("session", &text)));
         let made: Vec<_> = calls.lock().expect("calls").drain(..).collect();
-        // Model: offered, registered, deduplicated, not refused, in declaration order.
+        // Model: offered, registered, deduplicated, in declaration order.
         let mut eligible = Vec::new();
         for index in &offers {
-            if *index < registered && !eligible.contains(index) && !refused.contains(index) {
+            if *index < registered && !eligible.contains(index) {
                 eligible.push(*index);
             }
         }
@@ -194,16 +191,14 @@ fn router_delivers_through_one_transport(tc: hegel::TestCase) {
                 }
             }
         }
-        refused.extend(tried.iter().copied().filter(|index| matches!(outcomes[*index], TransportOutcome::Unsupported { .. })));
     }
 }
 
 // Behaviour (#3566's fallback rule): when the guarded transport is refused as
-// unsupported, the router falls back once to the unguarded one, and later
-// deliveries to that session skip the guarded transport without retrying it;
-// a new session id starts clean.
+// unsupported, the router falls back to the unguarded one, and each delivery
+// reports the refusal with the running build's reason.
 #[test]
-fn unsupported_guard_falls_back_once_per_session() {
+fn an_unsupported_guard_falls_back_and_reports_the_refusal() {
     block_on(async {
         let calls: Calls = Default::default();
         let router = TransportRouter::new()
@@ -221,16 +216,14 @@ fn unsupported_guard_falls_back_once_per_session() {
                 outcome: TransportOutcome::Accepted { evidence: "typed".into() },
                 calls: calls.clone(),
             }));
-        let first = router.submit(&delivery("old", "one")).await;
-        assert_eq!(first.transport, Some(KEYSTROKE.into()));
-        assert_eq!(first.failovers.len(), 1);
-        assert_eq!(first.failovers[0].transport, TransportId::new("keystroke-guarded"));
-        let second = router.submit(&delivery("old", "two")).await;
-        assert_eq!(second.transport, Some(KEYSTROKE.into()));
-        assert!(second.failovers.is_empty());
-        router.submit(&delivery("relaunched", "three")).await;
+        let refusal = flotilla_agent_connector::Failover { transport: "keystroke-guarded".into(), reason: "daemon lacks the guard".into() };
+        for text in ["one", "two"] {
+            let routed = router.submit(&delivery("old", text)).await;
+            assert_eq!(routed.transport, Some(KEYSTROKE.into()));
+            assert_eq!(routed.failovers, std::slice::from_ref(&refusal));
+        }
         let order: Vec<_> = calls.lock().expect("calls").iter().map(|call| call.0.to_string()).collect();
-        assert_eq!(order, ["keystroke-guarded", "keystroke", "keystroke", "keystroke-guarded", "keystroke"]);
+        assert_eq!(order, ["keystroke-guarded", "keystroke", "keystroke-guarded", "keystroke"]);
     });
 }
 
@@ -338,30 +331,6 @@ fn unconfirmed_fails_over_only_when_configuration_accepts_a_repeat() {
             assert_eq!(routed.outcome, TransportOutcome::Unconfirmed { reason: "maybe typed".into() });
         }
     }
-}
-
-// Behaviour: a refusal is remembered under the session `candidates` filters
-// on (the target's live session), even when the recorded submission names a
-// different one, so it takes effect on the next delivery.
-#[test]
-fn refusal_is_keyed_by_the_target_session() {
-    let calls: Calls = Default::default();
-    let router = TransportRouter::new()
-        .with_connector(
-            "harness",
-            Arc::new(Offers(vec![TransportOffer::new("keystroke-guarded", TUI_SHAPE), TransportOffer::new(KEYSTROKE, TUI_SHAPE)])),
-        )
-        .with_transport(Arc::new(ScriptedTransport {
-            id: "keystroke-guarded".into(),
-            outcome: TransportOutcome::Unsupported { reason: "old build".into() },
-            calls: calls.clone(),
-        }))
-        .with_transport(Arc::new(ScriptedTransport { id: KEYSTROKE.into(), outcome: TransportOutcome::Pending, calls: calls.clone() }));
-    let mut first = delivery("live", "one");
-    first.submission.session = "recorded".into();
-    block_on(router.submit(&first));
-    assert_eq!(router.candidates(Operation::NewTurn, &target("live")), [TransportId::new(KEYSTROKE)]);
-    assert_eq!(router.candidates(Operation::NewTurn, &target("other")).len(), 2);
 }
 
 // A session that requires an agent restart cannot recover by selecting another
