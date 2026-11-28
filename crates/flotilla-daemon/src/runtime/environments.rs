@@ -171,15 +171,15 @@ pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRun
         }))
         .await;
     // Cloud uncertainty must not suppress the successful Docker inventory
-    // barrier used by standing-convoy teardown.
+    // barrier used by standing-convoy teardown, and neither does an agent not ready yet: its
+    // environment's backing was observed.
     if results.iter().all(Result::is_ok) {
         state.local_backing_observed.send_if_modified(|observed| !std::mem::replace(observed, true));
     }
-    let mut results = results;
+    let mut errors = results.into_iter().filter_map(|result| result.unwrap_or_else(Some)).collect::<Vec<_>>();
     if let Err(error) = collect_cloud_reconciliations(cloud_reconciliations, Vec::new()).await {
-        results.push(Err(error));
+        errors.push(error);
     }
-    let errors = results.into_iter().filter_map(Result::err).collect::<Vec<_>>();
     if errors.is_empty() {
         Ok(())
     } else {
@@ -257,7 +257,7 @@ pub(super) async fn reconcile_provisioned_environment(
     container_id: Option<String>,
     handle: Option<EnvironmentHandle>,
     receives_host_tools: bool,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let spec = environment.spec.docker.as_ref().expect("candidate filtering requires a local Docker spec");
     let Some(container_id) = container_id else {
         return mark_unavailable_environment(
@@ -266,7 +266,8 @@ pub(super) async fn reconcile_provisioned_environment(
             BackingDisposition::Failed,
             "ready Docker environment has no container identity",
         )
-        .await;
+        .await
+        .map(|()| None);
     };
     let Some(handle) = handle else {
         return mark_unavailable_environment(
@@ -275,7 +276,8 @@ pub(super) async fn reconcile_provisioned_environment(
             BackingDisposition::Lost,
             &format!("Docker container {container_id} is not running"),
         )
-        .await;
+        .await
+        .map(|()| None);
     };
     let observed = handle.observe().await;
     let observation = observed.runtime;
@@ -289,7 +291,8 @@ pub(super) async fn reconcile_provisioned_environment(
             BackingDisposition::Lost,
             &format!("Docker container {container_id} {termination}"),
         )
-        .await;
+        .await
+        .map(|()| None);
     }
     match observed.state {
         flotilla_environment::environment::ObservationState::Running => {}
@@ -301,18 +304,20 @@ pub(super) async fn reconcile_provisioned_environment(
                 BackingDisposition::Lost,
                 &format!("Docker container {container_id} is not running (observation: {observed_state:?})"),
             )
-            .await;
+            .await
+            .map(|()| None);
         }
         flotilla_environment::environment::ObservationState::Unknown { reason } => {
             return Err(format!("Docker container {container_id} liveness check failed for environment {env_id}: {reason:?}; will retry"));
         }
     }
 
-    // A container whose agent did not answer adoption keeps its tools until it does.
-    // Adoption delivers only what provisioning did: a provider that takes no host
-    // tools got neither tools nor a crew socket.
+    // A container whose agent did not answer adoption gets its tools and its daemon forward
+    // once it does: the pass reports why they wait. Adoption delivers only what provisioning
+    // did: a provider that takes no host tools got neither tools nor a crew socket.
     let agent = handle.agent();
-    let agent_ready = agent.ready().await.is_ok();
+    let agent_unready = agent.ready().await.err();
+    let agent_ready = agent_unready.is_none();
     if agent_ready && receives_host_tools {
         let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
@@ -349,12 +354,14 @@ pub(super) async fn reconcile_provisioned_environment(
                 BackingDisposition::Failed,
                 &format!("environment adoption failed: {error}"),
             )
-            .await;
+            .await
+            .map(|()| None);
         }
         info!(environment = %env_id, container = %container_id, "restored provisioned environment registration");
     }
     state.adopt_provisioned_environment(container_id, handle).await;
-    Ok(())
+    Ok(agent_unready
+        .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it")))
 }
 
 /// Persist diagnostics before marking backing lost: dependency watchers may
