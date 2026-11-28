@@ -3893,9 +3893,16 @@ impl InProcessDaemon {
     ) -> Result<(Option<ResolvedAttach>, Option<String>), String> {
         let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
         // Watch before reading: an engine-served kind's watch cannot resume from a listing, so a
-        // failure written between a read and a later watch would reach neither.
+        // failure written between a read and a later watch would reach neither. A crew's session
+        // becomes attachable by its own write, which the sessions' watch hears.
         let mut watch =
             convoys.watch(WatchStart::Now).await.map_err(|error| format!("watch convoy {address} while waiting to attach: {error}"))?;
+        let mut sessions = self
+            .resource_backend
+            .including_replicas::<flotilla_resources::TerminalSession>(namespace)
+            .watch()
+            .await
+            .map_err(|error| format!("watch crew sessions of convoy {address} while waiting to attach: {error}"))?;
         // Read by name: a launch that ended and retired has left the listing.
         let held = match convoys.get(name).await {
             Ok(convoy) => Some(convoy),
@@ -3906,14 +3913,31 @@ impl InProcessDaemon {
             return Err(message);
         }
         let deadline = tokio::time::Instant::now() + CONVOY_ATTACH_WAIT;
-        let mut retry = tokio::time::interval(Duration::from_millis(100));
-        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // A try's refusal says only what blocks it now: the deadline's try reports its own.
+        if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
+            return Ok((Some(resolved), None));
+        }
 
         loop {
             tokio::select! {
-                _ = retry.tick() => {
-                    if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
-                        return Ok((Some(resolved), None));
+                event = sessions.next() => {
+                    match event {
+                        Some(Ok(
+                            flotilla_resources::ReadWatchEvent::Added(session)
+                            | flotilla_resources::ReadWatchEvent::Modified(session)
+                            | flotilla_resources::ReadWatchEvent::Deleted(session),
+                        )) if session.object.metadata.labels.get(CONVOY_LABEL).is_some_and(|convoy| convoy == name) => {}
+                        Some(Ok(_)) => continue,
+                        Some(Err(error)) => {
+                            return Ok((None, Some(format!(
+                                "convoy {address} started, but its crew sessions could not be followed ({error}); attach later with `flotilla attach {address}`"
+                            ))));
+                        }
+                        None => {
+                            return Ok((None, Some(format!(
+                                "convoy {address} started, but its crew sessions' watch ended; attach later with `flotilla attach {address}`"
+                            ))));
+                        }
                     }
                 }
                 event = watch.next() => {
@@ -3926,7 +3950,7 @@ impl InProcessDaemon {
                         Some(Ok(WatchEvent::Deleted(convoy))) if convoy.metadata.name == name => {
                             return Err(format!("convoy {address} was deleted while waiting for a crew session"));
                         }
-                        Some(Ok(_)) => {}
+                        Some(Ok(_)) => continue,
                         Some(Err(error)) => return Err(format!("watch convoy {address} while waiting to attach: {error}")),
                         None => return Err(format!("convoy {address} status watch ended while waiting to attach")),
                     }
@@ -3941,14 +3965,18 @@ impl InProcessDaemon {
                     if let Some(message) = convoy_start_failure(&convoy) {
                         return Err(message);
                     }
-                    if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
-                        return Ok((Some(resolved), None));
-                    }
+                    let unattached = match self.resolve_attach_command_internal(name).await {
+                        Ok(resolved) => return Ok((Some(resolved), None)),
+                        Err(error) => error,
+                    };
                     let stage = self.convoy_start_stage(namespace, &convoy).await?;
                     return Ok((None, Some(format!(
-                        "convoy {address} is still starting: {stage}; attach later with `flotilla attach {address}`"
+                        "convoy {address} is still starting: {stage}; it cannot be attached yet: {unattached}; attach later with `flotilla attach {address}`"
                     ))));
                 }
+            }
+            if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
+                return Ok((Some(resolved), None));
             }
         }
     }
