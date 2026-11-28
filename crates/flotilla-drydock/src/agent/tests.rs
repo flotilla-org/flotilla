@@ -793,6 +793,19 @@ impl AgentConnector for ReplaceableConnector {
         self.0.lock().await.clone().connect().await
     }
 }
+// An agent that stops answering is unready with why: what its health check met, and what
+// reconnecting met.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_agent_is_unready_with_why() {
+    let memory = MemoryAgent::new(false);
+    let directory = tempfile::tempdir().unwrap();
+    let runner = Arc::new(AgentRunner::new(Arc::new(ReplaceableConnector(Mutex::new(memory.clone()))), directory.path().into()));
+    runner.ready().await.unwrap();
+    memory.stop();
+    let error = VesselAgent::ready(&runner).await.expect_err("a stopped agent is not ready");
+    assert!(error.contains("configuration tag") && error.contains("reconnecting"), "{error}");
+}
+
 // A transport failure during add_host_forward must remove the bound listener;
 // after explicit reconnection the same handle can retry successfully.
 #[tokio::test]
@@ -809,7 +822,7 @@ async fn failed_forward_registration_cleans_path_and_can_retry() {
     memory.stop();
     assert!(tokio::time::timeout(Duration::from_secs(2), runner.forward_socket(&guest)).await.unwrap().is_err());
     assert_eq!(std::fs::read_dir(&host).unwrap().count(), 0);
-    assert!(!runner.healthy().await);
+    assert!(runner.healthy().await.is_err());
     *connector.0.lock().await = MemoryAgent::new(false);
     let forwarded = runner.forward_socket(&guest).await.unwrap();
     let viewer = UnixStream::connect(forwarded).await.unwrap();
@@ -905,7 +918,7 @@ async fn outward_forward_reaches_host_endpoint_across_reconnects(agent: Arc<dyn 
     for round in 0..2u8 {
         if round == 1 {
             // A dropped connection: the next use reconnects.
-            assert!(runner.healthy().await);
+            runner.healthy().await.unwrap();
             runner.disconnect().await;
             VesselAgent::ready(&runner).await.unwrap();
         }
@@ -1055,14 +1068,14 @@ async fn health_check_restores_state_an_agent_lost(agent: Arc<dyn TestAgent>) {
     // tag alone, so a health check after it sees no restart.
     let live = agent.connect().await.unwrap();
     let pushed = live.configuration_tag().await.unwrap();
-    assert!(runner.healthy().await);
+    runner.healthy().await.unwrap();
     assert_eq!(live.configuration_tag().await.unwrap(), pushed, "an unchanged tag pushes nothing");
     // What a restart leaves behind the same link: empty configuration and no forwards.
     let client = live;
     client.remove_outward_forward("flotilla-daemon").await.unwrap();
     client.configure(Configuration::default()).await.unwrap();
     assert!(UnixStream::connect(&guest).await.is_err());
-    assert!(runner.healthy().await);
+    runner.healthy().await.unwrap();
     let echo = runner.run("sh", &["-c", "printf %s \"$VESSEL\""], Path::new("/"), &ChannelLabel::Default).await.unwrap();
     assert_eq!(echo, "restored");
     let mut crew = UnixStream::connect(&guest).await.unwrap();
