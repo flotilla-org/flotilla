@@ -93,37 +93,10 @@ enum SessionProgram<'a> {
     Declared(&'a str),
 }
 
-#[derive(Clone, Copy, Debug)]
-struct LaunchCapability {
-    /// `launch --env-clear` (cleat#318).
-    env_clear: bool,
-    /// `launch -- PROGRAM [ARG]...`, run without a shell (cleat#333).
-    argv: bool,
-    /// A session name is any text without NUL (#4374). An older cleat takes only
-    /// `[A-Za-z0-9._-]`.
-    any_name: bool,
-}
-
-impl LaunchCapability {
-    /// `argv` matches clap's usage line for cleat#333's trailing argument
-    /// (`cleat launch [OPTIONS] [ID] [-- <PROGRAM>...]`). The real contract suite
-    /// checks it against the pinned binary, so a cleat that renders it otherwise
-    /// fails there, not silently here.
-    pub(crate) fn from_help(help: &str) -> Self {
-        Self {
-            env_clear: help.split_whitespace().any(|word| word == "--env-clear"),
-            argv: help.contains("[-- <PROGRAM>...]"),
-            any_name: help.contains("any text without NUL"),
-        }
-    }
-}
-
 pub struct CleatTerminalPool {
     runner: Arc<dyn CommandRunner>,
     binary: String,
     environment: ControlledTerminalEnvironment,
-    launch_capability: tokio::sync::OnceCell<LaunchCapability>,
-    attach_capability: tokio::sync::OnceCell<()>,
     endpoint_cache: tokio::sync::Mutex<Option<EndpointCache>>,
     last_recording_prune: tokio::sync::Mutex<Instant>,
     legacy: legacy_names::LegacyNames,
@@ -144,8 +117,6 @@ impl CleatTerminalPool {
             runner: environment.runner(runner),
             binary: binary.into(),
             environment,
-            launch_capability: tokio::sync::OnceCell::new(),
-            attach_capability: tokio::sync::OnceCell::new(),
             endpoint_cache: tokio::sync::Mutex::new(None),
             last_recording_prune: tokio::sync::Mutex::new(Instant::now()),
             legacy: legacy_names::LegacyNames::default(),
@@ -323,51 +294,11 @@ impl CleatTerminalPool {
             return Ok(());
         }
 
-        let capability = *self
-            .launch_capability
-            .get_or_try_init(|| async {
-                let help = run!(self.runner, &self.binary, &["launch", "--help"], Path::new("/"))
-                    .map_err(|_| format!("cleat '{}' cannot verify declared environment support (--env-clear)", self.binary))?;
-                let capability = LaunchCapability::from_help(&help);
-                if !capability.env_clear {
-                    // Until cleat#318 ships, sessions inherit the cleat daemon's environment. The
-                    // client itself runs under the controlled envelope, so a daemon it starts is
-                    // clean; only a daemon started elsewhere can leak ambient variables.
-                    // Remove this fallback once fleet cleat supports --env-clear (flotilla#2756).
-                    // The probe result is cached for the pool's lifetime, so this warns once per
-                    // pool and an upgraded cleat is only picked up after a daemon restart.
-                    tracing::warn!(binary = %self.binary, "cleat lacks --env-clear; launching without clearing inherited environment (cleat#318)");
-                }
-                Ok::<LaunchCapability, String>(capability)
-            })
-            .await?;
-
-        if !capability.any_name && !older_cleat_takes(session_name) {
-            return Err(format!(
-                "cleat '{}' cannot hold session name {session_name:?}: upgrade cleat to the revision flotilla pins \
-                 (CLEAT_NEW_REVISION, flotilla#4374)",
-                self.binary
-            ));
-        }
-
         let cwd = cwd.as_path().display().to_string();
-        let mut args = vec!["launch"];
-        if capability.env_clear {
-            args.push("--env-clear");
-        }
-        args.extend(["--json", "--record", session_name, "--cwd", &cwd]);
+        // A cleat older than the pin refuses these arguments, and its error is the launch's.
+        let mut args = vec!["launch", "--env-clear", "--json", "--record", session_name, "--cwd", &cwd];
         let argv = match program {
-            SessionProgram::Declared(script) if capability.argv => Some(script),
-            // A cleat older than CLEAT_NEW_REVISION would run the script through `$SHELL -lc`,
-            // whose profile may reset PATH: the failure #4173 removes. Fleet candidates pair
-            // cleat with that pin, so refuse rather than launch a crew without its environment.
-            SessionProgram::Declared(_) => {
-                return Err(format!(
-                    "cleat '{}' cannot launch a session without a login shell (`launch -- PROGRAM`, cleat#333); \
-                     install the cleat flotilla pins",
-                    self.binary
-                ))
-            }
+            SessionProgram::Declared(script) => Some(script),
             SessionProgram::Command(command) => {
                 args.extend(["--cmd", command]);
                 None
@@ -424,14 +355,6 @@ fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
 fn retained_directory(session: &SessionInfo) -> Option<&str> {
     session.error.as_ref()?;
     session.directory.as_deref().filter(|directory| directory.is_absolute()).and_then(Path::to_str)
-}
-
-/// Whether a cleat older than #4374 can hold `name`: its old rule.
-fn older_cleat_takes(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[async_trait]
@@ -546,25 +469,8 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn preflight_attach(&self, _mode: AttachMode) -> Result<(), String> {
-        // These flags arrived with cleat's controller-seat handshake, default
-        // degrade-to-watch behavior, and watcher banner. Check before starting
-        // the interactive attach so a stale selected pool fails on the primary screen.
-        self.attach_capability
-            .get_or_try_init(|| async {
-                let help = run!(self.runner, &self.binary, &["attach", "--help"], Path::new("/"));
-                if help.as_ref().is_ok_and(|help| help.contains("--strict") && help.contains("--take")) {
-                    return Ok(());
-                }
-                let version = run!(self.runner, &self.binary, &["--version"], Path::new("/"))
-                    .unwrap_or_else(|error| format!("version unavailable: {error}"));
-                Err(format!(
-                    "cleat terminal pool binary '{}' lacks controller-seat attach support (--strict/--take); detected {}",
-                    self.binary,
-                    version.trim()
-                ))
-            })
-            .await
-            .copied()
+        // Cleat takes every seat option; one that does not reports its argument error on attach.
+        Ok(())
     }
 
     fn attach_args_for_mode(
@@ -679,20 +585,8 @@ mod tests {
     use flotilla_provider_runtime::CommandRunner;
     use flotilla_replay_testkit::testing::MockRunner;
 
-    // Existing command-layout tests exercise their operation after the launch
-    // capability has been established. environment_tests covers the real probe.
-    /// `cleat launch --help` usage at the pinned revision (cleat#333).
-    const LAUNCH_HELP: &str =
-        "Usage: cleat launch [OPTIONS] [ID] [-- <PROGRAM>...]\n  [ID]  Session name: any text without NUL\n      --env <NAME=VALUE>\n      --env-clear\n";
-
     fn test_pool(runner: Arc<dyn CommandRunner>, binary: &str) -> CleatTerminalPool {
-        probing_pool(runner, binary)
-    }
-
-    fn probing_pool(runner: Arc<dyn CommandRunner>, binary: &str) -> CleatTerminalPool {
-        let pool = CleatTerminalPool::new(runner, binary, &EnvironmentBag::new());
-        pool.launch_capability.set(LaunchCapability { env_clear: true, argv: true, any_name: true }).expect("known launch capability");
-        pool
+        CleatTerminalPool::new(runner, binary, &EnvironmentBag::new())
     }
 
     // Check the controlled client envelope, then inspect the logical Cleat
@@ -912,22 +806,19 @@ mod tests {
         );
     }
 
+    // A cleat that does not take a launch argument refuses the launch, and its error is the result.
     #[tokio::test]
-    async fn ensure_launches_without_env_clear_when_cleat_lacks_it() {
-        // `--env` in the stub help is deliberately a prefix of `--env-clear`: the probe must match
-        // whole words, not substrings.
-        let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok("Usage: cleat launch [OPTIONS] --env".into()), Ok("{}".into())]));
-        let pool = CleatTerminalPool::new(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat", &EnvironmentBag::new());
+    async fn a_launch_cleat_refuses_reports_its_argument_error() {
+        let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Err("error: unexpected argument '--env-clear' found".into())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
 
-        pool.ensure_session("my-session", "bash", &ExecutionEnvironmentPath::new("/repo"), &vec![], &[]).await.expect("ensure session");
+        let error = pool
+            .ensure_session("my-session", "bash", &ExecutionEnvironmentPath::new("/repo"), &vec![], &[])
+            .await
+            .expect_err("cleat refused the launch");
 
-        let calls = logical_calls(&runner);
-        assert_eq!(calls.len(), 3);
-        assert_eq!(calls[1].1, vec!["launch", "--help"]);
-        assert_eq!(
-            calls[2].1,
-            vec!["launch", "--json", "--record", "my-session", "--cwd", "/repo", "--cmd", "bash", "--env", "LANG=C.UTF-8"]
-        );
+        assert!(error.contains("unexpected argument '--env-clear'"), "{error}");
+        assert_eq!(logical_calls(&runner).len(), 2, "the launch itself runs, with no probe before it");
     }
 
     // #4173: a declared session runs its script in `sh -c` after `--`, so no
@@ -936,7 +827,6 @@ mod tests {
     async fn declared_session_runs_its_script_without_a_login_shell() {
         let runner = Arc::new(MockRunner::new(vec![
             Ok("[]".into()),
-            Ok(LAUNCH_HELP.into()),
             Ok("{}".into()),
             Ok(r#"[{"id":"crew","cwd":"/repo","cmd":null,"argv":["/bin/sh","-c","exec claude --flag 'two words'"],"status":"Detached"}]"#
                 .into()),
@@ -956,7 +846,7 @@ mod tests {
         .expect("declared session");
 
         assert_eq!(
-            logical_calls(&runner)[2].1,
+            logical_calls(&runner)[1].1,
             vec![
                 "launch",
                 "--env-clear",
@@ -979,23 +869,6 @@ mod tests {
         );
         let sessions = pool.list_sessions().await.expect("list");
         assert_eq!(sessions[0].command.as_deref(), Some("exec claude --flag 'two words'"));
-    }
-
-    // A cleat without argv launch (older than cleat#333) would run the script
-    // through a login shell, so a declared session is refused, never launched.
-    #[tokio::test]
-    async fn declared_session_is_refused_when_cleat_lacks_argv() {
-        let help = "Usage: cleat launch [OPTIONS] [ID]\n      --cmd <CMD>\n      --env-clear\n";
-        let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok(help.into())]));
-        let pool = CleatTerminalPool::new(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat", &EnvironmentBag::new());
-
-        let error = pool
-            .ensure_declared_session("crew", "exec claude", &ExecutionEnvironmentPath::new("/repo"), &vec![], &[], None)
-            .await
-            .expect_err("refused");
-
-        assert!(error.contains("without a login shell"), "{error}");
-        assert_eq!(logical_calls(&runner).len(), 2, "no launch follows the refusal");
     }
 
     // #4173: a caller's declared locale wins over the default, once on the argv.
@@ -1199,7 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_carries_its_key_and_a_repeat_reports_the_first_acceptance() {
         let runner = Arc::new(MockRunner::new(vec![Ok(String::new()), Ok("already 1763371622123\n".into())]));
-        let pool = probing_pool(runner.clone(), "cleat");
+        let pool = test_pool(runner.clone(), "cleat");
         assert_eq!(pool.guarded_deliver("agent", "turn", "turn-k").await, Ok(TerminalSubmission::Submitted { keyed: true }));
         assert_eq!(
             pool.guarded_deliver("agent", "turn", "turn-k").await,
@@ -1215,7 +1088,7 @@ mod tests {
     #[tokio::test]
     async fn a_cleat_that_cannot_record_the_key_refuses_with_its_reason() {
         let runner = Arc::new(MockRunner::new(vec![Err("error: unexpected argument '--key' found".into())]));
-        let pool = probing_pool(runner.clone(), "cleat");
+        let pool = test_pool(runner.clone(), "cleat");
         let error = pool.guarded_deliver("agent", "turn", "turn-k").await.expect_err("unkeyed send is refused");
         assert!(error.contains("unexpected argument '--key'"), "{error}");
         assert_eq!(logical_calls(&runner).len(), 1);
@@ -1464,44 +1337,6 @@ mod tests {
 
         assert_eq!(flotilla_protocol::arg::flatten(&take, 0), "cleat attach --no-create --take 'my-session'");
         assert_eq!(flotilla_protocol::arg::flatten(&watch, 0), "cleat attach --no-create 'my-session'");
-    }
-
-    #[tokio::test]
-    async fn attach_preflight_accepts_controller_seat_capabilities() {
-        let runner = Arc::new(MockRunner::new(vec![Ok("Options:\n  --strict\n  --take\n".into())]));
-        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "/pool/bin/cleat");
-
-        pool.preflight_attach(AttachMode::Default).await.expect("modern cleat should pass preflight");
-        pool.preflight_attach(AttachMode::Take).await.expect("capability result should be cached");
-
-        assert_eq!(logical_calls(&runner), [("/pool/bin/cleat".to_string(), vec!["attach".to_string(), "--help".to_string()])]);
-    }
-
-    #[tokio::test]
-    async fn attach_preflight_names_a_stale_pool_binary_and_version() {
-        let runner = Arc::new(MockRunner::new(vec![Ok("Options:\n  --no-create\n".into()), Ok("cleat 0.5.0".into())]));
-        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "/pool/bin/cleat");
-
-        let error = pool.preflight_attach(AttachMode::Default).await.expect_err("stale cleat should fail preflight");
-
-        assert!(error.contains("/pool/bin/cleat"), "{error}");
-        assert!(error.contains("cleat 0.5.0"), "{error}");
-        assert!(error.contains("--strict/--take"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn attach_preflight_retries_after_a_stale_binary_is_upgraded() {
-        let runner = Arc::new(MockRunner::new(vec![
-            Ok("Options:\n  --no-create\n".into()),
-            Ok("cleat 0.5.0".into()),
-            Ok("Options:\n  --strict\n  --take\n".into()),
-        ]));
-        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "/pool/bin/cleat");
-
-        pool.preflight_attach(AttachMode::Default).await.expect_err("stale cleat should fail preflight");
-        pool.preflight_attach(AttachMode::Default).await.expect("upgraded cleat should pass without restarting the daemon");
-
-        assert_eq!(logical_calls(&runner).len(), 3, "failed capability probes must not be cached");
     }
 
     #[test]
