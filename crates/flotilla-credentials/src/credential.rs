@@ -133,14 +133,13 @@ struct GithubAppInstallationRequest {
 #[derive(Debug)]
 enum GithubAppMintError {
     InstallationNotFound(String),
-    Transient(String),
     Other(String),
 }
 
 impl std::fmt::Display for GithubAppMintError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InstallationNotFound(message) | Self::Transient(message) | Self::Other(message) => formatter.write_str(message),
+            Self::InstallationNotFound(message) | Self::Other(message) => formatter.write_str(message),
         }
     }
 }
@@ -222,12 +221,6 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
         }
         if !response.status().is_success() {
             let detail = String::from_utf8_lossy(response.body());
-            if response.status().is_server_error() {
-                return Err(GithubAppMintError::Transient(format!(
-                    "mint installation token: GitHub returned HTTP {}: {detail}",
-                    response.status()
-                )));
-            }
             return Err(GithubAppMintError::Other(format!(
                 "mint installation token: GitHub returned HTTP {}: {detail}",
                 response.status()
@@ -2007,7 +2000,7 @@ impl CredentialStore {
         request: &mut GithubAppMintRequest,
         installation_repository: Option<&str>,
     ) -> Result<GithubAppToken, String> {
-        match self.mint_github_app_with_retry(request).await {
+        match self.github_app_minter.mint(request).await {
             Ok(token) => Ok(token),
             Err(GithubAppMintError::InstallationNotFound(_)) if installation_repository.is_some() => {
                 let repository = installation_repository.expect("guarded by is_some");
@@ -2018,22 +2011,10 @@ impl CredentialStore {
                 });
                 request.installation_id =
                     self.resolve_github_app_installation(repository, &request.app_id_path, &request.private_key_path).await?;
-                self.mint_github_app_with_retry(request).await.map_err(|error| error.to_string())
+                self.github_app_minter.mint(request).await.map_err(|error| error.to_string())
             }
             Err(error) => Err(error.to_string()),
         }
-    }
-
-    async fn mint_github_app_with_retry(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
-        for attempt in 1..=3 {
-            match self.github_app_minter.mint(request).await {
-                Err(GithubAppMintError::Transient(_)) if attempt < 3 => {
-                    tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
-                }
-                result => return result,
-            }
-        }
-        unreachable!("the last mint attempt returns")
     }
 
     async fn github_repository_names(&self, repository_scope: &BTreeSet<RepositoryKey>) -> Result<Vec<String>, String> {
@@ -3001,7 +2982,7 @@ mod tests {
                         self.release.acquire().await.expect("release mint").forget();
                     }
                     if self.fail.load(Ordering::SeqCst) {
-                        return Err(GithubAppMintError::Transient("injected outage".into()));
+                        return Err(GithubAppMintError::Other("injected outage".into()));
                     }
                     Ok(GithubAppToken {
                         value: uuid::Uuid::new_v4().to_string(),
@@ -4520,42 +4501,6 @@ interactions:
         let error = error.to_string();
         assert!(error.contains("HTTP 422 Unprocessable Entity"), "unexpected mint error: {error}");
         assert!(error.contains("permissions requested are not granted"), "GitHub response detail missing: {error}");
-        session.assert_complete();
-    }
-
-    #[tokio::test]
-    async fn github_app_classifies_http_500_mint_as_transient() {
-        let state = tempfile::tempdir().expect("state directory");
-        let app_id_path = state.path().join("github-app.id");
-        let private_key_path = state.path().join("github-app.pem");
-        tokio::fs::write(&app_id_path, "12345\n").await.expect("App id");
-        tokio::fs::write(&private_key_path, flotilla_credentials_testkit::GITHUB_APP_TEST_PRIVATE_KEY).await.expect("App key");
-        let fixture = r#"
-interactions:
-  - channel: http
-    method: POST
-    url: "https://api.github.com/app/installations/9876/access_tokens"
-    request_body: '{"repositories":["flotilla"]}'
-    status: 500
-    response_body: '{"message":"Internal Server Error"}'
-"#;
-        let session = Session::replaying_from_str(fixture, Masks::new());
-        let minter = RealGithubAppTokenMinter {
-            env: Arc::new(TestEnv::default()),
-            http: Arc::new(ReplayHttpClient::new(session.clone())),
-            clock: Arc::new(SystemClock),
-        };
-        let error = minter
-            .mint(&GithubAppMintRequest {
-                installation_id: 9876,
-                app_id_path: app_id_path.to_string_lossy().into_owned(),
-                private_key_path: private_key_path.to_string_lossy().into_owned(),
-                repositories: vec!["flotilla".to_string()],
-                permissions: None,
-            })
-            .await
-            .expect_err("HTTP 500 must be retryable");
-        assert!(matches!(error, GithubAppMintError::Transient(_)), "unexpected mint error: {error}");
         session.assert_complete();
     }
 
