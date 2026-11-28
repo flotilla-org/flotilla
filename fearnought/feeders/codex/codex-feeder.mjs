@@ -8,11 +8,19 @@
 import { createInterface } from 'node:readline';
 
 const args = process.argv.slice(2);
-const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const url = opt('--url') ?? 'ws://127.0.0.1:4599';
+const fail = (why) => { process.stderr.write(`codex-feeder: ${why}\n`); process.exit(2); };
+const opt = (name) => {
+  const i = args.indexOf(name);
+  if (i < 0) return undefined;
+  if (args[i + 1] === undefined || args[i + 1].startsWith('--')) fail(`${name} takes a value`);
+  return args[i + 1];
+};
+// The app-server is trusted, so --url should stay on loopback.
+const url = opt('--url') ?? fail('--url names the app-server, as ws://127.0.0.1:PORT');
 const cwd = opt('--cwd') ?? process.cwd();
-// Codex's approval policy for the turns it starts: untrusted, on-request or never.
+// Codex's approval policy for the turns it starts.
 const approvalPolicy = opt('--approval');
+if (approvalPolicy && !['untrusted', 'on-request', 'never'].includes(approvalPolicy)) fail('--approval takes untrusted, on-request or never');
 
 const write = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 // The declaration comes first: this feeder takes controls.
@@ -143,9 +151,12 @@ function setTask(task, status, when = Date.now()) {
   return true;
 }
 
-// A subagent's thread, spawned by a call in this one; its notifications may
-// come before the call that names it, so they wait for it.
+// A subagent's thread, spawned by a call in this one; its notifications and
+// requests may come before the call that names it, so they wait for it.
 const early = new Map();
+const EARLY_THREADS = 100;
+const EARLY_EACH = 1000;
+const REQUEST = Symbol('request');
 function spawned(parent, item, childId, when) {
   let changed = false;
   if (!parent.tasks.has(childId)) {
@@ -157,7 +168,10 @@ function spawned(parent, item, childId, when) {
     const child = addThread(childId, { threadId: parent.id, toolCallId: item.id });
     setStatus(child, 'idle');
     listTitles();
-    for (const [method, params] of early.get(childId) ?? []) onNotification(method, params);
+    for (const [method, params] of early.get(childId) ?? []) {
+      if (method === REQUEST) onServerRequest(params);
+      else onNotification(method, params);
+    }
     early.delete(childId);
   }
   return changed;
@@ -281,9 +295,9 @@ function onNotification(m, p) {
     if (!p?.threadId || !main) return;
     // The app-server's other threads are never named, so what they send is bounded.
     if (!early.has(p.threadId)) early.set(p.threadId, []);
-    if (early.size > 100) early.delete(early.keys().next().value);
+    if (early.size > EARLY_THREADS) early.delete(early.keys().next().value);
     const waiting = early.get(p.threadId);
-    if (waiting && waiting.length < 10000) waiting.push([m, p]);
+    if (waiting && waiting.length < EARLY_EACH) waiting.push([m, p]);
     return;
   }
   const quiet = thread !== main;
@@ -299,6 +313,7 @@ function onNotification(m, p) {
       break;
     case 'turn/completed': {
       // A stopped turn leaves what it waited on unanswered: those are cancelled.
+      // Codex holds each request open until it is answered, so each still gets one.
       if (thread.waits.size) resume_(thread, [...thread.waits.keys()].map((interruptId) => ({ interruptId, status: 'cancelled' })), false);
       if (!thread.runOpen) startRun(thread, {});
       emit(thread, 'RunFinished', { runId: thread.runId, ...outcome(p.turn) });
@@ -379,7 +394,8 @@ function questionInterrupt(id, p) {
 }
 
 function startRun(thread, input) {
-  thread.runId = `${thread.turnId}.${++thread.runs}`;
+  // A request can come outside a turn, which has no id then.
+  thread.runId = `${thread.turnId ?? thread.id}.${++thread.runs}`;
   thread.runOpen = true;
   emit(thread, 'RunStarted', { runId: thread.runId, timestamp: Date.now(), ...(Object.keys(input).length ? { input } : {}),
     ...(thread.parent ? { parent: thread.parent } : {}) });
@@ -396,7 +412,15 @@ function interrupt(thread) {
 function onServerRequest(msg) {
   const p = msg.params ?? {};
   const id = String(msg.id);
-  const thread = threads.get(p.threadId ?? p.conversationId) ?? main;
+  const named = p.threadId ?? p.conversationId;
+  if (named && !threads.has(named) && main && (DECISIONS[msg.method] || msg.method === 'item/tool/requestUserInput')) {
+    // A subagent's request before its thread is known waits with its notifications.
+    if (!early.has(named)) early.set(named, []);
+    if (early.size > EARLY_THREADS) early.delete(early.keys().next().value);
+    early.get(named)?.push([REQUEST, msg]);
+    return;
+  }
+  const thread = threads.get(named) ?? main;
   if (DECISIONS[msg.method]) {
     thread.waits.set(id, { msgId: msg.id, method: msg.method, interrupt: approvalInterrupt(id, msg.method, p) });
     say(`\n[approval ${id}: ${msg.method}] ${p.command ?? p.reason ?? ''}\n`);
@@ -404,7 +428,7 @@ function onServerRequest(msg) {
     thread.waits.set(id, { msgId: msg.id, method: msg.method, interrupt: questionInterrupt(id, p) });
     say(`\n[question ${id}] ${p.questions.map((q) => q.question).join(' / ')}\n`);
   } else {
-    ws.send(JSON.stringify({ id: msg.id, error: { code: -32601, message: `agent-host does not handle ${msg.method}` } }));
+    ws.send(JSON.stringify({ id: msg.id, error: { code: -32601, message: `the Codex feeder does not handle ${msg.method}` } }));
     return;
   }
   interrupt(thread);
@@ -416,6 +440,9 @@ function codexAnswer(waiting, entry) {
   const payload = entry.payload ?? {};
   if (waiting.method === 'item/tool/requestUserInput') {
     if (entry.status === 'cancelled') return { answers: {} };
+    // Every question asked, and only those, each answered with a choice's text or free text.
+    const asked = waiting.interrupt.responseSchema.required;
+    if (Object.keys(payload).some((q) => !asked.includes(q)) || asked.some((q) => typeof payload[q] !== 'string')) return null;
     const answers = {};
     for (const [qid, value] of Object.entries(payload)) answers[qid] = { answers: [String(value)] };
     return { answers };
@@ -432,6 +459,7 @@ function resume_(thread, entries, reopen = true) {
     const waiting = thread.waits.get(entry.interruptId);
     thread.waits.delete(entry.interruptId);
     answers.set(entry.interruptId, entry);
+    if (answers.size > ANSWERS_KEPT) answers.delete(answers.keys().next().value);
     ws.send(JSON.stringify({ id: waiting.msgId, result: codexAnswer(waiting, entry) }));
   }
   startRun(thread, { resume: entries });
@@ -504,8 +532,10 @@ async function prompt(thread, text, clientId, mode) {
   return request('turn/start', { threadId: thread.id, input, clientUserMessageId: clientId, ...(approvalPolicy ? { approvalPolicy } : {}) });
 }
 
-// The first answer to an approval wins; a second gets 409 naming it.
+// The first answer to an approval wins; a second gets 409 naming it. The
+// server holds the same rule for every feeder, so only the newest are kept.
 const answers = new Map();
+const ANSWERS_KEPT = 1000;
 
 async function run(thread, input) {
   const resume = input.resume ?? [];
@@ -524,7 +554,12 @@ async function run(thread, input) {
     if (!codexAnswer(waiting, entry)) return [400, { error: `no such choice for ${entry.interruptId}` }];
   }
   if (resume.length) resume_(thread, resume);
-  if (message) await prompt(thread, text, message.id, input.mode);
+  try {
+    if (message) await prompt(thread, text, message.id, input.mode);
+  } catch (err) {
+    if (!resume.length) throw err;
+    return [500, { error: `the answers were given, but the prompt failed: ${err.message}` }];
+  }
   return [202, { accepted: true }];
 }
 

@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// feeders/codex/codex-feeder.mjs against a scripted fake app-server, over its
-// stdio: its state documents, child threads and controls.
-//
-//   node feeders/codex/test-codex-feeder.mjs
+// The Codex feeder against a scripted fake app-server, over its stdio.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -139,6 +136,30 @@ test('an approval is an interrupt, and its answer goes to Codex', async () => {
   app.notify('turn/completed', { threadId: MAIN, turn: { id: 't-ask', items: [], status: 'completed' } });
 });
 
+test('a question is an interrupt whose every answer must be given', async () => {
+  const asked = app.ask('item/tool/requestUserInput', { threadId: MAIN, turnId: 't-q', itemId: 'q-item', questions: [
+    { id: 'colour', header: 'Colour', question: 'Which colour?', options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue' }], isOther: true }] });
+  const finished = await until(() => feeder.thread(MAIN).findLast((e) => e.outcome?.interrupts?.some((i) => i.id === String(asked))), 'the question');
+  const question = finished.outcome.interrupts.find((i) => i.id === String(asked));
+  assert.equal(question.reason, 'question');
+  assert.deepEqual(question.responseSchema.required, ['colour']);
+  assert.match(finished.runId, /^th-main\.\d+$/, 'a run outside a turn is named for its thread');
+  const answer = (payload) => ({ control: 'run', threadId: MAIN, input: { resume: [{ interruptId: String(asked), status: 'resolved', payload }] } });
+  assert.equal((await feeder.ask(answer({ shape: 'Round' }))).error.kind, 'refused');
+  assert.equal((await feeder.ask(answer({ colour: 3 }))).error.kind, 'refused');
+  assert.equal((await feeder.ask(answer({ colour: 'Red', shape: 'Round' }))).error.kind, 'refused');
+  assert.deepEqual((await feeder.ask(answer({ colour: 'Teal' }))).result, { accepted: true });
+  assert.deepEqual(await until(() => answered.find((r) => r.id === asked), 'the answer'), { id: asked, result: { answers: { colour: { answers: ['Teal'] } } } });
+});
+
+test('a feeder without --url, or with a bad flag, exits at once', async () => {
+  for (const args of [[], ['--url', 'ws://127.0.0.1:1', '--approval', 'sometimes'], ['--url']]) {
+    const child = spawn(process.execPath, [FEEDER, ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    assert.equal(code, 2, args.join(' '));
+  }
+});
+
 test('a subagent is a task and a child thread, and stops', async () => {
   app.notify('turn/started', { threadId: MAIN, turn: { id: 't1', items: [], status: 'inProgress' } });
   app.notify('item/started', { threadId: MAIN, turnId: 't1', startedAtMs: 1000, item: { type: 'collabAgentToolCall', id: 'call-spawn',
@@ -146,6 +167,7 @@ test('a subagent is a task and a child thread, and stops', async () => {
   // The child's first events can come before the call that names it.
   app.notify('turn/started', { threadId: CHILD, turn: { id: 'ct1', items: [], status: 'inProgress' } });
   app.notify('item/completed', { threadId: CHILD, turnId: 'ct1', item: { type: 'agentMessage', id: 'cm1', text: 'Reading the lexer.' } });
+  const childAsks = app.ask('item/commandExecution/requestApproval', { threadId: CHILD, turnId: 'ct1', itemId: 'cmd-child', reason: 'Read the lexer?' });
   app.notify('item/completed', { threadId: MAIN, turnId: 't1', completedAtMs: 2000, item: { type: 'collabAgentToolCall', id: 'call-spawn',
     tool: 'spawnAgent', status: 'completed', senderThreadId: MAIN, receiverThreadIds: [CHILD], prompt: 'Audit the lexer',
     agentsStates: { [CHILD]: { status: 'running', message: null } } } });
@@ -160,6 +182,10 @@ test('a subagent is a task and a child thread, and stops', async () => {
   assert.ok(feeder.thread(CHILD).indexOf(child) < feeder.thread(CHILD).findIndex((e) => e.type !== 'Hello'), 'declared before its events');
   assert.deepEqual(feeder.thread(CHILD).find((e) => e.type === 'RunStarted').parent, { threadId: MAIN, toolCallId: 'call-spawn' });
   await until(() => feeder.thread(CHILD).some((e) => e.type === 'TextMessageContent' && e.delta === 'Reading the lexer.'), 'the child message');
+  // Its approval, asked before its thread was known, waited for it.
+  const asked = (thread) => feeder.thread(thread).filter((e) => e.outcome?.type === 'interrupt').flatMap((e) => e.outcome.interrupts.map((i) => i.id));
+  assert.ok(asked(CHILD).includes(String(childAsks)), 'the approval is the child\'s');
+  assert.ok(!asked(MAIN).includes(String(childAsks)), 'and not the main thread\'s');
   // A subagent's checklist is its own thread's.
   app.notify('turn/plan/updated', { threadId: CHILD, turnId: 'ct1', plan: [{ step: 'Scan tokens', status: 'inProgress' }] });
   assert.deepEqual(await latest(CHILD, 'checklist'), [{ id: '1', content: 'Scan tokens', status: 'in_progress' }]);

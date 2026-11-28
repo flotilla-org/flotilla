@@ -101,6 +101,12 @@ latest of each state document. Pages back stop at the oldest kept event.
 |---|---|---|
 | [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs --url ws://127.0.0.1:PORT (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
 
+The Codex feeder needs Node 22 or later, for its WebSocket. It trusts the
+app-server it is pointed at, so `--url` should stay on loopback, and it stops
+background terminals through the app-server's experimental API, which it
+asks for. `--approval` sets Codex's policy for the turns it starts:
+`untrusted`, `on-request` or `never`.
+
 `ci/test-feeders.sh` runs each feeder's tests, against a scripted stand-in
 for its harness, and then `fearnought-client` against the server running
 each one.

@@ -2,8 +2,6 @@
 // A scripted stand-in for Codex's app-server, with synthetic content only:
 // imported by the feeder's test, or run on its own for the server's
 // compatibility test, where it prints its URL and plays a short script.
-//
-//   node feeders/codex/fake-app-server.mjs
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';

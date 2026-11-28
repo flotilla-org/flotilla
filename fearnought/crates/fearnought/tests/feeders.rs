@@ -1,9 +1,8 @@
 //! The client against the real server running each converted feeder, with
-//! its harness scripted. They need Node and Python, so they run only when
-//! FEARNOUGHT_FEEDER_TESTS is set, as ci/test-feeders.sh sets it.
+//! its harness scripted. They need Node and Python, so they are ignored
+//! unless asked for, as ci/test-feeders.sh asks.
 mod common;
 
-use std::env::var_os;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -13,19 +12,12 @@ use conversation_events::TaskOutput;
 use fearnought_client::{Output, PostStatus, Update};
 use serde_json::{json, Value};
 
-fn wanted() -> bool {
-    let wanted = var_os("FEARNOUGHT_FEEDER_TESTS").is_some();
-    if !wanted {
-        eprintln!("skipped: set FEARNOUGHT_FEEDER_TESTS to run the feeders, as ci/test-feeders.sh does");
-    }
-    wanted
-}
-
 fn feeders() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../feeders")
 }
 
-/// A `--feeder` line: words quoted, for paths with spaces.
+/// A `--feeder` line: words quoted, for paths with spaces. None of these
+/// words holds a quote of its own.
 fn line(words: &[&str]) -> String {
     words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ")
 }
@@ -87,14 +79,13 @@ fn first_answer_wins(served: &Served, thread: &str, answers: [Value; 2]) -> usiz
 }
 
 #[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
 fn the_codex_feeder_serves_through_the_client() {
-    if !wanted() {
-        return;
-    }
     let codex = feeders().join("codex");
     let mut app = Command::new("node").arg(codex.join("fake-app-server.mjs")).stdout(Stdio::piped()).spawn().expect("node");
     let mut url = String::new();
     BufReader::new(app.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    assert!(url.starts_with("ws://"), "the fake app-server didn't say where it listens: {url:?}");
     let _app = Killed(app);
     let feeder = codex.join("codex-feeder.mjs");
     let served = Served::start(&[line(&["node", feeder.to_str().unwrap(), "--url", url.trim(), "--new", "--cwd", "/w"])], &[]);

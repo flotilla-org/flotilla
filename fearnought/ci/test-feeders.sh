@@ -9,4 +9,4 @@ cd "$(dirname "$0")/.."
 node feeders/codex/test-codex-feeder.mjs
 
 # fearnought-client against the real server running each feeder.
-FEARNOUGHT_FEEDER_TESTS=1 cargo test --locked -p fearnought --test feeders
+cargo test --locked -p fearnought --test feeders -- --ignored
