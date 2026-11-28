@@ -28,6 +28,7 @@ flotilla-resources = { path = "../flotilla-resources" }
 workspace = true
 
 [dev-dependencies]
+flotilla-kind-records-testkit = { path = "../flotilla-kind-records-testkit" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 tracing.workspace = true
 serde_yml = "0.0.12"

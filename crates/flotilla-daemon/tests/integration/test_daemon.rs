@@ -342,6 +342,53 @@ async fn after_a_restart_a_later_merge_wakes_the_convoy() {
     assert_eq!(daemon.counts().sessions_launched, 1, "the coder was adopted, not relaunched: {:?}", daemon.counts());
 }
 
+// A convoy whose change request another host observes lands when that host writes it merged,
+// though the convoy's own host still holds the copy it wrote while it observed the request alone,
+// and that copy is the one its watches read the record by.
+#[tokio::test(start_paused = true)]
+async fn a_merge_another_host_observes_lands_the_convoy_beside_its_hosts_stale_copy() {
+    let (a, _b, convoy, _peering) = observed_elsewhere().await;
+    a.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+}
+
+/// Two hosts, each with its own dummy forge, on which their convoys open the same change request
+/// number of the same repository. `b`'s Project is declared first, so once the hosts peer it
+/// observes that request; its forge merges the request a few minutes in. `a`, whose forge keeps
+/// the request open, observes it alone for its convoy until the hosts peer. A record's copies are
+/// read in their homes' order, the last read as the record, and homes are drawn at random: `a` is
+/// drawn until its home sorts after `b`'s, so its own copy is the one read. Returns `a`, `b`,
+/// `a`'s convoy and the peering.
+async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Peering) {
+    let b = TestDaemon::builder().change_request("merge_after_ms = 300000").settings("host_name = \"observer\"\n").start().await;
+    b.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let a = loop {
+        let a = TestDaemon::builder()
+            .change_request("merge_after_ms = 86400000")
+            .settings("host_name = \"convoy-host\"\n")
+            // Nothing but the change request's events wakes the convoy.
+            .resync(std::time::Duration::from_secs(24 * 60 * 60))
+            .start()
+            .await;
+        if home(&a).await > home(&b).await {
+            break a;
+        }
+    };
+    let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    a.wait("its open change request", |found: &ResourceObject<ChangeRequest>| {
+        found.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Open))
+    })
+    .await;
+    let peering = TestDaemon::peer(&a, &b).await;
+    (a, b, convoy, peering)
+}
+
+/// The home `daemon`'s engine records are written at, as its Host row names it.
+async fn home(daemon: &TestDaemon) -> String {
+    let host = daemon.wait_row("its Host", "host", "", |_| true).await;
+    text(&host, "resource.home").to_owned()
+}
+
 /// `convoy` is still Active and has no stall, `when`.
 async fn assert_unstalled(daemon: &TestDaemon, convoy: &str, when: &str) {
     let found = daemon.get::<Convoy>(convoy).await.expect("the convoy");

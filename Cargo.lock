@@ -3943,6 +3943,7 @@ dependencies = [
  "bon",
  "chrono",
  "flotilla-build-features-logging",
+ "flotilla-kind-records-testkit",
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-store",
