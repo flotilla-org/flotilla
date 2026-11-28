@@ -5127,16 +5127,6 @@ impl InProcessDaemon {
         self.attach_resolver().resolve_transient(reference, host).await
     }
 
-    pub async fn origin_host_names_internal(&self, origins: &HashSet<NodeId>) -> HashMap<NodeId, HostName> {
-        let mut hosts = HashMap::new();
-        for origin in origins {
-            if let Some(host) = self.host_registry.host_name_for_node(origin).await {
-                hosts.insert(origin.clone(), host);
-            }
-        }
-        hosts
-    }
-
     /// The home root of an existing resource addressed by a mutation. New
     /// resources have no origin yet and are authored by the selected host.
     pub async fn resource_mutation_origin(&self, action: &flotilla_protocol::CommandAction) -> Result<Option<NodeId>, String> {

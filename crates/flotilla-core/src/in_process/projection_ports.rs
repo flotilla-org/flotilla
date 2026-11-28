@@ -1,29 +1,16 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_discovery::environment_manager::EnvironmentManager;
 use flotilla_issue_tracker::IssueProvider;
-use flotilla_projections::{
-    ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver, OriginHostResolver,
-};
-use flotilla_protocol::{EnvironmentInfo, HostName, IssueSource, NodeId, QueryScope, ToolInventory};
+use flotilla_projections::{ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver};
+use flotilla_protocol::{EnvironmentInfo, IssueSource, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
 
 use super::InProcessDaemon;
 use flotilla_crew::leaf_engine::LeafSubscriptionTable;
-
-#[async_trait]
-impl OriginHostResolver for InProcessDaemon {
-    async fn origin_host_names(&self, origins: &HashSet<NodeId>) -> HashMap<NodeId, HostName> {
-        self.origin_host_names_internal(origins).await
-    }
-}
 
 #[async_trait]
 impl IssueMaterializationResolver for InProcessDaemon {

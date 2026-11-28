@@ -134,8 +134,6 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
                 discovered: aggregate_daemon.discovered_checkouts(),
                 host_name: aggregate_daemon.host_name().clone(),
                 event_sink: aggregate_daemon.event_sink(),
-                events: aggregate_daemon.subscribe(),
-                origins: aggregate_daemon.clone(),
                 issues: aggregate_daemon.clone(),
                 lifecycles: aggregate_daemon.lifecycle_reads(),
                 convoy_engine: aggregate_daemon.convoy_engine_path(),

@@ -10,16 +10,14 @@ use std::sync::Arc;
 
 use crate::aggregator_projection::AggregatorProjectionState;
 use flotilla_daemon_api::event_sink::EventSink;
-use flotilla_protocol::{DaemonEvent, HostName};
+use flotilla_protocol::HostName;
 use flotilla_resources::{Convoy, Project, Repository, ResourceError};
 use flotilla_store::ResourceBackend;
 use futures::future::BoxFuture;
-use tokio::sync::broadcast;
 
 mod aggregator;
 mod issue_materializer;
 
-pub use aggregator::OriginHostResolver;
 use aggregator::{Aggregator, AggregatorResolvers};
 pub use issue_materializer::{IssueMaterializationResolver, IssuePollingHealth};
 pub mod aggregator_projection;
@@ -54,23 +52,15 @@ pub fn run(
 ) -> BoxFuture<'_, Result<(), ResourceError>> {
     Box::pin(async move {
         let durable = context.durable;
-        let aggregator = Aggregator::with_events(
-            state,
-            context.host_name,
-            context.event_sink,
-            context.events,
-            context.convoy_engine,
-            context.lifecycles,
-        )
-        .with_origin_resolver_arc(context.origins)
-        .with_discovered_checkouts(context.discovered, namespace)
-        .with_agent_sessions(context.agent_sessions)
-        .with_standing_roles(context.standing_roles)
-        .with_issue_resolver_arc(context.issues)
-        .with_issue_polling_health(issue_polling)
-        .with_engine_namespace(namespace)
-        .with_attentions(durable.attentions(), namespace)
-        .with_clock(context.clock);
+        let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.convoy_engine, context.lifecycles)
+            .with_discovered_checkouts(context.discovered, namespace)
+            .with_agent_sessions(context.agent_sessions)
+            .with_standing_roles(context.standing_roles)
+            .with_issue_resolver_arc(context.issues)
+            .with_issue_polling_health(issue_polling)
+            .with_engine_namespace(namespace)
+            .with_attentions(durable.attentions(), namespace)
+            .with_clock(context.clock);
         aggregator
             .run(
                 AggregatorResolvers::builder()
@@ -97,9 +87,6 @@ pub struct AggregatorContext {
     pub discovered: flotilla_resources::discovered_checkouts::DiscoveredCheckouts,
     pub host_name: HostName,
     pub event_sink: Arc<dyn EventSink>,
-    pub events: broadcast::Receiver<DaemonEvent>,
-    /// The host each replica origin is.
-    pub origins: Arc<dyn OriginHostResolver>,
     pub issues: Arc<dyn IssueMaterializationResolver>,
     /// The engine's provisioning readings.
     pub lifecycles: Arc<dyn ports::LifecycleReads>,

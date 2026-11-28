@@ -16,7 +16,6 @@ use crate::{
     salience::{AttentionFact, RaisedFact, SalienceFacts},
     terminal_health,
 };
-use async_trait::async_trait;
 use flotilla_charter::ops_entry::ENSURED_FROM_ANNOTATION;
 #[cfg(test)]
 use flotilla_daemon_api::event_sink::BroadcastEventSink;
@@ -105,12 +104,6 @@ enum LocalSource {
 
 const LOCAL_SOURCE_PRECEDENCE: [LocalSource; 2] = [LocalSource::Durable, LocalSource::Observed];
 
-/// The host each replica origin is, as this daemon's peers name it.
-#[async_trait]
-pub trait OriginHostResolver: Send + Sync {
-    async fn origin_host_names(&self, origins: &HashSet<flotilla_protocol::NodeId>) -> HashMap<flotilla_protocol::NodeId, HostName>;
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 enum ConvoyProjectionDelivery {
     /// Delivers synchronously during bootstrap, before the runtime loop starts.
@@ -198,8 +191,6 @@ pub struct Aggregator {
     #[builder(skip)]
     known_origins: HashSet<flotilla_protocol::NodeId>,
     emitted_queries: HashSet<QueryId>,
-    #[builder(skip)]
-    origin_resolver: Option<Arc<dyn OriginHostResolver>>,
     /// The engine's provisioning readings (#3629 layer 4).
     lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     #[builder(skip)]
@@ -221,13 +212,11 @@ pub struct Aggregator {
     #[builder(skip = Arc::new(flotilla_resources::SystemClock))]
     clock: Arc<dyn flotilla_resources::Clock>,
     event_sink: Arc<dyn EventSink>,
-    event_rx: broadcast::Receiver<DaemonEvent>,
 }
 
 impl Aggregator {
     #[cfg(test)]
     pub fn new(state: AggregatorProjectionState, local_host: HostName, event_tx: broadcast::Sender<DaemonEvent>) -> Self {
-        let event_rx = event_tx.subscribe();
         // The engine holds none of the test's convoys: their rows show them as stored. A test of
         // its own engine installs one through `with_convoy_engine`.
         // The home follows its log on a runtime, which a synchronous test lacks: it follows on one
@@ -246,14 +235,13 @@ impl Aggregator {
         // Its engine holds no provisioning records; a test of them installs its own readings.
         let lifecycles: &'static flotilla_provisioning_testkit::EngineFixture =
             Box::leak(Box::new(flotilla_provisioning_testkit::EngineFixture::at("detached")));
-        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), event_rx, home.path(), lifecycles.reads())
+        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), home.path(), lifecycles.reads())
     }
 
     pub fn with_events(
         state: AggregatorProjectionState,
         local_host: HostName,
         event_sink: Arc<dyn EventSink>,
-        event_rx: broadcast::Receiver<DaemonEvent>,
         convoy_engine: flotilla_resources::convoy::engine::EngineConvoyPath,
         lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
@@ -296,7 +284,6 @@ impl Aggregator {
             projection_keys: HashSet::new(),
             known_origins: HashSet::new(),
             emitted_queries: HashSet::new(),
-            origin_resolver: None,
             lifecycle_reads,
             issue_materializer: None,
             agent_session_port: Arc::new(crate::ports::NoAgentSessions),
@@ -305,7 +292,6 @@ impl Aggregator {
             agent_session_heard: HashMap::new(),
             clock: Arc::new(flotilla_resources::SystemClock),
             event_sink,
-            event_rx,
         }
     }
 
@@ -363,20 +349,17 @@ impl Aggregator {
         self
     }
 
-    pub fn with_origin_resolver_arc(mut self, resolver: Arc<dyn OriginHostResolver>) -> Self {
-        self.origin_resolver = Some(resolver);
-        self
-    }
     pub fn with_issue_resolver_arc(mut self, resolver: Arc<dyn IssueMaterializationResolver>) -> Self {
         self.issue_materializer = Some(IssueMaterializer::new(self.state.clone(), resolver, self.event_sink.clone()));
         self
     }
+    /// Starts holding `hosts`, as the Host watch delivers them.
     #[cfg(test)]
-    pub fn with_origin_resolver<R>(mut self, resolver: Arc<R>) -> Self
-    where
-        R: OriginHostResolver + 'static,
-    {
-        self.origin_resolver = Some(resolver);
+    pub fn with_hosts(mut self, hosts: impl IntoIterator<Item = ResourceObject<flotilla_resources::Host>>) -> Self {
+        for host in hosts {
+            self.apply_host_event(ReadWatchEvent::Added(ReadResourceObject { object: host, provenance: ResourceProvenance::Local }));
+        }
+        self.refresh_origin_hosts();
         self
     }
 
@@ -436,7 +419,6 @@ impl Aggregator {
         // reconciler plugs into this same initial/change path.
         let mut demand_rx = self.state.subscribe_demand();
         let mut fetch_more_rx = self.state.subscribe_fetch_more();
-        let mut daemon_event_rx = self.event_rx.resubscribe();
         let initial_demand = demand_rx.borrow_and_update().clone();
         if let Some(materializer) = &mut self.issue_materializer {
             materializer.reconcile(initial_demand);
@@ -470,6 +452,9 @@ impl Aggregator {
         let mut durable_project_stream = self.recover_project_watch(durable_projects).await?;
         let mut durable_ensure_stream = self.recover_convoy_ensure_watch(durable_convoy_ensures).await?;
         let mut durable_repository_stream = self.recover_repository_watch(durable_repositories).await?;
+        // Hosts name the origins of every replica row.
+        let (items, mut host_stream) = Self::recover_replica_watch(durable_hosts).await?;
+        self.replace_hosts(items);
         // The engine's checkout commits, at every home, wake the checkout rows and readiness
         // (#3108); subscribed before the first read, so a commit between the two is not missed.
         let mut checkout_changes = Some(self.lifecycle_reads.checkouts().map_err(ResourceError::other)?.changes());
@@ -478,14 +463,12 @@ impl Aggregator {
         // So are clones: a checkout's readiness reads its clone launch.
         let mut clone_changes = Some(self.lifecycle_reads.clones().map_err(ResourceError::other)?.changes());
         self.read_engine_checkouts();
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         // Subscribed before the first read, so a refresh between the two is not missed.
         let mut discovered_changes = self.discovered_checkouts.changes();
         self.rebuild_checkout_rows().await?;
         let (items, mut vessel_stream) = Self::recover_replica_watch(durable_vessels).await?;
         self.readiness_vessels = readiness_resources(items);
-        let (items, mut host_stream) = Self::recover_replica_watch(durable_hosts).await?;
-        self.replace_hosts(items);
         // AgentSessions are the engine's, at every home: followed from the decided store (#3108).
         let mut agent_session_updates = match self.agent_session_port.follow().await {
             Ok(follow) => {
@@ -499,7 +482,7 @@ impl Aggregator {
                 None
             }
         };
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         self.rebuild_local_projection().await;
         self.bootstrapping = false;
         self.projection_delivery = ConvoyProjectionDelivery::Coalesced { deadline: None };
@@ -635,24 +618,6 @@ impl Aggregator {
                         return Err(ResourceError::other("aggregator fetch-more intent channel closed"));
                     }
                 },
-                event = daemon_event_rx.recv() => match event {
-                    Ok(DaemonEvent::RepoRefreshCompleted { .. }) => {}
-                    Ok(DaemonEvent::PeerStatusChanged { .. } | DaemonEvent::HostSnapshot(_) | DaemonEvent::HostRemoved { .. }) => {
-                        self.rebuild_independents_projection().await;
-                        self.rebuild_local_projection().await;
-                        self.rebuild_checkout_rows().await?;
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(skipped, "aggregator lagged behind daemon refresh events");
-                        self.rebuild_independents_projection().await;
-                        self.rebuild_local_projection().await;
-                        self.rebuild_checkout_rows().await?;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err(ResourceError::other("daemon event channel closed"));
-                    }
-                },
                 change = clone_change => match change {
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => self.rebuild_local_projection().await,
                     Err(broadcast::error::RecvError::Closed) => clone_changes = None,
@@ -679,7 +644,7 @@ impl Aggregator {
                             let (items, watch) = Self::recover_replica_watch(durable_vessels).await?;
                             self.readiness_vessels = readiness_resources(items);
                             vessel_stream = watch;
-                            self.refresh_origin_hosts().await;
+                            self.refresh_origin_hosts();
                             self.rebuild_local_projection().await;
                         }
                         Some(Err(error)) => return Err(error),
@@ -698,10 +663,7 @@ impl Aggregator {
                         None => return Err(ResourceError::other("aggregator host watch ended")),
                     };
                     if changed {
-                        self.rebuild_local_projection().await;
-                        if self.rebuild_salience_projection().await {
-                            self.emit_awareness_result_sets().await;
-                        }
+                        self.hosts_changed().await?;
                     }
                 }
                 change = next_checkout_change(&mut checkout_changes) => {
@@ -920,7 +882,7 @@ impl Aggregator {
         };
         let Some((holders, home)) = holders else {
             self.read_engine_checkouts();
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_checkout_rows().await?;
             self.rebuild_local_projection().await;
             return Ok(());
@@ -928,7 +890,7 @@ impl Aggregator {
         self.derive_engine_checkouts();
         let origin = flotilla_protocol::NodeId::new(home.as_str());
         if self.engine_checkout_home.as_deref() != Some(home.as_str()) && !self.known_origins.contains(&origin) {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
         }
         self.rebuild_checkout_rows().await?;
         let keys = self.convoys_holding(&holders);
@@ -1002,7 +964,7 @@ impl Aggregator {
         for key in self.convoys.keys() {
             self.convoy_keys_by_name.entry((key.0.clone(), key.1.clone())).or_default().insert(key.clone());
         }
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         self.rebuild_local_projection().await;
         if let Err(error) = self.rebuild_checkout_rows().await {
             debug!(%error, "could not refresh checkout orphan attention after convoy relist");
@@ -1050,7 +1012,7 @@ impl Aggregator {
         }
         if new_origin {
             let old_hosts = self.origin_hosts.clone();
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             if self.origin_hosts != old_hosts {
                 self.rebuild_local_projection().await;
                 if let Err(error) = self.rebuild_checkout_rows().await {
@@ -1117,7 +1079,7 @@ impl Aggregator {
         let after = parent(&self.readiness_vessels);
         self.reindex_vessel(&key, before.clone(), after.clone());
         if origin.is_some_and(|origin| !self.known_origins.contains(&flotilla_protocol::NodeId::new(origin))) {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_local_projection().await;
             return;
         }
@@ -1190,7 +1152,7 @@ impl Aggregator {
     async fn flush_local_projection(&mut self) {
         let full = std::mem::take(&mut self.projection_full);
         if full {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_convoy_inputs();
         }
         let keys = std::mem::take(&mut self.projection_keys);
@@ -1816,7 +1778,7 @@ impl Aggregator {
             effective_sessions.extend(sessions.iter().map(|(key, session)| (key.clone(), session.clone())));
         }
         self.terminal_sessions = effective_sessions;
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         let salience_changed = self.rebuild_salience_projection().await;
 
         self.publish_independents_projection(salience_changed).await;
@@ -2003,7 +1965,7 @@ impl Aggregator {
         }
     }
 
-    async fn refresh_origin_hosts(&mut self) {
+    fn refresh_origin_hosts(&mut self) {
         let origins = self
             .convoys
             .values()
@@ -2021,11 +1983,20 @@ impl Aggregator {
                     .map(|checkout| flotilla_protocol::NodeId::new(checkout.home.as_str())),
             )
             .collect::<HashSet<_>>();
-        self.known_origins = origins.clone();
-        self.origin_hosts = match &self.origin_resolver {
-            Some(resolver) => resolver.origin_host_names(&origins).await,
-            None => HashMap::new(),
-        };
+        self.known_origins = origins;
+        // Each daemon's Host record names the node it runs as.
+        self.origin_hosts = self
+            .hosts
+            .values()
+            .filter_map(|host| {
+                let description = host.status.as_ref()?.description.as_ref()?;
+                let name = description
+                    .host_name
+                    .clone()
+                    .or_else(|| (!host.spec.display_name.is_empty()).then(|| HostName::new(&host.spec.display_name)))?;
+                Some((description.node.node_id.clone(), name))
+            })
+            .collect();
     }
 
     fn terminal_session_ref(&self, session: &ReadResourceObject<TerminalSession>) -> Option<ResourceRef> {
@@ -2130,6 +2101,18 @@ impl Aggregator {
     }
 
     /// Replace the Host authority; reports whether any vessel mapping input changed.
+    /// A Host names its daemon's node: the rows from that origin take its name, and those from
+    /// an origin it newly names appear.
+    async fn hosts_changed(&mut self) -> Result<(), ResourceError> {
+        self.rebuild_independents_projection().await;
+        self.rebuild_local_projection().await;
+        self.rebuild_checkout_rows().await?;
+        if self.rebuild_salience_projection().await {
+            self.emit_awareness_result_sets().await;
+        }
+        Ok(())
+    }
+
     fn replace_hosts(&mut self, items: Vec<ReadResourceObject<flotilla_resources::Host>>) -> bool {
         let hosts = items.into_iter().map(|read| (read.object.metadata.name.clone(), read.object)).collect::<BTreeMap<_, _>>();
         let changed = hosts.len() != self.hosts.len()
@@ -2684,7 +2667,15 @@ fn repository_source_key(namespace: &str, name: &str, provenance: &ResourceProve
 /// Whether two Host records map placements to the same acting daemon. Covers
 /// every Host field `acting_daemon` reads; extend it with any field read later.
 fn same_host_authority(left: &ResourceObject<flotilla_resources::Host>, right: &ResourceObject<flotilla_resources::Host>) -> bool {
-    left.spec.display_name == right.spec.display_name && left.spec.connection == right.spec.connection
+    left.spec.display_name == right.spec.display_name
+        && left.spec.connection == right.spec.connection
+        && host_naming(left) == host_naming(right)
+}
+
+/// The node a Host's daemon runs as, and the name it gives itself.
+fn host_naming(host: &ResourceObject<flotilla_resources::Host>) -> Option<(&flotilla_protocol::NodeId, &Option<HostName>)> {
+    let description = host.status.as_ref()?.description.as_ref()?;
+    Some((&description.node.node_id, &description.host_name))
 }
 
 /// `ensure`'s row, its state from `reading`; with none the state is unknown.
@@ -2847,6 +2838,7 @@ mod tests {
         time::Duration,
     };
 
+    use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_protocol::{result_set::Rows, PrincipalRef, StandingRoleHold, Subject};
     use flotilla_resources::{
@@ -3419,9 +3411,9 @@ mod tests {
     async fn replicated_session_materializes_remote_vessel_and_federates_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_origin_resolver(Arc::clone(&resolver)));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named.clone()]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
             Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
@@ -3470,9 +3462,9 @@ mod tests {
     async fn replicated_idle_agent_stays_stable_across_refreshes_and_unrelated_rebuilds() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_origin_resolver(resolver));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
             Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
@@ -3519,12 +3511,12 @@ mod tests {
         use flotilla_resources::Clock as _;
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         // The daemon's clock, which the test moves: the deadline is judged against it.
         let clock = Arc::new(ManualClock(std::sync::Mutex::new(Utc::now())));
         let (mut aggregator, _engine) = with_convoy_engine(
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(resolver)
+                .with_hosts([named])
                 .with_clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>),
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
@@ -3602,8 +3594,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("feta-node-id", "feta"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
@@ -3642,8 +3633,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("feta-node-id", "feta"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
         let now = Utc::now();
         aggregator
@@ -3677,8 +3667,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("udder-node-id", "udder"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("udder-node-id", "udder")]),
         );
         let now = Utc::now();
         let provenance = ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("udder-node-id"), last_synced_at: now };
@@ -3800,10 +3789,20 @@ mod tests {
         };
         state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: awareness_query.clone(), since: None }]);
         let (event_tx, mut event_rx) = broadcast::channel(8);
-        let attach_resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        durable
+            .replica_writer::<flotilla_resources::Host>(flotilla_protocol::NodeId::new("feta-node-id"), "flotilla")
+            .replace(
+                &ResourceList {
+                    items: vec![named_host("feta-node-id", "feta")],
+                    resource_version: "1".to_string(),
+                    generation: Some("feta-generation".to_string()),
+                },
+                Utc::now(),
+            )
+            .await
+            .expect("seed the remote daemon's Host");
         let run_state = state.clone();
-        let (aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx).with_origin_resolver(attach_resolver));
+        let (aggregator, _engine) = with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx));
         let run = tokio::spawn(async move { aggregator.run(namespace_resolvers(&durable)).await });
 
         let (convoy, awareness) = timeout(Duration::from_secs(1), async {
@@ -4388,21 +4387,18 @@ mod tests {
         }
     }
 
-    /// The host each replica origin is, as a test's peers name them.
-    #[derive(Default)]
-    struct OriginHosts(HashMap<flotilla_protocol::NodeId, HostName>);
-
-    impl OriginHosts {
-        fn of(origin: &str, host: &str) -> Self {
-            Self(HashMap::from([(flotilla_protocol::NodeId::new(origin), HostName::new(host))]))
-        }
-    }
-
-    #[async_trait]
-    impl OriginHostResolver for OriginHosts {
-        async fn origin_host_names(&self, origins: &HashSet<flotilla_protocol::NodeId>) -> HashMap<flotilla_protocol::NodeId, HostName> {
-            self.0.iter().filter(|(origin, _)| origins.contains(*origin)).map(|(origin, host)| (origin.clone(), host.clone())).collect()
-        }
+    /// The Host record `host`'s daemon writes about itself, running as node `node`.
+    fn named_host(node: &str, host: &str) -> ResourceObject<flotilla_resources::Host> {
+        let identity = flotilla_protocol::HostIdentity {
+            environment_id: flotilla_protocol::EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new(host)),
+            host_name: Some(HostName::new(host)),
+            node: flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host),
+        };
+        flotilla_provisioning_testkit::object::<flotilla_resources::Host>(
+            host,
+            flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
+            flotilla_resources::HostStatus { description: Some(identity.into()), ..Default::default() },
+        )
     }
 
     fn pending_watch<T: Resource>() -> WatchStream<T> {
@@ -4462,18 +4458,8 @@ mod tests {
     async fn replica_convoy_event_work_measurement() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(1024);
-        struct Hosts;
-        #[async_trait]
-        impl OriginHostResolver for Hosts {
-            async fn origin_host_names(
-                &self,
-                origins: &HashSet<flotilla_protocol::NodeId>,
-            ) -> HashMap<flotilla_protocol::NodeId, HostName> {
-                origins.iter().map(|origin| (origin.clone(), HostName::new("remote"))).collect()
-            }
-        }
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_origin_resolver_arc(Arc::new(Hosts)));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_hosts([named_host("remote", "remote")]));
         let mut records = Vec::new();
         for index in 0..320 {
             let mut object = convoy_object(&format!("remote-{index}")).await;
@@ -4488,8 +4474,6 @@ mod tests {
             });
         }
         aggregator.replace_replica_convoys(records.clone()).await;
-        // Keep a mapped origin without a host registry collaborator.
-        aggregator.origin_hosts.insert(flotilla_protocol::NodeId::new("remote"), HostName::new("remote"));
         let before = aggregator.copied_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
@@ -4512,94 +4496,53 @@ mod tests {
         );
     }
 
-    // Unknown roots stay buffered without repeated discovery. When discovering
-    // a new root also resolves an older one, the fallback must project both;
-    // subsequent progress events must return to one-key work.
+    // Behaviour: rows from an origin no Host names wait for one, and progress meanwhile projects
+    // nothing. The Host naming it projects them with their latest state, and later progress
+    // events return to one-key work.
     #[tokio::test]
-    async fn origin_discovery_reprojects_buffered_keys_then_returns_to_keyed_updates() {
-        #[derive(Default)]
-        struct Hosts {
-            mapping: Mutex<HashMap<flotilla_protocol::NodeId, HostName>>,
-            calls: AtomicUsize,
-        }
-        #[async_trait]
-        impl OriginHostResolver for Hosts {
-            async fn origin_host_names(
-                &self,
-                origins: &HashSet<flotilla_protocol::NodeId>,
-            ) -> HashMap<flotilla_protocol::NodeId, HostName> {
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                self.mapping
-                    .lock()
-                    .await
-                    .iter()
-                    .filter(|(root, _)| origins.contains(*root))
-                    .map(|(root, host)| (root.clone(), host.clone()))
-                    .collect()
-            }
-        }
+    async fn rows_from_an_origin_appear_once_a_host_names_it() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(32);
-        let hosts = Arc::new(Hosts::default());
-        let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_origin_resolver_arc(hosts.clone()));
+        let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx));
+        let origin = flotilla_protocol::NodeId::new("first-root");
         let mut first = ReadResourceObject {
             object: convoy_with_vessel("buffered").await,
-            provenance: ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("first-root"),
-                last_synced_at: Utc::now(),
-            },
+            provenance: ResourceProvenance::Replica { origin_root: origin.clone(), last_synced_at: Utc::now() },
         };
         aggregator.replace_replica_convoys(vec![first.clone()]).await;
         assert!(state.result_set().await.rows.as_convoys().unwrap().is_empty());
-        let calls = hosts.calls.load(Ordering::Relaxed);
         let copied = aggregator.copied_convoys.load(Ordering::Relaxed);
         first.object.status.as_mut().unwrap().work.get_mut("implement").unwrap().phase = ResourceWorkPhase::Running;
         for _ in 0..3 {
             aggregator.apply_replica_convoy_event(ReadWatchEvent::Modified(first.clone())).await;
         }
-        assert_eq!(hosts.calls.load(Ordering::Relaxed), calls, "do not rediscover the same unresolved origin per event");
         assert_eq!(aggregator.copied_convoys.load(Ordering::Relaxed), copied);
-        hosts.mapping.lock().await.extend([
-            (flotilla_protocol::NodeId::new("first-root"), HostName::new("first-host")),
-            (flotilla_protocol::NodeId::new("second-root"), HostName::new("second-host")),
-        ]);
-        aggregator
-            .apply_replica_convoy_event(ReadWatchEvent::Added(ReadResourceObject {
-                object: convoy_object("new-origin").await,
-                provenance: ResourceProvenance::Replica {
-                    origin_root: flotilla_protocol::NodeId::new("second-root"),
-                    last_synced_at: Utc::now(),
-                },
-            }))
-            .await;
+
+        let host = ReadResourceObject {
+            object: named_host("first-root", "first-host"),
+            provenance: ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() },
+        };
+        assert!(aggregator.apply_host_event(ReadWatchEvent::Added(host)), "a Host naming a node changes the hosts");
+        aggregator.hosts_changed().await.expect("rows projected");
         let result = state.result_set().await;
         let rows = result.rows.as_convoys().unwrap();
-        assert_eq!(rows.len(), 2, "discovery must also release previously buffered keys");
-        assert_eq!(rows.iter().find(|row| row.resource.name == "buffered").unwrap().resource.host, Some(HostName::new("first-host")));
-        assert_eq!(
-            rows.iter().find(|row| row.resource.name == "buffered").unwrap().vessels[0].phase,
-            WorkPhase::Running,
-            "fallback must use the latest nested child state, not the initial buffered snapshot"
-        );
-        let untouched = rows.iter().find(|row| row.resource.name == "new-origin").unwrap().clone();
-        assert!(aggregator.copied_convoys.load(Ordering::Relaxed) > copied, "the origin-change fallback ran");
+        let buffered = rows.iter().find(|row| row.resource.name == "buffered").expect("the buffered row");
+        assert_eq!(buffered.resource.host, Some(HostName::new("first-host")));
+        assert_eq!(buffered.vessels[0].phase, WorkPhase::Running, "the latest state, not the first buffered one");
+
         let copied = aggregator.copied_convoys.load(Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(Ordering::Relaxed);
-        let calls = hosts.calls.load(Ordering::Relaxed);
         let mut changed = first;
         changed.object.status.as_mut().unwrap().work.get_mut("implement").unwrap().phase = ResourceWorkPhase::Failed;
         aggregator.apply_replica_convoy_event(ReadWatchEvent::Modified(changed)).await;
         assert_eq!(aggregator.copied_convoys.load(Ordering::Relaxed), copied);
         assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed), summarized + 1);
-        assert_eq!(hosts.calls.load(Ordering::Relaxed), calls);
         let result = state.result_set().await;
         assert_eq!(
             result.rows.as_convoys().unwrap().iter().find(|row| row.resource.name == "buffered").unwrap().vessels[0].phase,
             WorkPhase::Failed,
-            "same-key events must refresh changed nested child state"
+            "same-key events refresh changed nested child state"
         );
-        assert_eq!(result.rows.as_convoys().unwrap().iter().find(|row| row.resource.name == "new-origin"), Some(&untouched));
     }
 
     async fn convoy_object(name: &str) -> ResourceObject<Convoy> {
@@ -4827,7 +4770,7 @@ mod tests {
     ) {
         aggregator.engine_checkout_home = Some(home.to_owned());
         aggregator.engine_checkouts = records;
-        aggregator.refresh_origin_hosts().await;
+        aggregator.refresh_origin_hosts();
         aggregator.rebuild_checkout_rows().await.expect("checkout rows");
     }
 
@@ -5052,11 +4995,8 @@ mod tests {
         // Projects, so they must not create awareness tree nodes.
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(16);
-        let resolver = OriginHosts(HashMap::from([
-            (flotilla_protocol::NodeId::new("github-host"), HostName::new("github-host")),
-            (flotilla_protocol::NodeId::new("gitlab-host"), HostName::new("gitlab-host")),
-        ]));
-        let mut aggregator = Aggregator::new(state.clone(), HostName::new("receiver"), event_tx).with_origin_resolver(Arc::new(resolver));
+        let named = [named_host("github-host", "github-host"), named_host("gitlab-host", "gitlab-host")];
+        let mut aggregator = Aggregator::new(state.clone(), HostName::new("receiver"), event_tx).with_hosts(named);
         let mut adopted = Vec::new();
         for (host, url) in [("github-host", "https://github.com/acme/widgets"), ("gitlab-host", "https://gitlab.com/acme/widgets")] {
             let repository = repository_object(url).await;
@@ -6412,8 +6352,8 @@ mod tests {
             for model in [None, Some("gpt-6.1-sol".to_string())] {
                 let state = AggregatorProjectionState::new();
                 let (events, _) = broadcast::channel(16);
-                let mut aggregator = Aggregator::new(state, HostName::new("kiwi"), events)
-                    .with_origin_resolver(Arc::new(OriginHosts::of("remote-placement", "feta")));
+                let mut aggregator =
+                    Aggregator::new(state, HostName::new("kiwi"), events).with_hosts([named_host("remote-placement", "feta")]);
                 let host = HostName::new(if remote { "feta" } else { "kiwi" });
                 let provenance = if remote {
                     let origin = flotilla_protocol::NodeId::new("remote-placement");
@@ -6480,7 +6420,7 @@ mod tests {
             let engine = flotilla_provisioning_testkit::VesselsFixture::at(OWN_HOME);
             let (mut aggregator, _convoys) = with_convoy_engine(
                 Aggregator::new(AggregatorProjectionState::new(), HostName::new("kiwi"), events)
-                    .with_origin_resolver(Arc::new(OriginHosts::of("udder-node", "udder")))
+                    .with_hosts([named_host("udder-node", "udder")])
                     .with_lifecycle_reads(engine.reads.clone()),
             );
             let origin = flotilla_protocol::NodeId::new("udder-node");
@@ -6623,11 +6563,8 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
             let state = AggregatorProjectionState::new();
             let (event_tx, _) = broadcast::channel(128);
-            let resolver = OriginHosts(HashMap::from([
-                (flotilla_protocol::NodeId::new("origin-0"), HostName::new("remote-0")),
-                (flotilla_protocol::NodeId::new("origin-1"), HostName::new("remote-1")),
-            ]));
-            let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_origin_resolver(Arc::new(resolver));
+            let named = [named_host("origin-0", "remote-0"), named_host("origin-1", "remote-1")];
+            let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_hosts(named);
             let object = checkout_object("same-name", "/srv/widgets", RepositoryKey("widgets".into())).await;
             discover_checkouts(&mut aggregator, std::slice::from_ref(&object)).await;
             let mut expected = [None, None];

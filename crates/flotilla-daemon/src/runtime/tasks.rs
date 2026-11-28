@@ -3,7 +3,6 @@
 /// Shared by supervision and the forge-observation health classification.
 pub(super) const AGGREGATOR_CONTROLLER: &str = "aggregator";
 
-use flotilla_daemon_api::daemon::DaemonHandle;
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -1329,8 +1328,6 @@ pub(super) fn spawn_aggregator_task(
                         discovered: daemon.discovered_checkouts(),
                         host_name: daemon.host_name().clone(),
                         event_sink: daemon.event_sink(),
-                        events: daemon.subscribe(),
-                        origins: daemon.clone(),
                         issues: daemon.clone(),
                         lifecycles: daemon.lifecycle_reads(),
                         convoy_engine: daemon.convoy_engine_path(),
