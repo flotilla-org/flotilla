@@ -487,12 +487,9 @@ pub(super) async fn build_local_profile(
     // narrower because it reads docker_container_id. Remove that legacy-input
     // bridge and its recovery filters together at the generated-table move (#3108).
     let docker_available = local_registry.environment_providers.iter().any(|(_, provider)| {
-        provider.capabilities().per_vessel
-            && crew_pool_available(
-                local_registry.terminal_pools.contains_key(&docker_pool),
-                provider.capabilities().per_vessel,
-                provider.receives_host_tools(),
-            )
+        let per_vessel = provider.capabilities().is_some_and(|capabilities| capabilities.per_vessel);
+        per_vessel
+            && crew_pool_available(local_registry.terminal_pools.contains_key(&docker_pool), per_vessel, provider.receives_host_tools())
     });
     let available_agent_adapters = local_registry.agent_adapters.ids().map(ToString::to_string).collect();
 
@@ -646,7 +643,7 @@ pub(super) async fn observe_fulfilment_facts(
         let provider = probe.providers.environment_providers.for_legacy_input(provider_kind).map(|(_, provider)| provider);
         let pool_available = crew_pool_available(
             available_pools.contains(&kind.spec.pool),
-            provider.is_some_and(|provider| provider.capabilities().per_vessel),
+            provider.and_then(|provider| provider.capabilities()).is_some_and(|capabilities| capabilities.per_vessel),
             provider.is_none_or(|provider| provider.receives_host_tools()),
         );
         // A missing terminal pool keeps the kind full.

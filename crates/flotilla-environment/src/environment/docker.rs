@@ -190,8 +190,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
     fn kind(&self) -> super::ProviderKind {
         super::ProviderKind::new(super::EnvironmentClass::Container, "docker")
     }
-    fn capabilities(&self) -> super::ProviderCapabilities {
-        Self::capability_declaration()
+    fn capabilities(&self) -> Option<super::ProviderCapabilities> {
+        Some(Self::capability_declaration())
     }
 
     fn image_build_service(&self, builder: super::OwnedBuilderSettings) -> Option<Arc<dyn super::ImageBuildService>> {

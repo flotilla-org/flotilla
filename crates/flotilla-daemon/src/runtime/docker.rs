@@ -368,7 +368,8 @@ impl DockerControllerRuntime {
         };
         let mut provisioned_mounts = Vec::with_capacity(spec.mounts.len() + material_deliveries.len());
         provisioned_mounts.extend(spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from));
-        deliver_agent_material(&provider.capabilities(), &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
+        let capabilities = provider.capabilities().ok_or("environment provider has not declared its capabilities")?;
+        deliver_agent_material(&capabilities, &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
         let jobs = context.rust_build_jobs().await?;
         let opts = CreateOpts {
             tokens: environment_variables,

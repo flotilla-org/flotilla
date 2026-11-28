@@ -230,7 +230,9 @@ pub struct EnvironmentProviderDescriptor {
     pub kind: flotilla_protocol::provider::ProviderKind,
     pub image_digest: String,
     pub host_version: String,
-    pub module_version: String,
+    /// Absent when the provider does not report the module's version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_version: Option<String>,
     pub capabilities: flotilla_protocol::provider::ProviderCapabilities,
     /// What the provider reports it chose to reach the vessel's agent. Shown,
     /// never decided on. Absent when it reports none, and in records written
