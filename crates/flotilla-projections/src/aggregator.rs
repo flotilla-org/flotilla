@@ -254,7 +254,6 @@ pub struct Aggregator {
     #[builder(skip)]
     origin_resolver: Option<Arc<dyn OriginHostResolver>>,
     /// The engine's provisioning readings (#3629 layer 4).
-    #[builder(skip = Arc::new(crate::ports::NoLifecycleReads))]
     lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     #[builder(skip)]
     change_request_resolver: Option<Arc<dyn ConvoyChangeRequestResolver>>,
@@ -338,7 +337,10 @@ impl Aggregator {
                 Arc::new(flotilla_resources::SystemClock),
                 Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
             )));
-        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), event_rx, home.path())
+        // Its engine holds no provisioning records; a test of them installs its own readings.
+        let lifecycles: &'static flotilla_provisioning_testkit::EngineFixture =
+            Box::leak(Box::new(flotilla_provisioning_testkit::EngineFixture::at("detached")));
+        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), event_rx, home.path(), lifecycles.reads())
     }
 
     pub fn with_events(
@@ -347,6 +349,7 @@ impl Aggregator {
         event_sink: Arc<dyn EventSink>,
         event_rx: broadcast::Receiver<DaemonEvent>,
         convoy_engine: flotilla_resources::convoy::engine::EngineConvoyPath,
+        lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
         Self {
             #[cfg(test)]
@@ -388,7 +391,7 @@ impl Aggregator {
             known_origins: HashSet::new(),
             emitted_queries: HashSet::new(),
             origin_resolver: None,
-            lifecycle_reads: Arc::new(crate::ports::NoLifecycleReads),
+            lifecycle_reads,
             change_request_resolver: None,
             convoy_change_requests: HashMap::new(),
             change_request_refresh_generations: HashMap::new(),
@@ -434,6 +437,7 @@ impl Aggregator {
     }
 
     /// Read engine-held provisioning resources through `reads` (#3629 layer 4).
+    #[cfg(test)]
     pub fn with_lifecycle_reads(mut self, reads: Arc<dyn crate::ports::LifecycleReads>) -> Self {
         self.lifecycle_reads = reads;
         self
@@ -583,7 +587,11 @@ impl Aggregator {
         let mut durable_repository_stream = self.recover_repository_watch(durable_repositories).await?;
         // The engine's checkout commits, at every home, wake the checkout rows and readiness
         // (#3108); subscribed before the first read, so a commit between the two is not missed.
-        let mut checkout_changes = self.lifecycle_reads.checkouts().ok().map(|checkouts| checkouts.changes());
+        let mut checkout_changes = Some(self.lifecycle_reads.checkouts().map_err(ResourceError::other)?.changes());
+        // Environments are the engine's: their changes come from its log (#3108).
+        let mut environment_changes = Some(self.lifecycle_reads.environments().map_err(ResourceError::other)?.changes());
+        // So are clones: a checkout's readiness reads its clone launch.
+        let mut clone_changes = Some(self.lifecycle_reads.clones().map_err(ResourceError::other)?.changes());
         self.read_engine_checkouts();
         self.refresh_origin_hosts().await;
         // Subscribed before the first read, so a refresh between the two is not missed.
@@ -626,10 +634,6 @@ impl Aggregator {
         // An engine edge writes no old record: follow the engine's changes to
         // re-project the convoy's row (#3587 layer 8).
         let mut engine_changes = Some(self.convoy_engine.changes());
-        // Environments are the engine's: their changes come from its log (#3108).
-        let mut environment_changes = self.lifecycle_reads.environments().ok().map(|environments| environments.changes());
-        // So are clones: a checkout's readiness reads its clone launch.
-        let mut clone_changes = self.lifecycle_reads.clones().ok().map(|clones| clones.changes());
         let mut attention_changes = self.attention_port.as_ref().and_then(|port| port.changes());
         // What the forge observers find, their branch probes' finds among it, is on the change
         // request records: a convoy with no change request looks again when they change (#3108).
@@ -8184,6 +8188,18 @@ mod tests {
             ConvoyStatus { phase: ResourceConvoyPhase::Failed, message: Some("missing input 'topic'".into()), ..Default::default() };
 
         assert!(!convoy_is_initializing(Some(&status)));
+    }
+
+    // Behaviour: an aggregator whose engine serves no checkout records does not start; it
+    // returns why, rather than never following them.
+    #[tokio::test(start_paused = true)]
+    async fn an_aggregator_without_the_engines_records_refuses_to_run() {
+        let durable = ResourceBackend::new(InMemoryBackend::default());
+        let (tx, _rx) = broadcast::channel(16);
+        let aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), tx)
+            .with_lifecycle_reads(Arc::new(crate::ports::NoLifecycleReads));
+        let error = aggregator.run(resource_resolvers(&durable)).await.expect_err("no engine records");
+        assert!(error.to_string().contains("checkout records are not served without the engine"), "{error}");
     }
 
     // Behaviour: a convoy whose engine read fails is published as unreadable with the read's

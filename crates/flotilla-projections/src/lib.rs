@@ -54,18 +54,24 @@ pub fn run(
 ) -> BoxFuture<'_, Result<(), ResourceError>> {
     Box::pin(async move {
         let durable = context.durable;
-        let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.events, context.convoy_engine)
-            .with_origin_resolver_arc(context.origins)
-            .with_lifecycle_reads(context.lifecycles)
-            .with_discovered_checkouts(context.discovered, namespace)
-            .with_agent_sessions(context.agent_sessions)
-            .with_standing_roles(context.standing_roles)
-            .with_change_request_resolver_arc(context.change_requests)
-            .with_issue_resolver_arc(context.issues)
-            .with_issue_polling_health(issue_polling)
-            .with_engine_namespace(namespace)
-            .with_attentions(durable.attentions(), namespace)
-            .with_clock(context.clock);
+        let aggregator = Aggregator::with_events(
+            state,
+            context.host_name,
+            context.event_sink,
+            context.events,
+            context.convoy_engine,
+            context.lifecycles,
+        )
+        .with_origin_resolver_arc(context.origins)
+        .with_discovered_checkouts(context.discovered, namespace)
+        .with_agent_sessions(context.agent_sessions)
+        .with_standing_roles(context.standing_roles)
+        .with_change_request_resolver_arc(context.change_requests)
+        .with_issue_resolver_arc(context.issues)
+        .with_issue_polling_health(issue_polling)
+        .with_engine_namespace(namespace)
+        .with_attentions(durable.attentions(), namespace)
+        .with_clock(context.clock);
         aggregator
             .run(
                 AggregatorResolvers::builder()
