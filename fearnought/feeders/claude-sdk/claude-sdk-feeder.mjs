@@ -14,7 +14,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// The SDK, or a scripted stand-in for it in the feeder's test.
+// The SDK, or a scripted stand-in for it in the feeder's test. Whoever sets
+// a feeder's environment can run it as anything already.
 const sdk = process.env.FEARNOUGHT_CLAUDE_SDK;
 const { getSessionInfo, listSessions, query } = await import(sdk ? pathToFileURL(sdk).href : '@anthropic-ai/claude-agent-sdk');
 
@@ -430,8 +431,20 @@ function run(input) {
 // ---- controls from the server, each answered by a reply with its id.
 const KINDS_OF = { 400: 'refused', 404: 'not_found', 409: 'conflict' };
 const refused = (kind, reason) => ({ error: { kind, reason } });
-// A task's output file is sent in parts of at most this many bytes.
+// A task's output file is sent in parts of at most this many bytes, cut
+// only between characters.
 const PART = 256 * 1024;
+function parts(bytes) {
+  const cut = [];
+  let at = 0;
+  do {
+    let end = Math.min(at + PART, bytes.length);
+    while (end < bytes.length && end > at + 1 && (bytes[end] & 0xc0) === 0x80) end--;
+    cut.push(bytes.subarray(at, end).toString('utf-8'));
+    at = end;
+  } while (at < bytes.length);
+  return cut;
+}
 
 async function control(c) {
   if (c.threadId !== threadId) return [refused('not_found', `no thread ${c.threadId}`)];
@@ -448,12 +461,11 @@ async function control(c) {
     case 'read-output': {
       const output = tasks.get(c.taskId)?.output;
       let body;
-      try { body = output && readFileSync(output.path, 'utf-8'); } catch {}
-      if (!body) return [refused('not_found', `no output for task ${c.taskId}`)];
-      const parts = [];
-      for (let at = 0; at === 0 || at < body.length; at += PART) parts.push(body.slice(at, at + PART));
-      return parts.map((data, i) => ({ result: { data, ...(i ? {} : { mediaType: output.mediaType ?? 'text/plain' }) },
-        ...(i < parts.length - 1 ? { more: true } : {}) }));
+      try { body = output && readFileSync(output.path); } catch {}
+      if (body === undefined) return [refused('not_found', `no output for task ${c.taskId}`)];
+      const cut = parts(body);
+      return cut.map((data, i) => ({ result: { data, ...(i ? {} : { mediaType: output.mediaType ?? 'text/plain' }) },
+        ...(i < cut.length - 1 ? { more: true } : {}) }));
     }
     default: return [refused('not_found', `no control ${c.control}`)];
   }
@@ -463,9 +475,9 @@ function controls() {
   createInterface({ input: process.stdin }).on('line', async (line) => {
     let c;
     try { c = JSON.parse(line); } catch { return say(`\n[not a control] ${line}\n`); }
-    let answers;
-    try { answers = await control(c); } catch (err) { answers = [refused('internal', err.message)]; }
-    for (const answer of answers) write({ id: c.id, ...answer });
+    let replies;
+    try { replies = await control(c); } catch (err) { replies = [refused('internal', err.message)]; }
+    for (const reply of replies) write({ id: c.id, ...reply });
   });
 }
 
@@ -473,7 +485,13 @@ const say = (s) => process.stderr.write(s);
 
 if (resumed) cwd = opt('--cwd') ?? (await getSessionInfo(threadId))?.cwd ?? cwd;
 declare();
-const turns = resumed ? history() : 0;
+let turns = 0;
+try {
+  if (resumed) turns = history();
+} catch (err) {
+  say(`\n[history] ${err.message}\n`);
+  process.exit(1);
+}
 setStatus('idle');
 
 // The harness runs on the account's OAuth credentials (`claude login`, or

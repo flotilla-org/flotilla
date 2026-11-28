@@ -109,6 +109,9 @@ background terminals through the app-server's experimental API, which it
 asks for. `--approval` sets Codex's policy for the turns it starts:
 `untrusted`, `on-request` or `never`.
 
+The Claude SDK feeder's test loads a scripted stand-in for the SDK, which
+`FEARNOUGHT_CLAUDE_SDK` names; unset, the feeder imports the SDK itself.
+
 `ci/test-feeders.sh` runs each feeder's tests, against a scripted stand-in
 for its harness, and then `fearnought-client` against the server running
 each one.

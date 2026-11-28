@@ -158,9 +158,10 @@ fn the_claude_sdk_feeder_serves_through_the_client() {
 #[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
 fn the_claude_log_feeder_follows_a_transcript_through_the_client() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../conversation-events/fixtures/claude-code");
-    let case = temp_dir().join(format!("fn-log-{}", id()));
-    let _ = remove_dir_all(&case);
-    copy_dir(&fixtures.join("subagent"), &case);
+    let case = Removed(temp_dir().join(format!("fn-log-{}", id())));
+    let _ = remove_dir_all(&case.0);
+    copy_dir(&fixtures.join("subagent"), &case.0);
+    let case = &case.0;
     let main = "55555555-5555-4555-8555-555555555555";
     let transcript = case.join(format!("{main}.jsonl"));
     let translator = feeders().join("claude-log/claude-to-events.py");
@@ -195,7 +196,15 @@ fn the_claude_log_feeder_follows_a_transcript_through_the_client() {
     let mut file = OpenOptions::new().append(true).open(&transcript).unwrap();
     file.write_all(format!("{record}\n").as_bytes()).unwrap();
     watcher.until_event("the appended prompt, followed", is_text("One more synthetic prompt."));
-    let _ = remove_dir_all(&case);
+}
+
+/// A directory removed however the test ends.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = remove_dir_all(&self.0);
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {

@@ -4,8 +4,9 @@
 // appended to FAKE_SDK_RECORD as JSON lines.
 //
 // A prompt is echoed back, except `ask`, which asks to run a command;
-// `task`, which runs a background task to its end; and `hang`, which waits
-// to be interrupted.
+// `task`, `task big` and `task empty`, which each run a background task to
+// its end, with an output of that size; and `hang`, which waits to be
+// interrupted.
 import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,12 +70,13 @@ export function query({ prompt, options }) {
       const allowed = decision.behavior === 'allow';
       out.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: call, content: allowed ? 'tests pass' : decision.message,
         is_error: !allowed }] }, tool_use_result: {} });
-    } else if (said === 'task') {
-      const output = join(mkdtempSync(join(tmpdir(), 'fake-sdk-')), 'k1.output');
-      writeFileSync(output, 'serving\n');
-      out.push({ type: 'system', subtype: 'task_started', task_id: 'k1', task_type: 'local_bash', description: 'make serve', tool_use_id: `toolu_${n}`,
+    } else if (said.startsWith('task')) {
+      const [id, body] = { task: ['k1', 'serving\n'], 'task big': ['k2', 'é'.repeat(300000)], 'task empty': ['k3', ''] }[said];
+      const output = join(mkdtempSync(join(tmpdir(), 'fake-sdk-')), `${id}.output`);
+      writeFileSync(output, body);
+      out.push({ type: 'system', subtype: 'task_started', task_id: id, task_type: 'local_bash', description: 'make serve', tool_use_id: `toolu_${n}`,
         is_backgrounded: true });
-      out.push({ type: 'system', subtype: 'task_notification', task_id: 'k1', status: 'completed', output_file: output });
+      out.push({ type: 'system', subtype: 'task_notification', task_id: id, status: 'completed', output_file: output });
     } else if (said === 'hang') {
       await new Promise((resolve) => { interrupted = resolve; });
       out.push({ type: 'result', subtype: 'error_during_execution' });

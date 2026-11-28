@@ -129,6 +129,34 @@ test('a background task is listed, its output read in parts, and it stops', asyn
   await idle();
 });
 
+test('an output is read in parts cut between characters, and an empty one is read too', async () => {
+  await prompt('task big');
+  await latest('tasks', (ts) => ts.some((t) => t.id === 'k2' && t.status === 'completed'), 'the big task');
+  const parts = await feeder.askAll({ control: 'read-output', threadId: thread, taskId: 'k2' });
+  assert.equal(parts.length, 3);
+  assert.ok(parts.every((p) => Buffer.byteLength(p.result.data) <= 256 * 1024 && !p.result.data.includes('\ufffd')));
+  assert.equal(parts.map((p) => p.result.data).join(''), 'é'.repeat(300000));
+  await idle();
+  await prompt('task empty');
+  await latest('tasks', (ts) => ts.some((t) => t.id === 'k3' && t.status === 'completed'), 'the empty task');
+  assert.deepEqual((await feeder.askAll({ control: 'read-output', threadId: thread, taskId: 'k3' })).map((p) => p.result),
+    [{ data: '', mediaType: 'text/x-ansi' }]);
+  await idle();
+});
+
+test('stop while an approval waits denies it and drops a queued prompt', async () => {
+  await prompt('ask');
+  await until(() => feeder.recorded().filter((r) => r.call === 'prompt' && r.message.message.content === 'ask').length === 2, 'the second ask');
+  await until(() => feeder.events().at(-1)?.key === 'status' && feeder.events().at(-1).snapshot === 'requires_action', 'the approval');
+  const queued = await feeder.ask({ control: 'run', threadId: thread, input: { mode: 'queue', messages: [{ id: 'm-later', role: 'user', content: 'later' }] } });
+  assert.deepEqual(queued.result, { accepted: true });
+  assert.deepEqual((await feeder.ask({ control: 'stop', threadId: thread })).result, { stopped: true });
+  const decisions = await until(() => { const d = feeder.recorded().filter((r) => r.call === 'canUseTool'); return d.length === 2 && d; }, 'the denial');
+  assert.deepEqual(decisions[1].decision, { behavior: 'deny', message: 'The user stopped the turn.' });
+  await idle();
+  assert.ok(!feeder.recorded().some((r) => r.call === 'prompt' && r.message.message.content === 'later'), 'the queued prompt never went');
+});
+
 test('stop interrupts the turn, which ends cancelled', async () => {
   await prompt('hang');
   await until(() => feeder.recorded().some((r) => r.call === 'prompt' && r.message.message.content === 'hang'), 'the hanging turn');
