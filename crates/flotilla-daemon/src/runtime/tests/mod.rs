@@ -128,6 +128,7 @@ mod engine_turns;
 mod environment_reads;
 mod environments;
 mod forge_identity;
+mod front_door_publication;
 mod health;
 mod heartbeat;
 mod memory_tests;
