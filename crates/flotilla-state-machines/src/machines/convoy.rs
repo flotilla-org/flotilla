@@ -1050,6 +1050,15 @@ pub struct Convoy;
 impl Machine for Convoy {
     const NAME: &'static str = "Convoy";
     const DESCRIBED: &'static [Described] = &[Described::Role { column: "launch_of", role: "caption" }];
+    // A subject link is a reference row under its convoy's subject row, named by its address.
+    const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[(
+        "subjects",
+        &[
+            Described::Parent { column: "resource.name", table: "convoys", key: "metadata.name" },
+            Described::Role { column: "subject", role: "caption" },
+            Described::Role { column: "source", role: "badge" },
+        ],
+    )];
     type Request = ConvoyRequest;
     type Spec = ConvoySpec;
     type State = ConvoyState;

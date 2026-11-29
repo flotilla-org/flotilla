@@ -1397,7 +1397,8 @@ fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
 
 // Behaviour (#4501 acceptance): a binnacle-described client builds the tree from a project down.
 // The listing names `projects` a subject table; a convoy's parent key reaches its project's row,
-// so a session reaches the project through its convoy; the project's card is captioned by its
+// so a session reaches the project through its convoy, as does a change request the convoy links,
+// captioned by its address; an ended convoy's card says why; the project's card is captioned by its
 // name and the convoy's by its role; and the project's attach command renders with its address.
 #[tokio::test]
 async fn a_described_client_reaches_a_project_through_its_convoys() {
@@ -1424,6 +1425,13 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
+    let change_request = flotilla_protocol::Subject {
+        kind: flotilla_protocol::SubjectKind::ChangeRequest,
+        source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
+        id: "5".into(),
+    };
+    let convoy_resource = backend.using::<flotilla_resources::Convoy>("default").get(&launched).await.unwrap();
+    convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1451,9 +1459,24 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
 
     assert_caption(&convoy_rows, &[text(&launched)], "subject-facets");
     assert_caption(&projects, &[text("flotilla")], "Flotilla");
+
+    let links = described(&router, "convoy_subjects").await;
+    let link = links.row_key(&[text("home"), text(&launched), Wire::Int(0)]).expect("the convoy's subject link");
+    let parent = links.row_parent(link).expect("a subject link's parent");
+    assert_eq!((parent.resource(), parent.values.clone()), (Some("convoys"), vec![&text(&launched)]));
+    let linked = convoy_rows.row_key(&[text(&launched)]).expect("the link's parent key reaches its convoy's row");
+    assert_eq!(linked, convoy);
+    assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "forge:github/repo:org%2Frepo/cr:5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
     let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
+
+    convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
+    let convoy_rows = described(&router, "convoys").await;
+    let row = convoy_rows.row_key(&[text(&launched)]).expect("the abandoned convoy's row");
+    let summary = convoy_rows.schema().unwrap().role_fields("badge").find(|field| field.name == "status.message").expect("a summary badge");
+    let cell = convoy_rows.cell(row, convoy_rows.column_key(&summary.name).unwrap());
+    assert_eq!(cell, Some(&binnacle_described::typed(summary, &text("superseded by convoy-b"))));
 }
 
 // Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table

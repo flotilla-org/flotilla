@@ -406,6 +406,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
         described: &[
             Described::Parent { column: "spec.project_ref", table: PROJECTS, key: "metadata.name" },
             Described::Role { column: "spec.role", role: "caption" },
+            Described::Role { column: "status.message", role: "badge" },
         ],
     })
 }
