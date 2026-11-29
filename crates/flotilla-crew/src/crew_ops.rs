@@ -3542,7 +3542,8 @@ impl CrewService {
     /// ("operator" when the delete carries none) and an ended one has nothing left to end. Either
     /// retires in the delete when nothing holds it, so a read after the delete does not list it.
     /// Its vessels, checkouts and sessions are released by their controllers once it has ended,
-    /// and a convoy they still hold retires as they release it.
+    /// and a convoy they still hold retires as they release it. A delete of an ended convoy that
+    /// is still held is refused, naming what holds it.
     pub async fn reap(&self, namespace: &str, name: &str, force: bool, principal: Option<&PrincipalRef>) -> Result<(), String> {
         let convoy = self.resource_backend.clone().using::<ResourceConvoy>(namespace).get(name).await.map_err(|error| error.to_string())?;
         let ended = convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal());
@@ -3561,7 +3562,14 @@ impl CrewService {
             return if ended { Ok(()) } else { Err(format!("convoy `{name}` is not held at this home")) };
         };
         let principal = principal.map_or("operator", |principal| principal.name.as_str());
-        engine.delete(&convoy, principal).await
+        let holds = engine.delete(&convoy, principal).await?;
+        // An open convoy's delete ends it, and its vessels and checkouts release after. An ended
+        // one still held is what the delete could not change, so the holds answer it.
+        if ended && !holds.is_empty() {
+            let holds = holds.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}"));
+        }
+        Ok(())
     }
 }
 

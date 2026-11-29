@@ -93,18 +93,6 @@ async fn a_start_reports_failed_work_without_waiting_for_the_attach_timeout() {
     assert!(matches!(reported, CommandValue::Error { .. }), "{reported:?}");
 }
 
-// A landed convoy has nothing left to end: deleting it succeeds and the convoy is kept, landed.
-#[tokio::test(start_paused = true)]
-async fn deleting_a_landed_convoy_succeeds_and_keeps_it_landed() {
-    let fleet = TestDaemon::builder().start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
-    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false }).await;
-    assert_eq!(deleted, CommandValue::Ok);
-    let kept = fleet.every::<Convoy>().await.into_iter().find(|convoy| convoy.metadata.name == name).expect("the landed convoy is kept");
-    assert_eq!(kept.status.as_ref().map(|status| status.phase), Some(ConvoyPhase::Landed));
-}
-
 // An operator removes a wrong declared remote from a repository without deleting its record.
 #[tokio::test(start_paused = true)]
 async fn an_operator_removes_a_wrong_repository_remote_and_the_record_remains() {

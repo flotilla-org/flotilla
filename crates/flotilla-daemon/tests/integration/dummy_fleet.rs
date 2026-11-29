@@ -865,9 +865,21 @@ async fn a_convoy_ended_before_a_restart_retires_once_its_change_request_closes(
         .await;
 }
 
+// A delete of an ended convoy that its open change request still holds does not answer ok: it
+// names the change request, and the convoy stays.
+#[tokio::test(start_paused = true)]
+async fn deleting_a_held_ended_convoy_names_what_holds_it() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000").start().await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false }).await;
+    let CommandValue::Error { message } = deleted else { panic!("a held convoy's delete is refused: {deleted:?}") };
+    assert!(message.contains("change-request:"), "the refusal names the change request: {message}");
+    assert!(fleet.get::<Convoy>(&name).await.is_some(), "the convoy stays");
+}
+
 /// A coder's convoy abandoned once its change request is submitted, while the change request is
 /// still open.
-pub(crate) async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
+async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
     use flotilla_resources::promises::{PromiseKind, PromiseState};
 
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
