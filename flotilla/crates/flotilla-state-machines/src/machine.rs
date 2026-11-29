@@ -30,6 +30,8 @@ pub trait Machine: Sized + 'static {
     const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[];
     /// What the root table's columns mean to a surface (#4438).
     const DESCRIBED: &'static [Described] = &[];
+    /// What a child table's columns mean to a surface, by the child's table field.
+    const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[];
     /// What a caller asks for when it creates a resource.
     type Request;
     /// What admission fixes. Its columns and collections never change after

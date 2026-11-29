@@ -8,7 +8,7 @@
 //! every literal is a parameter. An address column is matched by its interned id, so `under` and
 //! equality search the `strings` table's `UNIQUE(domain, s)` index.
 use crate::{ddl::text_literal, quote_ident, StoreError};
-use flotilla_schema::{ColumnDef, ColumnType, Filterable, KindRegistry, Table, Value};
+use flotilla_schema::{ColumnDef, ColumnType, Described, Filterable, KindRegistry, Part, Table, Value};
 use rigging_condition::{Checked, Column, ColumnMap, Condition, InternTable, Param, Path};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use std::collections::BTreeMap;
@@ -76,7 +76,7 @@ pub(crate) fn statement(
         .iter()
         .find_map(|set| set.tables.iter().find(|table| table.name == name).map(|table| (set, table)))
         .ok_or_else(|| StoreError::Stream("unknown table".into()))?;
-    let mut table = source.with_natural_references();
+    let mut table = source.with_natural_references().with_read_fields();
     let mut key = vec![ColumnDef::new("resource.home", ColumnType::Text, false), ColumnDef::new("resource.name", ColumnType::Text, false)];
     for column in &mut key {
         column.add_role("key");
@@ -94,6 +94,8 @@ pub(crate) fn statement(
         ("resource.home".to_owned(), Column::Value { expr: "(SELECT s FROM strings WHERE id=i.home)".into(), codes: None }),
         ("resource.name".to_owned(), Column::Value { expr: "(SELECT s FROM strings WHERE id=i.name)".into(), codes: None }),
     ]);
+    // Each read column's expression, for the computed fields after it.
+    let mut read = BTreeMap::new();
     for column in table.key.iter().skip(2).chain(&table.columns) {
         let original = source.key.iter().chain(&source.columns).find(|original| original.name == column.name);
         let expression = if let Some(original) = original {
@@ -120,6 +122,8 @@ pub(crate) fn statement(
                 ColumnType::Frozen => format!("(SELECT bytes FROM objects WHERE hash={value})"),
                 _ => named(value, original),
             }
+        } else if let Some(expression) = read_field(kinds, source, &column.name, &read)? {
+            expression
         } else {
             if let Some(reference) = column.name.strip_suffix(".home") {
                 format!("(SELECT s FROM strings WHERE id=(SELECT home FROM resource_identity WHERE id=t.{}))", quote_ident(reference))
@@ -131,6 +135,7 @@ pub(crate) fn statement(
         };
         filterable.entry(column.name.clone()).or_insert_with(|| Column::Value { expr: expression.clone(), codes: None });
         expressions.push(format!("{expression} AS {}", quote_ident(&column.name)));
+        read.insert(column.name.as_str(), expression);
     }
     let table = table.readable();
     let (clause, arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
@@ -141,6 +146,63 @@ pub(crate) fn statement(
         quote_ident(owner)
     );
     Ok((sql, arguments, table))
+}
+
+/// The expression of `name` when one of `source`'s [`Described::Joined`] or
+/// [`Described::Computed`] marks adds it, from the expressions of the fields before it in `read`.
+fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<&str, String>) -> Result<Option<String>, StoreError> {
+    let unknown = |what: &str| StoreError::Stream(format!("{what} of read field {name}"));
+    for mark in &source.described {
+        match *mark {
+            Described::Joined { table, columns } => {
+                let Some((_, column)) = columns.iter().find(|(field, _)| *field == name) else { continue };
+                let joined =
+                    kinds.iter().find_map(|set| set.tables.iter().find(|candidate| candidate.name == table && candidate.parent.is_none()));
+                if !joined
+                    .and_then(|joined| joined.columns.iter().find(|stored| stored.name == *column))
+                    .is_some_and(|stored| stored.ty == ColumnType::Text)
+                {
+                    return Err(unknown("joined text column"));
+                }
+                return Ok(Some(format!(
+                    "(SELECT j.{} FROM {} j JOIN resource_identity ji ON ji.id=j.id WHERE ji.home=i.home AND ji.name=i.name)",
+                    quote_ident(column),
+                    quote_ident(table)
+                )));
+            }
+            Described::Computed { column, parts } if column == name => {
+                let mut pieces = Vec::new();
+                for part in parts {
+                    let field = |field: &str| read.get(field).cloned().ok_or_else(|| unknown("earlier field"));
+                    pieces.push(match *part {
+                        Part::Text(text) => text_literal(text),
+                        Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
+                        Part::Field { field: from, after, until } => {
+                            let value = field(from)?;
+                            let mut text = match after.chars().count() {
+                                0 => value,
+                                length => format!(
+                                    "CASE WHEN substr({value},1,{length})={} THEN substr({value},{}) END",
+                                    text_literal(after),
+                                    length + 1
+                                ),
+                            };
+                            if let Some(until) = until {
+                                let until = text_literal(&until.to_string());
+                                text = format!(
+                                    "CASE WHEN instr({text},{until})>0 THEN substr({text},1,instr({text},{until})-1) ELSE {text} END"
+                                );
+                            }
+                            text
+                        }
+                    });
+                }
+                return Ok(Some(format!("({})", pieces.join("||"))));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// Every home's last sequence summed: it moves with each entry any home's log adds here.

@@ -843,7 +843,7 @@ impl TableSource {
                     table.key = owner;
                 }
                 // The rows wire names enum values; codes stay in storage (ADR 0047: wire only).
-                table = table.with_natural_references().readable();
+                table = table.with_natural_references().with_read_fields().readable();
                 if let Some(subject) = subject {
                     let mut address = flotilla_schema::ColumnDef::new(ADDRESS, ColumnType::Text, false);
                     address.address = true;

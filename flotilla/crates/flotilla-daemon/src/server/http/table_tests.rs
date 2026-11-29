@@ -11,7 +11,11 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
 use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::{access_delivery::access_key, AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec};
+use flotilla_resources::{
+    access_delivery::access_key,
+    terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
+    AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec,
+};
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
@@ -1264,8 +1268,9 @@ async fn described(router: &Router, table: &str) -> DescribedSource {
 
 // Behaviour (#4438 acceptance): a binnacle-described client finds what a surface opens from the
 // tables alone. The listing names the session subject table and the facet tables. An agent's
-// running launch is a facet of its session and opens its cleat session at its pool and home; an
-// ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
+// running launch is a facet of its session and opens its cleat session through its vessel's
+// Tender publication, with host paths for a viewer on its machine; a session in no vessel has only
+// the host paths, and an ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
 // and its attach command renders with its address.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_finds_subjects_parents_and_facets() {
@@ -1273,11 +1278,20 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let terminals = TerminalsFixture::over_service(&service);
+    let cleat = TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "default@3".into())), ..Default::default() };
     let running = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
-    terminals.ready(&running, "cleat-7", &Default::default());
+    terminals.ready(&running, "cleat-7", &cleat);
     let ended = terminals.request(&TerminalsFixture::agent("v1", "review", "env-a"));
-    terminals.ready(&ended, "cleat-8", &Default::default());
+    terminals.ready(&ended, "cleat-8", &cleat);
     terminals.lost(&ended, "pool restarted");
+    let tool = TerminalLaunchRequest {
+        session: "terminal-tool".into(),
+        vessel: None,
+        source: TerminalLaunchSource::Tool { command: "htop".into() },
+        ..TerminalsFixture::agent("v1", "tool", "env-a")
+    };
+    let standalone = terminals.request(&tool);
+    terminals.ready(&standalone, "cleat-9", &cleat);
     let backend = engine_home_backend();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, paused_clock(), engine.reads());
@@ -1312,14 +1326,23 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let of = launches.row_facet_of(agent).expect("an agent's launch is a facet of its session");
     assert_eq!((of.resource(), of.values.clone()), (Some("agent_session"), vec![&Wire::Text("home".into()), &Wire::Text(running.clone())]));
     let cleat = |row| launches.row_facets(row).into_iter().find(|facet| facet.facet.recipe == "cleat-session").expect("cleat facet");
-    let terminal = cleat(agent);
-    let Opening::Endpoint(endpoint) = &terminal.opening else { panic!("an endpoint") };
     let text = |value: &str| Wire::Text(value.into());
+    let opened = |row| {
+        let Opening::Endpoint(endpoint) = cleat(row).opening else { panic!("an endpoint") };
+        endpoint.into_iter().map(|(field, value)| (field.to_owned(), value.clone())).collect::<BTreeMap<_, _>>()
+    };
+    let host_paths = [("session", "cleat-7"), ("host", "home"), ("runtime_root", "/run/cleat"), ("daemon", "default@3")]
+        .map(|(f, v)| (f.to_owned(), text(v)));
+    let publication = terminals.record(&running).cleat_endpoint().expect("a cleat endpoint").publication("v1");
+    let published = [("scope", publication.scope), ("name", publication.name), ("label", publication.label)];
+    assert_eq!(opened(agent), host_paths.clone().into_iter().chain(published.map(|(f, v)| (f.to_owned(), Wire::Text(v)))).collect());
+    assert!(cleat(agent).reachable);
+    let unpublished = opened(key(&launches, &standalone));
     assert_eq!(
-        (endpoint.get("session"), endpoint.get("pool"), endpoint.get("host")),
-        (Some(&&text("cleat-7")), Some(&&text("cleat")), Some(&&text("home")))
+        unpublished.keys().collect::<Vec<_>>(),
+        ["daemon", "host", "runtime_root", "session"],
+        "a session in no vessel has only host paths"
     );
-    assert!(terminal.reachable);
     let gone = cleat(key(&launches, &ended));
     assert!(!gone.reachable, "an ended terminal cannot be reached");
     assert_eq!(gone.reason, Some("Lost"));
@@ -1351,7 +1374,8 @@ fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
 
 // Behaviour (#4501 acceptance): a binnacle-described client builds the tree from a project down.
 // The listing names `projects` a subject table; a convoy's parent key reaches its project's row,
-// so a session reaches the project through its convoy; the project's card is captioned by its
+// so a session reaches the project through its convoy, as does a change request the convoy links,
+// captioned by its address; an ended convoy's card says why; the project's card is captioned by its
 // name and the convoy's by its role; and the project's attach command renders with its address.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_reaches_a_project_through_its_convoys() {
@@ -1378,6 +1402,13 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
+    let change_request = flotilla_protocol::Subject {
+        kind: flotilla_protocol::SubjectKind::ChangeRequest,
+        source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
+        id: "5".into(),
+    };
+    let convoy_resource = backend.using::<flotilla_resources::Convoy>("default").get(&launched).await.unwrap();
+    convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1401,9 +1432,24 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
 
     assert_caption(&convoy_rows, &[text(&launched)], "subject-facets");
     assert_caption(&projects, &[text("flotilla")], "Flotilla");
+
+    let links = described(&router, "convoy_subjects").await;
+    let link = links.row_key(&[text("home"), text(&launched), Wire::Int(0)]).expect("the convoy's subject link");
+    let parent = links.row_parent(link).expect("a subject link's parent");
+    assert_eq!((parent.resource(), parent.values.clone()), (Some("convoys"), vec![&text(&launched)]));
+    let linked = convoy_rows.row_key(&[text(&launched)]).expect("the link's parent key reaches its convoy's row");
+    assert_eq!(linked, convoy);
+    assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "forge:github/repo:org%2Frepo/cr:5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
     let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
+
+    convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
+    let convoy_rows = described(&router, "convoys").await;
+    let row = convoy_rows.row_key(&[text(&launched)]).expect("the abandoned convoy's row");
+    let summary = convoy_rows.schema().unwrap().role_fields("badge").find(|field| field.name == "status.message").expect("a summary badge");
+    let cell = convoy_rows.cell(row, convoy_rows.column_key(&summary.name).unwrap());
+    assert_eq!(cell, Some(&binnacle_described::typed(summary, &text("superseded by convoy-b"))));
 }
 
 // Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table

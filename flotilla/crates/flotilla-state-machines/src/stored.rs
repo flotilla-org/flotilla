@@ -134,6 +134,10 @@ where
             column.properties.insert("previous_generation_default".into(), (*default).into());
         }
         tables.tables[0].described.extend_from_slice(M::DESCRIBED);
+        for (field, described) in M::DESCRIBED_CHILDREN {
+            let table = tables.tables.iter_mut().find(|table| table.field == *field).expect("a described child names a table");
+            table.described.extend_from_slice(described);
+        }
         tables
     }
 
