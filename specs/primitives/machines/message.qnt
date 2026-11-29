@@ -65,7 +65,7 @@ module message {
                   else if (o.met) Refused(ExpectationMet) else Moved(s)
               | Undeliverable => match s {
                   | Pending(_) => if (o.receipt) Refused(ReceiptConfirmed)
-                      else if (o.noConsumerPastThreshold or o.failure) Moved(s) else Refused(MissingEvidence)
+                      else if (o.noConsumerPastThreshold) Moved(s) else Refused(MissingEvidence)
                   | _ => Refused(WrongState)
                 }
               | Superseded => if (o.supersedes) Moved(s) else Refused(MissingEvidence)

@@ -515,6 +515,60 @@ async fn early_tries_count_none_and_the_limit_counts_due_ones() {
     assert_eq!(tries(&world) as u32, 21 + limit.max_failures - 1);
 }
 
+/// A failure that says nothing of the resource, as a lookup dropped before it was answered.
+fn uncounted(detail: &str) -> ProviderFailure {
+    ProviderFailure::uncounted(Cause::new(CauseCategory::Transient, detail))
+}
+
+// A failure that says nothing of the resource counts none and is tried again on the kind's
+// backoff, not at once: until that time comes, the resource is not tried again.
+#[tokio::test(start_paused = true)]
+async fn an_uncounted_failure_is_tried_again_on_the_backoff() {
+    let clock = Arc::new(VirtualClock::new(chrono::Utc::now()));
+    let mut world = World::open();
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(uncounted("dropped")), Err(uncounted("dropped"))]));
+    world.start_with(Arc::clone(&clock) as Arc<dyn Clock>);
+    world.request("a");
+    world.until("a tried", |world| !world.actuator.script().realised.is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(world.actuator.script().realised, ["a"], "not tried again before its backoff");
+    let backoff = <EnvironmentKind as flotilla_state_machines::machines::lifecycle::LifecycleKind>::policy().cap;
+    for _ in 0..2 {
+        clock.advance(chrono::Duration::microseconds(backoff));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    world.until("a realised", |world| world.state("a").realised()).await;
+    assert_eq!(world.actuator.script().realised, ["a", "a", "a"]);
+    assert_eq!(world.edges("a"), [LifecycleEdgeKind::Realise], "its uncounted failures wrote nothing");
+}
+
+// After a restart, a requested resource that failed before is observed at start. One whose
+// observation fails, and one found absent, is realised on its kind's backoff, not observed again
+// and left: a lookup that failed while the daemon was down is tried again.
+#[tokio::test(start_paused = true)]
+async fn a_requested_resource_not_found_at_start_is_realised_on_its_backoff() {
+    let clock = Arc::new(VirtualClock::new(chrono::Utc::now()));
+    let mut world = World::open();
+    let failed = Step::Attempted(flotilla_state_machines::Outcome::Failed {
+        cause: Cause::new(CauseCategory::Transient, "branch lookup dropped"),
+        retryable: true,
+    });
+    for name in ["unobservable", "absent"] {
+        world.request(name);
+        world.environments.step(name, &failed, World::now()).expect("failed before the restart");
+    }
+    world
+        .actuator
+        .script()
+        .unobservable
+        .insert("unobservable".into(), VecDeque::from([Cause::new(CauseCategory::Transient, "unreachable")]));
+    world.start_with(Arc::clone(&clock) as Arc<dyn Clock>);
+    let backoff = <EnvironmentKind as flotilla_state_machines::machines::lifecycle::LifecycleKind>::policy().cap;
+    clock.advance(chrono::Duration::microseconds(backoff));
+    world.until("both realised", |world| world.state("unobservable").realised() && world.state("absent").realised()).await;
+    assert!(world.actuator.script().unobservable["unobservable"].is_empty(), "its failed observation was made");
+}
+
 /// A retryable failure whose provider names when time alone could fix it.
 fn failure_until(detail: &str, retry_at: Timestamp) -> ProviderFailure {
     ProviderFailure { retry_at: Some(retry_at), ..failure(detail, true) }

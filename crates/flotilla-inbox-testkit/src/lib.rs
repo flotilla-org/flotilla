@@ -247,8 +247,9 @@ pub async fn gates<F: Factory>(factory: &F) {
     backend.drop(&message, DropReason::Superseded { by: newer }).await.expect("supersession");
 }
 
-/// Behaviour: receipts exclude Undeliverable, failure evidence permits it only
-/// without receipts; withdrawal may instead cite an observed failed condition.
+/// Behaviour: receipts exclude Undeliverable; a consumer's failure evidence permits
+/// only Failed, never Undeliverable; withdrawal may instead cite an observed failed
+/// condition.
 pub async fn receipt_and_condition_gates<F: Factory>(factory: &F) {
     let Harness { backend, evidence } = factory.create();
     let a = consumer("a");
@@ -275,7 +276,8 @@ pub async fn receipt_and_condition_gates<F: Factory>(factory: &F) {
     backend.bind(inbox(), a).await.expect("bound");
     let message = backend.enqueue(spec()).await.expect("failure message");
     evidence.world.lock().expect("world").delivery_failure.put(&Ref::new(&message), ());
-    backend.drop(&message, DropReason::Undeliverable).await.expect("published failure");
+    refused(backend.drop(&message, DropReason::Undeliverable).await, MessageRefusal::MissingEvidence);
+    backend.drop(&message, DropReason::Failed { detail: "refused".into() }).await.expect("published failure");
 }
 
 /// Behaviour: unbound inboxes have no pending turns. Admission rejects unknown
