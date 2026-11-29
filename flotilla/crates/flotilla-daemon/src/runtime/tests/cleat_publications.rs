@@ -29,8 +29,9 @@ use tokio::{
 };
 
 use crate::runtime::{
-    cleat_publications::{carried, follow, CarriedDaemon, CleatPublisher, CleatSockets, TENDER_CONDITION_TYPE},
+    cleat_publications::{carried, follow, CarriedDaemon, CleatPublisher, CleatSockets},
     health::RuntimeHealth,
+    tender_link::TENDER_CONDITION_TYPE,
 };
 
 const VESSEL: &str = "convoy-7-work#3";

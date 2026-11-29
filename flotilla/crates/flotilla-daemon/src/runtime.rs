@@ -12,6 +12,7 @@ mod credentials;
 mod discovery;
 mod docker;
 mod environments;
+mod front_door_publication;
 mod health;
 mod ports;
 mod primitives;
@@ -22,6 +23,7 @@ mod seed;
 pub(crate) mod ssh_host_vessels;
 mod state;
 mod tasks;
+mod tender_link;
 mod terminal;
 mod vessel_requests_controller;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
@@ -105,7 +107,7 @@ pub struct RuntimeOptions {
     /// HTTP while it has one, and keep command hooks otherwise.
     pub hook_endpoint: Option<crate::server::HookEndpoint>,
     /// The Tender runtime directory of the account flotillad runs as, or why it has none: this
-    /// daemon publishes its vessels' Cleat daemons there (#4401). In-process runtimes publish nothing.
+    /// daemon publishes its vessels' Cleat daemons and its HTTP front door there. In-process runtimes publish nothing.
     pub tender_runtime: Option<Result<PathBuf, String>>,
 }
 
@@ -716,6 +718,11 @@ impl StartupRestoration {
                 runtime_health.clone(),
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
+            if let Some(socket) = state.daemon.daemon_socket_path().await {
+                let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
+                let front_door = Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket));
+                controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(front_door)));
+            }
         }
         controller_tasks.extend(
             spawn_controller_loops(

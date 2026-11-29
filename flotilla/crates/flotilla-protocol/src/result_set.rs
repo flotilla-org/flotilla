@@ -878,6 +878,14 @@ pub struct CleatEndpoint {
 /// The protocol label of a Cleat daemon's Tender publication.
 pub const CLEAT_PUBLICATION_LABEL: &str = "cleat";
 
+/// The protocol label of flotillad's HTTP front door publication.
+pub const FRONT_DOOR_PUBLICATION_LABEL: &str = "http";
+
+/// The name of flotillad's HTTP front door publication, under its Tender instance's own scope
+/// (`tender/<fingerprint>`): a viewer computes the Binding's Local Endpoint from the host's scope
+/// and this name.
+pub const FRONT_DOOR_PUBLICATION_NAME: &str = "flotilla/http";
+
 /// The Tender identity a vessel's Cleat daemon is published under (#4401), and its label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleatPublication {
