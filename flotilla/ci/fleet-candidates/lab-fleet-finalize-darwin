@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tarfile
@@ -565,74 +564,6 @@ def completed_generation(source_match, package_metadata, source_generation):
     )
 
 
-def git(arguments, cwd=None, environment=None):
-    try:
-        result = subprocess.run(["git", *arguments], cwd=cwd, env=environment, text=True, capture_output=True)
-    except OSError as error:
-        raise FinalizationError(f"cannot run git: {error}") from error
-    if result.returncode != 0:
-        raise FinalizationError(f"git {arguments[0]} failed: {(result.stderr or result.stdout).strip()}")
-    return result.stdout
-
-
-def generation_run(generation):
-    return int(GENERATION_PATTERN.fullmatch(generation).group("run"))
-
-
-def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, generations):
-    """Moves channel NAME to GENERATIONS with the next sequence, as one commit pushed to REPOSITORY.
-
-    Pushing is the authority to move a channel: the deploy key can push only to the channel
-    repository. A channel already naming these generations is left as it is; one naming a later
-    run is never moved back.
-    """
-    ssh = " ".join(shlex.quote(part) for part in (
-        "ssh", "-i", deploy_key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
-    ))
-    environment = {**os.environ, "GIT_SSH_COMMAND": ssh, "GIT_TERMINAL_PROMPT": "0"}
-    with tempfile.TemporaryDirectory(prefix="lab-fleet-finalize-channel-") as directory:
-        checkout = Path(directory) / "channels"
-        git(["clone", "--quiet", "--depth", "1", "--branch", branch, repository, str(checkout)], environment=environment)
-        path = checkout / "channels" / f"{name}.json"
-        previous = None
-        if path.exists():
-            try:
-                previous = validation.validate_channel(parse_json(path.read_bytes(), f"channel {name}"), name)
-            except validation.ValidationError as error:
-                raise FinalizationError(f"the committed channel {name} is invalid: {error}") from error
-        if previous is not None and previous["generations"] == generations:
-            print(f"channel {name} already names these generations at sequence {previous['sequence']}")
-            return previous["sequence"]
-        if previous is not None:
-            for platform, entry in previous["generations"].items():
-                if platform in generations and generation_run(entry["generation"]) > generation_run(generations[platform]["generation"]):
-                    raise FinalizationError(
-                        f"channel {name} names {entry['generation']} for {platform}, from a later run than "
-                        f"{generations[platform]['generation']}; not moving it back"
-                    )
-        document = {
-            "schema": validation.CHANNEL_SCHEMA,
-            "channel": name,
-            "sequence": 1 if previous is None else previous["sequence"] + 1,
-            "flotilla": flotilla,
-            "generations": generations,
-        }
-        try:
-            validation.validate_channel(document, name)
-        except validation.ValidationError as error:
-            raise FinalizationError(f"cannot write channel {name}: {error}") from error
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(document, indent=2) + "\n")
-        git(["add", str(path.relative_to(checkout))], cwd=checkout, environment=environment)
-        git(["-c", "user.name=lab-fleet-finalize", "-c", "user.email=lab-fleet-finalize@raclette",
-             "commit", "--quiet", "-m", f"channel {name}: sequence {document['sequence']}, flotilla {flotilla[:12]}"],
-            cwd=checkout, environment=environment)
-        git(["push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"], cwd=checkout, environment=environment)
-    print(f"channel {name} moved to sequence {document['sequence']}")
-    return document["sequence"]
-
-
 def parse_args():
     parser = argparse.ArgumentParser(description="Verify and finalize one centrally signed Darwin generation")
     parser.add_argument("source_generation", nargs="?")
@@ -656,7 +587,7 @@ def parse_args():
     parser.add_argument("--expected-team-id", required=True)
     parser.add_argument("--expected-entitlements-file", required=True)
     channel = parser.add_argument_group("channel", "after finalizing, move this channel to the generations (all four together)")
-    channel.add_argument("--channel", help="the channel to move, for example dev")
+    channel.add_argument("--channel", help="the channel to move, for example candidate")
     channel.add_argument("--channel-repository", help="the channel repository's SSH URL")
     channel.add_argument("--channel-deploy-key", help="the deploy key that can push only to the channel repository")
     channel.add_argument("--channel-known-hosts", help="the known_hosts file the channel repository's host is pinned in")
@@ -803,18 +734,22 @@ def main():
     print(f"finalized {generation}")
     if args.channel:
         # Linux installs the promoted generation; Darwin needs the signed one finalized here.
-        commit_channel(
-            args.channel_repository,
-            args.channel_branch,
-            args.channel,
-            args.channel_deploy_key,
-            args.channel_known_hosts,
-            sources["flotilla"],
-            {
-                "linux-x86_64": {"generation": args.source_generation, "manifest_sha256": sha256(source_bytes)},
-                "darwin-aarch64": {"generation": generation, "manifest_sha256": sha256(generation_bytes)},
-            },
-        )
+        try:
+            validation.commit_channel(
+                args.channel_repository,
+                args.channel_branch,
+                args.channel,
+                args.channel_deploy_key,
+                args.channel_known_hosts,
+                sources["flotilla"],
+                {
+                    "linux-x86_64": {"generation": args.source_generation, "manifest_sha256": sha256(source_bytes)},
+                    "darwin-aarch64": {"generation": generation, "manifest_sha256": sha256(generation_bytes)},
+                },
+                "lab-fleet-finalize@raclette",
+            )
+        except validation.ValidationError as error:
+            raise FinalizationError(str(error)) from error
 
 
 if __name__ == "__main__":

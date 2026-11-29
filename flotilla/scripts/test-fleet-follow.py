@@ -28,16 +28,17 @@ FLOTILLA = {generation: generation.split("-f")[1].split("-c")[0] * 4 for generat
 CHANNEL_TOKEN = "channel-token"
 NTFY_TOKEN = "ntfy-token"
 WAIT = 120
+HOST = os.uname().nodename.split(".")[0]
 
 
 def manifest_sha256(generation):
     return hashlib.sha256((FIXTURES / generation / "generation.json").read_bytes()).hexdigest()
 
 
-def channel(sequence, generation, digest=None, platform="linux-x86_64"):
+def channel(sequence, generation, digest=None, platform="linux-x86_64", name="dev"):
     return {
         "schema": 1,
-        "channel": "dev",
+        "channel": name,
         "sequence": sequence,
         "flotilla": FLOTILLA[generation][:40],
         "generations": {platform: {"generation": generation, "manifest_sha256": digest or manifest_sha256(generation)}},
@@ -49,7 +50,9 @@ class StandIn:
 
     def __init__(self):
         self.channel = None
+        self.candidate = None
         self.reads = queue.Queue()
+        self.candidate_reads = queue.Queue()
         self.connections = queue.Queue()
         self.posts = queue.Queue()
         self.streams = []
@@ -64,7 +67,9 @@ class StandIn:
             def do_GET(self):
                 url = urlsplit(self.path)
                 if url.path == "/api/v1/repos/lab/fleet-channels/raw/channels/dev.json":
-                    stand_in.serve_channel(self, parse_qs(url.query))
+                    stand_in.serve_channel(self, parse_qs(url.query), stand_in.channel, stand_in.reads)
+                elif url.path == "/api/v1/repos/lab/fleet-channels/raw/channels/candidate.json":
+                    stand_in.serve_channel(self, parse_qs(url.query), stand_in.candidate, stand_in.candidate_reads)
                 elif url.path == "/fleet-channels/json":
                     stand_in.serve_stream(self, parse_qs(url.query).get("since", [None])[0])
                 else:
@@ -92,14 +97,14 @@ class StandIn:
         self.server.shutdown()
         self.server.server_close()
 
-    def serve_channel(self, handler, query):
+    def serve_channel(self, handler, query, document, reads):
         if handler.headers.get("Authorization") != f"token {CHANNEL_TOKEN}" or query.get("ref") != ["main"]:
             handler.send_error(403)
             return
-        content = json.dumps(self.channel).encode()
+        content = json.dumps(document).encode()
         etag = f'"{hashlib.sha256(content).hexdigest()}"'
         unchanged = handler.headers.get("If-None-Match") == etag
-        self.reads.put(304 if unchanged else 200)
+        reads.put(304 if unchanged else 200)
         handler.send_response(304 if unchanged else 200)
         handler.send_header("ETag", etag)
         handler.send_header("Content-Length", "0" if unchanged else str(len(content)))
@@ -148,7 +153,7 @@ class FollowTests(unittest.TestCase):
                 follower.kill()
                 follower.wait()
 
-    def environment(self, darwin=False):
+    def environment(self, darwin=False, **extra):
         platform = {
             "FLEET_INSTALL_UNAME_S": "Darwin",
             "FLEET_INSTALL_UNAME_M": "arm64",
@@ -175,6 +180,8 @@ class FollowTests(unittest.TestCase):
             "FLEET_INSTALL_API_URL": f"{self.stand_in.url}/api/v1",
             "FLEET_INSTALL_PACKAGE_URL": "https://test.invalid/api/packages",
             "FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS": "30",
+            "FLEET_CANARY_LOG": f"{self.home}.canary.log",
+            **extra,
         }
 
     def install(self, *args, expect=0, darwin=False):
@@ -190,10 +197,10 @@ class FollowTests(unittest.TestCase):
     def current(self):
         return os.path.basename(os.readlink(self.fleet_root / "current"))
 
-    def follow(self):
+    def follow(self, **extra):
         log = open(f"{self.home}.follow.{len(self.followers)}.log", "w+")
         self.addCleanup(log.close)
-        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(), stdout=log, stderr=subprocess.STDOUT)
+        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(**extra), stdout=log, stderr=subprocess.STDOUT)
         self.followers.append(follower)
         follower.log = log
         return follower
@@ -226,6 +233,19 @@ class FollowTests(unittest.TestCase):
         calls = self.systemctl_log.read_text().splitlines()
         self.assertIn("--user enable fleet-follow.service", calls)
         self.assertEqual(calls[-1], "--user restart fleet-follow.service")
+
+    def test_channel_naming_the_current_generation_follows_without_reinstalling(self):
+        self.install(GENERATION_ONE)
+        self.systemctl_log.write_text("")
+        self.stand_in.channel = channel(5, GENERATION_ONE)
+        output = self.install("channel", "dev")
+        self.assertIn(f"generation {GENERATION_ONE} is current; following channel dev", output)
+        self.assertNotIn("handing off activation", output)
+        self.assertEqual(self.systemctl_log.read_text().splitlines(),
+                         ["--user daemon-reload", "--user enable fleet-follow.service", "--user restart fleet-follow.service"])
+        unit = (self.home / ".config/systemd/user/fleet-follow.service").read_text()
+        self.assertIn('ExecStart="%h/.local/opt/flotilla-fleet/current/install.sh" follow dev\n', unit)
+        self.assertIn(f"channel: dev sequence 5 names {GENERATION_ONE}", self.install("status"))
 
     def test_darwin_channel_install_bootstraps_the_follow_agent_and_never_unloads_it(self):
         self.stand_in.channel = channel(5, GENERATION_ONE, platform="darwin-aarch64")
@@ -281,7 +301,7 @@ class FollowTests(unittest.TestCase):
         events.put("m1")
         self.assertEqual(self.read(), 200)
         title, body = self.post()
-        self.assertEqual(title, f"fleet-install {os.uname().nodename.split('.')[0]}")
+        self.assertEqual(title, f"fleet-install {HOST}")
         self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", body)
         self.assertEqual(self.current(), GENERATION_TWO)
         # The same process, now the new generation's installer, subscribes from the message it
@@ -317,6 +337,62 @@ class FollowTests(unittest.TestCase):
         self.ended(follower, events)
         self.assertTrue(self.stand_in.posts.empty())
         self.assertEqual(self.current(), GENERATION_ONE)
+
+    def canary_runner(self):
+        """Makes this host a canary runner moving `dev` in a bare repository standing in for lab/fleet-channels."""
+        remote = self.home / "fleet-channels.git"
+        seed = self.home / "seed"
+        git = lambda *arguments: subprocess.run(["git", *arguments], check=True, capture_output=True, text=True).stdout
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(remote))
+        git("clone", "--quiet", str(remote), str(seed))
+        (seed / "channels").mkdir()
+        (seed / "channels/dev.json").write_text(json.dumps(self.stand_in.channel))
+        git("-C", str(seed), "add", "channels/dev.json")
+        git("-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "seed")
+        git("-C", str(seed), "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        (self.home / ".config/flotilla/fleet-follow.json").write_text(json.dumps({
+            "ntfy_url": self.stand_in.url,
+            "canary": {"from": "candidate", "to": "dev", "push_url": str(remote),
+                       "deploy_key": str(self.home / "deploy-key"), "known_hosts": str(self.home / "known_hosts")},
+        }))
+        return lambda: json.loads(git("--git-dir", str(remote), "show", "main:channels/dev.json"))
+
+    def test_canary_runner_probes_the_candidate_generation_and_moves_dev_to_it(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        committed_dev = self.canary_runner()
+        self.stand_in.candidate = channel(4, GENERATION_TWO, name="candidate")
+        follower = self.follow()
+        _, events = self.connected()
+        self.assertEqual(self.stand_in.candidate_reads.get(timeout=WAIT), 200)
+        title, body = self.post()
+        self.assertEqual(title, f"fleet-canary {HOST}")
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel candidate sequence 4 passed its canary; "
+                      "channel dev moved to sequence 2", body)
+        self.assertEqual(Path(f"{self.home}.canary.log").read_text(), f"{self.fleet_root}/releases/{GENERATION_TWO}\n")
+        self.assertEqual(committed_dev(), {**self.stand_in.candidate, "channel": "dev", "sequence": 2})
+        # The runner installs only what dev names.
+        self.assertEqual(self.read(), 200)
+        self.assertEqual(self.current(), GENERATION_ONE)
+        self.ended(follower, events)
+
+    def test_failed_canary_reports_unhealthy_leaves_dev_and_is_not_rerun_until_the_candidate_moves(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        committed_dev = self.canary_runner()
+        self.stand_in.candidate = channel(4, GENERATION_TWO, name="candidate")
+        follower = self.follow(FLEET_CANARY_EXIT="1")
+        _, events = self.connected()
+        self.assertEqual(self.stand_in.candidate_reads.get(timeout=WAIT), 200)
+        _, body = self.post()
+        self.assertIn(f"UNHEALTHY: the canary of generation {GENERATION_TWO} from channel candidate sequence 4 failed", body)
+        self.assertIn("channel dev was not moved", body)
+        self.assertEqual(committed_dev()["sequence"], 1)
+        self.assertEqual(self.read(), 200)
+        events.put("m1")
+        self.assertEqual(self.stand_in.candidate_reads.get(timeout=WAIT), 304)
+        self.assertEqual(self.read(), 304)
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+        self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
 
     def test_hold_file_pauses_following_until_released(self):
         self.install_from_channel(1, GENERATION_ONE)

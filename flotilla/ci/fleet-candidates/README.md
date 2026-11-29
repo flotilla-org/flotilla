@@ -25,8 +25,9 @@ completed release and cannot update a fleet pin or be installed directly.
 
 Each artifact contains a tar archive, adjacent SHA-256 and JSON metadata, and
 the fleet installer plus its canonical generation validator inside the archive.
-On a fresh install, the separately obtained bootstrap `fleet-install` verifies
-and activates the first generation itself. On an upgrade, the running installer
+On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
+activates the first generation itself; every activation writes
+`~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer
 fully verifies and stages the incoming generation, then delegates activation to
 that generation's `install.sh`. Cleat's current dynamic
 `libghostty-vt` dependency is included under `lib/` with a relative runtime
@@ -397,14 +398,14 @@ Angle-bracketed digests above are abbreviated metavariables. The two
 `signing` objects must be byte-for-byte equal, and their certificate digest
 must also equal `central_signing.certificate_sha256`.
 
-Bootstrap the reviewed command and package-read-only credential on each
-consumer:
+Bootstrap each consumer with the package-read-only credential and one install
+from a reviewed checkout, which writes the managed `~/.local/bin/fleet-install`:
 
 ```sh
-install -d "$HOME/.local/bin" "$HOME/.config/flotilla"
-install -m 0755 scripts/fleet-install "$HOME/.local/bin/fleet-install"
+install -d "$HOME/.config/flotilla"
 install -m 0600 /path/to/fleet-reader-token \
   "$HOME/.config/flotilla/fleet-reader-token"
+scripts/fleet-install channel dev
 ```
 
 `~/.local/bin` must be the first Flotilla/Cleat location in `PATH`; the
@@ -467,10 +468,9 @@ scripts/fleet-push <generation> <ssh-host>...
 ```
 
 `fleet-push` downloads the generation once and checks the archive's size and
-digest. It gates the generation with the feta canary once, then works through
-the hosts in order. For each host it copies the manifest, the host's archive,
-and this checkout's installer and validator over SSH, then runs
-`fleet-install --from <dir> --skip-canary <generation>` there. The first host
+digest, then works through the hosts in order. For each host it copies the
+manifest, the host's archive, and this checkout's installer and validator over
+SSH, then runs `fleet-install --from <dir> <generation>` there. The first host
 that fails stops the push. `--from` verifies the pushed files exactly as it
 would verify downloaded ones, and accepts only a named generation. Read a
 pushed host's state over SSH, because `fleet-install status` needs Forgejo:
@@ -609,11 +609,11 @@ The proof did not replace either host's active binaries or move `current`.
 
 ### Canary before activation
 
-Normal `fleet-install` now gates every host on the finalized generation's
-isolated daemon and credential-free contained convoy on feta, before service
-mutation or the generation flip. See [the canary runbook](../../docs/fleet-install.md#pre-activation-canary-on-feta)
-for bootstrap synchronization on the first payload crossing, SSH/Docker
-requirements, retained failure logs, and the explicit emergency skip flag.
+The canary is the stage between channels `candidate` and `dev`: the canary
+runner probes each generation finalize names on `candidate` with its isolated
+daemon and credential-free contained convoy, and moves `dev` to it on a pass.
+Hosts installing a generation run no canary. See [the canary stage](../../docs/fleet-install.md#the-canary-stage)
+for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
@@ -681,7 +681,7 @@ it must equal the declared hash. A Cleat that predates the mirror is refused.
 `FLEET_ZIG_PACKAGE_MIRROR=` (set and empty) builds from upstream only.
 
 Populate the mirror once for each new Cleat or Ghostty pin, on a lab machine
-(feta) with network to the upstream hosts:
+with network to the upstream hosts:
 
 ```sh
 ci/fleet-candidates/mirror-zig-packages.sh <cleat-sha> ~/.config/lab-forgejo-robert-package-token

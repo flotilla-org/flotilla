@@ -540,7 +540,7 @@ def main(argv=None):
                     print(f'fleet-install: canary Cleat cleanup failed: {error}; logs: {root}', file=sys.stderr)
     if success:
         shutil.rmtree(root)
-        print('fleet-install: canary passed on feta', flush=True)
+        print('fleet-install: canary passed', flush=True)
         return 0
     return 1
 

@@ -12,6 +12,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import struct
@@ -1459,8 +1460,15 @@ def http_open(request, timeout):
     return urllib.request.build_opener(_RefuseRedirect).open(request, timeout=timeout)
 
 
+# A canary runner's `canary` object: every key is required, and it has no defaults.
+CANARY_KEYS = ("from", "to", "push_url", "deploy_key", "known_hosts")
+
+
 def follow_config(path):
-    """The follower's endpoints, topics and credential paths: the file's keys over the defaults."""
+    """The follower's endpoints, topics and credential paths: the file's keys over the defaults.
+
+    A host whose file has a `canary` object is a canary runner; its keys come back prefixed `canary_`.
+    """
     values = dict(FOLLOW_DEFAULTS)
     try:
         document = json.loads(Path(path).read_text())
@@ -1468,6 +1476,8 @@ def follow_config(path):
         document = {}
     if not isinstance(document, dict):
         raise ValidationError(f"follow configuration must be a JSON object: {path}")
+    document = dict(document)
+    canary = document.pop("canary", None)
     unknown = sorted(set(document) - set(FOLLOW_DEFAULTS))
     if unknown:
         raise ValidationError(f"follow configuration {path} has unknown keys: {', '.join(unknown)}")
@@ -1478,6 +1488,19 @@ def follow_config(path):
     for key in values:
         if key.endswith("_file"):
             values[key] = os.path.expanduser(values[key])
+    if canary is not None:
+        if not isinstance(canary, dict) or set(canary) != set(CANARY_KEYS):
+            raise ValidationError(f"follow configuration {path} canary needs exactly the keys {', '.join(CANARY_KEYS)}")
+        for key in CANARY_KEYS:
+            value = canary[key]
+            if not isinstance(value, str) or not value or "\n" in value:
+                raise ValidationError(f"follow configuration {path} has an invalid canary {key}")
+        for key in ("from", "to"):
+            require_channel_name(canary[key])
+        if canary["from"] == canary["to"]:
+            raise ValidationError(f"follow configuration {path} canary moves channel {canary['from']} onto itself")
+        for key in CANARY_KEYS:
+            values[f"canary_{key}"] = os.path.expanduser(canary[key]) if key in ("deploy_key", "known_hosts") else canary[key]
     return values
 
 
@@ -1566,6 +1589,77 @@ def channel_entry(path, name, platform):
     if entry is None:
         raise ValidationError(f"channel {name} names no {key} generation")
     return document["sequence"], entry["generation"], entry["manifest_sha256"]
+
+
+def _generation_run(generation):
+    return int(re.search(r"-r(\d+)-", generation).group(1))
+
+
+def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, generations, committer):
+    """Moves channel NAME to GENERATIONS with the next sequence, as one commit pushed to REPOSITORY.
+
+    Pushing is the authority to move a channel: the deploy key can push only to the channel
+    repository. A channel already naming these generations is left as it is; one naming a later
+    run is never moved back.
+    """
+    ssh = " ".join(shlex.quote(part) for part in (
+        "ssh", "-i", deploy_key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+    ))
+    environment = {**os.environ, "GIT_SSH_COMMAND": ssh, "GIT_TERMINAL_PROMPT": "0"}
+
+    def git(arguments, cwd=None):
+        try:
+            result = git_run(arguments, cwd=cwd, env=environment)
+        except OSError as error:
+            raise ValidationError(f"cannot run git: {error}") from error
+        if result.returncode != 0:
+            raise ValidationError(f"git {arguments[0]} failed: {(result.stderr or result.stdout).strip()}")
+
+    with tempfile.TemporaryDirectory(prefix="fleet-channel-") as directory:
+        checkout = Path(directory) / "channels"
+        git(["clone", "--quiet", "--depth", "1", "--branch", branch, repository, str(checkout)])
+        path = checkout / "channels" / f"{name}.json"
+        previous = None
+        if path.exists():
+            try:
+                previous = validate_channel(json.loads(path.read_bytes()), name)
+            except (ValidationError, ValueError) as error:
+                raise ValidationError(f"the committed channel {name} is invalid: {error}") from error
+        if previous is not None and previous["generations"] == generations:
+            print(f"channel {name} already names these generations at sequence {previous['sequence']}")
+            return previous["sequence"]
+        if previous is not None:
+            for platform, entry in previous["generations"].items():
+                if platform in generations and _generation_run(entry["generation"]) > _generation_run(generations[platform]["generation"]):
+                    raise ValidationError(
+                        f"channel {name} names {entry['generation']} for {platform}, from a later run than "
+                        f"{generations[platform]['generation']}; not moving it back"
+                    )
+        document = {
+            "schema": CHANNEL_SCHEMA,
+            "channel": name,
+            "sequence": 1 if previous is None else previous["sequence"] + 1,
+            "flotilla": flotilla,
+            "generations": generations,
+        }
+        validate_channel(document, name)
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(document, indent=2) + "\n")
+        git(["add", str(path.relative_to(checkout))], cwd=checkout)
+        git(["-c", f"user.name={committer}", "-c", f"user.email={committer}",
+             "commit", "--quiet", "-m", f"channel {name}: sequence {document['sequence']}, flotilla {flotilla[:12]}"],
+            cwd=checkout)
+        git(["push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"], cwd=checkout)
+    print(f"channel {name} moved to sequence {document['sequence']}")
+    return document["sequence"]
+
+
+def promote_channel(path, source, target, repository, branch, deploy_key, known_hosts, committer):
+    """Moves channel TARGET to the generations channel SOURCE (read from PATH) names."""
+    document = validate_channel(json.loads(Path(path).read_text()), source)
+    return commit_channel(repository, branch, target, deploy_key, known_hosts, document["flotilla"],
+                          document["generations"], committer)
 
 
 def read_channel_state(path):
@@ -1913,6 +2007,9 @@ def main():
     helper.add_argument("sequence", type=int)
     helper = sub.add_parser("followed-channel")
     helper.add_argument("state")
+    helper = sub.add_parser("channel-promote")
+    for argument in ("path", "source", "target", "repository", "branch", "deploy_key", "known_hosts", "committer"):
+        helper.add_argument(argument)
     helper = sub.add_parser("ntfy-stream")
     helper.add_argument("url")
     helper.add_argument("topic")
@@ -2001,6 +2098,9 @@ def main():
             print(*channel_position(args.state, args.channel, args.sequence))
         elif args.command == "record-channel":
             record_channel(args.state, args.channel, args.sequence)
+        elif args.command == "channel-promote":
+            promote_channel(args.path, args.source, args.target, args.repository, args.branch, args.deploy_key,
+                            args.known_hosts, args.committer)
         elif args.command == "followed-channel":
             state = read_channel_state(args.state)
             if state is not None:
