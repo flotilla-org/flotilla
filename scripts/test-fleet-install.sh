@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# This suite covers installation; the separate canary suite covers its gate.
-export FLEET_INSTALL_SKIP_CANARY=1
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repo_root/scripts/fleet-install"
@@ -14,6 +12,8 @@ cleanup() {
   rm -rf "$test_root"
 }
 trap cleanup EXIT
+# Every Linux fixture generation ships a canary probe that logs each run here.
+export FLEET_CANARY_LOG="$test_root/canary.log"
 
 fail() {
   echo "fleet-install contract failed: $*" >&2
@@ -190,6 +190,13 @@ EOF
   fi
   cp "$repo_root/ci/fleet-candidates/generation_validation.py" "$bundle/generation_validation.py"
   chmod 0755 "$bundle/install.sh" "$bundle/generation_validation.py"
+  cat >"$bundle/fleet-canary.py" <<'PY'
+import os
+import sys
+with open(os.environ["FLEET_CANARY_LOG"], "a") as log:
+    log.write(sys.argv[1] + "\n")
+sys.exit(int(os.environ.get("FLEET_CANARY_EXIT", "0")))
+PY
   add_test_skills "$bundle" "$skill_revision" "$skill_repository"
   add_test_codex_home "$bundle"
 TEST_BUNDLE="$bundle" TEST_PLATFORM="$platform" TEST_PROTOCOL="$protocol" TEST_CORRUPT_INNER="$corrupt_inner" python3 "$repo_root/scripts/fleet_install_test_support.py" linux-release
@@ -481,7 +488,8 @@ chmod 0755 "$fake_bin/codesign"
 
 # Process boundary double for the flotilla history the installer fetches: with
 # no FAKE_GIT_ORDER every commit descends from every other; otherwise the file
-# lists full commits oldest first.
+# lists full commits oldest first. Other commands run the real git.
+real_git="$(command -v git)"
 cat >"$fake_bin/git" <<'SH'
 #!/usr/bin/env bash
 position() { grep -nFx -- "$1" "$FAKE_GIT_ORDER" | cut -d: -f1; }
@@ -497,9 +505,10 @@ case "$1" in
     [[ -n "${FAKE_GIT_ORDER:-}" ]] || { echo 1; exit 0; }
     range="${*: -1}"
     echo $(( $(position "${range#*..}") - $(position "${range%%..*}") )) ;;
-  *) exit 2 ;;
+  *) exec "$REAL_GIT" "$@" ;;
 esac
 SH
+sed -i "2i REAL_GIT=$(printf %q "$real_git")" "$fake_bin/git"
 chmod 0755 "$fake_bin/git"
 
 run_installer() {
@@ -614,6 +623,8 @@ grep -Fq "generation $generation_one confirmed healthy" "$test_root/install-one.
   || fail 'healthy Linux install was not confirmed'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_one" || fail 'exact generation was not selected'
 grep -Fq -- "--socket $test_root/home/.config/flotilla/run/flotilla.sock fleet check|1" "$test_root/check.log" || fail 'confirmation did not delegate exact local readiness'
+# Installing a generation runs no canary.
+test ! -e "$FLEET_CANARY_LOG" || fail "an install ran the canary: $(cat "$FLEET_CANARY_LOG")"
 
 # Failed health confirmation never prunes even when K=0.
 if FLEET_INSTALL_KEEP_OTHERS=0 FLEET_HEALTH_FAIL_FOR="$generation_one" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=0 \
@@ -1426,7 +1437,6 @@ while [[ "\$1" == -* ]]; do [[ "\$1" == -o ]] && shift; shift; done
 host="\$1"
 shift
 printf '%s\n' "\$host" >>"$test_root/push-ssh.log"
-[[ "\$host" != feta ]] || exit "\${PUSH_FETA_EXIT:-0}"
 [[ "\$*" != 'uname -sm' ]] || { echo 'Linux x86_64'; exit; }
 home="$push_hosts/\$host"
 cd "\$home"
@@ -1444,14 +1454,7 @@ run_push() {
   HOME="$test_root/home" PATH="$push_bin:$PATH" \
     FLEET_INSTALL_PACKAGE_URL=https://test.invalid/api/packages "$repo_root/scripts/fleet-push" "$@"
 }
-if PUSH_FETA_EXIT=1 FLEET_INSTALL_SKIP_CANARY=0 run_push "$generation_one" box-a >"$test_root/push-gate.out" 2>&1; then
-  fail 'fleet-push pushed after a failed canary'
-fi
-grep -Fq 'nothing was pushed' "$test_root/push-gate.out" || fail 'fleet-push canary refusal was unclear'
-grep -Fqx feta "$test_root/push-ssh.log" || fail 'fleet-push did not gate on feta'
-test ! -e "$push_hosts/box-a/.local" || fail 'fleet-push touched a host after a failed canary'
-: >"$test_root/push-curl.log"
-run_push --skip-canary "$generation_one" box-a box-b >"$test_root/push.out" 2>&1 \
+run_push "$generation_one" box-a box-b >"$test_root/push.out" 2>&1 \
   || { cat "$test_root/push.out" >&2; fail 'fleet-push failed'; }
 for host in box-a box-b; do
   test "$(link_generation "$push_hosts/$host/.local/opt/flotilla-fleet/current")" = "$generation_one" \

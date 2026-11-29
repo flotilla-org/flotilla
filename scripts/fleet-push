@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # fleet-push: install a fleet generation on hosts that cannot reach the lab Forgejo.
 #
-#   fleet-push [--skip-canary] <generation> <ssh-host>...
+#   fleet-push <generation> <ssh-host>...
 #
 # Run from a lab machine with a package-read token. It downloads the generation
-# once, verifies it, gates it with the feta canary (unless --skip-canary), then
-# for each host in turn copies the manifest and that host's archive into
+# once, verifies it, then for each host in turn copies the manifest and that host's archive into
 # ~/.local/opt/flotilla-fleet/incoming/<generation>/ and runs this checkout's
 # fleet-install with --from there. The pushed hosts never hold a package token.
 # Hosts are updated one at a time; the first failure stops the push.
@@ -28,18 +27,13 @@ die() {
 }
 
 usage() {
-  echo 'usage: fleet-push [--skip-canary] <generation> <ssh-host>...' >&2
+  echo 'usage: fleet-push <generation> <ssh-host>...' >&2
   exit 2
 }
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fleet-push.XXXXXX")"
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 
-skip_canary=0
-if [[ "${1:-}" == --skip-canary ]]; then
-  skip_canary=1
-  shift
-fi
 [[ $# -ge 2 ]] || usage
 generation="$1"
 shift
@@ -92,13 +86,6 @@ for platform in $(printf '%s\n' "${platforms[@]}" | sort -u); do
   artifact_for[$platform]="$artifact"
 done
 
-if ((skip_canary)); then
-  printf 'fleet-push: WARNING canary explicitly skipped for %s\n' "$generation" >&2
-else
-  FLEET_GENERATION_VALIDATOR="$VALIDATOR" bash "$INSTALLER" __gate "$generation" \
-    || die "canary failed for $generation; nothing was pushed"
-fi
-
 # The installer and validator travel with each push, so a host whose installed
 # fleet-install predates --from can still take this generation.
 cp "$INSTALLER" "$WORK_DIR/install.sh"
@@ -115,7 +102,7 @@ for index in "${!hosts[@]}"; do
       trap 'rm -rf -- \"\$staging\"; rm -rf -- \"\$HOME/$REMOTE_INCOMING/$generation\"' EXIT
       tar -xf - -C \"\$staging\"
       mv \"\$staging/$generation/generation.json\" \"\$staging/$generation/$artifact\" \"\$HOME/$REMOTE_INCOMING/$generation/\"
-      bash \"\$staging/install.sh\" --from \"\$HOME/$REMOTE_INCOMING\" --skip-canary $generation" \
+      bash \"\$staging/install.sh\" --from \"\$HOME/$REMOTE_INCOMING\" $generation" \
     || die "install failed on $host; later hosts were not touched"
 done
 printf 'fleet-push: %s installed on %s\n' "$generation" "${hosts[*]}"

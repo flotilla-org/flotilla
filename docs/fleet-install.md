@@ -13,8 +13,10 @@ names, and the wire generations.
 
 A roll is one dispatch. A successful `fleet-candidates` run wakes raclette's
 promote follower (`ci/fleet-candidates/lab-fleet-promote-follow`), which starts
-the promotion chain; the chain's finalize commits the channel file; each host's
-follower sees the commit and installs.
+the promotion chain; the chain's finalize commits channel `candidate`; the
+canary runner probes that generation and, on a pass, commits channel `dev` to
+the same generations (see [The canary stage](#the-canary-stage)); each host's
+follower sees the `dev` commit and installs.
 
 The channel file is the authority. `channels/<channel>.json` on the `main`
 branch of `lab/fleet-channels` on the lab Forgejo names, for each platform, one
@@ -86,6 +88,7 @@ Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
 | `channel_repository` | `lab/fleet-channels` |
 | `channel_ref` | `main` |
 | `hold_file` | `~/.config/flotilla/fleet-follow.hold` |
+| `canary` | absent; on the canary runner, an object (see [The canary stage](#the-canary-stage)) |
 
 Token files hold one token and have mode `0600`. ntfy is called with
 `Authorization: Bearer <token>`; the channel is read from
@@ -104,7 +107,7 @@ record (`lab-fleet-promote --record-generation-file <records>/<run id>`) or a
 start marker in the follower's state directory, so it starts at most once, even
 if the start fails. Its `--hold-file` pauses it as the chain's hold does.
 
-`lab-fleet-finalize-darwin --channel dev --channel-repository <ssh url>
+`lab-fleet-finalize-darwin --channel candidate --channel-repository <ssh url>
 --channel-deploy-key <key> --channel-known-hosts <file>` commits the channel
 file on success: the Linux entry is the promoted generation, the Darwin entry
 the finalized one, and the sequence the committed one plus one. It pushes with a
@@ -257,7 +260,7 @@ pending startup eventually fails confirmation and follows the existing rollback
 path. Recovery gets a separate bounded health wait and ignores candidate logs.
 `FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS` still overrides the ordinary window;
 setting it below 60 seconds can expire before the first pending warning.
-Flags precede `--skip-canary`, `--canary`, or the operation, for example:
+Flags precede `--canary` or the operation, for example:
 
 ```sh
 scripts/fleet-install --min-free-bytes 8589934592 --max-wait-seconds 900 channel dev
@@ -309,12 +312,12 @@ installed generation starts that generation without a second roll record.
 For the stop-all cut-over:
 
 ```sh
-scripts/fleet-install --offline --no-rollback --skip-canary <generation>          # each stopped host
-scripts/fleet-install --offline --start --no-rollback --skip-canary <generation>  # then start each
+scripts/fleet-install --offline --no-rollback <generation>          # each stopped host
+scripts/fleet-install --offline --start --no-rollback <generation>  # then start each
 ```
 
 The flags travel as `FLEET_INSTALL_OFFLINE`, `FLEET_INSTALL_START` and
-`FLEET_INSTALL_NO_ROLLBACK`, as `--skip-canary` does, so they reach the
+`FLEET_INSTALL_NO_ROLLBACK`, so they reach the
 incoming generation's installer and the health watchdog.
 
 ## Probe audit and configuration
@@ -350,17 +353,36 @@ fresh budget after five minutes. The alarm remains during backoff and clears
 only after a restarted run survives sixty seconds (or shuts down cleanly).
 The daemon need not be restarted to resume provisioning.
 
-## Pre-activation canary on feta
+## The canary stage
 
-After finalization, every normal channel or explicit-generation install gates activation on a canary on feta. Before any launch service or
-`current` link changes, the incoming installer stages that generation on feta
-and runs its own unpacked `flotillad`, `flotilla`, and `cleat`. Consumers on other
-hosts send the incoming installer and validator over authenticated, batch-mode
-SSH; they do not rely on feta's installed bootstrap knowing the new command.
-Feta needs the existing package reader token, Docker setup (including registry
-authentication), and enough memory for the regular contained-crew policy. Each
-consumer runs the gate; parallel installs may refuse on feta's mutation lock
-and should be retried after the other installation finishes.
+The canary is a promotion stage between channels, run once per generation by
+the host configured as the canary runner, never chosen by host name. Its
+`fleet-follow.json` has a `canary` object, every key required:
+
+```json
+{"canary": {"from": "candidate", "to": "dev",
+            "push_url": "git@<forgejo>:lab/fleet-channels.git",
+            "deploy_key": "~/.config/flotilla/fleet-channel-deploy-key",
+            "known_hosts": "~/.config/flotilla/fleet-channel-known_hosts"}}
+```
+
+Its follower, still following its own channel, also reads `from` on every
+message. When `from` names a generation at a sequence it has not probed (the
+sequence is recorded in `~/.local/opt/flotilla-fleet/canary.json` once the
+pinned manifest verifies, so a failure is not retried until `from` moves), it
+stages that generation without activating it and runs the generation's own
+`fleet-canary.py`. On a pass it commits `channels/<to>.json` to `push_url`
+naming the same generations at its next sequence, with the deploy key (one that
+can push only to `lab/fleet-channels`) and the pinned host keys; every host
+following `to`, the runner included, then installs it. On a failure `to` stays
+put. Either result is posted to `fleet-status` as `fleet-canary <host>`, a
+failure as `UNHEALTHY` with the tail of the log. Hosts installing a generation
+run no canary. The runner needs the existing package reader token, Docker setup
+(including registry authentication), and enough memory for the regular
+contained-crew policy.
+
+The probe runs the generation's own unpacked `flotillad`, `flotilla`, and
+`cleat`.
 
 The second daemon has private config, state, HOME, socket, and
 `CLEAT_RUNTIME_DIR` under a short `/tmp/fleet-canary.*` path. No fleet config is
@@ -404,24 +426,20 @@ no active generation is switched. Inspect `daemon.log`, `commands.log`, and
 `crew-report.json` when present. After inspection, remove only the container ID
 recorded by that canary and its `/tmp/fleet-canary.*` directory.
 
-`fleet-install --canary <generation>` stages and probes without activation and
-is accepted only on feta. For an explicit emergency bypass, use
-`fleet-install --skip-canary <generation>`; every
-activation prints a warning identifying `FLEET_INSTALL_SKIP_CANARY=1`, which can
-also be set explicitly in the environment. Rollback retains the previous-generation path and
-does not run a new canary. The real-Codex optional probe is not implemented.
+`fleet-install --canary <generation>` stages and probes a named generation
+without activation, for an operator. Rollback does not run a canary. The real-Codex optional probe is not implemented.
 
 For the first generation carrying the canary payload, sync the reviewed
 `fleet-install` and `generation_validation.py` bootstrap pair before downloading
 it, as for previous payload-boundary crossings. The new validator accepts old
 generations for rollback. No workflow changes are needed.
 
-`scripts/test-fleet-install.sh` includes `scripts/test-fleet-canary.sh`, which
-covers gate ordering, refusal, visible bypass, stage-only execution, and the
-lifecycle scenarios through injected subprocess seams. It also builds the CLI
-and daemon and runs the production setup through convoy admission against
-them, then stops without waiting for Docker. Real feta/Docker runs
-are the operator's acceptance after merge. This gate replaces the manual
+`scripts/test-fleet-install.sh` drives the canary runner through
+`fleet-install follow`, and includes `scripts/test-fleet-canary.sh`, which
+covers the probe's lifecycle scenarios through injected subprocess seams. It
+also builds the CLI and daemon and runs the production setup through convoy
+admission against them, then stops without waiting for Docker. Real
+Docker runs on the canary runner are the operator's acceptance after merge. This gate replaces the manual
 post-roll "does a fresh crew launch" check.
 
 ## Bootstrap helpers and synchronization
@@ -434,12 +452,11 @@ fixed-path copying and confirmation disarming are commands in the existing
 `generation_validation.py` module. They must remain available independently
 of candidate daemon health and of the previous generation's CLI interface.
 Sync **both** `fleet-install` and `generation_validation.py` beside one another;
-do not deploy either alone. The incoming installer sends this same pair to
-feta for the canary gate. There is no additional bootstrap module or required
+do not deploy either alone. There is no additional bootstrap module or required
 generation payload path.
 
 Before crossing a payload boundary, stage the reviewed bootstrap/validator pair
-on every consumer, including feta. Keep the validator compatible with the
+on every consumer. Keep the validator compatible with the
 retained rollback generations: rollback re-verifies the previous release using
 the installed validator, so rolling the binaries back does not repair an
 incompatible validator. Pruning does not synchronize or roll back that module.
@@ -460,14 +477,13 @@ Run `ci/fleet-candidates/test-generation-validation.sh` and
 `scripts/test-fleet-install.sh` for local acceptance. The helper unit tests
 inject filesystem and entropy boundaries; the shell suite exercises bootstrap
 and handoff with fixture commands, and includes the canary contracts. For live
-operator acceptance on feta after merge, stage the reviewed pair beside one another, then run:
+operator acceptance on the canary runner after merge, stage the reviewed pair beside one another, then run:
 
 ```bash
 scripts/fleet-bootstrap-acceptance.sh /path/to/fleet-install <generation>
 ```
 
-This operator script selects the adjacent validator and clears any inherited
-emergency canary bypass before invoking `--canary`. It runs the finalized
+This operator script selects the adjacent validator before invoking `--canary`. It runs the finalized
 generation's Docker canary without changing `current`; inspect retained
 diagnostics on failure before proceeding with a normal install. No Docker or
 live fleet is needed for the local tests.
@@ -478,13 +494,13 @@ Before any consumer install, use a checkout of the **exact generation source
 revision**, after finalization. Run the operator gate from that checkout:
 
 ```bash
-scripts/fleet-preroll-checks.sh <generation> --manifest <generation.json> --consumer feta --consumer comte --consumer <other-consumer>
+scripts/fleet-preroll-checks.sh <generation> --manifest <generation.json> --consumer <consumer> --consumer <other-consumer>
 ```
 
 Repeat `--consumer` for every installation consumer in the current fleet,
-including the desk and feta. The list is explicit so a changing fleet cannot
+including the desk and the canary runner. The list is explicit so a changing fleet cannot
 silently inherit a stale hard-coded inventory. A successful gate is required
-before proceeding to the existing candidate record/ops validation, feta canary
+before proceeding to the existing candidate record/ops validation, canary
 and install/health-check steps. Run it again if tools or bootstrap files change.
 The script never installs or changes the active generation.
 
@@ -539,7 +555,7 @@ On a lab tool mismatch, confirm the diagnostic names both hashes and that no
 consumer files changed; sync the operator-owned tool and rerun. For a bootstrap
 mismatch, confirm refusal, run the explicit paired command, inspect both
 `.pre-<generation>` backups, and rerun the full-list gate. Then run
-`scripts/fleet-bootstrap-acceptance.sh` on feta before normal installation.
+`scripts/fleet-bootstrap-acceptance.sh` on the canary runner before normal installation.
 No live acceptance was run in a crew container without SSH or Docker.
 
 Local coverage is `python3 scripts/test-fleet-preroll-checks.py`, also included

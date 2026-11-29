@@ -467,10 +467,9 @@ scripts/fleet-push <generation> <ssh-host>...
 ```
 
 `fleet-push` downloads the generation once and checks the archive's size and
-digest. It gates the generation with the feta canary once, then works through
-the hosts in order. For each host it copies the manifest, the host's archive,
-and this checkout's installer and validator over SSH, then runs
-`fleet-install --from <dir> --skip-canary <generation>` there. The first host
+digest, then works through the hosts in order. For each host it copies the
+manifest, the host's archive, and this checkout's installer and validator over
+SSH, then runs `fleet-install --from <dir> <generation>` there. The first host
 that fails stops the push. `--from` verifies the pushed files exactly as it
 would verify downloaded ones, and accepts only a named generation. Read a
 pushed host's state over SSH, because `fleet-install status` needs Forgejo:
@@ -609,11 +608,11 @@ The proof did not replace either host's active binaries or move `current`.
 
 ### Canary before activation
 
-Normal `fleet-install` now gates every host on the finalized generation's
-isolated daemon and credential-free contained convoy on feta, before service
-mutation or the generation flip. See [the canary runbook](../../docs/fleet-install.md#pre-activation-canary-on-feta)
-for bootstrap synchronization on the first payload crossing, SSH/Docker
-requirements, retained failure logs, and the explicit emergency skip flag.
+The canary is the stage between channels `candidate` and `dev`: the canary
+runner probes each generation finalize names on `candidate` with its isolated
+daemon and credential-free contained convoy, and moves `dev` to it on a pass.
+Hosts installing a generation run no canary. See [the canary stage](../../docs/fleet-install.md#the-canary-stage)
+for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
@@ -681,7 +680,7 @@ it must equal the declared hash. A Cleat that predates the mirror is refused.
 `FLEET_ZIG_PACKAGE_MIRROR=` (set and empty) builds from upstream only.
 
 Populate the mirror once for each new Cleat or Ghostty pin, on a lab machine
-(feta) with network to the upstream hosts:
+with network to the upstream hosts:
 
 ```sh
 ci/fleet-candidates/mirror-zig-packages.sh <cleat-sha> ~/.config/lab-forgejo-robert-package-token
