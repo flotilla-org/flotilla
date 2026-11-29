@@ -646,19 +646,31 @@ show_fleet_spread() {
 
 write_launcher() {
   local name="$1"
+  local executable_root="$CURRENT_LINK"
+  [[ "$PLATFORM" != darwin-* ]] || executable_root="$DARWIN_TCC_ROOT"
+  write_managed_launcher "$name" "$executable_root/bin/$name"
+}
+
+write_managed_launcher() {
+  local name="$1" target="$2"
   local launcher="$FLEET_BIN_DIR/$name"
   # On PATH for every login: its mode does not follow the installing shell's umask.
   mkdir -p -m 755 "$FLEET_BIN_DIR"
-  if [[ -e "$launcher" ]] && ! grep -Fq '# managed by fleet-install' "$launcher" 2>/dev/null; then
+  if [[ -e "$launcher" ]] && ! grep -Fq '# managed by fleet-install' "$launcher" 2>/dev/null \
+    && ! { [[ "$name" == fleet-install ]] && is_fleet_install_copy "$launcher"; }; then
     die "refusing to replace unmanaged launcher: $launcher"
   fi
   local temporary
   temporary="$(mktemp "$FLEET_BIN_DIR/.$name.fleet-install.XXXXXX")"
-  local executable_root="$CURRENT_LINK"
-  [[ "$PLATFORM" != darwin-* ]] || executable_root="$DARWIN_TCC_ROOT"
-  printf '#!/usr/bin/env bash\n# managed by fleet-install\nexec %q/bin/%q "$@"\n' "$executable_root" "$name" >"$temporary"
+  printf '#!/usr/bin/env bash\n# managed by fleet-install\nexec %q "$@"\n' "$target" >"$temporary"
   chmod 0755 "$temporary"
   mv -f "$temporary" "$launcher"
+}
+
+# A copy of this installer placed in the bin directory by hand, as hosts were bootstrapped; every
+# version of it carries this line.
+is_fleet_install_copy() {
+  grep -Fxq 'readonly FLEET_ROOT="${FLEET_INSTALL_ROOT:-$HOME/.local/opt/flotilla-fleet}"' "$1" 2>/dev/null
 }
 
 ensure_launchers_and_path() {
@@ -670,6 +682,8 @@ ensure_launchers_and_path() {
   for name in flotilla flotillad cleat tender; do
     write_launcher "$name"
   done
+  # Always the current generation's installer, so no host runs a stale copy.
+  write_managed_launcher fleet-install "$CURRENT_LINK/install.sh"
 
   local login_shell="${SHELL:-/bin/sh}"
   local init_file

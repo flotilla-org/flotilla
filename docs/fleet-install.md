@@ -150,8 +150,8 @@ Vessels and the crew image get `flotilla-table` beside their CLI through the
 
 The first generation carrying a sibling is a payload-boundary crossing: an
 installed validator older than it refuses `bin/flotilla-table` as an unexpected
-path. Stage the reviewed bootstrap/validator pair first (see "Bootstrap helpers
-and synchronization"). That validator accepts any `bin/flotilla-<command>`, so
+path. Install it with a reviewed checkout's `scripts/fleet-install` (see
+"Bootstrap helpers and synchronization"). That validator accepts any `bin/flotilla-<command>`, so
 later siblings need no further crossing.
 
 ## Tender daemon
@@ -431,11 +431,6 @@ recorded by that canary and its `/tmp/fleet-canary.*` directory.
 `fleet-install --canary <generation>` stages and probes a named generation
 without activation, for an operator. Rollback does not run a canary. The real-Codex optional probe is not implemented.
 
-For the first generation carrying the canary payload, sync the reviewed
-`fleet-install` and `generation_validation.py` bootstrap pair before downloading
-it, as for previous payload-boundary crossings. The new validator accepts old
-generations for rollback. No workflow changes are needed.
-
 `scripts/test-fleet-install.sh` drives the canary runner through
 `fleet-install follow`, and includes `scripts/test-fleet-canary.sh`, which
 covers the probe's lifecycle scenarios through injected subprocess seams. It
@@ -453,15 +448,21 @@ check, atomic selection-link replacement, service-file rendering, Darwin
 fixed-path copying and confirmation disarming are commands in the existing
 `generation_validation.py` module. They must remain available independently
 of candidate daemon health and of the previous generation's CLI interface.
-Sync **both** `fleet-install` and `generation_validation.py` beside one another;
-do not deploy either alone. There is no additional bootstrap module or required
-generation payload path.
+Each generation ships the pair as `install.sh` and `generation_validation.py`.
+There is no additional bootstrap module or required generation payload path.
 
-Before crossing a payload boundary, stage the reviewed bootstrap/validator pair
-on every consumer. Keep the validator compatible with the
-retained rollback generations: rollback re-verifies the previous release using
-the installed validator, so rolling the binaries back does not repair an
-incompatible validator. Pruning does not synchronize or roll back that module.
+`~/.local/bin/fleet-install` is a managed launcher, written on every activation
+beside those of `flotilla`, `flotillad`, `cleat` and `tender`, that runs
+`current/install.sh`: the bootstrap is always the current generation's
+installer. Activation replaces a copy of the installer placed there by hand;
+any other unmanaged file there is refused. A host's first install runs a
+reviewed checkout's `scripts/fleet-install`, which uses that checkout's
+`ci/fleet-candidates/generation_validation.py`. To cross a payload boundary that
+the current generation's validator refuses, install the crossing generation
+the same way on every consumer. Keep the validator compatible
+with the retained rollback generations: rollback re-verifies the previous
+release using the current generation's validator, so rolling the binaries back
+does not repair an incompatible validator. Pruning does not synchronize or roll back that module.
 The old-generation fixtures in `ci/fleet-candidates/test-generation-validation.sh`
 exercise this rule.
 
@@ -479,10 +480,10 @@ Run `ci/fleet-candidates/test-generation-validation.sh` and
 `scripts/test-fleet-install.sh` for local acceptance. The helper unit tests
 inject filesystem and entropy boundaries; the shell suite exercises bootstrap
 and handoff with fixture commands, and includes the canary contracts. For live
-operator acceptance on the canary runner after merge, stage the reviewed pair beside one another, then run:
+operator acceptance on the canary runner after merge, run:
 
 ```bash
-scripts/fleet-bootstrap-acceptance.sh /path/to/fleet-install <generation>
+scripts/fleet-bootstrap-acceptance.sh ~/.local/opt/flotilla-fleet/current/install.sh <generation>
 ```
 
 This operator script selects the adjacent validator before invoking `--canary`. It runs the finalized
@@ -496,15 +497,13 @@ Before any consumer install, use a checkout of the **exact generation source
 revision**, after finalization. Run the operator gate from that checkout:
 
 ```bash
-scripts/fleet-preroll-checks.sh <generation> --manifest <generation.json> --consumer <consumer> --consumer <other-consumer>
+scripts/fleet-preroll-checks.sh <generation> --manifest <generation.json>
 ```
 
-Repeat `--consumer` for every installation consumer in the current fleet,
-including the desk and the canary runner. The list is explicit so a changing fleet cannot
-silently inherit a stale hard-coded inventory. A successful gate is required
-before proceeding to the existing candidate record/ops validation, canary
-and install/health-check steps. Run it again if tools or bootstrap files change.
-The script never installs or changes the active generation.
+A successful gate is required before proceeding to the existing candidate
+record/ops validation, canary and install/health-check steps. Run it again
+if lab tools change. The script never installs or changes the active
+generation.
 
 The gate also refuses a generation whose manifest (`generation.json`) pins a
 Cleat that is neither the checkout's `CLEAT_NEW_REVISION`
@@ -519,46 +518,15 @@ The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
 Each must match `ci/fleet-candidates/` in the generation source checkout.
 A refusal names the remote file and installed and generation SHA256 values.
 Missing files and remote failures refuse too. SSH uses a ten-second connect
-timeout, with a 120-second total command deadline. The gate collects lab and
-consumer failures in one refusal list; any lab failure disables all repairs. Lab copies are operator-owned:
-this gate never pushes or repairs them, even when bootstrap repair is requested.
-Sync lab tools through the existing operator deployment procedure and rerun.
+timeout, with a 120-second total command deadline. The gate collects every
+failure in one refusal list. Lab copies are operator-owned: this gate never
+pushes or repairs them. Sync lab tools through the existing operator deployment
+procedure and rerun.
 
-The gate then checks **both** `~/.local/bin/fleet-install` and its adjacent
-`generation_validation.py` on every consumer against `scripts/fleet-install`
-and `ci/fleet-candidates/generation_validation.py`. A mismatch refuses before
-installation and prints this exact paired sync command for the affected host:
-
-```bash
-scripts/fleet-preroll-checks.sh <generation> --source-root <generation-checkout> --manifest <generation.json> --consumer <host> --sync-bootstrap
-```
-
-This explicit repair saves both installed files as `.pre-<generation>` before
-writing either generation file, preserves their modes, and rechecks both hashes.
-An existing backup, missing installed file, or symlink refuses repair. A write
-failure restores both old contents with atomic file replacement. Backup,
-replacement and restore file contents are fsynced before proceeding. Run without repair against the **full**
-consumer list again before installing. Do not manually copy just one member.
-Repair assumes the operator has stopped concurrent bootstrap installs; it does
-not acquire the installer's mutation lock. Retain the backups for rollback
-inspection; bootstrap compatibility with old generations remains required.
-
-After a failed repair, stop any still-running repair process and inspect both
-installed files against the retained `.pre-<generation>` backups. The gate
-keeps those backups as recovery evidence and removes only temporary files it
-created. A pre-existing `.new-<generation>` collision is left untouched. After
-confirming the original pair is restored (or restoring both from the backups),
-remove both `.pre-<generation>` backups and any inspected stale
-`.new-<generation>` files together before retrying the paired sync command.
-Never remove these files while an install or repair is active.
-
-For live operator acceptance, first run the read-only full-list command above.
-On a lab tool mismatch, confirm the diagnostic names both hashes and that no
-consumer files changed; sync the operator-owned tool and rerun. For a bootstrap
-mismatch, confirm refusal, run the explicit paired command, inspect both
-`.pre-<generation>` backups, and rerun the full-list gate. Then run
-`scripts/fleet-bootstrap-acceptance.sh` on the canary runner before normal installation.
-No live acceptance was run in a crew container without SSH or Docker.
+For live operator acceptance, run the read-only command above. On a lab tool
+mismatch, confirm the diagnostic names both hashes, sync the operator-owned tool
+and rerun. Then run `scripts/fleet-bootstrap-acceptance.sh` on the canary runner before
+normal installation.
 
 Local coverage is `python3 scripts/test-fleet-preroll-checks.py`, also included
 in `scripts/test-fleet-install.sh`. `--host-command /path/to/executable` injects
@@ -567,8 +535,6 @@ program on stdin, and returns a JSON array of hashes on stdout. Production
 uses batch-mode SSH and Proxmox guest-exec; tests use no SSH or live fleet.
 Every target needs `python3` on its non-interactive SSH/guest-exec PATH,
 including comte on macOS; an interactive shell-only PATH setup is insufficient.
-A failed rollback names the original failure, each unrestored file, and both
-retained backups for operator recovery.
 
 ## Declared-query SQLite indexes and rollback (#3057)
 

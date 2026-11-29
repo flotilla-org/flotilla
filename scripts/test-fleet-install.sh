@@ -612,6 +612,9 @@ grep -Fq 'daemon stop requested' "$test_root/first-install-retry.out" || fail 'f
 test "$(link_generation "$first_install_home/.local/opt/flotilla-fleet/current")" = "$generation_one" \
   || fail 'first-install retry did not select the generation'
 
+# A host bootstrapped by hand holds a copy of the installer in its bin directory.
+mkdir -p "$test_root/home/.local/bin"
+cp "$installer" "$test_root/home/.local/bin/fleet-install"
 # Successful health confirmation delegates pruning with default K=3.
 prune_install_log="$test_root/prune-install.log"
 FLEET_CHECK_LOG="$test_root/check.log" PRUNE_LOG="$prune_install_log" run_installer "$generation_one" >"$test_root/install-one.out"
@@ -650,6 +653,8 @@ test "$(file_mode "$test_root/home/.config/systemd/user")" = "$(printf '%o' $((0
 for name in flotilla flotillad cleat; do
   grep -Fq '# managed by fleet-install' "$test_root/home/.local/bin/$name" || fail "missing stable $name launcher"
 done
+grep -Fxq "exec $test_root/home/.local/opt/flotilla-fleet/current/install.sh \"\$@\"" "$test_root/home/.local/bin/fleet-install" \
+  || fail "fleet-install in the bin directory does not run the current generation's installer"
 unit="$test_root/home/.config/systemd/user/flotillad.service"
 test -f "$unit" || fail 'systemd user unit was not installed'
 grep -Fxq 'ExecStart="%h/.local/opt/flotilla-fleet/current/bin/flotillad" --timeout 0 --config-dir="%h/.config/flotilla" --state-dir="%h/.local/state/flotilla" --socket="%h/.config/flotilla/run/flotilla.sock"' "$unit" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Operator-only acceptance on a canary runner, using the synced bootstrap/validator pair.
+# Operator-only acceptance on a canary runner, with an installer and the validator beside it.
 # Stage and probe a finalized generation without changing the active generation.
 if [[ $# -ne 2 ]]; then
   echo 'usage: fleet-bootstrap-acceptance.sh <fleet-install-path> <generation>' >&2

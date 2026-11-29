@@ -25,8 +25,9 @@ completed release and cannot update a fleet pin or be installed directly.
 
 Each artifact contains a tar archive, adjacent SHA-256 and JSON metadata, and
 the fleet installer plus its canonical generation validator inside the archive.
-On a fresh install, the separately obtained bootstrap `fleet-install` verifies
-and activates the first generation itself. On an upgrade, the running installer
+On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
+activates the first generation itself; every activation writes
+`~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer
 fully verifies and stages the incoming generation, then delegates activation to
 that generation's `install.sh`. Cleat's current dynamic
 `libghostty-vt` dependency is included under `lib/` with a relative runtime
@@ -397,14 +398,14 @@ Angle-bracketed digests above are abbreviated metavariables. The two
 `signing` objects must be byte-for-byte equal, and their certificate digest
 must also equal `central_signing.certificate_sha256`.
 
-Bootstrap the reviewed command and package-read-only credential on each
-consumer:
+Bootstrap each consumer with the package-read-only credential and one install
+from a reviewed checkout, which writes the managed `~/.local/bin/fleet-install`:
 
 ```sh
-install -d "$HOME/.local/bin" "$HOME/.config/flotilla"
-install -m 0755 scripts/fleet-install "$HOME/.local/bin/fleet-install"
+install -d "$HOME/.config/flotilla"
 install -m 0600 /path/to/fleet-reader-token \
   "$HOME/.config/flotilla/fleet-reader-token"
+scripts/fleet-install channel dev
 ```
 
 `~/.local/bin` must be the first Flotilla/Cleat location in `PATH`; the
