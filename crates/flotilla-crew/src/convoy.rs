@@ -529,7 +529,7 @@ fn failed_work_reason(status: &ConvoyStatus) -> String {
         let reason = seat
             .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
             .or_else(|| work.message.clone());
-        if let Some(reason) = reason.filter(|reason| !reason.trim().is_empty()) {
+        if let Some(reason) = reason {
             return format!("work {name} failed: {reason}");
         }
     }
