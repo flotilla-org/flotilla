@@ -25,6 +25,7 @@ fn event_subscribed(event: &DaemonEvent, subscriptions: &QuerySubscriptions, ses
         DaemonEvent::ResultSet(result_set) => result_set.query(),
         DaemonEvent::ResultDelta(delta) => delta.query(),
         DaemonEvent::LeafFired(fire) => return fire.watcher_id == session_id,
+        DaemonEvent::LeafWaitFailed(failure) => return failure.watcher_id == session_id,
         _ => return true,
     };
     subscriptions.read().expect("query subscriptions lock poisoned").contains(&query)

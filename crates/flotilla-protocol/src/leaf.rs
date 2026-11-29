@@ -212,6 +212,16 @@ pub struct LeafFire {
     pub value: String,
 }
 
+/// A connection-owned wait that ended without firing: its leaves could not be evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeafWaitFailure {
+    pub subscription_id: uuid::Uuid,
+    /// Daemon-internal delivery address; never crosses the wire.
+    #[serde(skip)]
+    pub watcher_id: uuid::Uuid,
+    pub reason: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

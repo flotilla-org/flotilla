@@ -344,6 +344,12 @@ impl Connection {
                                 self.end(&key(&id)).await;
                             }
                         }
+                        DaemonEvent::LeafWaitFailed(failure) => {
+                            if let Some(id) = self.waits.get(&failure.watcher_id).cloned() {
+                                outbox.send(error("wait", failure.reason, Some(&id)));
+                                self.end(&key(&id)).await;
+                            }
+                        }
                         event => self.feed.iter().for_each(|feed| feed.offer(Some(&event))),
                     },
                     Event::Daemon(Err(broadcast::error::RecvError::Lagged(_))) => {

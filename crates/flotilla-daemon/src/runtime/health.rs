@@ -23,7 +23,7 @@ use serde_json::json;
 use tracing::warn;
 
 use super::discovery::LocalProvisioningProfile;
-use super::seed::{canonicalize_kinds_for, ensure_host_matches};
+use super::seed::ensure_host_matches;
 use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
 use crate::{
     resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name, supervisor::RestartBudgetExhausted,
@@ -331,8 +331,8 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     let backend = daemon.resource_backend();
     let hosts = backend.clone().using::<Host>(namespace);
     let mut memory = runtime_health.heartbeat.lock().await;
-    // This daemon's own Host, and those its kinds may name, listed again only once they moved:
-    // after bringing its own in line with the profile, among other writes.
+    // This daemon's own Host, listed again only once the Hosts moved: after bringing its own in
+    // line with the profile, among other writes.
     let mut listed = memory.hosts.read(&hosts).await.map_err(|err| err.to_string())?;
     let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
     let existing = listed.iter().find(own);
@@ -359,7 +359,6 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         Err(error) => (None, Some(error)),
     };
     let below_free_space_floor = below_floor(disk_free_bytes, daemon.admission_free_space_floor_bytes()?);
-    canonicalize_kinds_for(&backend, namespace, &listed, &profile.host_id).await?;
     let mut conditions = runtime_health.conditions().await;
     conditions.extend(daemon.project_image_layer_conditions().await);
     conditions.extend(daemon.observation_credential_conditions().await);

@@ -13,7 +13,7 @@ use flotilla_resources::convoy::engine::OldPromises;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, leaf_for, record_name, subject_address},
-    checkout_records::{latest_launches, CheckoutChange, CheckoutRecord},
+    checkout_records::{latest_launches, CheckoutChange},
     clone_records::{launched, CloneChange, CloneRecord},
     instantiate_exit, instantiate_turn_delivery,
     promises::{PromiseKind, PromiseState},
@@ -70,60 +70,6 @@ struct CachedLocalConvoys {
     objects: Arc<SharedConvoyInventory>,
 }
 
-// Only cache positive proofs whose time-sensitive leaves are final (Merged
-// state/readiness or a claim exit). Every resource input is revision-keyed;
-// mutable observations and digest freshness always use the evaluator again.
-#[derive(PartialEq, Eq)]
-struct FinalSettlementInputs {
-    convoy: String,
-    vessels: Vec<(String, String)>,
-    checkouts: Vec<(String, String)>,
-    observations: BTreeMap<String, String>,
-    forges: Vec<flotilla_resources::ForgeSpec>,
-}
-
-fn selected_versions<R: flotilla_resources::Resource>(objects: &BTreeMap<String, ResourceObject<R>>) -> Vec<(String, String)> {
-    objects.iter().map(|(name, object)| (name.clone(), object.metadata.resource_version.clone())).collect()
-}
-
-impl FinalSettlementInputs {
-    fn new(
-        convoy: &ResourceObject<Convoy>,
-        exit: &InstantiatedExit,
-        vessels: &BTreeMap<String, ResourceObject<Vessel>>,
-        checkouts: &BTreeMap<String, CheckoutRecord>,
-        observations: &BTreeMap<String, ResourceObject<ChangeRequest>>,
-        forges: &[flotilla_resources::ForgeSpec],
-    ) -> Option<Self> {
-        let mut revisions = BTreeMap::new();
-        match exit {
-            InstantiatedExit::Claim => {}
-            InstantiatedExit::Table(entries) => {
-                for leaf in entries.iter().flat_map(|entry| &entry.leaves) {
-                    let name = record_name(&leaf_address(&leaf.address, forges).ok()?)?;
-                    let observation = observations.get(&name)?;
-                    if observation.status.as_ref()?.state.value != Some(flotilla_resources::ObservedChangeRequestState::Merged) {
-                        return None;
-                    }
-                    revisions.insert(name, observation.metadata.resource_version.clone());
-                }
-            }
-            InstantiatedExit::None => return None,
-        }
-        Some(Self {
-            convoy: convoy.metadata.resource_version.clone(),
-            vessels: selected_versions(vessels),
-            // A checkout's launch, its reading and its inspection stand for its revision.
-            checkouts: checkouts
-                .iter()
-                .map(|(name, record)| (name.clone(), format!("{}:{:?}:{:?}", record.name, record.reading, record.inspection())))
-                .collect(),
-            observations: revisions,
-            forges: forges.to_vec(),
-        })
-    }
-}
-
 #[derive(Default)]
 struct RowDependencies {
     by_convoy: HashMap<String, HashSet<String>>,
@@ -162,9 +108,6 @@ pub(super) struct LeafViews {
     local_convoys: tokio::sync::Mutex<Option<CachedLocalConvoys>>,
     row_dependencies: tokio::sync::Mutex<RowDependencies>,
     standing_rows: tokio::sync::Mutex<HashMap<String, HashSet<uuid::Uuid>>>,
-    final_settlements: std::sync::Mutex<HashMap<String, FinalSettlementInputs>>,
-    #[cfg(test)]
-    pub(super) settlement_evaluations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) row_evaluations: std::sync::atomic::AtomicUsize,
 }
@@ -182,9 +125,6 @@ impl LeafViews {
             local_convoys: Default::default(),
             row_dependencies: Default::default(),
             standing_rows: Default::default(),
-            final_settlements: Default::default(),
-            #[cfg(test)]
-            settlement_evaluations: Default::default(),
             #[cfg(test)]
             row_evaluations: Default::default(),
         })
@@ -632,6 +572,7 @@ impl ReconcilerWake {
         .items;
         let change_request_list = if let Some(names) = selected {
             let mut references = HashSet::new();
+            // A leaf that cannot be derived reads nothing; its convoy's rows below report why.
             for convoy in names.iter().filter_map(|name| convoys.get(name)).map(ConvoyRead::convoy) {
                 let mut leaves = flotilla_resources::expected_change_request_leaves(convoy, &forges).unwrap_or_default();
                 if let Ok(InstantiatedExit::Table(entries)) = instantiate_exit(convoy, &forges) {
@@ -650,24 +591,6 @@ impl ReconcilerWake {
         .map_err(|error| error.to_string())?;
         let observed_change_requests =
             freshest_change_requests(&change_request_sources(change_request_list)).into_iter().collect::<BTreeMap<_, _>>();
-        // Revision-keyed final proofs are pruned only for affected parents.
-        {
-            let mut finals = views.final_settlements.lock().expect("settlement cache lock poisoned");
-            let landing = |name: &String| {
-                convoys
-                    .get(name)
-                    .is_some_and(|convoy| convoy.convoy().status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landing))
-            };
-            if let Some(names) = selected {
-                for name in names {
-                    if !landing(name) {
-                        finals.remove(name);
-                    }
-                }
-            } else {
-                finals.retain(|name, _| landing(name));
-            }
-        }
         let mut desired = Vec::<LeafSubscriptionRow>::new();
         let mut dependencies = HashMap::<String, HashSet<String>>::new();
         let mut clone_readings = HashMap::<flotilla_resources::RepositoryKey, Vec<CloneRecord>>::new();
@@ -682,19 +605,32 @@ impl ReconcilerWake {
             views.row_evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let inputs = dependencies.entry(convoy.metadata.name.clone()).or_default();
             let status = convoy.status.as_ref().expect("holding convoy has status");
-            for leaf in flotilla_resources::expected_change_request_leaves(convoy, &forges).unwrap_or_default() {
-                if let Ok(name) = flotilla_resources::address::leaf_record_name(&leaf.address, &forges) {
-                    inputs.insert(name);
-                }
-            }
-            if let Ok(InstantiatedExit::Table(entries)) = instantiate_exit(convoy, &forges) {
-                for leaf in entries.iter().flat_map(|entry| &entry.leaves) {
-                    if let Ok(address) = leaf_address(&leaf.address, &forges) {
-                        if let Some(name) = record_name(&address) {
-                            inputs.insert(name);
+            // Why some of the convoy's rows cannot be derived: its subjects stall it with these.
+            let mut underivable = Vec::new();
+            match flotilla_resources::expected_change_request_leaves(convoy, &forges) {
+                Ok(leaves) => {
+                    for leaf in leaves {
+                        match flotilla_resources::address::leaf_record_name(&leaf.address, &forges) {
+                            Ok(name) => {
+                                inputs.insert(name);
+                            }
+                            Err(error) => underivable.push(error),
                         }
                     }
                 }
+                Err(error) => underivable.push(error),
+            }
+            match instantiate_exit(convoy, &forges) {
+                Ok(InstantiatedExit::Table(entries)) => {
+                    for leaf in entries.iter().flat_map(|entry| &entry.leaves) {
+                        match leaf_address(&leaf.address, &forges) {
+                            Ok(address) => inputs.extend(record_name(&address)),
+                            Err(error) => underivable.push(error),
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => underivable.push(error),
             }
             let mut controller_rows = HashSet::<(String, String)>::new();
             let conflicts = subject_relationship_conflicts(convoy);
@@ -708,6 +644,10 @@ impl ReconcilerWake {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                underivable.insert(0, format!("conflicting relationships for {details}"));
+            }
+            underivable.dedup();
+            if !underivable.is_empty() {
                 let created_at = convoy.metadata.creation_timestamp;
                 desired.push(LeafSubscriptionRow {
                     id: uuid::Uuid::nil(),
@@ -722,7 +662,7 @@ impl ReconcilerWake {
                     maker: LeafMaker::Controller {
                         resource_kind: "ConvoySubjects".into(),
                         name: Some(convoy.metadata.name.clone()),
-                        retry: ControllerRetry::terminal(None, created_at, format!("conflicting relationships for {details}")),
+                        retry: ControllerRetry::terminal(None, created_at, underivable.join("; ")),
                         ceiling: RetryCeiling::default(),
                     },
                     freshness_demand: None,
@@ -981,100 +921,70 @@ impl ReconcilerWake {
                 }
                 continue;
             }
-            // Instantiation failure disables caching, but settlement still runs
-            // before deciding whether exit-table subscriptions can be derived.
+            // Settlement runs before deciding whether exit-table subscriptions can be derived.
             let exit = instantiate_exit(convoy, &forges);
-            let final_inputs = exit
-                .as_ref()
-                .ok()
-                .and_then(|exit| FinalSettlementInputs::new(convoy, exit, &convoy_vessels, &checkouts, &observed_change_requests, &forges));
-            let cached = final_inputs.as_ref().is_some_and(|inputs| {
-                views.final_settlements.lock().expect("settlement cache lock poisoned").get(&convoy.metadata.name) == Some(inputs)
-            });
             let mut settlement_makers = Vec::new();
-            let satisfied = if cached {
-                true
+            // The launch's vessel records, whose ends discharge an unread checkout.
+            let launch_vessels = if status.engine_launch.is_some() {
+                let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), convoy.metadata.name.clone());
+                tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
+                    .await
+                    .map_err(|error| format!("vessel readings: {error}"))??
             } else {
-                #[cfg(test)]
-                views.settlement_evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                // The launch's vessel records, whose ends discharge an unread checkout.
-                let launch_vessels = if status.engine_launch.is_some() {
-                    let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), convoy.metadata.name.clone());
-                    tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
-                        .await
-                        .map_err(|error| format!("vessel readings: {error}"))??
-                } else {
-                    Vec::new()
-                };
-                // Use the same evaluator as the controller. Reuse the child
-                // selections above without cloning their resource bodies again.
-                let settlement = flotilla_resources::evaluate_landing_settlement(
-                    convoy,
-                    &checkouts,
-                    &launch_vessels,
-                    &observed_change_requests,
-                    &forges,
-                    self.subscriptions.change_request_stale_after(),
-                    flotilla_resources::LANDING_EVIDENCE_TTL,
-                    self.subscriptions.inner.clock.now(),
-                );
-                if settlement.satisfied
-                    && matches!(
-                        settlement.mode,
-                        flotilla_resources::SettlementMode::ClaimExit | flotilla_resources::SettlementMode::WorldTerminal
-                    )
-                {
-                    if let Some(inputs) = final_inputs {
-                        views
-                            .final_settlements
-                            .lock()
-                            .expect("settlement cache lock poisoned")
-                            .insert(convoy.metadata.name.clone(), inputs);
-                    }
-                } else {
-                    views.final_settlements.lock().expect("settlement cache lock poisoned").remove(&convoy.metadata.name);
-                }
-                // Empty exit tables still have a producer while discovery or
-                // checkout evidence is pending. Invalid/no-exit evaluations do
-                // not acquire a blanket dependency: those can be real dead ends.
-                use flotilla_resources::UnmetSettlementExpectation as Unmet;
-                for unmet in &settlement.unmet {
-                    let maker = match unmet {
-                        Unmet::SubjectDiscoveryPending { .. } => {
-                            Some(LeafMaker::Observed { refresher: "branch_subject_scan".into(), external_party: "forge".into() })
-                        }
-                        Unmet::MissingCheckout { checkout } => convoy_vessels
-                            .values()
-                            .find(|vessel| {
-                                vessel.status.as_ref().is_some_and(|status| status.checkout_refs.values().any(|name| name == checkout))
-                            })
-                            .map(|vessel| {
-                                let now = self.subscriptions.inner.clock.now();
-                                LeafMaker::Controller {
-                                    resource_kind: "Vessel".into(),
-                                    name: Some(vessel.metadata.name.clone()),
-                                    retry: ControllerRetry::retryable_at(None, now, now),
-                                    ceiling: RetryCeiling::default(),
-                                }
-                            }),
-                        Unmet::MissingObservedRef { reference } | Unmet::StaleObservedRef { reference, .. } => checkouts
-                            .values()
-                            // An ended checkout is no longer inspected: it produces no evidence.
-                            .find(|checkout| !checkout.ended() && remote_ref_for_branch(checkout.branch()) == *reference)
-                            .map(|checkout| LeafMaker::Observed {
-                                refresher: "checkout_integration".into(),
-                                external_party: format!("Checkout/{}", checkout.checkout_name()),
-                            }),
-                        _ => None,
-                    };
-                    if let Some(maker) = maker {
-                        if !settlement_makers.iter().any(|existing| same_standing_maker(existing, &maker)) {
-                            settlement_makers.push(maker);
-                        }
-                    }
-                }
-                settlement.satisfied
+                Vec::new()
             };
+            // Use the same evaluator as the controller. Reuse the child
+            // selections above without cloning their resource bodies again.
+            let settlement = flotilla_resources::evaluate_landing_settlement(
+                convoy,
+                &checkouts,
+                &launch_vessels,
+                &observed_change_requests,
+                &forges,
+                self.subscriptions.change_request_stale_after(),
+                flotilla_resources::LANDING_EVIDENCE_TTL,
+                self.subscriptions.inner.clock.now(),
+            );
+            // Empty exit tables still have a producer while discovery or
+            // checkout evidence is pending. Invalid/no-exit evaluations do
+            // not acquire a blanket dependency: those can be real dead ends.
+            use flotilla_resources::UnmetSettlementExpectation as Unmet;
+            for unmet in &settlement.unmet {
+                let maker = match unmet {
+                    Unmet::SubjectDiscoveryPending { .. } => {
+                        Some(LeafMaker::Observed { refresher: "branch_subject_scan".into(), external_party: "forge".into() })
+                    }
+                    Unmet::MissingCheckout { checkout } => convoy_vessels
+                        .values()
+                        .find(|vessel| {
+                            vessel.status.as_ref().is_some_and(|status| status.checkout_refs.values().any(|name| name == checkout))
+                        })
+                        .map(|vessel| {
+                            let now = self.subscriptions.inner.clock.now();
+                            LeafMaker::Controller {
+                                resource_kind: "Vessel".into(),
+                                name: Some(vessel.metadata.name.clone()),
+                                retry: ControllerRetry::retryable_at(None, now, now),
+                                ceiling: RetryCeiling::default(),
+                            }
+                        }),
+                    Unmet::MissingObservedRef { reference } | Unmet::StaleObservedRef { reference, .. } => checkouts
+                        .values()
+                        // An ended checkout is no longer inspected: it produces no evidence.
+                        .find(|checkout| !checkout.ended() && remote_ref_for_branch(checkout.branch()) == *reference)
+                        .map(|checkout| LeafMaker::Observed {
+                            refresher: "checkout_integration".into(),
+                            external_party: format!("Checkout/{}", checkout.checkout_name()),
+                        }),
+                    _ => None,
+                };
+                if let Some(maker) = maker {
+                    if !settlement_makers.iter().any(|existing| same_standing_maker(existing, &maker)) {
+                        settlement_makers.push(maker);
+                    }
+                }
+            }
+            let satisfied = settlement.satisfied;
             let now = self.subscriptions.inner.clock.now();
             if satisfied {
                 settlement_makers.push(LeafMaker::Controller {
@@ -1101,13 +1011,8 @@ impl ReconcilerWake {
                     episode_key: EpisodeKeyFields::default(),
                 });
             }
-            let exit = match exit {
-                Ok(exit) => exit,
-                Err(error) => {
-                    tracing::warn!(convoy = %convoy.metadata.name, %error, "derive reconciler leaf subscriptions failed");
-                    continue;
-                }
-            };
+            // An exit that cannot be instantiated stands as the convoy's ConvoySubjects row above.
+            let Ok(exit) = exit else { continue };
             if let InstantiatedExit::Table(entries) = exit {
                 for entry in entries {
                     if !entry.leaves.is_empty() {

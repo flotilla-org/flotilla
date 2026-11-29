@@ -1390,7 +1390,7 @@ impl App {
                     }
                 }
             }
-            DaemonEvent::LeafFired(_) => {}
+            DaemonEvent::LeafFired(_) | DaemonEvent::LeafWaitFailed(_) => {}
         }
     }
 

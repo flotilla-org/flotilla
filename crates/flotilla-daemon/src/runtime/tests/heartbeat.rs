@@ -324,7 +324,7 @@ async fn host_description_watch_publishes_offline_replica_updates() {
     };
     remote.host("remote-host", &HostSpec::default(), Some(&described("amd64"))).await;
     let mut events = daemon.subscribe();
-    let projection = spawn_host_description_projection_task(Arc::clone(&daemon), NAMESPACE.to_string(), Duration::from_secs(3600));
+    let projection = spawn_host_description_projection_task(Arc::clone(&daemon), NAMESPACE.to_string());
     remote.replicate_to(&target);
     let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
