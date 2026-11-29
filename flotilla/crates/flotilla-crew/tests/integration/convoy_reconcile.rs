@@ -1145,12 +1145,6 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
             member.phase = CrewWorkPhase::Done;
         }
     }
-    status.work.get_mut("implement").expect("implement work").placement = Some(flotilla_resources::PlacementStatus {
-        fields: BTreeMap::from([(
-            "checkout_refs".to_string(),
-            serde_json::json!(BTreeMap::from([(RepositoryKey("repo-a".to_string()), "remote-checkout".to_string())])),
-        )]),
-    });
     let mut spec = valid_convoy_spec();
     spec.r#ref = Some("feature/open-pr".to_string());
     spec.repositories.push(

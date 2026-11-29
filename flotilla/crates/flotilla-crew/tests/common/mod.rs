@@ -49,9 +49,8 @@ pub fn work_state(
     started_at: Option<DateTime<Utc>>,
     finished_at: Option<DateTime<Utc>>,
     message: Option<String>,
-    placement: Option<flotilla_resources::PlacementStatus>,
 ) -> WorkState {
-    WorkState { phase, completion_authority: WorkCompletionAuthority::CrewRollup, ready_at, started_at, finished_at, message, placement }
+    WorkState { phase, completion_authority: WorkCompletionAuthority::CrewRollup, ready_at, started_at, finished_at, message }
 }
 
 pub async fn create_convoy_with_single_task(

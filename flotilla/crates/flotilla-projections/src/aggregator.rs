@@ -25,8 +25,7 @@ use flotilla_protocol::{
         QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase, StandingRoleRow, SurfaceState,
         VesselRow, WorkPhase,
     },
-    ConfiguredResourceLimits, DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, RepositoryKey, ResourceRef,
-    UNKNOWN_REPOSITORY_LABEL,
+    DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, PlacementDecision, RepositoryKey, ResourceRef, UNKNOWN_REPOSITORY_LABEL,
 };
 use flotilla_resources::agent_activity::{self, AgentActivityView};
 use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject as AttentionSubject, HOLD_ESCALATES_AFTER};
@@ -1876,8 +1875,8 @@ impl Aggregator {
                     .filter_map(|key| {
                         let item = self.effective_convoy_key(key)?;
                         let reference = self.convoy_key_ref(key)?;
-                        let work = item.object.status.as_ref().and_then(|status| status.work.get(vessel));
-                        (self.vessel_host(&reference, work) == session_host).then(|| AttentionFact {
+                        let decision = flotilla_resources::vessel_placement_decision(&item.object, vessel);
+                        (self.vessel_host(&reference, decision.as_ref()) == session_host).then(|| AttentionFact {
                             target: reference.subresource(format!("vessels/{vessel}")),
                             activity,
                             as_of: since,
@@ -2052,28 +2051,17 @@ impl Aggregator {
     }
 
     /// The daemon that acts on a vessel. Joins, attach and completion use it.
-    fn vessel_host(&self, convoy_ref: &ResourceRef, state: Option<&WorkState>) -> HostName {
-        self.vessel_hosts(convoy_ref, state).0
+    fn vessel_host(&self, convoy_ref: &ResourceRef, decision: Option<&PlacementDecision>) -> HostName {
+        self.vessel_hosts(convoy_ref, decision).0
     }
 
     /// The daemon that acts on a vessel, and the machine the vessel runs on
     /// (#4021). The acting daemon comes from the placement target's declared
     /// Host authority, never from who wrote a record. Without that Host record
     /// it is the target itself, which is right for every daemon-carrying host.
-    fn vessel_hosts(&self, convoy_ref: &ResourceRef, state: Option<&WorkState>) -> (HostName, Option<HostName>) {
-        let placement = state.and_then(|state| state.placement.as_ref());
-        let target =
-            placement.and_then(|placement| placement.fields.get("placement_decision")).and_then(|decision| decision.get("target_host"));
-        let (reference, carried_by) = match target {
-            Some(target) => (
-                target.get("ref").and_then(serde_json::Value::as_str),
-                target.get("display_name").and_then(serde_json::Value::as_str).map(HostName::new),
-            ),
-            None => {
-                let host = placement.and_then(|placement| placement.fields.get("host")).and_then(serde_json::Value::as_str);
-                (host, host.map(HostName::new))
-            }
-        };
+    fn vessel_hosts(&self, convoy_ref: &ResourceRef, decision: Option<&PlacementDecision>) -> (HostName, Option<HostName>) {
+        let reference = decision.map(|decision| decision.target_host.reference.as_str());
+        let carried_by = decision.map(|decision| HostName::new(&decision.target_host.display_name));
         // Until the target's Host record replicates, an SSH host vessel
         // briefly reads as its own acting daemon (no cross-host direct reason);
         // the Host event rebuilds the row.
@@ -2217,24 +2205,10 @@ impl Aggregator {
         }
         let phase = status.map(|status| status.phase).unwrap_or_default();
         let checkouts = self.held_checkouts(convoy);
-        let no_stalls = flotilla_resources::Stalls::default();
         let mut vessels: Vec<VesselRow> = status
             .and_then(|status| status.workflow_snapshot.as_ref())
             .map(|snapshot| {
-                snapshot
-                    .vessels
-                    .iter()
-                    .map(|definition| {
-                        self.summarize_vessel(
-                            resource,
-                            definition,
-                            status.and_then(|status| status.work.get(&definition.name)),
-                            status.map_or(&no_stalls, |status| &status.stalls),
-                            status.and_then(|status| status.crew_work.get(&definition.name)),
-                            &checkouts,
-                        )
-                    })
-                    .collect()
+                snapshot.vessels.iter().map(|definition| self.summarize_vessel(resource, convoy, definition, &checkouts)).collect()
             })
             .unwrap_or_default();
         // Terminal convoys owe no further crew work, including before teardown
@@ -2446,34 +2420,26 @@ impl Aggregator {
     fn summarize_vessel(
         &self,
         convoy_ref: &ResourceRef,
+        convoy: &ResourceObject<Convoy>,
         definition: &VesselRequirement,
-        state: Option<&WorkState>,
-        stalls: &flotilla_resources::Stalls,
-        crew_work: Option<&BTreeMap<String, flotilla_resources::CrewWorkState>>,
         checkouts: &HeldCheckouts,
     ) -> VesselRow {
-        let placement = state.and_then(|state| state.placement.as_ref());
-        let requested_stance = placement
-            .and_then(|placement| placement.fields.get("requested_stance"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
-        let placement_decision = placement
-            .and_then(|placement| placement.fields.get("placement_decision"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok());
-        let (vessel_host, carried_by) = self.vessel_hosts(convoy_ref, state);
+        let status = convoy.status.as_ref();
+        let state = status.and_then(|status| status.work.get(&definition.name));
+        let no_stalls = flotilla_resources::Stalls::default();
+        let stalls = status.map_or(&no_stalls, |status| &status.stalls);
+        let crew_work = status.and_then(|status| status.crew_work.get(&definition.name));
+        let placement_decision = flotilla_resources::vessel_placement_decision(convoy, &definition.name);
+        let (vessel_host, carried_by) = self.vessel_hosts(convoy_ref, placement_decision.as_ref());
         let now = self.clock.now();
-        let vessel_resource = self.vessel_launch(convoy_ref, &definition.name, &vessel_host).map(|vessel| {
+        let launch = self.vessel_launch(convoy_ref, &definition.name, &vessel_host);
+        let vessel_resource = launch.map(|vessel| {
             ResourceRef::new(api_version(Vessel::API_PATHS), Vessel::API_PATHS.kind, &convoy_ref.namespace, &vessel.object.metadata.name)
                 .on_host(vessel_host.clone())
         });
-        let effective_stance = placement
-            .and_then(|placement| placement.fields.get("effective_stance"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
-        let image_ref =
-            placement.and_then(|placement| placement.fields.get("image_ref")).and_then(serde_json::Value::as_str).map(str::to_string);
-        let local_image_id =
-            placement.and_then(|placement| placement.fields.get("local_image_id")).and_then(serde_json::Value::as_str).map(str::to_string);
+        let launched = launch.and_then(|vessel| vessel.object.status.as_ref());
+        let requested_stance = launched.and_then(|status| status.requested_stance).map(|stance| stance.to_string());
+        let effective_stance = launched.and_then(|status| status.effective_stance).map(|stance| stance.to_string());
         let crew = definition
             .crew
             .iter()
@@ -2510,19 +2476,6 @@ impl Aggregator {
                     && session.object.metadata.labels.get(VESSEL_LABEL) == Some(&definition.name)
                     && self.read_host(&session.provenance).as_ref() == Some(&vessel_host)
             })
-        };
-        let placement_limits = placement.and_then(|placement| placement.fields.get("configured_limits")).and_then(|value| {
-            match serde_json::from_value::<ConfiguredResourceLimits>(value.clone()) {
-                Ok(limits) => Some(limits),
-                Err(error) => {
-                    debug!(convoy = %convoy_ref.name, vessel = %definition.name, %error, "could not decode configured placement limits");
-                    None
-                }
-            }
-        });
-        let configured_limits = match matching_sessions().find_map(|session| session.object.status.as_ref()?.configured_limits.clone()) {
-            Some(limits) => Some(placement_limits.unwrap_or_default().with_overrides(limits)),
-            None => placement_limits,
         };
         let vessel_subject = AttentionSubject::Vessel { convoy: convoy_ref.name.clone(), vessel: definition.name.clone() };
         let credential_attention = self
@@ -2596,13 +2549,8 @@ impl Aggregator {
             .name(&definition.name)
             .phase(work_phase(state.map(|state| state.phase).unwrap_or(ResourceWorkPhase::Pending)))
             .maybe_placement_decision(placement_decision)
-            .maybe_environment_ref(
-                placement
-                    .and_then(|placement| placement.fields.get("environment_ref"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
-            )
-            .maybe_configured_limits(configured_limits)
+            .maybe_environment_ref(launched.and_then(|status| status.environment_ref.clone()))
+            .maybe_configured_limits(launched.and_then(|status| status.configured_limits.clone()))
             .crew(crew)
             .maybe_ready_at(state.and_then(|state| state.ready_at))
             .maybe_started_at(state.and_then(|state| state.started_at))
@@ -2619,14 +2567,9 @@ impl Aggregator {
             }))
             .maybe_requested_stance(requested_stance)
             .maybe_effective_stance(effective_stance)
-            .maybe_image_ref(image_ref)
-            .maybe_local_image_id(local_image_id)
-            .maybe_registry_digest(
-                placement
-                    .and_then(|placement| placement.fields.get("registry_digest"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
-            )
+            .maybe_image_ref(launched.and_then(|status| status.image_ref.clone()))
+            .maybe_local_image_id(launched.and_then(|status| status.local_image_id.clone()))
+            .maybe_registry_digest(launched.and_then(|status| status.registry_digest.clone()))
             .depends_on(definition.depends_on.clone())
             .host(vessel_host.clone())
             .maybe_carried_by(carried_by)
@@ -2843,8 +2786,8 @@ mod tests {
     use flotilla_protocol::{result_set::Rows, PrincipalRef, StandingRoleHold, Subject};
     use flotilla_resources::{
         discovered_checkouts::DiscoveredCheckout, ConvoyRepositorySpec, ConvoySpec, CrewSpec, DeclaredSubject, InputMeta, ObjectMeta,
-        ObservedCheckoutSpec, PlacementStatus, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource,
-        TerminalAttentionState, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, VesselRequirement, WorkflowSnapshot,
+        ObservedCheckoutSpec, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+        TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, VesselRequirement, WorkflowSnapshot,
     };
     use flotilla_store::ResourceBackend;
     use futures::stream;
@@ -3415,8 +3358,7 @@ mod tests {
         let (mut aggregator, _engine) =
             with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named.clone()]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
-        convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
+        convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
 
         let now = Utc::now();
@@ -3466,8 +3408,7 @@ mod tests {
         let (mut aggregator, _engine) =
             with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
-        convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
+        convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
 
         let now = Utc::now();
@@ -3521,8 +3462,7 @@ mod tests {
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
         let status = convoy.status.as_mut().expect("convoy status");
-        status.work.get_mut("implement").expect("work status").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
+        status.placement_decision = Some(placed_on("feta"));
         status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0]
             .crew
             .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "codex".to_string() }).build());
@@ -3597,8 +3537,7 @@ mod tests {
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
-        convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
+        convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
 
         let session_name = "terminal-convoy-a-implement-coder";
@@ -3750,8 +3689,7 @@ mod tests {
     async fn run_bootstraps_materialization_and_subscribed_fleet_awareness() {
         let durable = ResourceBackend::new(InMemoryBackend::default());
         let mut convoy = convoy_with_vessel("convoy-a").await;
-        convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
+        convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         let convoy_resolver = durable.clone().using::<Convoy>("flotilla");
         let created = convoy_resolver
             .create(&InputMeta::builder().name(convoy.metadata.name.clone()).build(), &convoy.spec)
@@ -5288,16 +5226,7 @@ mod tests {
             let reference = ResourceRef::new("flotilla/v1", "Convoy", "flotilla", "convoy-a").on_host(HostName::new("local"));
             let status = convoy.status.as_ref().expect("status");
             let definition = &status.workflow_snapshot.as_ref().expect("snapshot").vessels[0];
-            let row = |aggregator: &Aggregator| {
-                aggregator.summarize_vessel(
-                    &reference,
-                    definition,
-                    status.work.get("implement"),
-                    &status.stalls,
-                    None,
-                    &Ok(BTreeMap::new()),
-                )
-            };
+            let row = |aggregator: &Aggregator| aggregator.summarize_vessel(&reference, &convoy, definition, &Ok(BTreeMap::new()));
             assert_eq!(row(&aggregator).environment_kind, None, "{context}");
             let source = ReadResourceObject {
                 object: record.clone(),
@@ -5363,6 +5292,17 @@ mod tests {
         }
     }
 
+    /// The decision admission freezes on a convoy it places on `host`.
+    fn placed_on(host: &str) -> flotilla_protocol::PlacementDecision {
+        flotilla_protocol::PlacementDecision::builder()
+            .kind("placement".into())
+            .target_host(flotilla_protocol::PlacementTargetHost {
+                reference: flotilla_protocol::CanonicalHostId::resolved(host),
+                display_name: host.into(),
+            })
+            .build()
+    }
+
     async fn emitted_vessel(convoy: ResourceObject<Convoy>) -> VesselRow {
         let state = AggregatorProjectionState::new();
         let (tx, mut rx) = broadcast::channel(1);
@@ -5424,14 +5364,7 @@ mod tests {
                 let definition = &status.workflow_snapshot.as_ref().expect("snapshot").vessels[0];
                 let reference =
                     ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", &convoy.metadata.name).on_host(HostName::new("kiwi"));
-                let row = aggregator.summarize_vessel(
-                    &reference,
-                    definition,
-                    status.work.get("implement"),
-                    &status.stalls,
-                    status.crew_work.get("implement"),
-                    &Ok(BTreeMap::new()),
-                );
+                let row = aggregator.summarize_vessel(&reference, &convoy, definition, &Ok(BTreeMap::new()));
                 assert_eq!(row.readiness.state, ReadinessState::Blocked);
                 assert_eq!(row.readiness.blockers[0].phase, "Lost");
                 assert_eq!(row.readiness.blockers[0].reason, reason);
@@ -5472,8 +5405,7 @@ mod tests {
             } else {
                 ResourceProvenance::Local
             };
-            convoy.status.as_mut().expect("status").work.get_mut("implement").expect("work").placement =
-                Some(PlacementStatus { fields: BTreeMap::from([("host".into(), serde_json::json!(host.as_str()))]) });
+            convoy.status.as_mut().expect("status").placement_decision = Some(placed_on(host.as_str()));
             // The work's launch at the vessel's home, read as the old Vessel view.
             let launch = reads.launch(if remote { "remote-origin" } else { "kiwi" }, &convoy.metadata.name, "implement", host.as_str());
             let mut vessel = flotilla_provisioning_testkit::object::<Vessel>(
@@ -5786,8 +5718,7 @@ mod tests {
         } else {
             ResourceProvenance::Local
         };
-        convoy.status.as_mut().expect("status").work.get_mut("implement").expect("work").placement =
-            Some(PlacementStatus { fields: BTreeMap::from([("host".into(), serde_json::json!(host.as_str()))]) });
+        convoy.status.as_mut().expect("status").placement_decision = Some(placed_on(host.as_str()));
         // The work's launch at the vessel's home, read as the old Vessel view.
         let launch = reads.launch(if remote { "remote-origin" } else { "kiwi" }, &convoy.metadata.name, "implement", host.as_str());
         let vessel = flotilla_provisioning_testkit::object::<Vessel>(
@@ -6310,42 +6241,62 @@ mod tests {
         assert!(!vessel.complete_work);
     }
 
+    // A vessel row's launch facts are its Vessel's: the stances, image and environment it runs
+    // with, and the limits it was configured with.
     #[tokio::test]
-    async fn vessel_and_crew_rows_expose_requested_and_effective_stance() {
+    async fn vessel_rows_read_launch_facts_from_their_vessel() {
+        use flotilla_resources::{Stance, VesselPhase, VesselSpec, VesselStatus};
+        let (events, _) = broadcast::channel(16);
+        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("kiwi"), events);
         let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Running).call();
         let status = convoy.status.as_mut().expect("convoy status");
         let definition = &mut status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0];
         definition
             .crew
             .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "cargo test".to_string() }).build());
-        status.work.get_mut("implement").expect("work state").placement = Some(PlacementStatus {
-            fields: BTreeMap::from([
-                ("requested_stance".to_string(), serde_json::json!("workspace-write")),
-                ("effective_stance".to_string(), serde_json::json!("contained")),
-                ("image_ref".to_string(), serde_json::json!("registry.example/crew:latest")),
-                ("local_image_id".to_string(), serde_json::json!("sha256:test-image")),
-                ("environment_ref".to_string(), serde_json::json!("env-work")),
-                ("configured_limits".to_string(), serde_json::json!({"cpus": 4, "build_jobs": 4, "linker_threads": 4})),
-            ]),
+        let definition = definition.clone();
+        let limits =
+            flotilla_protocol::ConfiguredResourceLimits { cpus: Some(4), cpu_shares: None, build_jobs: Some(2), linker_threads: Some(4) };
+        let mut vessel = ResourceBackend::new(InMemoryBackend::default())
+            .using::<Vessel>("flotilla")
+            .create(
+                &InputMeta::builder().name("launch".into()).build(),
+                &VesselSpec {
+                    convoy_ref: convoy.metadata.name.clone(),
+                    vessel_name: "implement".into(),
+                    fulfilment_kind_ref: "contained".into(),
+                    adopted_checkout_refs: Default::default(),
+                },
+            )
+            .await
+            .expect("vessel");
+        vessel.status = Some(VesselStatus {
+            phase: VesselPhase::Ready,
+            requested_stance: Some(Stance::WorkspaceWrite),
+            effective_stance: Some(Stance::Contained),
+            image_ref: Some("registry.example/crew:latest".into()),
+            local_image_id: Some("sha256:test-image".into()),
+            registry_digest: Some("sha256:registry".into()),
+            environment_ref: Some("env-work".into()),
+            configured_limits: Some(limits.clone()),
+            ..Default::default()
         });
-
-        let vessel = emitted_vessel(convoy).await;
-
-        assert_eq!(vessel.requested_stance.as_deref(), Some("workspace-write"));
-        assert_eq!(vessel.effective_stance.as_deref(), Some("contained"));
-        assert_eq!(vessel.image_ref.as_deref(), Some("registry.example/crew:latest"));
-        assert_eq!(vessel.local_image_id.as_deref(), Some("sha256:test-image"));
-        // #2650: frozen placement facts remain visible even when the terminal
-        // replica has not arrived; unknown launch adapter/model stay absent.
-        assert_eq!(vessel.environment_ref.as_deref(), Some("env-work"));
-        assert_eq!(
-            vessel.configured_limits,
-            Some(ConfiguredResourceLimits { cpus: Some(4), cpu_shares: None, build_jobs: Some(4), linker_threads: Some(4) })
+        apply_readiness_event(
+            &mut aggregator.readiness_vessels,
+            ReadWatchEvent::Added(ReadResourceObject { object: vessel, provenance: ResourceProvenance::Local }),
         );
-        assert_eq!(vessel.crew[0].adapter, None);
-        assert_eq!(vessel.crew[0].model, None);
-        assert_eq!(vessel.crew[0].requested_stance.as_deref(), Some("workspace-write"));
-        assert_eq!(vessel.crew[0].effective_stance.as_deref(), Some("contained"));
+        let resource = ResourceRef::new("flotilla/v1", "Convoy", "flotilla", &convoy.metadata.name).on_host(HostName::new("kiwi"));
+        let row = aggregator.summarize_vessel(&resource, &convoy, &definition, &Ok(BTreeMap::new()));
+
+        assert_eq!(row.requested_stance.as_deref(), Some("workspace-write"));
+        assert_eq!(row.effective_stance.as_deref(), Some("contained"));
+        assert_eq!(row.image_ref.as_deref(), Some("registry.example/crew:latest"));
+        assert_eq!(row.local_image_id.as_deref(), Some("sha256:test-image"));
+        assert_eq!(row.registry_digest.as_deref(), Some("sha256:registry"));
+        assert_eq!(row.environment_ref.as_deref(), Some("env-work"));
+        assert_eq!(row.configured_limits, Some(limits));
+        assert_eq!(row.crew[0].requested_stance.as_deref(), Some("workspace-write"));
+        assert_eq!(row.crew[0].effective_stance.as_deref(), Some("contained"));
     }
 
     // #2650: launch facts come from the matching observed session, including
@@ -6373,13 +6324,7 @@ mod tests {
                     .crew
                     .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "codex".to_string() }).build());
                 let definition = definition.clone();
-                let work = status.work.get_mut("implement").expect("implement work");
-                work.placement = Some(PlacementStatus {
-                    fields: BTreeMap::from([
-                        ("host".to_string(), serde_json::json!(host)),
-                        ("configured_limits".to_string(), serde_json::json!({"cpus": 8, "build_jobs": 4, "linker_threads": 4})),
-                    ]),
-                });
+                status.placement_decision = Some(placed_on(host.as_str()));
                 let mut session = session_object("terminal-placement-coder").await;
                 session.spec.role = "coder".into();
                 session.metadata.labels =
@@ -6392,17 +6337,11 @@ mod tests {
                         .stance("contained".to_string())
                         .build(),
                 );
-                session.status.as_mut().expect("session status").configured_limits =
-                    Some(ConfiguredResourceLimits { cpus: None, cpu_shares: None, build_jobs: Some(2), linker_threads: None });
                 aggregator.replace_replica_sessions(vec![ReadResourceObject { object: session, provenance }]).await;
                 let resource = ResourceRef::new("flotilla/v1", "Convoy", "flotilla", &convoy.metadata.name).on_host(HostName::new("kiwi"));
-                let row = aggregator.summarize_vessel(&resource, &definition, Some(work), &Default::default(), None, &Ok(BTreeMap::new()));
+                let row = aggregator.summarize_vessel(&resource, &convoy, &definition, &Ok(BTreeMap::new()));
                 assert_eq!(row.crew[0].adapter.as_deref(), Some("codex"));
                 assert_eq!(row.crew[0].model, model);
-                assert_eq!(
-                    row.configured_limits,
-                    Some(ConfiguredResourceLimits { cpus: Some(8), cpu_shares: None, build_jobs: Some(2), linker_threads: Some(4) })
-                );
                 assert_eq!(row.crew[0].session.as_deref(), Some(format!("{host}/terminal-placement-coder").as_str()));
             }
         }
@@ -6456,9 +6395,7 @@ mod tests {
                 .kind("b1".into())
                 .target_host(PlacementTargetHost { reference: CanonicalHostId::resolved(target), display_name: machine.into() })
                 .build();
-            status.work.get_mut("implement").expect("work state").placement = Some(PlacementStatus {
-                fields: BTreeMap::from([("placement_decision".to_string(), serde_json::to_value(decision).expect("decision"))]),
-            });
+            status.placement_decision = Some(decision);
 
             let mut vessel = backend
                 .using::<Vessel>("flotilla")
@@ -6492,10 +6429,8 @@ mod tests {
             let status = convoy.status.as_ref().expect("convoy status");
             let row = aggregator.summarize_vessel(
                 &aggregator.convoy_ref("flotilla", &convoy.metadata.name),
+                &convoy,
                 &status.workflow_snapshot.as_ref().expect("workflow snapshot").vessels[0],
-                status.work.get("implement"),
-                &status.stalls,
-                status.crew_work.get("implement"),
                 &Ok(BTreeMap::new()),
             );
 

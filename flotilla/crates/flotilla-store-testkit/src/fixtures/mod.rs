@@ -331,7 +331,6 @@ pub fn pending_task_state() -> WorkState {
         started_at: None,
         finished_at: None,
         message: None,
-        placement: None,
     }
 }
 

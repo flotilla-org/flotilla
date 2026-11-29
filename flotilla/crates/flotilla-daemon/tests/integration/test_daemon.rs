@@ -177,6 +177,32 @@ async fn a_subject_rows_rendered_attach_command_attaches() {
     assert_eq!(attach(&convoy).await, by_name);
 }
 
+// A project's row renders `flotilla attach project:<name>`. A project runs no session, so attach
+// refuses it and names the addresses of the live convoys it holds; an unknown project is named.
+#[tokio::test(start_paused = true)]
+async fn attaching_a_project_names_its_live_convoys() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let mut convoys = daemon.watch_table("convoys").await;
+    let row = loop {
+        match convoys.next().await {
+            Message::Rows { rows, .. } => {
+                if let Some(row) = rows.into_iter().find(|row| text(row, "metadata.name") == convoy) {
+                    break row;
+                }
+            }
+            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
+            _ => {}
+        }
+    };
+    let project = text(&row, "spec.project_ref").to_owned();
+    let attach = |reference: String| daemon.execute(CommandAction::Attach { reference, host: None, mode: AttachMode::default() });
+    let refused = attach(format!("project:{project}")).await;
+    let expected = format!("project {project} has no session to attach; attach one of its live convoys: {}", text(&row, "address"));
+    assert_eq!(refused, CommandValue::Error { message: expected });
+    assert_eq!(attach("project:absent".into()).await, CommandValue::Error { message: "no project absent".into() });
+}
+
 // A vessel whose backing the vendor deletes mid-exchange is relaunched, and its role passes to
 // the new launch's session, so the governor's turns reach the new aide and the convoy lands. The
 // governor's handoffs in the gap are refused until the next launch replaces the lost one, so it

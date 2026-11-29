@@ -474,7 +474,8 @@ impl<'a> AttachResolver<'a> {
 
     /// The name form a subject address attaches by: a convoy address its convoy's record, and a
     /// session address the session of the terminal launch declaring that agent session at the
-    /// address's home. Any other reference is its own.
+    /// address's home. A project address is refused: it names no session. Any other reference is
+    /// its own.
     async fn subject_reference(&self, reference: &str) -> Result<String, String> {
         let Ok(address) = reference.parse::<Address>() else { return Ok(reference.to_owned()) };
         match address.kind() {
@@ -498,8 +499,37 @@ impl<'a> AttachResolver<'a> {
                 }
                 Ok(launch.session_name().to_owned())
             }
+            Kind::Project => Err(self.project_refusal(address.name()).await?),
             _ => Ok(reference.to_owned()),
         }
+    }
+
+    /// Why a project address attaches nothing: a project runs no session of its own, so the
+    /// refusal names the addresses of the live convoys it holds, which do.
+    async fn project_refusal(&self, project: &str) -> Result<String, String> {
+        let namespace = self.provisioning_namespace().await;
+        match self.resource_backend.definitions::<Project>(&namespace).get(project).await {
+            Ok(_) => {}
+            Err(flotilla_resources::ResourceError::NotFound { .. }) => return Ok(format!("no project {project}")),
+            Err(error) => return Err(error.to_string()),
+        }
+        let convoys =
+            self.resource_backend.including_replicas::<ResourceConvoy>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let addresses = convoys
+            .items
+            .iter()
+            .filter(|source| source.object.spec.project_ref == project)
+            .map(|source| flotilla_store::ConvoyIdentity::of(&source.object))
+            .filter(|identity| !identity.terminal)
+            .filter_map(|identity| identity.address().map(|address| address.as_str().to_owned()))
+            .collect::<BTreeSet<_>>();
+        if addresses.is_empty() {
+            return Ok(format!("project {project} has no session to attach and holds no live convoy"));
+        }
+        Ok(format!(
+            "project {project} has no session to attach; attach one of its live convoys: {}",
+            addresses.into_iter().collect::<Vec<_>>().join(", ")
+        ))
     }
 
     /// The session of `role` in `convoy` whose newest launch here has ended.

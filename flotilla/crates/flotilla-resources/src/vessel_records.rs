@@ -436,10 +436,7 @@ impl VesselRecord {
             .and_then(|status| status.workflow_snapshot.as_ref())
             .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == work));
         let pin = convoy.and_then(|convoy| crate::vessel_placement_pin(convoy, &work));
-        let placement_decision = pin
-            .as_ref()
-            .map(|pin| pin.decision.clone())
-            .or_else(|| convoy.and_then(|convoy| convoy.status.as_ref()?.placement_decision.clone()));
+        let placement_decision = convoy.and_then(|convoy| crate::vessel_placement_decision(convoy, &work));
         let fulfilment_kind_ref = pin
             .as_ref()
             .map(|pin| pin.kind_ref.clone())
