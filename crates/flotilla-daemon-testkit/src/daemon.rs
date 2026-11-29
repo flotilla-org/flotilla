@@ -697,24 +697,6 @@ impl TestDaemon {
         ChangesBuilder { daemon: self }
     }
 
-    /// Each engine kind's root table, as the tables API lists them.
-    pub async fn engine_tables(&self) -> std::collections::BTreeMap<String, String> {
-        let (status, body) = local_get_as(&self.daemon, "/tables", "application/json").await;
-        assert_eq!(status, 200, "GET /tables: {}", String::from_utf8_lossy(&body));
-        let listed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|error| panic!("GET /tables: {error}"));
-        let mut kinds = std::collections::BTreeMap::new();
-        for entry in listed["kinds"].as_array().expect("the listed kinds") {
-            // An engine kind's tables end with its log; the old store's kinds, derived tables
-            // and query families have none.
-            let tables = entry["tables"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
-            let engine = tables.into_iter().any(|table| table.ends_with(".log"));
-            if let (true, Some(kind), Some(root)) = (engine, entry["kind"].as_str(), entry["root"].as_str()) {
-                kinds.insert(kind.to_owned(), root.to_owned());
-            }
-        }
-        kinds
-    }
-
     /// The environment vendors: what a test does as the vendor is all the
     /// daemon learns of it.
     pub fn vendor(&self) -> &DummyVendor {

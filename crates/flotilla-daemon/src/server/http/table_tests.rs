@@ -11,7 +11,7 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
 use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::{access_delivery::access_key, AccessDelivery, AccessDeliverySpec, ConvoySpec, InputMeta, CONVOY_LABEL};
+use flotilla_resources::{access_delivery::access_key, AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec};
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
@@ -43,9 +43,10 @@ pub(super) struct EngineStore {
     _directory: tempfile::TempDir,
 }
 /// A daemon's resource backend as production composes it, the engine's home, serving AccessDelivery
-/// from a decided store in `test`. The carrier tests use AccessDelivery because it takes creates,
-/// updates and deletes through the backend, and reads back a label, its convoy; a Convoy is
-/// admitted, never written, so only its own case seeds one, by launch.
+/// and Project from a decided store in `test`. The carrier tests read `projects`, a resource table
+/// a subject registration reads, because the engine's home takes a Project's creates, updates and
+/// deletes through the backend; a Convoy is admitted, never written, so only its own case seeds
+/// one, by launch.
 pub(super) fn engine_backend() -> (ResourceBackend, EngineStore) {
     engine_backend_in("test")
 }
@@ -95,18 +96,22 @@ pub(super) fn delivery(convoy: &str) -> AccessDeliverySpec {
         retry: None,
     }
 }
-async fn seed(backend: &ResourceBackend, name: &str, label: &str) {
-    backend.using::<AccessDelivery>("test").create(&InputMeta::builder().name(name.into()).build(), &delivery(label)).await.unwrap();
+/// A project whose display name, its card's caption, is `caption`.
+pub(super) fn project(caption: &str) -> ProjectSpec {
+    ProjectSpec::builder().display_name(caption.into()).build()
 }
-/// Moves `name`'s label to `label`.
-async fn relabel(backend: &ResourceBackend, name: &str, label: &str) {
-    let deliveries = backend.using::<AccessDelivery>("test");
-    let current = deliveries.get(name).await.unwrap();
-    deliveries.update(&InputMeta::builder().name(name.into()).build(), &current.metadata.resource_version, &delivery(label)).await.unwrap();
+async fn seed(backend: &ResourceBackend, name: &str, caption: &str) {
+    backend.using::<Project>("test").create(&InputMeta::builder().name(name.into()).build(), &project(caption)).await.unwrap();
 }
-/// A `where` on the label [`seed`] gives.
-fn labelled(label: &str) -> String {
-    condition(&format!(r#"metadata.labels["{CONVOY_LABEL}"] == "{label}""#))
+/// Moves `name`'s display name to `caption`.
+async fn recaption(backend: &ResourceBackend, name: &str, caption: &str) {
+    let projects = backend.using::<Project>("test");
+    let current = projects.get(name).await.unwrap();
+    projects.update(&InputMeta::builder().name(name.into()).build(), &current.metadata.resource_version, &project(caption)).await.unwrap();
+}
+/// A `where` on the display name [`seed`] gives.
+fn captioned(caption: &str) -> String {
+    condition(&format!(r#"spec.display_name == "{caption}""#))
 }
 async fn call(router: &Router, path: &str, cbor: bool) -> axum::response::Response {
     let mut request = Request::builder()
@@ -170,14 +175,12 @@ async fn table_carriers_share_paging_filter_count_and_resync_contract() {
     let router = router(backend, &store);
     let listed = call(&router, "/tables", false).await;
     let listed: serde_json::Value = serde_json::from_slice(&to_bytes(listed.into_body(), 1024 * 1024).await.unwrap()).unwrap();
-    assert!(listed["kinds"].as_array().unwrap().iter().any(|kind| kind["root"] == "accessdeliveries"));
-    let description = call(&router, "/tables/accessdeliveries", false).await;
+    assert!(listed["kinds"].as_array().unwrap().iter().any(|kind| kind["root"] == "projects"));
+    let description = call(&router, "/tables/projects", false).await;
     let description: serde_json::Value = serde_json::from_slice(&to_bytes(description.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert_eq!(description["primaryKey"], json!(["metadata.name"]));
-    let path = format!(
-        "/tables/accessdeliveries/rows?namespace=test&where={}&limit=1&sort=-metadata.name&columns=spec&count=exact",
-        labelled("yes")
-    );
+    let path =
+        format!("/tables/projects/rows?namespace=test&where={}&limit=1&sort=-metadata.name&columns=spec&count=exact", captioned("yes"));
     let path = path.as_str();
     let json = messages(&router, path, false).await;
     let cbor = messages(&router, path, true).await;
@@ -189,8 +192,8 @@ async fn table_carriers_share_paging_filter_count_and_resync_contract() {
             if let Message::Rows { rows, cursor, partial, .. } = message {
                 assert!(*partial);
                 assert_eq!(rows[0]["metadata.name"], "b");
-                // The projected `spec` and the key: an access delivery is no verb subject.
-                assert_eq!(rows[0].len(), 2);
+                // The key, the projected `spec`, and the subject's address, always projected.
+                assert_eq!(rows[0].len(), 3);
                 cursor.clone()
             } else {
                 None
@@ -202,20 +205,20 @@ async fn table_carriers_share_paging_filter_count_and_resync_contract() {
         assert!(next.iter().any(|message| matches!(message,Message::Rows{rows,cursor:None,..} if rows[0]["metadata.name"]=="a")));
         let reset = messages(&router, &format!("{path}&cursor=broken"), cbor).await;
         assert!(matches!(reset[0], Message::Resync { .. }));
-        let contradiction = messages(&router, &format!("{path}&where={}", labelled("no")), cbor).await;
+        let contradiction = messages(&router, &format!("{path}&where={}", captioned("no")), cbor).await;
         assert!(contradiction.iter().any(|message| matches!(message, Message::Count { count: 0, .. })));
-        let offset = messages(&router, "/tables/accessdeliveries/rows?namespace=test&offset=2&count=estimate", cbor).await;
+        let offset = messages(&router, "/tables/projects/rows?namespace=test&offset=2&count=estimate", cbor).await;
         assert!(offset.iter().any(|message| matches!(message,Message::Rows{rows,partial:true,..} if rows[0]["metadata.name"]=="z")));
-        let empty = messages(&router, "/tables/accessdeliveries/rows?namespace=empty", cbor).await;
+        let empty = messages(&router, "/tables/projects/rows?namespace=empty", cbor).await;
         assert!(empty.iter().any(|message| matches!(message,Message::Rows{rows,partial:false,..} if rows.is_empty())));
     }
     // #4108: the former spelling is refused.
-    let refused = call(&router, "/tables/accessdeliveries/rows?namespace=test&where=.metadata.name%20%21%3D%20a", false).await;
+    let refused = call(&router, "/tables/projects/rows?namespace=test&where=.metadata.name%20%21%3D%20a", false).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let refused: serde_json::Value = serde_json::from_slice(&to_bytes(refused.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert_eq!(refused["code"], "invalid_filter");
     // What the store does not index is evaluated over the rows it returns, before paging.
-    let path = format!("/tables/accessdeliveries/rows?namespace=test&where={}&count=exact", condition(r#"metadata.name != "a""#));
+    let path = format!("/tables/projects/rows?namespace=test&where={}&count=exact", condition(r#"metadata.name != "a""#));
     let others = messages(&router, &path, false).await;
     assert!(others.iter().any(|message| matches!(message, Message::Count { count: 2, .. })));
     assert!(others
@@ -242,7 +245,7 @@ async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
     };
     let selective = condition(r#"metadata.name in ["b", "d", "e"]"#);
     let mut seen = Vec::new();
-    let mut path = format!("/tables/accessdeliveries/rows?namespace=test&where={selective}&limit=2");
+    let mut path = format!("/tables/projects/rows?namespace=test&where={selective}&limit=2");
     loop {
         let page = messages(&router, &path, false).await;
         let rows = names(&page);
@@ -252,20 +255,17 @@ async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
         }
         seen.extend(rows);
         match cursor {
-            Some(cursor) => path = format!("/tables/accessdeliveries/rows?namespace=test&where={selective}&limit=2&cursor={cursor}"),
+            Some(cursor) => path = format!("/tables/projects/rows?namespace=test&where={selective}&limit=2&cursor={cursor}"),
             None => break,
         }
     }
     assert_eq!(seen, [json!("b"), json!("d"), json!("e")]);
-    let unequal = messages(
-        &router,
-        &format!("/tables/accessdeliveries/rows?namespace=test&where={}", condition(r#"status.phase != "Running""#)),
-        false,
-    )
-    .await;
+    let unequal =
+        messages(&router, &format!("/tables/projects/rows?namespace=test&where={}", condition(r#"status.phase != "Running""#)), false)
+            .await;
     assert!(names(&unequal).is_empty(), "a null phase is unknown under !=");
     let missing =
-        messages(&router, &format!("/tables/accessdeliveries/rows?namespace=test&where={}", condition("!has(status.phase)")), false).await;
+        messages(&router, &format!("/tables/projects/rows?namespace=test&where={}", condition("!has(status.phase)")), false).await;
     assert_eq!(names(&missing).len(), 5);
 }
 
@@ -275,12 +275,7 @@ async fn tables_do_not_bypass_resource_caller_access() {
     let (backend, store) = engine_backend();
     seed(&backend, "private", "yes").await;
     let router = router(backend, &store);
-    for path in [
-        "/tables",
-        "/tables/accessdeliveries",
-        "/tables/accessdeliveries/rows?namespace=test",
-        "/apis/flotilla.work/v1/namespaces/test/accessdeliveries",
-    ] {
+    for path in ["/tables", "/tables/projects", "/tables/projects/rows?namespace=test", "/apis/flotilla.work/v1/namespaces/test/projects"] {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -302,8 +297,8 @@ async fn scope_totals_and_values_answer_a_filtered_view() {
     }
     let router = router(backend, &store);
     let path = format!(
-        "/tables/accessdeliveries/rows?namespace=test&scope={}&where={}&count=exact&values=metadata.name,metadata.labels",
-        labelled("flotilla"),
+        "/tables/projects/rows?namespace=test&scope={}&where={}&count=exact&values=metadata.name,spec.display_name",
+        captioned("flotilla"),
         condition(r#"metadata.name in ["one", "four"]"#)
     );
     let json = messages(&router, &path, false).await;
@@ -320,7 +315,7 @@ async fn scope_totals_and_values_answer_a_filtered_view() {
             .unwrap()
     };
     assert_eq!(values("metadata.name"), [(json!("one"), 1), (json!("three"), 1), (json!("two"), 1)]);
-    assert_eq!(values("metadata.labels"), [(json!({ CONVOY_LABEL: "flotilla" }), 1)]);
+    assert_eq!(values("spec.display_name"), [(json!("flotilla"), 1)]);
     // The summary precedes the rows.
     let position = |kind: fn(&Message) -> bool| json.iter().position(kind).unwrap();
     assert!(position(|message| matches!(message, Message::Values { .. })) < position(|message| matches!(message, Message::Rows { .. })));
@@ -334,7 +329,7 @@ async fn table_watch_delivers_live_changes_on_both_carriers() {
         let (backend, store) = engine_backend();
         seed(&backend, "before", "yes").await;
         let router = router(backend.clone(), &store);
-        let response = call(&router, "/tables/accessdeliveries/rows?namespace=test&watch&count=exact", cbor).await;
+        let response = call(&router, "/tables/projects/rows?namespace=test&watch&count=exact", cbor).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
         for _ in 0..4 {
@@ -345,7 +340,7 @@ async fn table_watch_delivers_live_changes_on_both_carriers() {
         assert!(matches!(&decode(&bytes,cbor)[0],Message::Upsert{key,..} if key==&vec![json!("after")]));
         let bytes = stream.next().await.unwrap().unwrap();
         assert!(matches!(decode(&bytes, cbor)[0], Message::Count { count: 2, .. }));
-        backend.using::<AccessDelivery>("test").delete("after").await.unwrap();
+        backend.using::<Project>("test").delete("after").await.unwrap();
         let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&bytes,cbor)[0],Message::Delete{key,..} if key==&vec![json!("after")]));
     }
@@ -797,7 +792,7 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
 async fn quiet_table_watch_sends_progress() {
     let (backend, store) = engine_backend();
     let router = router(backend, &store);
-    let response = call(&router, "/tables/accessdeliveries/rows?namespace=test&watch", false).await;
+    let response = call(&router, "/tables/projects/rows?namespace=test&watch", false).await;
     let mut stream = response.into_body().into_data_stream();
     let mut synced = None;
     for _ in 0..3 {
@@ -832,18 +827,18 @@ async fn table_request_errors_and_content_negotiation_are_explicit() {
         ("values=spec".into(), "unsupported_filter"),
         ("values=status.phase,absent".into(), "unknown_column"),
     ] {
-        let response = call(&router, &format!("/tables/accessdeliveries/rows?{query}"), false).await;
+        let response = call(&router, &format!("/tables/projects/rows?{query}"), false).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = error_body(response).await;
         assert_eq!(body["code"], code, "{query}");
     }
-    let response = call(&router, "/tables/accessdeliveries?format=markdown", false).await;
+    let response = call(&router, "/tables/projects?format=markdown", false).await;
     assert_eq!(response.headers()["vary"], "Accept");
     let markdown = String::from_utf8(to_bytes(response.into_body(), 1024 * 1024).await.unwrap().to_vec()).unwrap();
     assert!(markdown.contains("`metadata.name`"));
     assert!(!markdown.contains("`id`"));
     let mut request = Request::builder()
-        .uri("/tables/accessdeliveries/rows")
+        .uri("/tables/projects/rows")
         .header("accept", "application/cbor-seq;q=0, application/x-ndjson;q=0.5")
         .body(Body::empty())
         .unwrap();
@@ -855,7 +850,7 @@ async fn table_request_errors_and_content_negotiation_are_explicit() {
         ("application/json;q=no", StatusCode::NOT_ACCEPTABLE, "application/json"),
         ("Application/CBOR-SEQ; q = no", StatusCode::NOT_ACCEPTABLE, "application/cbor"),
     ] {
-        let mut request = Request::builder().uri("/tables/accessdeliveries/rows").header("accept", accept).body(Body::empty()).unwrap();
+        let mut request = Request::builder().uri("/tables/projects/rows").header("accept", accept).body(Body::empty()).unwrap();
         request.extensions_mut().insert(CallerAuth::Bearer);
         let response = router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), status);
@@ -864,7 +859,7 @@ async fn table_request_errors_and_content_negotiation_are_explicit() {
         // Streamed rows and refusals alike vary by Accept.
         assert_eq!(response.headers()["vary"], "Accept");
     }
-    let response = call(&router, "/tables/accessdeliveries/rows?format=arrow", false).await;
+    let response = call(&router, "/tables/projects/rows?format=arrow", false).await;
     assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
 }
 
@@ -877,14 +872,14 @@ async fn table_watch_interleaving_preserves_filter_membership() {
         seed(&backend, "before", "yes").await;
         let router = router(backend.clone(), &store);
         let response =
-            call(&router, &format!("/tables/accessdeliveries/rows?namespace=test&watch&count=exact&where={}", labelled("yes")), cbor).await;
+            call(&router, &format!("/tables/projects/rows?namespace=test&watch&count=exact&where={}", captioned("yes")), cbor).await;
         let mut stream = response.into_body().into_data_stream();
         for _ in 0..4 {
             stream.next().await.unwrap().unwrap();
         }
-        relabel(&backend, "before", "no").await;
+        recaption(&backend, "before", "no").await;
         seed(&backend, "transient", "yes").await;
-        backend.using::<AccessDelivery>("test").delete("transient").await.unwrap();
+        backend.using::<Project>("test").delete("transient").await.unwrap();
         let event = stream.next().await.unwrap().unwrap();
         assert!(matches!(&decode(&event,cbor)[0],Message::Delete{key,..}if key==&vec![json!("before")]));
         let event = stream.next().await.unwrap().unwrap();
@@ -903,11 +898,11 @@ async fn resource_version_sort_is_explicitly_unsupported() {
         seed(&backend, &format!("row-{number}"), "yes").await;
     }
     let router = router(backend, &store);
-    let response = call(&router, "/tables/accessdeliveries/rows?namespace=test&sort=metadata.resourceVersion", false).await;
+    let response = call(&router, "/tables/projects/rows?namespace=test&sort=metadata.resourceVersion", false).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = error_body(response).await;
     assert_eq!(body["code"], "unsupported_sort");
-    let response = call(&router, "/tables/accessdeliveries", false).await;
+    let response = call(&router, "/tables/projects", false).await;
     let schema: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert_eq!(
         schema["fields"].as_array().unwrap().iter().find(|field| field["name"] == "metadata.resourceVersion").unwrap()["sortable"],
@@ -924,13 +919,13 @@ async fn table_watch_tracks_rows_outside_its_initial_page() {
         seed(&backend, "a", "yes").await;
         seed(&backend, "z", "yes").await;
         let router = router(backend.clone(), &store);
-        let response = call(&router, "/tables/accessdeliveries/rows?namespace=test&limit=1&watch", cbor).await;
+        let response = call(&router, "/tables/projects/rows?namespace=test&limit=1&watch", cbor).await;
         let mut stream = response.into_body().into_data_stream();
         stream.next().await.unwrap().unwrap();
         let page = stream.next().await.unwrap().unwrap();
         assert!(matches!(&decode(&page,cbor)[0],Message::Rows{rows,partial:true,..}if rows.len()==1&&rows[0]["metadata.name"]=="a"));
         stream.next().await.unwrap().unwrap();
-        relabel(&backend, "z", "changed").await;
+        recaption(&backend, "z", "changed").await;
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&event,cbor)[0],Message::Upsert{row,..}if row["metadata.name"]=="z"));
     }
@@ -1436,4 +1431,41 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
     let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
+}
+
+// Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table
+// and as its engine tables lists every one of them, rooted at the resource table its subject
+// registration names; a kind no subject registration reads is listed by its engine tables alone.
+#[tokio::test]
+async fn the_listing_names_each_kind_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("listing.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let backend = engine_home_backend();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
+        &service,
+        "default",
+        &backend,
+        Arc::new(flotilla_resources::SystemClock),
+        engine.reads(),
+    );
+    let router = HttpRouter::builder()
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .build()
+        .into_router();
+
+    let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
+    let kinds: Vec<&str> = listing.kinds.iter().map(|kind| kind.kind.as_str()).collect();
+    assert_eq!(kinds.iter().collect::<BTreeSet<_>>().len(), kinds.len(), "{kinds:?}");
+    let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
+    assert_eq!(convoy.root.as_deref(), Some("convoys"));
+    assert!(convoy.tables.iter().any(|table| table == "convoys") && convoy.tables.iter().any(|table| table == "convoy"), "{convoy:?}");
+    assert_eq!(convoy.subjects, ["convoys"]);
+    let delivery = listing.kinds.iter().find(|kind| kind.kind == "AccessDelivery").expect("AccessDelivery is listed");
+    assert_eq!(delivery.root.as_deref(), Some("access_delivery"));
+    assert!(!delivery.tables.iter().any(|table| table == "accessdeliveries"), "{delivery:?}");
+    assert_eq!(call(&router, "/tables/accessdeliveries", false).await.status(), StatusCode::NOT_FOUND);
 }

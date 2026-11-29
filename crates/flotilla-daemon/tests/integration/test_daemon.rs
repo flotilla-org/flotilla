@@ -296,13 +296,15 @@ async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_
         .await;
     assert!(!text(&session, "address").is_empty(), "{session:?}");
     use flotilla_resources::Resource as _;
-    // Both homes hold the dummy fulfilment kind under one name; a table keyed by name shows one
-    // row of it, this home's.
-    let mut kinds = b.watch_table(flotilla_resources::FulfilmentKind::API_PATHS.plural).await;
+    // Both homes hold the Fleet project under one name; a table keyed by name shows one row of
+    // it, this home's.
+    let mut projects = b.watch_table(flotilla_resources::Project::API_PATHS.plural).await;
     let mut held = Vec::new();
     loop {
-        match kinds.next().await {
-            Message::Rows { rows, .. } => held.extend(rows.into_iter().filter(|row| text(row, "metadata.name") == DUMMY_FULFILMENT_KIND)),
+        match projects.next().await {
+            Message::Rows { rows, .. } => {
+                held.extend(rows.into_iter().filter(|row| text(row, "metadata.name") == flotilla_dummy_fleet::catalog::FLEET_PROJECT))
+            }
             Message::Synced { .. } => break,
             _ => {}
         }
@@ -601,17 +603,17 @@ async fn a_resource_watch_reconnecting_after_a_gap_converges_on_the_records() {
     fresh.cancel().await.expect("cancel");
 }
 
-// A table over an engine-served kind opens on its records, though the engine's listing carries no
-// position, and streams a record created after it opened.
+// A resource table over an engine-served kind opens on its records, though the engine's listing
+// carries no position, and streams a record created after it opened.
 #[tokio::test(start_paused = true)]
 async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
-    use flotilla_resources::{FulfilmentKind, Resource};
+    use flotilla_resources::{Project, Resource};
 
     let daemon = TestDaemon::builder().start().await;
-    let base = daemon.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("the dummy fulfilment kind").spec;
-    daemon.apply::<FulfilmentKind>("tabled-before", base.clone()).await;
+    let base = daemon.get::<Project>(flotilla_dummy_fleet::catalog::FLEET_PROJECT).await.expect("the Fleet project").spec;
+    daemon.apply::<Project>("tabled-before", base.clone()).await;
 
-    let mut watch = daemon.watch_table(FulfilmentKind::API_PATHS.plural).await;
+    let mut watch = daemon.watch_table(Project::API_PATHS.plural).await;
     let mut names = Vec::new();
     loop {
         match watch.next().await {
@@ -623,7 +625,7 @@ async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
     }
     assert!(names.iter().any(|name| name == "tabled-before"), "the table opens on the records: {names:?}");
 
-    daemon.apply::<FulfilmentKind>("tabled-after", base).await;
+    daemon.apply::<Project>("tabled-after", base).await;
     loop {
         match watch.next().await {
             Message::Upsert { row, .. } if text(&row, "metadata.name") == "tabled-after" => break,
