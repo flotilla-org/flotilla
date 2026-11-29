@@ -43,11 +43,11 @@ use flotilla_daemon::{
     server::{build_remote_command_router, EnvironmentFrontDoor, HookEndpoint, PeerConnectionEvent},
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector};
-use flotilla_discovery_testkit::fake_discovery_with_host_directories;
+use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
+use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
 use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
-    DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER,
+    DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
 };
 use flotilla_forgejo_providers::factories::{change_request::ForgejoChangeRequestFactory, issue_tracker::ForgejoIssueProviderFactory};
 use flotilla_github_providers::factories::{change_request::GitHubChangeRequestFactory, issue_tracker::GitHubIssueProviderFactory};
@@ -83,6 +83,7 @@ struct Composition {
     backend: ResourceBackend,
     resync: Duration,
     forges: Option<ForgeTransport>,
+    host_direct: bool,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -136,6 +137,10 @@ impl TestDaemon {
         /// as on a host with `gh` and forge credentials. The dummy fleet makes
         /// them read-only, as it does on such a host.
         forges: Option<ForgeTransport>,
+        /// Run the dummy fleet's terminal pool, agent and VCS on the host itself, so crews can be
+        /// placed on its host-direct kind. Such a host has no container vendor.
+        #[builder(default)]
+        host_direct: bool,
     ) -> Self {
         assert_virtual_time();
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -152,11 +157,13 @@ impl TestDaemon {
             backend: ResourceBackend::from_arc(Arc::new(InMemoryBackend::default()) as Arc<dyn flotilla_store::Store>),
             resync,
             forges,
+            host_direct,
         };
-        let mut discovery = discovery(&dir, composition.forges.as_ref());
+        let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
             .expect("dummy fleet state")
             .expect("dummy fleet configured");
+        prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
         let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
         let operator = Operator::connect(&daemon).await;
@@ -214,11 +221,21 @@ fn harness_options(resync: Duration) -> RuntimeOptions {
     }
 }
 
-/// The host's discovery: its directories under `dir`, and the real forge
-/// providers behind `forges`.
-fn discovery(dir: &tempfile::TempDir, forges: Option<&ForgeTransport>) -> flotilla_discovery::DiscoveryRuntime {
+/// The host's discovery: its directories under `dir`, the dummy fleet's markers when it runs crews
+/// host-direct, and the real forge providers behind its forges.
+fn discovery(dir: &tempfile::TempDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
-    let Some(forges) = forges else { return discovery };
+    if composition.host_direct {
+        discovery.env = Arc::new(TestEnvVars::new([
+            ("FLOTILLA_PROBE_MODELS", String::new()),
+            ("HOME", dir.path().display().to_string()),
+            (DUMMY_FLEET_ENV, "1".to_string()),
+            ("FLOTILLA_ENVIRONMENT_ID", "host".to_string()),
+        ]));
+        let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
+        detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
+    }
+    let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);
     discovery.http = Arc::clone(&forges.http);
     let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
@@ -229,6 +246,19 @@ fn discovery(dir: &tempfile::TempDir, forges: Option<&ForgeTransport>) -> flotil
     factories.issue_trackers =
         vec![Box::new(GitHubIssueProviderFactory), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
     discovery
+}
+
+/// A host running the fleet's crews itself prefers the fleet's terminal pool, as a host prefers
+/// cleat: its host-direct kind is seeded with the host's first pool.
+fn prefer_fleet_pool(discovery: &mut flotilla_discovery::DiscoveryRuntime, composition: &Composition) {
+    if !composition.host_direct {
+        return;
+    }
+    let pools = &mut discovery.factories.terminal_pools;
+    if let Some(position) = pools.iter().position(|factory| factory.descriptor().implementation == DUMMY_TERMINAL_POOL) {
+        let pool = pools.remove(position);
+        pools.insert(0, pool);
+    }
 }
 
 /// The daemon and its runtime, serving its environment sockets and hook routes as `flotillad`'s
@@ -337,7 +367,7 @@ impl TestDaemon {
         tokio::task::yield_now().await;
         let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
         let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
-        let mut discovery = discovery(&dir, composition.forges.as_ref());
+        let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
             .expect("dummy fleet state")
             .expect("dummy fleet configured");
@@ -730,6 +760,20 @@ impl TestDaemon {
             repository.metadata.name == key && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
         };
         self.wait("a resolved default branch", resolved).await;
+        if self.composition.host_direct {
+            // A host running the fleet's crews itself has no container vendor; its host-direct
+            // kind admits once its host observes the crew pool there.
+            let pooled = |host: &ResourceObject<Host>| {
+                host.status.as_ref().is_some_and(|status| {
+                    status
+                        .fulfilment_facts
+                        .iter()
+                        .any(|(kind, facts)| kind.starts_with("host-direct-") && facts.crew_pool_missing == Some(false))
+                })
+            };
+            self.wait("the host-direct kind's crew pool", pooled).await;
+            return;
+        }
         // Admission places a literal image only once its host has probed the image's harnesses.
         let probed = |host: &ResourceObject<Host>| {
             host.status.as_ref().is_some_and(|status| {
@@ -754,8 +798,9 @@ impl StoppedDaemon {
     pub async fn start(self) -> TestDaemon {
         let Self { fleet, composition, dispatched, dir, node } = self;
         let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
-        let mut discovery = discovery(&dir, composition.forges.as_ref());
+        let mut discovery = discovery(&dir, &composition);
         fleet.install(&mut discovery);
+        prefer_fleet_pool(&mut discovery, &composition);
         let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
