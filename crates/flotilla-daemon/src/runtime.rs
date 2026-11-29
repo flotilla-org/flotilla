@@ -3,6 +3,7 @@
 mod access_layer;
 mod account_access;
 pub(crate) mod archive;
+mod branch_discovery;
 mod checkouts;
 mod cleat_publications;
 mod convoy_controller;
@@ -883,6 +884,10 @@ fn spawn_controller_loops(
             }
         }),
         spawn_convoy_controller(&state, backend.clone(), namespace_string.clone(), supervision.clone(), runtime_health.clone()),
+        tokio::spawn(attributed(
+            caller("branch discovery"),
+            branch_discovery::discover_branches(Arc::clone(&state.daemon), namespace_string.clone()),
+        )),
     ];
     controllers.extend(spawn_environment_controller(&state, provisioning));
     controllers.extend(spawn_clone_controller(&state, provisioning));

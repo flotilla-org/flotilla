@@ -2184,14 +2184,21 @@ pub async fn access_delivery_evidence(
         )
         .await
         .map_err(|error| format!("read access deliveries: {error}"))?;
-    let environments = lifecycles.environments().ok();
+    let environments = lifecycles.environments();
     let mut connections = BTreeMap::new();
     for record in &records.items {
         let place = &record.object.spec.place;
         if !connections.contains_key(place) {
-            // A place whose Environment is gone or unreadable simply reports no connection.
-            let connection = environments.and_then(|environments| environments.find(place).ok().flatten()).and_then(|environment| {
-                environment.launch.and_then(|launch| launch.provider_descriptor).and_then(|descriptor| descriptor.agent_connection)
+            // A place whose Environment is gone reports no connection; one that does not read says why.
+            let connection = match &environments {
+                Ok(environments) => environments.find(place).map_err(|error| format!("read environment {place}: {error}")),
+                Err(error) => Err(format!("read environment {place}: {error}")),
+            }
+            .map(|environment| {
+                environment
+                    .and_then(|environment| environment.launch)
+                    .and_then(|launch| launch.provider_descriptor)
+                    .and_then(|descriptor| descriptor.agent_connection)
             });
             connections.insert(place.clone(), connection);
         }
@@ -2202,7 +2209,8 @@ pub async fn access_delivery_evidence(
         .map(|record| {
             let spec = &record.object.spec;
             flotilla_protocol::ExplainedAccessDelivery {
-                agent_connection: connections.get(&spec.place).cloned().flatten(),
+                agent_connection: connections.get(&spec.place).cloned().and_then(Result::ok).flatten(),
+                agent_connection_error: connections.get(&spec.place).and_then(|connection| connection.as_ref().err()).cloned(),
                 access: spec.access.clone(),
                 place: spec.place.clone(),
                 harness: spec.harness.clone(),
@@ -2472,5 +2480,46 @@ mod message_health_tests {
         assert_eq!(warnings, ["host feta: Controller/Message (RestartBudgetExhausted): Message controller stopped after 10 failures"]);
         hosts.update_status("feta", &host.metadata.resource_version, &ResourceHostStatus::default()).await.unwrap();
         assert!(message_controller_warnings(&backend, "flotilla", ["feta".into()].into()).await.unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod access_delivery_tests {
+    use super::*;
+    use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta, CONVOY_LABEL};
+
+    // Behaviour: a delivery whose place's Environment does not read shows the read's error, not
+    // "no connection".
+    #[tokio::test]
+    async fn an_unreadable_environment_shows_why_its_connection_is_unknown() {
+        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
+        backend
+            .using::<AccessDelivery>("flotilla")
+            .create(
+                &InputMeta::builder()
+                    .name("access-1".into())
+                    .labels(BTreeMap::from([(CONVOY_LABEL.to_owned(), "convoy-a".to_owned())]))
+                    .build(),
+                &AccessDeliverySpec {
+                    access: "flotilla/convoy-a/work/coder".into(),
+                    place: "env-work".into(),
+                    harness: "claude-code".into(),
+                    home: "/home/coder".into(),
+                    needs: BTreeMap::new(),
+                    retry: None,
+                },
+            )
+            .await
+            .expect("delivered");
+        let engine = flotilla_provisioning_testkit::EngineFixture::at("home");
+
+        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        assert_eq!((&deliveries[0].agent_connection, &deliveries[0].agent_connection_error), (&None, &None), "{deliveries:?}");
+
+        engine.environments.poison();
+        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        let error = deliveries[0].agent_connection_error.as_deref().expect("the read's error");
+        assert!(error.starts_with("read environment env-work: "), "{error}");
+        assert_eq!(deliveries[0].agent_connection, None);
     }
 }

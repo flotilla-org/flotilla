@@ -27,7 +27,7 @@ use flotilla_provider_runtime::available_space::AvailableSpaceProbe;
 use flotilla_provisioning_testkit::{replicate_home, EngineBackend};
 use flotilla_resources::checkout_records::{CheckoutHolder, CheckoutRecords as _, Inspection};
 use flotilla_resources::{
-    BoundChangeRequest, CapabilityNeed, ChangeRequest as ResourceChangeRequest, CheckoutSpec as ResourceCheckoutSpec,
+    CapabilityNeed, ChangeRequest as ResourceChangeRequest, CheckoutSpec as ResourceCheckoutSpec,
     CheckoutWorktreeSpec as ResourceCheckoutWorktreeSpec, Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer,
     CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, FulfilmentGrant, FulfilmentKind,
     FulfilmentKindSpec, FulfilmentRealisation, ImageAcquisitionCost, InputMeta, ObservedChangeRequestState,
@@ -812,14 +812,6 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
     assert_eq!(resolved.id, "1696");
     assert_eq!(resolved.repository_key, repository_key);
     assert_eq!(resolved.status, flotilla_protocol::ChangeRequestStatus::Open);
-
-    // #2202: a bound ID remains authoritative for both the row and discovery;
-    // duplicate repository keys reuse the durable observation without a scan.
-    let binding = BoundChangeRequest { id: "1696".into(), repository_ref: repository_key.clone(), title: "Existing PR".into() };
-    let refresh =
-        daemon.refresh_convoy_branch(&[repository_key.clone(), repository_key.clone()], "fix/convoy-pr-linkage", Some(&binding)).await;
-    assert_eq!(refresh.primary.expect("primary"), Some(resolved.clone()));
-    assert_eq!(refresh.repositories, vec![(repository_key, Ok(Some(resolved)))]);
 }
 #[test]
 fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {

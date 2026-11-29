@@ -75,6 +75,26 @@ async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
     assert!(done.finished_at.is_some());
 }
 
+// Behaviour: a convoy's branch is scanned for its change request, and the one its crew opens there
+// is linked as what the convoy produces, as the forge observer's branch probe records it.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_branch_change_request_is_linked_as_what_it_produces() {
+    let fleet = TestDaemon::builder().start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet
+        .wait(
+            "the branch's change request linked",
+            convoy(&name, |status| {
+                status.branch_subject_scan_at.is_some()
+                    && status.subjects.iter().any(|entry| {
+                        entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
+                            && entry.relationship == flotilla_protocol::Relationship::Produces
+                    })
+            }),
+        )
+        .await;
+}
+
 // A convoy dispatched into the Fleet project has its project, so explain scores its dispatch, and
 // both it and one created from a template that authors its vessels record that their operator
 // named them.

@@ -532,6 +532,21 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
             .build(),
         &Default::default(),
     );
+    // feta's Host as its seed and heartbeat write it: its display name is its host name, which
+    // kiwi names feta's rows by.
+    let description = feta.local_host_description().await;
+    let feta_host_id = description.environment_id.host_id().expect("feta host id").to_string();
+    let hosts = feta.resource_backend().using::<Host>("flotilla");
+    let spec = HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() };
+    let created = hosts.create(&InputMeta::builder().name(feta_host_id.clone()).build(), &spec).await.expect("feta's Host");
+    hosts
+        .update_status(
+            &feta_host_id,
+            &created.metadata.resource_version,
+            &HostStatus { description: Some(description), ..Default::default() },
+        )
+        .await
+        .expect("feta describes itself");
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
     let state = kiwi.aggregator_projection_state().await;
     for branch in ["main", "feature", "main"] {
