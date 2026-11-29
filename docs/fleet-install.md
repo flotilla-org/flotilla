@@ -93,6 +93,17 @@ Token files hold one token and have mode `0600`. ntfy is called with
 
 ### The promote follower and the channel commit
 
+On raclette, `lab-fleet-promote-follow` subscribes to `fleet-candidates`, fed by
+a Forgejo `action_run_success` webhook on `lab/flotilla`. The message is only a
+wake-up: on every connect and every message it lists recent successful
+`workflow_dispatch` runs with its actions-read token, so a missed message costs
+latency only. The newest successful `fleet-candidates.yml` run above every run
+already handled starts its chain with the command it is given (`{run}` is the
+run id); older ones are superseded. A run is handled once it has a promoted
+record (`lab-fleet-promote --record-generation-file <records>/<run id>`) or a
+start marker in the follower's state directory, so it starts at most once, even
+if the start fails. Its `--hold-file` pauses it as the chain's hold does.
+
 `lab-fleet-finalize-darwin --channel dev --channel-repository <ssh url>
 --channel-deploy-key <key> --channel-known-hosts <file>` commits the channel
 file on success: the Linux entry is the promoted generation, the Darwin entry
