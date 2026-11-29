@@ -91,6 +91,16 @@ Token files hold one token and have mode `0600`. ntfy is called with
 `Authorization: Bearer <token>`; the channel is read from
 `$FLEET_INSTALL_API_URL/repos/<channel_repository>/raw/channels/<channel>.json?ref=<channel_ref>`.
 
+### The promote follower and the channel commit
+
+`lab-fleet-finalize-darwin --channel dev --channel-repository <ssh url>
+--channel-deploy-key <key> --channel-known-hosts <file>` commits the channel
+file on success: the Linux entry is the promoted generation, the Darwin entry
+the finalized one, and the sequence the committed one plus one. It pushes with a
+deploy key that can push only to `lab/fleet-channels`. Finalizing the same
+generations again commits nothing, and it refuses to move a channel to an older
+run than the one it names.
+
 ## Sibling binaries
 
 `flotilla` hands some commands to sibling binaries named `flotilla-<command>`
