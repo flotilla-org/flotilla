@@ -372,6 +372,7 @@ impl TestDaemon {
             .expect("dummy fleet state")
             .expect("dummy fleet configured");
         assert_eq!(fleet.snapshot(), ended, "a graceful stop leaves every change the fleet recorded in its state file");
+        prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
         let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
