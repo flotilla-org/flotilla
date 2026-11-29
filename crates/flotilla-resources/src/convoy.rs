@@ -143,6 +143,13 @@ pub fn vessel_placement_pin(convoy: &ResourceObject<Convoy>, vessel: &str) -> Op
     serde_json::from_str::<BTreeMap<String, VesselPlacementPin>>(encoded).ok()?.remove(vessel)
 }
 
+/// A vessel's placement decision: its pin's, else the convoy-wide one.
+pub fn vessel_placement_decision(convoy: &ResourceObject<Convoy>, vessel: &str) -> Option<PlacementDecision> {
+    vessel_placement_pin(convoy, vessel)
+        .map(|pin| pin.decision)
+        .or_else(|| convoy.status.as_ref().and_then(|status| status.placement_decision.clone()))
+}
+
 /// Every placement decision the convoy holds: its own, then each vessel pin's.
 pub fn placement_decisions(convoy: &ResourceObject<Convoy>) -> Vec<PlacementDecision> {
     let pins = convoy
@@ -1750,10 +1757,9 @@ pub struct WorkState {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement: Option<PlacementStatus>,
     // Retired with the vessel's move onto the engine (#3108): `provisioning_retry`, now the
-    // vessel requester's replacement backoff. Earlier records carrying it decode and drop it.
+    // vessel requester's replacement backoff. Retired unwritten: `placement`. Earlier records
+    // carrying either decode and drop it.
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1924,12 +1930,6 @@ impl CrewWorkPhase {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Done | Self::HandedBack | Self::Failed | Self::Ended)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct PlacementStatus {
-    #[serde(flatten)]
-    pub fields: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

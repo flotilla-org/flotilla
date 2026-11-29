@@ -94,7 +94,6 @@ fn pending_work() -> WorkState {
         started_at: None,
         finished_at: None,
         message: None,
-        placement: None,
     }
 }
 
@@ -476,7 +475,6 @@ fn crew_completion_updates_only_the_calling_agent() {
                 started_at: Some(ts(9)),
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([(
@@ -555,7 +553,6 @@ fn final_crew_completion_claim_enters_landing_idempotently() {
                 started_at: Some(ts(9)),
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([("implement".to_string(), BTreeMap::from([("coder".to_string(), crew_work(CrewWorkPhase::Working))]))]),
@@ -696,7 +693,6 @@ fn handoff_to_done_crew_reopens_target_and_marks_sender_handed_back() {
                 started_at: Some(ts(9)),
                 finished_at: Some(ts(16)),
                 message: Some("complete".to_string()),
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([(
@@ -763,7 +759,6 @@ fn resume_reopens_completed_crew_without_restarting_its_timeline() {
                 started_at: Some(ts(9)),
                 finished_at: Some(ts(16)),
                 message: Some("complete".to_string()),
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([("implement".to_string(), BTreeMap::from([("coder".to_string(), coder)]))]),
@@ -828,7 +823,6 @@ fn running_vessel_work_starts_pending_agents_without_reopening_done_agents() {
                 started_at: Some(ts(9)),
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([(
@@ -883,7 +877,6 @@ fn running_vessel_work_leaves_latent_agents_pending() {
                 started_at: Some(ts(9)),
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([(
@@ -979,7 +972,6 @@ fn advance_work_to_ready_updates_only_selected_vessels() {
                     started_at: Some(ts(6)),
                     finished_at: Some(ts(7)),
                     message: Some("done".to_string()),
-                    placement: None,
                 },
             ),
         ]),
@@ -1045,7 +1037,6 @@ fn fail_convoy_cancels_non_terminal_siblings_and_sets_convoy_failed() {
                     started_at: Some(ts(11)),
                     finished_at: Some(ts(12)),
                     message: Some("boom".to_string()),
-                    placement: None,
                 },
             ),
             (
@@ -1057,7 +1048,6 @@ fn fail_convoy_cancels_non_terminal_siblings_and_sets_convoy_failed() {
                     started_at: Some(ts(21)),
                     finished_at: None,
                     message: None,
-                    placement: None,
                 },
             ),
         ]),
@@ -1094,7 +1084,6 @@ fn roll_up_phase_only_touches_convoy_level_fields() {
         started_at: Some(ts(11)),
         finished_at: Some(ts(12)),
         message: Some("done".to_string()),
-        placement: None,
     };
     let mut status = ConvoyStatus {
         naming: None,
@@ -1164,7 +1153,6 @@ fn forced_work_completion_claim_enters_landing() {
                 started_at: Some(ts(11)),
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::new(),
@@ -1219,7 +1207,6 @@ fn forced_work_completion_preserves_agent_owned_state() {
                 started_at: None,
                 finished_at: None,
                 message: None,
-                placement: None,
             },
         )]),
         crew_work: BTreeMap::from([(

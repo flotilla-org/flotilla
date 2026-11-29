@@ -556,9 +556,7 @@ impl VesselPlanning {
         if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
             return Ok(VesselPrepared::none());
         }
-        let placement_decision = flotilla_resources::vessel_placement_pin(&convoy, &obj.spec.vessel_name)
-            .map(|pin| pin.decision)
-            .or_else(|| convoy.status.as_ref().and_then(|status| status.placement_decision.clone()));
+        let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, &obj.spec.vessel_name);
         if self.local_host_ref.as_ref().zip(placement_decision.as_ref()).is_some_and(|(local_host_ref, decision)| {
             &decision.target_host.reference != local_host_ref && !self.additional_host_refs.contains(&decision.target_host.reference)
         }) {
