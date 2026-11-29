@@ -1082,6 +1082,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         if let Some(connection) = &delivery.agent_connection {
             let _ = writeln!(output, "  agent connection: {connection}");
         }
+        if let Some(error) = &delivery.agent_connection_error {
+            let _ = writeln!(output, "  agent connection unknown: {error}");
+        }
         for need in &delivery.needs {
             let _ = writeln!(output, "  {}: {} {}", need.need, need.mechanism, need.digest);
         }

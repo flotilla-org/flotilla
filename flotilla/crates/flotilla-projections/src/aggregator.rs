@@ -3,7 +3,6 @@
 //! See [workload and assumptions](../../../docs/implementation-choices/convoy-event-cost.md).
 
 use flotilla_daemon_api::event_sink::EventSink;
-use flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh;
 #[cfg(test)]
 use flotilla_store_memory::InMemoryBackend;
 use std::{
@@ -17,18 +16,17 @@ use crate::{
     salience::{AttentionFact, RaisedFact, SalienceFacts},
     terminal_health,
 };
-use async_trait::async_trait;
 use flotilla_charter::ops_entry::ENSURED_FROM_ANNOTATION;
 #[cfg(test)]
 use flotilla_daemon_api::event_sink::BroadcastEventSink;
 use flotilla_protocol::{
     result_set::{
-        CheckoutRow, ConvoyChangeRequest, ConvoyPhase, ConvoyRow, CrewMemberSummary, IndependentRow, ProjectRepositoriesRow,
-        ProjectRepositoryMembership, QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase,
-        StandingRoleRow, SurfaceState, VesselRow, WorkPhase,
+        CheckoutRow, ConvoyPhase, ConvoyRow, CrewMemberSummary, IndependentRow, ProjectRepositoriesRow, ProjectRepositoryMembership,
+        QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase, StandingRoleRow, SurfaceState,
+        VesselRow, WorkPhase,
     },
-    Change, ConfiguredResourceLimits, DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, RepoDelta, RepoIdentity, RepositoryKey,
-    ResourceRef, UNKNOWN_REPOSITORY_LABEL,
+    ConfiguredResourceLimits, DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, RepositoryKey, ResourceRef,
+    UNKNOWN_REPOSITORY_LABEL,
 };
 use flotilla_resources::agent_activity::{self, AgentActivityView};
 use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject as AttentionSubject, HOLD_ESCALATES_AFTER};
@@ -48,9 +46,9 @@ use flotilla_resources::{ReadResourceList, ResourceList, WatchEvent, WatchStart,
 use flotilla_store::LocalViewSource as AggregatorWatchSource;
 use flotilla_store::ReplicaReadResolver;
 use flotilla_store::{recover_view, ViewSource as AggregatorReplicaWatchSource};
-use futures::{stream::BoxStream, FutureExt, StreamExt};
+use futures::{stream::BoxStream, StreamExt};
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::broadcast,
     time::{Duration, Instant},
 };
 use tracing::debug;
@@ -71,14 +69,6 @@ type ConvoyKey = (String, String, Option<flotilla_protocol::NodeId>);
 type EnsureKey = (String, String, Option<flotilla_protocol::NodeId>);
 type SessionKey = (String, String, Option<flotilla_protocol::NodeId>);
 const CONVOY_PROJECTION_COALESCE_INTERVAL: Duration = Duration::from_millis(25);
-/// How soon a convoy whose engine read failed is projected again.
-const ENGINE_READ_RETRY: Duration = Duration::from_secs(1);
-
-const CHANGE_REQUEST_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
-/// A lookup that runs longer fails, so a hung resolver cannot hold a convoy's
-/// refresh slot; matches the forge observation load timeout.
-const CHANGE_REQUEST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const CHANGE_REQUEST_MAX_RETRY_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(bon::Builder)]
 pub struct AggregatorResolvers {
@@ -113,58 +103,6 @@ enum LocalSource {
 }
 
 const LOCAL_SOURCE_PRECEDENCE: [LocalSource; 2] = [LocalSource::Durable, LocalSource::Observed];
-
-/// The host each replica origin is, as this daemon's peers name it.
-#[async_trait]
-pub trait OriginHostResolver: Send + Sync {
-    async fn origin_host_names(&self, origins: &HashSet<flotilla_protocol::NodeId>) -> HashMap<flotilla_protocol::NodeId, HostName>;
-}
-
-/// A lookup bounded by [`CHANGE_REQUEST_LOOKUP_TIMEOUT`]; on timeout every
-/// repository reports the failure, so discovery fails and retries with backoff.
-async fn bounded_refresh(
-    resolver: &dyn ConvoyChangeRequestResolver,
-    repositories: &[RepositoryKey],
-    branch: &str,
-    binding: Option<&flotilla_resources::BoundChangeRequest>,
-) -> ConvoyBranchRefresh {
-    match tokio::time::timeout(CHANGE_REQUEST_LOOKUP_TIMEOUT, resolver.refresh_branch(repositories, branch, binding)).await {
-        Ok(refresh) => refresh,
-        Err(_) => {
-            let error = format!("change request lookup timed out after {CHANGE_REQUEST_LOOKUP_TIMEOUT:?}");
-            ConvoyBranchRefresh {
-                primary: Err(error.clone()),
-                repositories: repositories.iter().map(|repository| (repository.clone(), Err(error.clone()))).collect(),
-            }
-        }
-    }
-}
-
-#[async_trait]
-pub trait ConvoyChangeRequestResolver: Send + Sync {
-    async fn refresh_branch(
-        &self,
-        repositories: &[RepositoryKey],
-        branch: &str,
-        binding: Option<&flotilla_resources::BoundChangeRequest>,
-    ) -> ConvoyBranchRefresh;
-
-    async fn discover_branch_subjects(
-        &self,
-        _namespace: &str,
-        _convoy: &str,
-        _branch: &str,
-        _resolution: ConvoyBranchRefresh,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// A tick whenever any home's change request records change: the forge observers' writes,
-    /// including what their branch probes find (#3108). None when there are none to follow.
-    async fn change_request_changes(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
-        None
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default)]
 enum ConvoyProjectionDelivery {
@@ -253,28 +191,8 @@ pub struct Aggregator {
     #[builder(skip)]
     known_origins: HashSet<flotilla_protocol::NodeId>,
     emitted_queries: HashSet<QueryId>,
-    #[builder(skip)]
-    origin_resolver: Option<Arc<dyn OriginHostResolver>>,
     /// The engine's provisioning readings (#3629 layer 4).
-    #[builder(skip = Arc::new(crate::ports::NoLifecycleReads))]
     lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
-    #[builder(skip)]
-    change_request_resolver: Option<Arc<dyn ConvoyChangeRequestResolver>>,
-    #[builder(skip)]
-    convoy_change_requests: HashMap<ResourceRef, ConvoyChangeRequest>,
-    #[builder(skip)]
-    change_request_refresh_generations: HashMap<ResourceRef, uuid::Uuid>,
-    #[builder(skip)]
-    change_request_refresh_tasks: HashMap<ResourceRef, tokio::task::JoinHandle<()>>,
-    #[builder(skip)]
-    change_request_refresh_started: HashMap<ResourceRef, Instant>,
-    #[builder(skip)]
-    change_request_refresh_failures: HashMap<ResourceRef, u32>,
-    /// Convoys whose running lookup was overtaken by a repository trigger; each
-    /// looks again (at its next interval) once that lookup's result is applied.
-    change_request_retriggers: HashSet<ResourceRef>,
-    #[builder(skip)]
-    change_request_refresh_queue: ChangeRequestRefreshQueue,
     #[builder(skip)]
     issue_materializer: Option<IssueMaterializer>,
     /// The decided store's AgentSessions (#3108), joined to crew members by record name.
@@ -294,37 +212,11 @@ pub struct Aggregator {
     #[builder(skip = Arc::new(flotilla_resources::SystemClock))]
     clock: Arc<dyn flotilla_resources::Clock>,
     event_sink: Arc<dyn EventSink>,
-    event_rx: broadcast::Receiver<DaemonEvent>,
-}
-
-struct ChangeRequestResolution {
-    reference: ResourceRef,
-    generation: uuid::Uuid,
-    branch: String,
-    result: ConvoyBranchRefresh,
-}
-
-struct ChangeRequestRefreshGroup {
-    binding: Option<flotilla_resources::BoundChangeRequest>,
-    targets: Vec<(ResourceRef, uuid::Uuid)>,
-}
-
-struct ChangeRequestRefreshQueue {
-    tx: mpsc::UnboundedSender<ChangeRequestResolution>,
-    rx: mpsc::UnboundedReceiver<ChangeRequestResolution>,
-}
-
-impl Default for ChangeRequestRefreshQueue {
-    fn default() -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
-        Self { tx, rx }
-    }
 }
 
 impl Aggregator {
     #[cfg(test)]
     pub fn new(state: AggregatorProjectionState, local_host: HostName, event_tx: broadcast::Sender<DaemonEvent>) -> Self {
-        let event_rx = event_tx.subscribe();
         // The engine holds none of the test's convoys: their rows show them as stored. A test of
         // its own engine installs one through `with_convoy_engine`.
         // The home follows its log on a runtime, which a synchronous test lacks: it follows on one
@@ -340,15 +232,18 @@ impl Aggregator {
                 Arc::new(flotilla_resources::SystemClock),
                 Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
             )));
-        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), event_rx, home.path())
+        // Its engine holds no provisioning records; a test of them installs its own readings.
+        let lifecycles: &'static flotilla_provisioning_testkit::EngineFixture =
+            Box::leak(Box::new(flotilla_provisioning_testkit::EngineFixture::at("detached")));
+        Self::with_events(state, local_host, Arc::new(BroadcastEventSink::new(event_tx)), home.path(), lifecycles.reads())
     }
 
     pub fn with_events(
         state: AggregatorProjectionState,
         local_host: HostName,
         event_sink: Arc<dyn EventSink>,
-        event_rx: broadcast::Receiver<DaemonEvent>,
         convoy_engine: flotilla_resources::convoy::engine::EngineConvoyPath,
+        lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
         Self {
             #[cfg(test)]
@@ -389,16 +284,7 @@ impl Aggregator {
             projection_keys: HashSet::new(),
             known_origins: HashSet::new(),
             emitted_queries: HashSet::new(),
-            origin_resolver: None,
-            lifecycle_reads: Arc::new(crate::ports::NoLifecycleReads),
-            change_request_resolver: None,
-            convoy_change_requests: HashMap::new(),
-            change_request_refresh_generations: HashMap::new(),
-            change_request_refresh_tasks: HashMap::new(),
-            change_request_refresh_started: HashMap::new(),
-            change_request_refresh_failures: HashMap::new(),
-            change_request_retriggers: HashSet::new(),
-            change_request_refresh_queue: ChangeRequestRefreshQueue::default(),
+            lifecycle_reads,
             issue_materializer: None,
             agent_session_port: Arc::new(crate::ports::NoAgentSessions),
             agent_sessions: HashMap::new(),
@@ -406,7 +292,6 @@ impl Aggregator {
             agent_session_heard: HashMap::new(),
             clock: Arc::new(flotilla_resources::SystemClock),
             event_sink,
-            event_rx,
         }
     }
 
@@ -436,6 +321,7 @@ impl Aggregator {
     }
 
     /// Read engine-held provisioning resources through `reads` (#3629 layer 4).
+    #[cfg(test)]
     pub fn with_lifecycle_reads(mut self, reads: Arc<dyn crate::ports::LifecycleReads>) -> Self {
         self.lifecycle_reads = reads;
         self
@@ -463,33 +349,17 @@ impl Aggregator {
         self
     }
 
-    pub fn with_origin_resolver_arc(mut self, resolver: Arc<dyn OriginHostResolver>) -> Self {
-        self.origin_resolver = Some(resolver);
-        self
-    }
-    pub fn with_change_request_resolver_arc(mut self, resolver: Arc<dyn ConvoyChangeRequestResolver>) -> Self {
-        self.change_request_resolver = Some(resolver);
-        self
-    }
     pub fn with_issue_resolver_arc(mut self, resolver: Arc<dyn IssueMaterializationResolver>) -> Self {
         self.issue_materializer = Some(IssueMaterializer::new(self.state.clone(), resolver, self.event_sink.clone()));
         self
     }
+    /// Starts holding `hosts`, as the Host watch delivers them.
     #[cfg(test)]
-    pub fn with_origin_resolver<R>(mut self, resolver: Arc<R>) -> Self
-    where
-        R: OriginHostResolver + 'static,
-    {
-        self.origin_resolver = Some(resolver);
-        self
-    }
-
-    #[cfg(test)]
-    pub fn with_change_request_resolver<R>(mut self, resolver: Arc<R>) -> Self
-    where
-        R: ConvoyChangeRequestResolver + 'static,
-    {
-        self.change_request_resolver = Some(resolver);
+    pub fn with_hosts(mut self, hosts: impl IntoIterator<Item = ResourceObject<flotilla_resources::Host>>) -> Self {
+        for host in hosts {
+            self.apply_host_event(ReadWatchEvent::Added(ReadResourceObject { object: host, provenance: ResourceProvenance::Local }));
+        }
+        self.refresh_origin_hosts();
         self
     }
 
@@ -549,7 +419,6 @@ impl Aggregator {
         // reconciler plugs into this same initial/change path.
         let mut demand_rx = self.state.subscribe_demand();
         let mut fetch_more_rx = self.state.subscribe_fetch_more();
-        let mut daemon_event_rx = self.event_rx.resubscribe();
         let initial_demand = demand_rx.borrow_and_update().clone();
         if let Some(materializer) = &mut self.issue_materializer {
             materializer.reconcile(initial_demand);
@@ -583,18 +452,23 @@ impl Aggregator {
         let mut durable_project_stream = self.recover_project_watch(durable_projects).await?;
         let mut durable_ensure_stream = self.recover_convoy_ensure_watch(durable_convoy_ensures).await?;
         let mut durable_repository_stream = self.recover_repository_watch(durable_repositories).await?;
+        // Hosts name the origins of every replica row.
+        let (items, mut host_stream) = Self::recover_replica_watch(durable_hosts).await?;
+        self.replace_hosts(items);
         // The engine's checkout commits, at every home, wake the checkout rows and readiness
         // (#3108); subscribed before the first read, so a commit between the two is not missed.
-        let mut checkout_changes = self.lifecycle_reads.checkouts().ok().map(|checkouts| checkouts.changes());
+        let mut checkout_changes = Some(self.lifecycle_reads.checkouts().map_err(ResourceError::other)?.changes());
+        // Environments are the engine's: their changes come from its log (#3108).
+        let mut environment_changes = Some(self.lifecycle_reads.environments().map_err(ResourceError::other)?.changes());
+        // So are clones: a checkout's readiness reads its clone launch.
+        let mut clone_changes = Some(self.lifecycle_reads.clones().map_err(ResourceError::other)?.changes());
         self.read_engine_checkouts();
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         // Subscribed before the first read, so a refresh between the two is not missed.
         let mut discovered_changes = self.discovered_checkouts.changes();
         self.rebuild_checkout_rows().await?;
         let (items, mut vessel_stream) = Self::recover_replica_watch(durable_vessels).await?;
         self.readiness_vessels = readiness_resources(items);
-        let (items, mut host_stream) = Self::recover_replica_watch(durable_hosts).await?;
-        self.replace_hosts(items);
         // AgentSessions are the engine's, at every home: followed from the decided store (#3108).
         let mut agent_session_updates = match self.agent_session_port.follow().await {
             Ok(follow) => {
@@ -608,7 +482,7 @@ impl Aggregator {
                 None
             }
         };
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         self.rebuild_local_projection().await;
         self.bootstrapping = false;
         self.projection_delivery = ConvoyProjectionDelivery::Coalesced { deadline: None };
@@ -628,17 +502,7 @@ impl Aggregator {
         // An engine edge writes no old record: follow the engine's changes to
         // re-project the convoy's row (#3587 layer 8).
         let mut engine_changes = Some(self.convoy_engine.changes());
-        // Environments are the engine's: their changes come from its log (#3108).
-        let mut environment_changes = self.lifecycle_reads.environments().ok().map(|environments| environments.changes());
-        // So are clones: a checkout's readiness reads its clone launch.
-        let mut clone_changes = self.lifecycle_reads.clones().ok().map(|clones| clones.changes());
         let mut attention_changes = self.attention_port.as_ref().and_then(|port| port.changes());
-        // What the forge observers find, their branch probes' finds among it, is on the change
-        // request records: a convoy with no change request looks again when they change (#3108).
-        let mut change_request_changes = match &self.change_request_resolver {
-            Some(resolver) => resolver.change_request_changes().await,
-            None => None,
-        };
 
         loop {
             let escalation_delay = self.next_escalation_delay(self.clock.now());
@@ -693,12 +557,6 @@ impl Aggregator {
                     None => futures::future::pending().await,
                 }
             };
-            let change_request_change = async {
-                match change_request_changes.as_mut() {
-                    Some(changes) => changes.next().await,
-                    None => futures::future::pending().await,
-                }
-            };
             let agent_session_update = async {
                 match agent_session_updates.as_mut() {
                     Some(updates) => updates.next().await,
@@ -730,13 +588,6 @@ impl Aggregator {
                     self.flush_local_projection().await;
                     tokio::task::yield_now().await;
                 }
-                change = change_request_change => match change {
-                    Some(()) => self.recheck_unproduced_change_requests(),
-                    None => {
-                        tracing::warn!("the change request records' follow ended; convoys without a change request are not looked up again");
-                        change_request_changes = None;
-                    }
-                },
                 () = &mut escalation => {
                     if self.rebuild_salience_projection().await {
                         self.emit_awareness_result_sets().await;
@@ -767,32 +618,6 @@ impl Aggregator {
                         return Err(ResourceError::other("aggregator fetch-more intent channel closed"));
                     }
                 },
-                event = daemon_event_rx.recv() => match event {
-                    Ok(DaemonEvent::RepoRefreshCompleted { .. }) => {}
-                    Ok(DaemonEvent::RepoDelta(delta)) => {
-                        if self.repo_delta_changed_change_requests(&delta) {
-                            self.refresh_repository_change_requests(&delta.repo_identity).await;
-                        }
-                    }
-                    Ok(DaemonEvent::PeerStatusChanged { .. } | DaemonEvent::HostSnapshot(_) | DaemonEvent::HostRemoved { .. }) => {
-                        self.rebuild_independents_projection().await;
-                        self.rebuild_local_projection().await;
-                        self.rebuild_checkout_rows().await?;
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(skipped, "aggregator lagged behind daemon refresh events");
-                        self.refresh_all_change_requests().await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err(ResourceError::other("daemon event channel closed"));
-                    }
-                },
-                resolution = self.change_request_refresh_queue.rx.recv() => {
-                    if let Some(resolution) = resolution {
-                        self.apply_change_request_resolution(resolution).await;
-                    }
-                },
                 change = clone_change => match change {
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => self.rebuild_local_projection().await,
                     Err(broadcast::error::RecvError::Closed) => clone_changes = None,
@@ -819,7 +644,7 @@ impl Aggregator {
                             let (items, watch) = Self::recover_replica_watch(durable_vessels).await?;
                             self.readiness_vessels = readiness_resources(items);
                             vessel_stream = watch;
-                            self.refresh_origin_hosts().await;
+                            self.refresh_origin_hosts();
                             self.rebuild_local_projection().await;
                         }
                         Some(Err(error)) => return Err(error),
@@ -838,10 +663,7 @@ impl Aggregator {
                         None => return Err(ResourceError::other("aggregator host watch ended")),
                     };
                     if changed {
-                        self.rebuild_local_projection().await;
-                        if self.rebuild_salience_projection().await {
-                            self.emit_awareness_result_sets().await;
-                        }
+                        self.hosts_changed().await?;
                     }
                 }
                 change = next_checkout_change(&mut checkout_changes) => {
@@ -1060,7 +882,7 @@ impl Aggregator {
         };
         let Some((holders, home)) = holders else {
             self.read_engine_checkouts();
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_checkout_rows().await?;
             self.rebuild_local_projection().await;
             return Ok(());
@@ -1068,7 +890,7 @@ impl Aggregator {
         self.derive_engine_checkouts();
         let origin = flotilla_protocol::NodeId::new(home.as_str());
         if self.engine_checkout_home.as_deref() != Some(home.as_str()) && !self.known_origins.contains(&origin) {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
         }
         self.rebuild_checkout_rows().await?;
         let keys = self.convoys_holding(&holders);
@@ -1137,22 +959,12 @@ impl Aggregator {
     }
 
     async fn replace_replica_convoys(&mut self, convoys: Vec<ReadResourceObject<Convoy>>) {
-        let previous = self.effective_convoys();
         self.convoys = convoys.into_iter().map(|convoy| (convoy_key(&convoy), Arc::new(convoy))).collect();
         self.convoy_keys_by_name.clear();
         for key in self.convoys.keys() {
             self.convoy_keys_by_name.entry((key.0.clone(), key.1.clone())).or_default().insert(key.clone());
         }
-        self.refresh_origin_hosts().await;
-        let current = self.effective_convoys();
-        let references = previous.keys().chain(current.keys()).cloned().collect::<HashSet<_>>();
-        self.convoy_change_requests.retain(|reference, _| current.contains_key(reference));
-        for reference in references {
-            self.handle_convoy_transition(&reference, previous.get(&reference), current.get(&reference));
-        }
-        self.change_request_refresh_generations.retain(|reference, _| current.contains_key(reference));
-        self.change_request_refresh_started.retain(|reference, _| current.contains_key(reference));
-        self.change_request_refresh_failures.retain(|reference, _| current.contains_key(reference));
+        self.refresh_origin_hosts();
         self.rebuild_local_projection().await;
         if let Err(error) = self.rebuild_checkout_rows().await {
             debug!(%error, "could not refresh checkout orphan attention after convoy relist");
@@ -1173,9 +985,7 @@ impl Aggregator {
         // Resolve a newly seen origin once. Unknown hosts remain buffered until
         // host discovery changes; ordinary replica events do no inventory walk.
         let new_origin = key.2.as_ref().is_some_and(|origin| !self.known_origins.contains(origin));
-        let previous_all = new_origin.then(|| self.effective_convoys());
         let previous = self.effective_convoy_key(&key).filter(|item| item.object.metadata.deletion_timestamp.is_none()).cloned();
-        let previous_ref = self.convoy_key_ref(&key);
         let role = match &event {
             ReadWatchEvent::Added(convoy) | ReadWatchEvent::Modified(convoy) | ReadWatchEvent::Deleted(convoy) => {
                 Self::generation_of(&convoy.object)
@@ -1202,13 +1012,8 @@ impl Aggregator {
         }
         if new_origin {
             let old_hosts = self.origin_hosts.clone();
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             if self.origin_hosts != old_hosts {
-                let previous = previous_all.expect("new origin saved the prior view");
-                let current = self.effective_convoys();
-                for reference in previous.keys().chain(current.keys()).collect::<HashSet<_>>() {
-                    self.handle_convoy_transition(reference, previous.get(reference), current.get(reference));
-                }
                 self.rebuild_local_projection().await;
                 if let Err(error) = self.rebuild_checkout_rows().await {
                     debug!(%error, "could not refresh checkout orphan attention after origin change");
@@ -1220,18 +1025,6 @@ impl Aggregator {
             }
         }
         let current = self.effective_convoy_key(&key).filter(|item| item.object.metadata.deletion_timestamp.is_none()).cloned();
-        if let Some(reference) = self.convoy_key_ref(&key).or(previous_ref) {
-            self.handle_convoy_transition(
-                &reference,
-                previous.as_ref().map(|item| &item.object),
-                current.as_ref().map(|item| &item.object),
-            );
-            if current.is_none() {
-                self.invalidate_change_request(&reference);
-                self.change_request_refresh_started.remove(&reference);
-                self.change_request_refresh_generations.remove(&reference);
-            }
-        }
         self.projection_keys.insert(key);
         self.schedule_local_projection().await;
         // Orphan status changes only when parent membership changes, not on
@@ -1286,7 +1079,7 @@ impl Aggregator {
         let after = parent(&self.readiness_vessels);
         self.reindex_vessel(&key, before.clone(), after.clone());
         if origin.is_some_and(|origin| !self.known_origins.contains(&flotilla_protocol::NodeId::new(origin))) {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_local_projection().await;
             return;
         }
@@ -1333,311 +1126,6 @@ impl Aggregator {
         Some(ResourceRef::new(api_version(Convoy::API_PATHS), Convoy::API_PATHS.kind, &key.0, &key.1).on_host(host))
     }
 
-    fn handle_convoy_transition(
-        &mut self,
-        reference: &ResourceRef,
-        previous: Option<&ResourceObject<Convoy>>,
-        current: Option<&ResourceObject<Convoy>>,
-    ) {
-        let association_changed = Self::convoy_association_changed(previous, current);
-        let phase_changed = Self::convoy_phase_changed(previous, current);
-        if association_changed {
-            self.invalidate_change_request(reference);
-        }
-        if current.is_some_and(|convoy| {
-            convoy.status.iter().flat_map(|status| &status.subjects).any(|entry| {
-                entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
-                    && entry.relationship == flotilla_protocol::Relationship::Produces
-            })
-        }) {
-            self.change_request_refresh_failures.remove(reference);
-            if let Some(task) = self.change_request_refresh_tasks.remove(reference) {
-                task.abort();
-            }
-        }
-        // A lookup already in flight for an unchanged association stays valid
-        // across a live phase change. Replacing it would defer the convoy's first
-        // branch scan by a whole refresh interval, as admission's Pending→Active
-        // step otherwise does (#3206).
-        // A lookup is pending until its resolution is applied, which removes
-        // its task; a finished task's resolution may still be queued.
-        let lookup_in_flight = self.change_request_refresh_tasks.contains_key(reference);
-        let ended = current.and_then(|convoy| convoy.status.as_ref()).is_some_and(|status| convoy_phase_is_terminal(status.phase));
-        if association_changed || (phase_changed && (ended || !lookup_in_flight)) {
-            if let Some(current) = current {
-                self.schedule_change_request_refresh(current);
-            }
-        }
-    }
-
-    fn convoy_association_changed(previous: Option<&ResourceObject<Convoy>>, current: Option<&ResourceObject<Convoy>>) -> bool {
-        previous.map(|convoy| (&convoy.spec.r#ref, &convoy.spec.repositories, &convoy.spec.change_request))
-            != current.map(|convoy| (&convoy.spec.r#ref, &convoy.spec.repositories, &convoy.spec.change_request))
-    }
-
-    fn convoy_phase_changed(previous: Option<&ResourceObject<Convoy>>, current: Option<&ResourceObject<Convoy>>) -> bool {
-        previous.and_then(|convoy| convoy.status.as_ref().map(|status| status.phase))
-            != current.and_then(|convoy| convoy.status.as_ref().map(|status| status.phase))
-    }
-
-    fn invalidate_change_request(&mut self, reference: &ResourceRef) {
-        self.change_request_refresh_generations.insert(reference.clone(), uuid::Uuid::new_v4());
-        if let Some(task) = self.change_request_refresh_tasks.remove(reference) {
-            task.abort();
-        }
-        self.convoy_change_requests.remove(reference);
-        self.change_request_refresh_failures.remove(reference);
-        self.change_request_retriggers.remove(reference);
-    }
-
-    fn is_home_convoy(&self, reference: &ResourceRef) -> bool {
-        reference.host.as_ref() == Some(&self.local_host)
-            && self.convoys.contains_key(&(reference.namespace.clone(), reference.name.clone(), None))
-    }
-
-    /// When convoy `reference`'s next lookup may run. A lookup by branch reads only the forge
-    /// observers' records, so it runs at once. Only a lookup of a bound change request can still
-    /// reach the forge, when its record is missing (#3108), so only that one keeps the minimum
-    /// interval and the failure backoff.
-    fn next_change_request_refresh(&self, reference: &ResourceRef, bound: bool, now: Instant) -> Instant {
-        if !bound {
-            return now;
-        }
-        let failures = self.change_request_refresh_failures.get(reference).copied().unwrap_or(0).min(3);
-        let interval = std::cmp::min(CHANGE_REQUEST_MIN_REFRESH_INTERVAL * (1 << failures), CHANGE_REQUEST_MAX_RETRY_INTERVAL);
-        match self.change_request_refresh_started.get(reference).copied() {
-            Some(started) if started > now => started,
-            Some(started) => std::cmp::max(now, started + interval),
-            None => now,
-        }
-    }
-
-    fn schedule_change_request_refresh(&mut self, convoy: &ResourceObject<Convoy>) {
-        let reference = self.convoy_ref(&convoy.metadata.namespace, &convoy.metadata.name);
-        if !self.is_home_convoy(&reference) {
-            return;
-        }
-        if convoy.status.as_ref().is_some_and(|status| convoy_phase_is_terminal(status.phase)) {
-            self.change_request_refresh_generations.insert(reference.clone(), uuid::Uuid::new_v4());
-            if let Some(task) = self.change_request_refresh_tasks.remove(&reference) {
-                task.abort();
-            }
-            return;
-        }
-        let generation = uuid::Uuid::new_v4();
-        self.change_request_refresh_generations.insert(reference.clone(), generation);
-        if let Some(task) = self.change_request_refresh_tasks.remove(&reference) {
-            task.abort();
-        }
-        let Some(branch) = convoy.spec.r#ref.clone() else {
-            self.convoy_change_requests.remove(&reference);
-            return;
-        };
-        let repositories = convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>();
-        let binding = convoy.spec.change_request.clone();
-        if repositories.is_empty() && binding.is_none() {
-            self.convoy_change_requests.remove(&reference);
-            return;
-        }
-        let Some(resolver) = self.change_request_resolver.clone() else {
-            return;
-        };
-        let refresh_at = self.next_change_request_refresh(&reference, binding.is_some(), Instant::now());
-        self.change_request_refresh_started.insert(reference.clone(), refresh_at);
-        let refresh_tx = self.change_request_refresh_queue.tx.clone();
-        let task_reference = reference.clone();
-        let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
-            tokio::time::sleep_until(refresh_at).await;
-            let result = bounded_refresh(&*resolver, &repositories, &branch, binding.as_ref()).await;
-            let _ = refresh_tx.send(ChangeRequestResolution { reference: task_reference, generation, branch, result });
-        }));
-        self.change_request_refresh_tasks.insert(reference, task);
-    }
-
-    async fn apply_change_request_resolution(&mut self, resolution: ChangeRequestResolution) {
-        let ChangeRequestResolution { reference, generation, branch, result } = resolution;
-        if self.change_request_refresh_generations.get(&reference) != Some(&generation) {
-            return;
-        }
-        self.change_request_refresh_tasks.remove(&reference);
-        let retrigger = self.change_request_retriggers.remove(&reference);
-        let discovery_resolution = result.clone();
-        let mut failed = false;
-        match result.primary {
-            Ok(Some(change_request)) => {
-                self.convoy_change_requests.insert(reference.clone(), change_request);
-                self.change_request_refresh_failures.remove(&reference);
-            }
-            Ok(None) => {
-                self.convoy_change_requests.remove(&reference);
-                self.change_request_refresh_failures.remove(&reference);
-            }
-            Err(error) => {
-                tracing::warn!(convoy = %reference.name, %branch, %error, "failed to refresh convoy change request");
-                failed = true;
-            }
-        }
-        if self.is_home_convoy(&reference) {
-            if let Some(resolver) = &self.change_request_resolver {
-                if let Err(error) =
-                    resolver.discover_branch_subjects(&reference.namespace, &reference.name, &branch, discovery_resolution).await
-                {
-                    tracing::warn!(convoy = %reference.name, %branch, %error, "failed to discover convoy branch subjects");
-                    failed = true;
-                }
-            }
-        }
-        if failed {
-            *self.change_request_refresh_failures.entry(reference.clone()).or_default() += 1;
-        }
-        if let Some(convoy) = self.effective_convoys().get(&reference) {
-            // A failed lookup by branch read only records: the next change to them looks again,
-            // rather than a retry. A bound lookup retries under its backoff.
-            if retrigger || (failed && convoy.spec.change_request.is_some()) {
-                self.schedule_change_request_refresh(convoy);
-            }
-        }
-        // Only this convoy's row shows its change request.
-        let keys: Vec<ConvoyKey> = self
-            .convoy_keys_by_name
-            .get(&(reference.namespace.clone(), reference.name.clone()))
-            .into_iter()
-            .flatten()
-            .filter(|key| self.convoy_key_ref(key).as_ref() == Some(&reference))
-            .cloned()
-            .collect();
-        if !keys.is_empty() {
-            self.projection_keys.extend(keys);
-            self.schedule_local_projection().await;
-        }
-    }
-
-    /// Looks up again the change request of each active home convoy that produces none yet, as
-    /// the change request records change: what a forge observer's branch probe found is read then.
-    fn recheck_unproduced_change_requests(&mut self) {
-        let convoys = self.effective_convoys().into_iter().filter(|(reference, convoy)| {
-            self.is_home_convoy(reference)
-                && convoy.status.as_ref().is_some_and(|status| status.phase == ResourceConvoyPhase::Active)
-                && !convoy.status.iter().flat_map(|status| &status.subjects).any(|entry| {
-                    entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
-                        && entry.relationship == flotilla_protocol::Relationship::Produces
-                })
-                && !self.change_request_refresh_tasks.contains_key(reference)
-        });
-        self.schedule_change_request_refresh_pass(convoys.collect::<Vec<_>>());
-    }
-
-    async fn refresh_all_change_requests(&mut self) {
-        let effective_convoys = self.effective_convoys();
-        self.convoy_change_requests.retain(|reference, _| effective_convoys.contains_key(reference));
-        self.change_request_refresh_generations.retain(|reference, _| effective_convoys.contains_key(reference));
-        self.change_request_refresh_started.retain(|reference, _| effective_convoys.contains_key(reference));
-        self.change_request_refresh_failures.retain(|reference, _| effective_convoys.contains_key(reference));
-        self.schedule_change_request_refresh_pass(effective_convoys);
-        self.rebuild_local_projection().await;
-    }
-
-    async fn refresh_repository_change_requests(&mut self, repo_identity: &RepoIdentity) {
-        let effective_convoys =
-            self.effective_convoys().into_iter().filter(|(_, convoy)| convoy_references_repo(convoy, repo_identity)).collect::<Vec<_>>();
-        self.schedule_change_request_refresh_pass(effective_convoys);
-        self.rebuild_local_projection().await;
-    }
-
-    fn schedule_change_request_refresh_pass(&mut self, convoys: impl IntoIterator<Item = (ResourceRef, ResourceObject<Convoy>)>) {
-        // Repository order is resolver precedence, so only identical ordered
-        // repository lists may safely share one lookup.
-        let mut lookups = HashMap::<(Vec<RepositoryKey>, String, Option<(RepositoryKey, String)>), ChangeRequestRefreshGroup>::new();
-        for (reference, convoy) in convoys {
-            if !self.is_home_convoy(&reference) {
-                continue;
-            }
-            if convoy.status.as_ref().is_some_and(|status| convoy_phase_is_terminal(status.phase)) {
-                continue;
-            }
-            // Keep a pending lookup: replacing it would restart its wait from its
-            // last start, so a busy repository could defer a convoy's first branch
-            // scan indefinitely (#3206). One not yet started will read the
-            // triggering change; one already running may not, so it looks again
-            // once its result is applied. The kept lookup captured the convoy's
-            // branch, repositories and binding: this pass serves rechecks and
-            // repository triggers only; spec changes go through
-            // `schedule_change_request_refresh`, which replaces the task.
-            if self.change_request_refresh_tasks.contains_key(&reference) {
-                let started = self.change_request_refresh_started.get(&reference).is_some_and(|at| *at <= Instant::now());
-                if started {
-                    self.change_request_retriggers.insert(reference);
-                }
-                continue;
-            }
-            let generation = uuid::Uuid::new_v4();
-            self.change_request_refresh_generations.insert(reference.clone(), generation);
-            let Some(branch) = convoy.spec.r#ref.clone() else {
-                self.convoy_change_requests.remove(&reference);
-                continue;
-            };
-            let repositories = convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>();
-            let binding = convoy.spec.change_request.as_ref().map(|binding| (binding.repository_ref.clone(), binding.id.clone()));
-            if repositories.is_empty() && binding.is_none() {
-                self.convoy_change_requests.remove(&reference);
-                continue;
-            }
-            lookups
-                .entry((repositories, branch, binding))
-                .or_insert_with(|| ChangeRequestRefreshGroup { binding: convoy.spec.change_request.clone(), targets: Vec::new() })
-                .targets
-                .push((reference, generation));
-        }
-
-        let Some(resolver) = self.change_request_resolver.clone() else {
-            return;
-        };
-        for ((repositories, branch, _), ChangeRequestRefreshGroup { binding, targets }) in lookups {
-            let now = Instant::now();
-            let refresh_at = targets
-                .iter()
-                .map(|(reference, _)| self.next_change_request_refresh(reference, binding.is_some(), now))
-                .max()
-                .unwrap_or(now);
-            for (reference, _) in &targets {
-                self.change_request_refresh_started.insert(reference.clone(), refresh_at);
-            }
-            let resolver = Arc::clone(&resolver);
-            let lookup_branch = branch.clone();
-            let lookup = async move {
-                tokio::time::sleep_until(refresh_at).await;
-                bounded_refresh(&*resolver, &repositories, &lookup_branch, binding.as_ref()).await
-            }
-            .boxed()
-            .shared();
-            for (reference, generation) in targets {
-                let lookup = lookup.clone();
-                let refresh_tx = self.change_request_refresh_queue.tx.clone();
-                let task_reference = reference.clone();
-                let task_branch = branch.clone();
-                let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
-                    let result = lookup.await;
-                    let _ = refresh_tx.send(ChangeRequestResolution { reference: task_reference, generation, branch: task_branch, result });
-                }));
-                self.change_request_refresh_tasks.insert(reference, task);
-            }
-        }
-    }
-
-    fn repo_delta_changed_change_requests(&self, delta: &RepoDelta) -> bool {
-        delta.changes.iter().any(|change| matches!(change, Change::ChangeRequest { .. }))
-    }
-
-    fn effective_convoys(&self) -> HashMap<ResourceRef, ResourceObject<Convoy>> {
-        self.effective_convoy_reads().into_iter().map(|(reference, convoy)| (reference, convoy.object)).collect()
-    }
-
-    fn effective_convoy_reads(&self) -> HashMap<ResourceRef, ReadResourceObject<Convoy>> {
-        let mut effective_convoys = self.effective_convoy_reads_including_deleted();
-        effective_convoys.retain(|_, convoy| convoy.object.metadata.deletion_timestamp.is_none());
-        effective_convoys
-    }
-
     fn effective_convoy_reads_including_deleted(&self) -> HashMap<ResourceRef, ReadResourceObject<Convoy>> {
         #[cfg(test)]
         self.copied_convoys.fetch_add(self.convoys.len(), std::sync::atomic::Ordering::Relaxed);
@@ -1664,7 +1152,7 @@ impl Aggregator {
     async fn flush_local_projection(&mut self) {
         let full = std::mem::take(&mut self.projection_full);
         if full {
-            self.refresh_origin_hosts().await;
+            self.refresh_origin_hosts();
             self.rebuild_convoy_inputs();
         }
         let keys = std::mem::take(&mut self.projection_keys);
@@ -1677,22 +1165,12 @@ impl Aggregator {
         let salience_changed = self.rebuild_salience_projection().await;
         let mut local_replacement = HashMap::new();
         let mut replica_replacements: HashMap<HostName, HashMap<ResourceRef, ConvoyRow>> = HashMap::new();
-        // A convoy whose engine read failed keeps its row until a retried projection reads it.
-        let mut unread: Vec<(ResourceRef, ResourceProvenance)> = Vec::new();
         for (reference, convoy) in effective_convoys {
-            let viewed = match self.viewed(&convoy) {
-                Ok(viewed) => viewed,
-                Err(error) => {
-                    tracing::warn!(convoy = %reference.name, %error, "the engine convoy did not read; its row stays until a retry");
-                    unread.push((reference, convoy.provenance.clone()));
-                    continue;
-                }
-            };
             let Some(home) = reference.host.clone() else {
                 tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
                 continue;
             };
-            let row = self.summarize(&reference, home, &viewed);
+            let row = self.summarize_read(&reference, home, &convoy);
             match convoy.provenance {
                 ResourceProvenance::Local => {
                     local_replacement.insert(row.resource.clone(), row);
@@ -1704,7 +1182,6 @@ impl Aggregator {
             }
         }
 
-        let mut retry = Vec::new();
         let updates = if full {
             Vec::new()
         } else {
@@ -1712,18 +1189,10 @@ impl Aggregator {
                 .filter_map(|key| {
                     let reference = self.convoy_key_ref(key)?;
                     let row = match self.effective_convoy_key(key) {
-                        Some(item) => match self.viewed(item) {
-                            Ok(viewed) => match reference.host.clone() {
-                                Some(home) => Some(self.summarize(&reference, home, &viewed)),
-                                None => {
-                                    tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
-                                    return None;
-                                }
-                            },
-                            Err(error) => {
-                                // Keep the row as it is, and project it again.
-                                tracing::warn!(convoy = %reference.name, %error, "the engine convoy did not read; its row stays until a retry");
-                                retry.push(key.clone());
+                        Some(item) => match reference.host.clone() {
+                            Some(home) => Some(self.summarize_read(&reference, home, item)),
+                            None => {
+                                tracing::warn!(convoy = %reference.name, "the convoy reference carries no home; it has no row");
                                 return None;
                             }
                         },
@@ -1733,14 +1202,6 @@ impl Aggregator {
                 })
                 .collect::<Vec<_>>()
         };
-        if !retry.is_empty() || !unread.is_empty() {
-            // Project the unread convoys again shortly; their rows stay meanwhile.
-            self.projection_keys.extend(retry);
-            self.projection_full |= !unread.is_empty();
-            if let ConvoyProjectionDelivery::Coalesced { deadline } = &mut self.projection_delivery {
-                deadline.get_or_insert_with(|| Instant::now() + ENGINE_READ_RETRY);
-            }
-        }
         let (changed, removed, result_set) = {
             let mut view = self.state.write().await;
             let mut incremental_changed = Vec::new();
@@ -1759,22 +1220,6 @@ impl Aggregator {
                         }
                         None if rows.remove(&reference).is_some() => incremental_removed.push(reference),
                         _ => {}
-                    }
-                }
-            }
-            // An unread convoy keeps its prior row: neither changed nor removed.
-            for (reference, provenance) in &unread {
-                match provenance {
-                    ResourceProvenance::Local => {
-                        if let Some(row) = view.local_rows.get(reference) {
-                            local_replacement.insert(reference.clone(), row.clone());
-                        }
-                    }
-                    ResourceProvenance::Replica { .. } => {
-                        let Some(host) = reference.host.clone() else { continue };
-                        if let Some(row) = view.replica_rows.get(&host).and_then(|rows| rows.get(reference)) {
-                            replica_replacements.entry(host).or_default().insert(reference.clone(), row.clone());
-                        }
                     }
                 }
             }
@@ -2333,7 +1778,7 @@ impl Aggregator {
             effective_sessions.extend(sessions.iter().map(|(key, session)| (key.clone(), session.clone())));
         }
         self.terminal_sessions = effective_sessions;
-        self.refresh_origin_hosts().await;
+        self.refresh_origin_hosts();
         let salience_changed = self.rebuild_salience_projection().await;
 
         self.publish_independents_projection(salience_changed).await;
@@ -2520,7 +1965,7 @@ impl Aggregator {
         }
     }
 
-    async fn refresh_origin_hosts(&mut self) {
+    fn refresh_origin_hosts(&mut self) {
         let origins = self
             .convoys
             .values()
@@ -2538,11 +1983,16 @@ impl Aggregator {
                     .map(|checkout| flotilla_protocol::NodeId::new(checkout.home.as_str())),
             )
             .collect::<HashSet<_>>();
-        self.known_origins = origins.clone();
-        self.origin_hosts = match &self.origin_resolver {
-            Some(resolver) => resolver.origin_host_names(&origins).await,
-            None => HashMap::new(),
-        };
+        self.known_origins = origins;
+        // Each daemon's Host record names the node it runs as.
+        self.origin_hosts = self
+            .hosts
+            .values()
+            .filter_map(|host| {
+                let (node, name) = host_naming(host)?;
+                Some((node.clone(), name.clone()?))
+            })
+            .collect();
     }
 
     fn terminal_session_ref(&self, session: &ReadResourceObject<TerminalSession>) -> Option<ResourceRef> {
@@ -2647,6 +2097,18 @@ impl Aggregator {
     }
 
     /// Replace the Host authority; reports whether any vessel mapping input changed.
+    /// A Host names its daemon's node: the rows from that origin take its name, and those from
+    /// an origin it newly names appear.
+    async fn hosts_changed(&mut self) -> Result<(), ResourceError> {
+        self.rebuild_independents_projection().await;
+        self.rebuild_local_projection().await;
+        self.rebuild_checkout_rows().await?;
+        if self.rebuild_salience_projection().await {
+            self.emit_awareness_result_sets().await;
+        }
+        Ok(())
+    }
+
     fn replace_hosts(&mut self, items: Vec<ReadResourceObject<flotilla_resources::Host>>) -> bool {
         let hosts = items.into_iter().map(|read| (read.object.metadata.name.clone(), read.object)).collect::<BTreeMap<_, _>>();
         let changed = hosts.len() != self.hosts.len()
@@ -2720,19 +2182,19 @@ impl Aggregator {
         flotilla_resources::convoy::engine::viewed_read(&self.convoy_engine, read)
     }
 
+    /// The row of `read`; a convoy whose engine read fails shows as unreadable, with the error.
+    fn summarize_read(&self, resource: &ResourceRef, home: HostName, read: &ReadResourceObject<Convoy>) -> ConvoyRow {
+        match self.viewed(read) {
+            Ok(viewed) => self.summarize(resource, home, &viewed),
+            Err(error) => unreadable_row(resource, home, &read.object, error),
+        }
+    }
+
     fn summarize(&self, resource: &ResourceRef, home: HostName, convoy: &ResourceObject<Convoy>) -> ConvoyRow {
         #[cfg(test)]
         self.summarized_convoys.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(reason) = unreadable_reason(convoy) {
-            return ConvoyRow::builder()
-                .resource(resource.clone())
-                .home(home)
-                .name(&convoy.metadata.name)
-                .unreadable(reason.clone())
-                .generation(convoy.spec.generation)
-                .workflow_ref(&convoy.spec.workflow_ref)
-                .project_ref(&convoy.spec.project_ref)
-                .build();
+            return unreadable_row(resource, home, convoy, reason.clone());
         }
         let name = if convoy.spec.role.is_empty() { &convoy.metadata.name } else { &convoy.spec.role };
         let status = convoy.status.as_ref();
@@ -3172,14 +2634,6 @@ impl Aggregator {
     }
 }
 
-impl Drop for Aggregator {
-    fn drop(&mut self) {
-        for (_, task) in self.change_request_refresh_tasks.drain() {
-            task.abort();
-        }
-    }
-}
-
 /// `name`'s record at the vessel's origin; else, since admission can author the frozen placement
 /// on a different home from the vessel, the only record of that name.
 fn placement_record<'a, T: flotilla_resources::Resource>(
@@ -3209,7 +2663,15 @@ fn repository_source_key(namespace: &str, name: &str, provenance: &ResourceProve
 /// Whether two Host records map placements to the same acting daemon. Covers
 /// every Host field `acting_daemon` reads; extend it with any field read later.
 fn same_host_authority(left: &ResourceObject<flotilla_resources::Host>, right: &ResourceObject<flotilla_resources::Host>) -> bool {
-    left.spec.display_name == right.spec.display_name && left.spec.connection == right.spec.connection
+    left.spec.display_name == right.spec.display_name
+        && left.spec.connection == right.spec.connection
+        && host_naming(left) == host_naming(right)
+}
+
+/// The node a Host's daemon runs as, and the name it gives itself.
+fn host_naming(host: &ResourceObject<flotilla_resources::Host>) -> Option<(&flotilla_protocol::NodeId, &Option<HostName>)> {
+    let description = host.status.as_ref()?.description.as_ref()?;
+    Some((&description.node.node_id, &description.host_name))
 }
 
 /// `ensure`'s row, its state from `reading`; with none the state is unknown.
@@ -3301,15 +2763,6 @@ fn stalled_surface_state(stalled: &StalledCondition) -> SurfaceState {
     }
 }
 
-fn convoy_references_repo(convoy: &ResourceObject<Convoy>, repo_identity: &RepoIdentity) -> bool {
-    convoy
-        .spec
-        .repositories
-        .iter()
-        .filter_map(|repository| RepoIdentity::from_remote_url(&repository.url))
-        .any(|identity| identity == *repo_identity)
-}
-
 fn is_independent_session(session: &ResourceObject<TerminalSession>) -> bool {
     !session.metadata.labels.contains_key(CONVOY_LABEL)
         && session.status.as_ref().map(|status| status.phase) == Some(TerminalSessionPhase::Running)
@@ -3319,6 +2772,18 @@ fn is_independent_session(session: &ResourceObject<TerminalSession>) -> bool {
 /// and the reason; a launch they read always has a status, and never carries the reason.
 fn unreadable_reason(convoy: &ResourceObject<Convoy>) -> Option<&String> {
     convoy.metadata.annotations.get(CONVOY_UNREADABLE_ANNOTATION).filter(|_| convoy.status.is_none())
+}
+
+fn unreadable_row(resource: &ResourceRef, home: HostName, convoy: &ResourceObject<Convoy>, reason: String) -> ConvoyRow {
+    ConvoyRow::builder()
+        .resource(resource.clone())
+        .home(home)
+        .name(&convoy.metadata.name)
+        .unreadable(reason)
+        .generation(convoy.spec.generation)
+        .workflow_ref(&convoy.spec.workflow_ref)
+        .project_ref(&convoy.spec.project_ref)
+        .build()
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
@@ -3369,13 +2834,13 @@ mod tests {
         time::Duration,
     };
 
+    use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_protocol::{result_set::Rows, PrincipalRef, StandingRoleHold, Subject};
     use flotilla_resources::{
-        discovered_checkouts::DiscoveredCheckout, BoundChangeRequest, ConvoyRepositorySpec, ConvoySpec, CrewSpec, DeclaredSubject,
-        InputMeta, ObjectMeta, ObservedCheckoutSpec, PlacementStatus, ProjectSpec, RepositorySpec, TerminalAttention,
-        TerminalAttentionSource, TerminalAttentionState, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus,
-        VesselRequirement, WorkflowSnapshot,
+        discovered_checkouts::DiscoveredCheckout, ConvoyRepositorySpec, ConvoySpec, CrewSpec, DeclaredSubject, InputMeta, ObjectMeta,
+        ObservedCheckoutSpec, PlacementStatus, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource,
+        TerminalAttentionState, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, VesselRequirement, WorkflowSnapshot,
     };
     use flotilla_store::ResourceBackend;
     use futures::stream;
@@ -3942,9 +3407,9 @@ mod tests {
     async fn replicated_session_materializes_remote_vessel_and_federates_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_origin_resolver(Arc::clone(&resolver)));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named.clone()]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
             Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
@@ -3993,9 +3458,9 @@ mod tests {
     async fn replicated_idle_agent_stays_stable_across_refreshes_and_unrelated_rebuilds() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_origin_resolver(resolver));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named]));
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
             Some(PlacementStatus { fields: BTreeMap::from([("host".to_string(), serde_json::json!("feta"))]) });
@@ -4042,12 +3507,12 @@ mod tests {
         use flotilla_resources::Clock as _;
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        let named = named_host("feta-node-id", "feta");
         // The daemon's clock, which the test moves: the deadline is judged against it.
         let clock = Arc::new(ManualClock(std::sync::Mutex::new(Utc::now())));
         let (mut aggregator, _engine) = with_convoy_engine(
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(resolver)
+                .with_hosts([named])
                 .with_clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>),
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
@@ -4125,8 +3590,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("feta-node-id", "feta"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
         let mut convoy = convoy_with_vessel("convoy-a").await;
         convoy.status.as_mut().expect("convoy status").work.get_mut("implement").expect("work status").placement =
@@ -4165,8 +3629,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("feta-node-id", "feta"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
         let now = Utc::now();
         aggregator
@@ -4200,8 +3663,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
-                .with_origin_resolver(Arc::new(OriginHosts::of("udder-node-id", "udder"))),
+            Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("udder-node-id", "udder")]),
         );
         let now = Utc::now();
         let provenance = ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("udder-node-id"), last_synced_at: now };
@@ -4323,10 +3785,20 @@ mod tests {
         };
         state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: awareness_query.clone(), since: None }]);
         let (event_tx, mut event_rx) = broadcast::channel(8);
-        let attach_resolver = Arc::new(OriginHosts::of("feta-node-id", "feta"));
+        durable
+            .replica_writer::<flotilla_resources::Host>(flotilla_protocol::NodeId::new("feta-node-id"), "flotilla")
+            .replace(
+                &ResourceList {
+                    items: vec![named_host("feta-node-id", "feta")],
+                    resource_version: "1".to_string(),
+                    generation: Some("feta-generation".to_string()),
+                },
+                Utc::now(),
+            )
+            .await
+            .expect("seed the remote daemon's Host");
         let run_state = state.clone();
-        let (aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx).with_origin_resolver(attach_resolver));
+        let (aggregator, _engine) = with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx));
         let run = tokio::spawn(async move { aggregator.run(namespace_resolvers(&durable)).await });
 
         let (convoy, awareness) = timeout(Duration::from_secs(1), async {
@@ -4911,84 +4383,18 @@ mod tests {
         }
     }
 
-    /// The host each replica origin is, as a test's peers name them.
-    #[derive(Default)]
-    struct OriginHosts(HashMap<flotilla_protocol::NodeId, HostName>);
-
-    struct ScriptedChangeRequestResolver {
-        results: Mutex<VecDeque<Result<Option<flotilla_protocol::ConvoyChangeRequest>, String>>>,
-        branches: Mutex<Vec<String>>,
-        calls: AtomicUsize,
-    }
-
-    struct BlockingChangeRequestResolver;
-
-    type BoundChangeRequestLookup = (Vec<RepositoryKey>, String, Option<String>);
-
-    struct RecordingBoundChangeRequestResolver {
-        calls: Mutex<Vec<BoundChangeRequestLookup>>,
-    }
-
-    impl OriginHosts {
-        fn of(origin: &str, host: &str) -> Self {
-            Self(HashMap::from([(flotilla_protocol::NodeId::new(origin), HostName::new(host))]))
-        }
-    }
-
-    #[async_trait]
-    impl ConvoyChangeRequestResolver for BlockingChangeRequestResolver {
-        async fn refresh_branch(
-            &self,
-            _repositories: &[RepositoryKey],
-            _branch: &str,
-            _binding: Option<&BoundChangeRequest>,
-        ) -> ConvoyBranchRefresh {
-            std::future::pending().await
-        }
-    }
-
-    #[async_trait]
-    impl ConvoyChangeRequestResolver for ScriptedChangeRequestResolver {
-        async fn refresh_branch(
-            &self,
-            repositories: &[RepositoryKey],
-            branch: &str,
-            _binding: Option<&BoundChangeRequest>,
-        ) -> ConvoyBranchRefresh {
-            assert_eq!(repositories, [RepositoryKey("repo_flotilla".into())]);
-            self.branches.lock().await.push(branch.to_string());
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let primary = self.results.lock().await.pop_front().unwrap_or(Ok(None));
-            ConvoyBranchRefresh { repositories: vec![(repositories[0].clone(), primary.clone())], primary }
-        }
-    }
-
-    #[async_trait]
-    impl ConvoyChangeRequestResolver for RecordingBoundChangeRequestResolver {
-        async fn refresh_branch(
-            &self,
-            repositories: &[RepositoryKey],
-            branch: &str,
-            binding: Option<&BoundChangeRequest>,
-        ) -> ConvoyBranchRefresh {
-            let binding = binding.expect("bound lookup should carry a binding");
-            self.calls.lock().await.push((repositories.to_vec(), branch.to_string(), Some(binding.id.clone())));
-            ConvoyBranchRefresh {
-                primary: Ok(Some(ConvoyChangeRequest {
-                    id: binding.id.clone(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: binding.repository_ref.clone(),
-                })),
-                repositories: Vec::new(),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl OriginHostResolver for OriginHosts {
-        async fn origin_host_names(&self, origins: &HashSet<flotilla_protocol::NodeId>) -> HashMap<flotilla_protocol::NodeId, HostName> {
-            self.0.iter().filter(|(origin, _)| origins.contains(*origin)).map(|(origin, host)| (origin.clone(), host.clone())).collect()
-        }
+    /// The Host record `host`'s daemon writes about itself, running as node `node`.
+    fn named_host(node: &str, host: &str) -> ResourceObject<flotilla_resources::Host> {
+        let identity = flotilla_protocol::HostIdentity {
+            environment_id: flotilla_protocol::EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new(host)),
+            host_name: Some(HostName::new(host)),
+            node: flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host),
+        };
+        flotilla_provisioning_testkit::object::<flotilla_resources::Host>(
+            host,
+            flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
+            flotilla_resources::HostStatus { description: Some(identity.into()), ..Default::default() },
+        )
     }
 
     fn pending_watch<T: Resource>() -> WatchStream<T> {
@@ -5048,18 +4454,8 @@ mod tests {
     async fn replica_convoy_event_work_measurement() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(1024);
-        struct Hosts;
-        #[async_trait]
-        impl OriginHostResolver for Hosts {
-            async fn origin_host_names(
-                &self,
-                origins: &HashSet<flotilla_protocol::NodeId>,
-            ) -> HashMap<flotilla_protocol::NodeId, HostName> {
-                origins.iter().map(|origin| (origin.clone(), HostName::new("remote"))).collect()
-            }
-        }
         let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_origin_resolver_arc(Arc::new(Hosts)));
+            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_hosts([named_host("remote", "remote")]));
         let mut records = Vec::new();
         for index in 0..320 {
             let mut object = convoy_object(&format!("remote-{index}")).await;
@@ -5074,8 +4470,6 @@ mod tests {
             });
         }
         aggregator.replace_replica_convoys(records.clone()).await;
-        // Keep a mapped origin without a host registry collaborator.
-        aggregator.origin_hosts.insert(flotilla_protocol::NodeId::new("remote"), HostName::new("remote"));
         let before = aggregator.copied_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
@@ -5098,94 +4492,53 @@ mod tests {
         );
     }
 
-    // Unknown roots stay buffered without repeated discovery. When discovering
-    // a new root also resolves an older one, the fallback must project both;
-    // subsequent progress events must return to one-key work.
+    // Behaviour: rows from an origin no Host names wait for one, and progress meanwhile projects
+    // nothing. The Host naming it projects them with their latest state, and later progress
+    // events return to one-key work.
     #[tokio::test]
-    async fn origin_discovery_reprojects_buffered_keys_then_returns_to_keyed_updates() {
-        #[derive(Default)]
-        struct Hosts {
-            mapping: Mutex<HashMap<flotilla_protocol::NodeId, HostName>>,
-            calls: AtomicUsize,
-        }
-        #[async_trait]
-        impl OriginHostResolver for Hosts {
-            async fn origin_host_names(
-                &self,
-                origins: &HashSet<flotilla_protocol::NodeId>,
-            ) -> HashMap<flotilla_protocol::NodeId, HostName> {
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                self.mapping
-                    .lock()
-                    .await
-                    .iter()
-                    .filter(|(root, _)| origins.contains(*root))
-                    .map(|(root, host)| (root.clone(), host.clone()))
-                    .collect()
-            }
-        }
+    async fn rows_from_an_origin_appear_once_a_host_names_it() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(32);
-        let hosts = Arc::new(Hosts::default());
-        let (mut aggregator, _engine) =
-            with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx).with_origin_resolver_arc(hosts.clone()));
+        let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), tx));
+        let origin = flotilla_protocol::NodeId::new("first-root");
         let mut first = ReadResourceObject {
             object: convoy_with_vessel("buffered").await,
-            provenance: ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("first-root"),
-                last_synced_at: Utc::now(),
-            },
+            provenance: ResourceProvenance::Replica { origin_root: origin.clone(), last_synced_at: Utc::now() },
         };
         aggregator.replace_replica_convoys(vec![first.clone()]).await;
         assert!(state.result_set().await.rows.as_convoys().unwrap().is_empty());
-        let calls = hosts.calls.load(Ordering::Relaxed);
         let copied = aggregator.copied_convoys.load(Ordering::Relaxed);
         first.object.status.as_mut().unwrap().work.get_mut("implement").unwrap().phase = ResourceWorkPhase::Running;
         for _ in 0..3 {
             aggregator.apply_replica_convoy_event(ReadWatchEvent::Modified(first.clone())).await;
         }
-        assert_eq!(hosts.calls.load(Ordering::Relaxed), calls, "do not rediscover the same unresolved origin per event");
         assert_eq!(aggregator.copied_convoys.load(Ordering::Relaxed), copied);
-        hosts.mapping.lock().await.extend([
-            (flotilla_protocol::NodeId::new("first-root"), HostName::new("first-host")),
-            (flotilla_protocol::NodeId::new("second-root"), HostName::new("second-host")),
-        ]);
-        aggregator
-            .apply_replica_convoy_event(ReadWatchEvent::Added(ReadResourceObject {
-                object: convoy_object("new-origin").await,
-                provenance: ResourceProvenance::Replica {
-                    origin_root: flotilla_protocol::NodeId::new("second-root"),
-                    last_synced_at: Utc::now(),
-                },
-            }))
-            .await;
+
+        let host = ReadResourceObject {
+            object: named_host("first-root", "first-host"),
+            provenance: ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() },
+        };
+        assert!(aggregator.apply_host_event(ReadWatchEvent::Added(host)), "a Host naming a node changes the hosts");
+        aggregator.hosts_changed().await.expect("rows projected");
         let result = state.result_set().await;
         let rows = result.rows.as_convoys().unwrap();
-        assert_eq!(rows.len(), 2, "discovery must also release previously buffered keys");
-        assert_eq!(rows.iter().find(|row| row.resource.name == "buffered").unwrap().resource.host, Some(HostName::new("first-host")));
-        assert_eq!(
-            rows.iter().find(|row| row.resource.name == "buffered").unwrap().vessels[0].phase,
-            WorkPhase::Running,
-            "fallback must use the latest nested child state, not the initial buffered snapshot"
-        );
-        let untouched = rows.iter().find(|row| row.resource.name == "new-origin").unwrap().clone();
-        assert!(aggregator.copied_convoys.load(Ordering::Relaxed) > copied, "the origin-change fallback ran");
+        let buffered = rows.iter().find(|row| row.resource.name == "buffered").expect("the buffered row");
+        assert_eq!(buffered.resource.host, Some(HostName::new("first-host")));
+        assert_eq!(buffered.vessels[0].phase, WorkPhase::Running, "the latest state, not the first buffered one");
+
         let copied = aggregator.copied_convoys.load(Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(Ordering::Relaxed);
-        let calls = hosts.calls.load(Ordering::Relaxed);
         let mut changed = first;
         changed.object.status.as_mut().unwrap().work.get_mut("implement").unwrap().phase = ResourceWorkPhase::Failed;
         aggregator.apply_replica_convoy_event(ReadWatchEvent::Modified(changed)).await;
         assert_eq!(aggregator.copied_convoys.load(Ordering::Relaxed), copied);
         assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed), summarized + 1);
-        assert_eq!(hosts.calls.load(Ordering::Relaxed), calls);
         let result = state.result_set().await;
         assert_eq!(
             result.rows.as_convoys().unwrap().iter().find(|row| row.resource.name == "buffered").unwrap().vessels[0].phase,
             WorkPhase::Failed,
-            "same-key events must refresh changed nested child state"
+            "same-key events refresh changed nested child state"
         );
-        assert_eq!(result.rows.as_convoys().unwrap().iter().find(|row| row.resource.name == "new-origin"), Some(&untouched));
     }
 
     async fn convoy_object(name: &str) -> ResourceObject<Convoy> {
@@ -5238,13 +4591,6 @@ mod tests {
             )
             .await
             .expect("create branch-backed convoy")
-    }
-
-    /// `convoy` bound to change request 2301 of its repository.
-    fn bound(mut convoy: ResourceObject<Convoy>) -> ResourceObject<Convoy> {
-        convoy.spec.change_request =
-            Some(BoundChangeRequest { id: "2301".into(), repository_ref: RepositoryKey("repo_flotilla".into()), title: "Bound".into() });
-        convoy
     }
 
     pub(super) async fn convoy_with_vessel(name: &str) -> ResourceObject<Convoy> {
@@ -5420,7 +4766,7 @@ mod tests {
     ) {
         aggregator.engine_checkout_home = Some(home.to_owned());
         aggregator.engine_checkouts = records;
-        aggregator.refresh_origin_hosts().await;
+        aggregator.refresh_origin_hosts();
         aggregator.rebuild_checkout_rows().await.expect("checkout rows");
     }
 
@@ -5645,11 +4991,8 @@ mod tests {
         // Projects, so they must not create awareness tree nodes.
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(16);
-        let resolver = OriginHosts(HashMap::from([
-            (flotilla_protocol::NodeId::new("github-host"), HostName::new("github-host")),
-            (flotilla_protocol::NodeId::new("gitlab-host"), HostName::new("gitlab-host")),
-        ]));
-        let mut aggregator = Aggregator::new(state.clone(), HostName::new("receiver"), event_tx).with_origin_resolver(Arc::new(resolver));
+        let named = [named_host("github-host", "github-host"), named_host("gitlab-host", "gitlab-host")];
+        let mut aggregator = Aggregator::new(state.clone(), HostName::new("receiver"), event_tx).with_hosts(named);
         let mut adopted = Vec::new();
         for (host, url) in [("github-host", "https://github.com/acme/widgets"), ("gitlab-host", "https://gitlab.com/acme/widgets")] {
             let repository = repository_object(url).await;
@@ -5724,7 +5067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn convoy_row_insert_and_removal_update_global_and_scoped_queries_without_waiting_for_change_request_enrichment() {
+    async fn convoy_row_insert_and_removal_update_global_and_scoped_queries() {
         let state = AggregatorProjectionState::new();
         let scoped_query = QueryId::Convoys { scope: Some(QueryScope::new("flotilla", "roadmap")) };
         state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: scoped_query.clone(), since: None }]);
@@ -5756,9 +5099,7 @@ mod tests {
                 ),
             ))],
         );
-        let (aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state, HostName::new("local"), event_tx).with_change_request_resolver(Arc::new(BlockingChangeRequestResolver)),
-        );
+        let (aggregator, _engine) = with_convoy_engine(Aggregator::new(state, HostName::new("local"), event_tx));
         let run = run_with_test_sources(aggregator, &durable_convoys);
         tokio::pin!(run);
 
@@ -5823,754 +5164,6 @@ mod tests {
         assert_eq!(aggregator.salience_facts_at(now).attention[0].activity, flotilla_protocol::AgentActivity::Idle);
     }
 
-    #[tokio::test]
-    async fn deleted_convoy_prunes_enrichment_generation_without_reusing_stale_token() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, _) = broadcast::channel(4);
-        let mut aggregator =
-            Aggregator::new(state, HostName::new("local"), event_tx).with_change_request_resolver(Arc::new(BlockingChangeRequestResolver));
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        let reference = aggregator.convoy_ref(&convoy.metadata.namespace, &convoy.metadata.name);
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        let stale_generation = *aggregator.change_request_refresh_generations.get(&reference).expect("active enrichment generation");
-
-        convoy.metadata.deletion_timestamp = Some(Utc::now());
-        aggregator.apply_convoy_event(WatchEvent::Modified(convoy.clone())).await;
-        assert!(!aggregator.change_request_refresh_generations.contains_key(&reference));
-
-        convoy.metadata.deletion_timestamp = None;
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-        assert_ne!(aggregator.change_request_refresh_generations.get(&reference), Some(&stale_generation));
-
-        aggregator
-            .apply_change_request_resolution(ChangeRequestResolution {
-                reference: reference.clone(),
-                generation: stale_generation,
-                branch: "feat/convoy".to_string(),
-                result: ConvoyBranchRefresh {
-                    primary: Ok(Some(ConvoyChangeRequest {
-                        id: "stale".to_string(),
-                        status: flotilla_protocol::ChangeRequestStatus::Open,
-                        repository_key: RepositoryKey("repo_flotilla".into()),
-                    })),
-                    repositories: Vec::new(),
-                },
-            })
-            .await;
-        assert!(!aggregator.convoy_change_requests.contains_key(&reference));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn recreated_convoy_can_refresh_change_request_immediately() {
-        let (event_tx, _) = broadcast::channel(4);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let convoy = convoy_with_branch("convoy-a").await;
-        let reference = aggregator.convoy_ref(&convoy.metadata.namespace, &convoy.metadata.name);
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        aggregator.apply_convoy_event(WatchEvent::Deleted(convoy.clone())).await;
-        assert!(!aggregator.change_request_refresh_started.contains_key(&reference));
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn terminal_convoy_phase_does_not_refresh_its_change_request_reference() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(4);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(Some(flotilla_protocol::ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-                Ok(Some(flotilla_protocol::ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Merged,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_change_request_resolver(Arc::clone(&resolver)),
-        );
-        let mut convoy = convoy_with_branch("convoy-a").await;
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        let DaemonEvent::ResultSet(initial) = event_rx.recv().await.expect("initial result set") else {
-            panic!("expected initial result set");
-        };
-        assert!(initial.rows.as_convoys().expect("convoy rows")[0].subjects.is_empty());
-
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert!(state.result_set().await.rows.as_convoys().expect("convoy rows")[0].subjects.is_empty());
-
-        convoy.status =
-            Some(ConvoyStatus { phase: ResourceConvoyPhase::Landed, disposition: Some("shipped".to_string()), ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Modified(convoy)).await;
-        let DaemonEvent::ResultDelta(phase_delta) = event_rx.recv().await.expect("phase delta") else {
-            panic!("expected result delta");
-        };
-        let phase_row = &phase_delta.changes.as_convoys().expect("convoy changes")[0];
-        assert_eq!(phase_row.phase, Some(ConvoyPhase::Landed));
-        assert_eq!(phase_row.disposition.as_deref(), Some("shipped"));
-        assert!(phase_row.subjects.is_empty());
-
-        assert!(!aggregator.change_request_refresh_tasks.contains_key(&aggregator.convoy_ref("flotilla", "convoy-a")));
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn bound_convoy_enrichment_looks_up_the_admitted_pr_by_id() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(4);
-        let resolver = Arc::new(RecordingBoundChangeRequestResolver { calls: Mutex::new(Vec::new()) });
-        let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_change_request_resolver(Arc::clone(&resolver)),
-        );
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        convoy.spec.change_request = Some(BoundChangeRequest {
-            id: "1071".to_string(),
-            repository_ref: RepositoryKey("repo_flotilla".to_string()),
-            title: "Existing PR".to_string(),
-        });
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-        let _ = event_rx.recv().await.expect("initial result set");
-        apply_next_change_request_resolution(&mut aggregator).await;
-        let result_set = state.result_set().await;
-        let bound = &result_set.rows.as_convoys().expect("convoy result rows")[0].subjects[0];
-        assert_eq!(bound.subject.id, "1071");
-        assert_eq!(bound.relationship, flotilla_protocol::Relationship::Adopts);
-        assert_eq!(
-            resolver.calls.lock().await.as_slice(),
-            &[(vec![RepositoryKey("repo_flotilla".to_string())], "feat/convoy".to_string(), Some("1071".to_string()),)]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn convoy_branch_change_clears_the_previous_change_request_before_refresh() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(4);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-                Err("forge unavailable".into()),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let (mut aggregator, _engine) = with_convoy_engine(
-            Aggregator::new(state, HostName::new("local"), event_tx).with_change_request_resolver(Arc::clone(&resolver)),
-        );
-        let mut convoy = convoy_with_branch("convoy-a").await;
-
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        assert!(matches!(event_rx.recv().await.expect("initial result set"), DaemonEvent::ResultSet(_)));
-        apply_next_change_request_resolution(&mut aggregator).await;
-
-        convoy.spec.r#ref = Some("feat/rebased".into());
-        aggregator.apply_convoy_event(WatchEvent::Modified(convoy)).await;
-        assert!(aggregator.convoy_change_requests.is_empty());
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.branches.lock().await.as_slice(), ["feat/convoy", "feat/rebased"]);
-    }
-
-    #[tokio::test]
-    async fn unchanged_provider_refresh_does_not_refresh_convoy_change_requests() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(16);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Closed,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let durable_convoys = ScriptedSource::new(
-            vec![ResourceList { items: vec![convoy_with_branch("convoy-a").await], resource_version: "1".into(), generation: None }],
-            vec![Ok(pending_watch())],
-        );
-        let run = run_with_test_sources(
-            Aggregator::new(state, HostName::new("local"), event_tx.clone()).with_change_request_resolver(Arc::clone(&resolver)),
-            &durable_convoys,
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            result = &mut run => panic!("aggregator stopped before refresh: {result:?}"),
-            () = async {
-                let initial = recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "initial convoy result set").await;
-                assert!(matches!(initial, DaemonEvent::ResultSet(_)));
-                tokio::task::yield_now().await;
-                event_tx
-                    .send(DaemonEvent::RepoRefreshCompleted {
-                        repo_identity: flotilla_protocol::RepoIdentity {
-                            authority: "github.com".into(),
-                            path: "flotilla-org/flotilla".into(),
-                        },
-                        repo: Some(std::path::PathBuf::from("/repo")),
-                    })
-                    .expect("publish provider refresh");
-
-                assert!(timeout(Duration::from_millis(50), recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "unexpected convoy delta")).await.is_err());
-            } => {}
-        }
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn unrelated_repository_refresh_does_not_resolve_convoy_again() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(16);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Closed,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let durable_convoys = ScriptedSource::new(
-            vec![ResourceList { items: vec![convoy_with_branch("convoy-a").await], resource_version: "1".into(), generation: None }],
-            vec![Ok(pending_watch())],
-        );
-        let run = run_with_test_sources(
-            Aggregator::new(state, HostName::new("local"), event_tx.clone()).with_change_request_resolver(Arc::clone(&resolver)),
-            &durable_convoys,
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            result = &mut run => panic!("aggregator stopped before refresh: {result:?}"),
-            () = async {
-                assert!(matches!(
-                    recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "initial convoy result set").await,
-                    DaemonEvent::ResultSet(_)
-                ));
-                tokio::task::yield_now().await;
-                for repo_identity in [
-                    RepoIdentity { authority: "gitlab.com".into(), path: "other/widgets".into() },
-                    RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() },
-                ] {
-                    event_tx
-                        .send(DaemonEvent::RepoRefreshCompleted {
-                            repo_identity,
-                            repo: Some(std::path::PathBuf::from("/repo")),
-                        })
-                        .expect("publish provider refresh");
-                }
-                assert!(timeout(Duration::from_millis(50), recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "unexpected convoy delta")).await.is_err());
-            } => {}
-        }
-
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "only the initial convoy lookup should resolve");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn repository_refresh_deduplicates_shared_repository_and_branch_lookup() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        for name in ["convoy-a", "convoy-b"] {
-            aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_branch(name).await)).await;
-        }
-        apply_next_change_request_resolution(&mut aggregator).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        resolver.calls.store(0, Ordering::SeqCst);
-
-        aggregator
-            .refresh_repository_change_requests(&RepoIdentity {
-                authority: "github.com".to_string(),
-                path: "flotilla-org/flotilla".to_string(),
-            })
-            .await;
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn repeated_change_request_triggers_observe_per_convoy_minimum_interval() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        // Only a bound lookup can still reach the forge, so only it keeps the minimum interval.
-        let convoy_a = bound(convoy_with_branch("convoy-a").await);
-        let mut convoy_b = bound(convoy_with_branch("convoy-b").await);
-        convoy_b.spec.r#ref = Some("feat/other".into());
-        for convoy in [&convoy_a, &convoy_b] {
-            aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-            apply_next_change_request_resolution(&mut aggregator).await;
-        }
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-
-        let repo = RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() };
-        aggregator.schedule_change_request_refresh(&convoy_a);
-        for _ in 0..3 {
-            aggregator.refresh_repository_change_requests(&repo).await;
-        }
-        tokio::task::yield_now().await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL - Duration::from_secs(1)).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        tokio::time::advance(Duration::from_secs(1)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_live_phase_change_keeps_the_admission_lookup_in_flight() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        convoy.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Pending, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        let reference = aggregator.convoy_ref("flotilla", "convoy-a");
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&reference), "admission schedules a lookup at once");
-
-        let mut active = convoy.clone();
-        active.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Modified(active.clone())).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "the admission lookup completes without waiting a refresh interval");
-
-        let mut landed = active;
-        landed.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Landed, ..Default::default() });
-        aggregator.schedule_change_request_refresh(&convoy);
-        aggregator.apply_convoy_event(WatchEvent::Modified(landed)).await;
-        assert!(!aggregator.change_request_refresh_tasks.contains_key(&reference), "an ended convoy still cancels its lookup");
-    }
-
-    // Behaviour (#3206): a lookup that finished while its resolution waits in
-    // the queue is still pending; a phase change before it is applied keeps it
-    // rather than replacing it and dropping its result as stale.
-    #[tokio::test(start_paused = true)]
-    async fn a_phase_change_keeps_a_finished_lookup_awaiting_application() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        convoy.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Pending, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
-        let reference = aggregator.convoy_ref("flotilla", "convoy-a");
-        while !aggregator.change_request_refresh_tasks[&reference].is_finished() {
-            tokio::task::yield_now().await;
-        }
-        let mut active = convoy;
-        active.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Modified(active)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert!(
-            !aggregator.change_request_refresh_tasks.contains_key(&reference),
-            "the queued resolution was applied, not dropped as stale"
-        );
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    // Behaviour (#3206): a repository trigger arriving after a lookup started
-    // (here, finished but not yet applied) does not replace it, but the convoy
-    // looks again at its next interval, so the trigger's change is still read.
-    #[tokio::test(start_paused = true)]
-    async fn a_trigger_during_a_running_lookup_looks_again() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_branch("convoy-a").await)).await;
-        let reference = aggregator.convoy_ref("flotilla", "convoy-a");
-        while !aggregator.change_request_refresh_tasks[&reference].is_finished() {
-            tokio::task::yield_now().await;
-        }
-        let repo = RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() };
-        aggregator.refresh_repository_change_requests(&repo).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&reference), "a follow-up lookup is scheduled");
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        assert!(!aggregator.change_request_refresh_tasks.contains_key(&reference), "and only one");
-    }
-
-    // Behaviour: a resolver that never answers fails its lookup after the
-    // lookup timeout, so the convoy's refresh slot is released and retried. A
-    // bound lookup is the one that can still reach the forge and retries.
-    #[tokio::test(start_paused = true)]
-    async fn a_hung_lookup_fails_at_the_timeout() {
-        let (event_tx, _) = broadcast::channel(8);
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::new(BlockingChangeRequestResolver));
-        aggregator.apply_convoy_event(WatchEvent::Added(bound(convoy_with_branch("convoy-a").await))).await;
-        let reference = aggregator.convoy_ref("flotilla", "convoy-a");
-        // Let the lookup start, so its timeout is running, then pass it.
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(CHANGE_REQUEST_LOOKUP_TIMEOUT + Duration::from_secs(1)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(aggregator.change_request_refresh_failures.get(&reference), Some(&1));
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&reference), "the failed lookup is retried");
-    }
-
-    // Behaviour (#3108): a lookup by branch reads only the forge observers' records. One that fails
-    // is not retried by itself and does not wait an interval; the next change to the records looks
-    // again at once.
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_branch_lookup_waits_for_the_records_to_change() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Err("records unreadable".to_string()),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "2301".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        convoy.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-        let reference = aggregator.convoy_ref("flotilla", "convoy-a");
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert!(!aggregator.change_request_refresh_tasks.contains_key(&reference), "no retry of its own");
-        aggregator.recheck_unproduced_change_requests();
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(aggregator.convoy_change_requests[&reference].id, "2301");
-    }
-
-    // Behaviour (#3206): repository change-request churn does not defer a
-    // convoy's pending first lookup; it completes without waiting an interval.
-    #[tokio::test(start_paused = true)]
-    async fn repository_triggers_keep_a_pending_first_lookup() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_branch("convoy-a").await)).await;
-        let repo = RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() };
-        for _ in 0..3 {
-            aggregator.refresh_repository_change_requests(&repo).await;
-        }
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "the admission lookup ran at once");
-    }
-
-    #[tokio::test]
-    async fn deduplicated_refresh_keeps_independently_cancellable_convoy_tasks() {
-        let (event_tx, _) = broadcast::channel(8);
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::new(BlockingChangeRequestResolver));
-        for name in ["convoy-a", "convoy-b"] {
-            aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_branch(name).await)).await;
-        }
-
-        aggregator
-            .refresh_repository_change_requests(&RepoIdentity {
-                authority: "github.com".to_string(),
-                path: "flotilla-org/flotilla".to_string(),
-            })
-            .await;
-        let convoy_a = aggregator.convoy_ref("flotilla", "convoy-a");
-        let convoy_b = aggregator.convoy_ref("flotilla", "convoy-b");
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&convoy_a));
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&convoy_b));
-
-        aggregator.invalidate_change_request(&convoy_a);
-
-        assert!(!aggregator.change_request_refresh_tasks.contains_key(&convoy_a));
-        assert!(aggregator.change_request_refresh_tasks.contains_key(&convoy_b));
-        assert!(!aggregator.change_request_refresh_tasks[&convoy_b].is_finished());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn lag_recovery_global_refresh_still_resolves_convoys() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::new()),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_branch("convoy-a").await)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        resolver.calls.store(0, Ordering::SeqCst);
-
-        // The daemon-event lag branch uses this unscoped pass because the
-        // identities of the skipped refreshes are unknown.
-        aggregator.refresh_all_change_requests().await;
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn failed_home_lookup_retries_and_recovers_without_a_phase_change() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Err("rate limited".to_string()),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "2301".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        // Only a bound lookup can still reach the forge, so only it retries under the backoff.
-        aggregator.apply_convoy_event(WatchEvent::Added(bound(convoy_with_branch("convoy-a").await))).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        tokio::task::yield_now().await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "retry must respect backoff");
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(aggregator.convoy_change_requests[&aggregator.convoy_ref("flotilla", "convoy-a")].id, "2301");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_change_request_record_change_rechecks_an_active_convoy_with_no_subject() {
-        let (event_tx, _) = broadcast::channel(8);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(None),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "2301".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let mut convoy = convoy_with_branch("convoy-a").await;
-        convoy.status = Some(ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() });
-        aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-
-        aggregator.recheck_unproduced_change_requests();
-        tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-        apply_next_change_request_resolution(&mut aggregator).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(aggregator.convoy_change_requests[&aggregator.convoy_ref("flotilla", "convoy-a")].id, "2301");
-    }
-
-    /// Counts lookups, finds nothing, and ticks its record changes when the test sends.
-    struct TickingChangeRequestResolver {
-        calls: AtomicUsize,
-        changes: Mutex<Option<futures::channel::mpsc::UnboundedReceiver<()>>>,
-    }
-
-    #[async_trait]
-    impl ConvoyChangeRequestResolver for TickingChangeRequestResolver {
-        async fn refresh_branch(
-            &self,
-            repositories: &[RepositoryKey],
-            _branch: &str,
-            _binding: Option<&BoundChangeRequest>,
-        ) -> ConvoyBranchRefresh {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            ConvoyBranchRefresh { primary: Ok(None), repositories: repositories.iter().map(|key| (key.clone(), Ok(None))).collect() }
-        }
-
-        async fn change_request_changes(&self) -> Option<BoxStream<'static, ()>> {
-            self.changes.lock().await.take().map(StreamExt::boxed)
-        }
-    }
-
-    // No timer looks a convoy's change request up again (#3108): an active convoy that produces
-    // none is looked up again when the change request records change, as a forge observer's
-    // branch probe writes them.
-    #[tokio::test(start_paused = true)]
-    async fn a_convoy_without_a_change_request_is_looked_up_again_when_the_records_change() {
-        let durable = ResourceBackend::new(InMemoryBackend::default());
-        let template = convoy_with_branch("convoy-a").await;
-        let convoys = durable.using::<Convoy>("flotilla");
-        let created = convoys.create(&InputMeta::builder().name("convoy-a".to_string()).build(), &template.spec).await.expect("convoy");
-        convoys
-            .update_status(
-                "convoy-a",
-                &created.metadata.resource_version,
-                &ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() },
-            )
-            .await
-            .expect("active");
-        let (ticks, changes) = futures::channel::mpsc::unbounded();
-        let resolver = Arc::new(TickingChangeRequestResolver { calls: AtomicUsize::new(0), changes: Mutex::new(Some(changes)) });
-        let (tx, _rx) = broadcast::channel(4096);
-        let aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), tx)
-            .with_change_request_resolver(Arc::clone(&resolver));
-        let task = tokio::spawn(aggregator.run(resource_resolvers(&durable)));
-        let looked_up = |count: usize| {
-            let resolver = Arc::clone(&resolver);
-            async move {
-                while resolver.calls.load(Ordering::SeqCst) < count {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        };
-        timeout(Duration::from_secs(60), looked_up(1)).await.expect("the convoy's first lookup");
-        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "nothing looks again while the records are unchanged");
-        ticks.unbounded_send(()).expect("tick");
-        timeout(CHANGE_REQUEST_MIN_REFRESH_INTERVAL + Duration::from_secs(60), looked_up(2)).await.expect("looked up again");
-        task.abort();
-    }
-
-    // RepoDelta invalidation re-resolves convoy PR state through the resource-backed resolver.
-    #[tokio::test(start_paused = true)]
-    async fn repo_delta_refreshes_convoy_change_requests() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(16);
-        let resolver = Arc::new(ScriptedChangeRequestResolver {
-            results: Mutex::new(VecDeque::from([
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Open,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-                Ok(Some(ConvoyChangeRequest {
-                    id: "815".into(),
-                    status: flotilla_protocol::ChangeRequestStatus::Closed,
-                    repository_key: RepositoryKey("repo_flotilla".into()),
-                })),
-            ])),
-            branches: Mutex::new(Vec::new()),
-            calls: AtomicUsize::new(0),
-        });
-        let durable_convoys = ScriptedSource::new(
-            vec![ResourceList { items: vec![convoy_with_branch("convoy-a").await], resource_version: "1".into(), generation: None }],
-            vec![Ok(pending_watch())],
-        );
-        let run = run_with_test_sources(
-            Aggregator::new(state, HostName::new("local"), event_tx.clone()).with_change_request_resolver(Arc::clone(&resolver)),
-            &durable_convoys,
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            result = &mut run => panic!("aggregator stopped before repo delta: {result:?}"),
-            () = async {
-                let initial = recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "initial convoy result set").await;
-                assert!(matches!(initial, DaemonEvent::ResultSet(_)));
-                tokio::task::yield_now().await;
-                tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-                // A change-request delta triggers a repository-scoped resource resolver refresh.
-                event_tx.send(DaemonEvent::RepoDelta(Box::new(RepoDelta {
-                    seq: 1, prev_seq: 0,
-                    repo_identity: RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() },
-                    repo: None,
-                    changes: vec![Change::ChangeRequest { key: "815".into(), op: flotilla_protocol::EntryOp::Removed }],
-                }))).expect("publish repo delta");
-
-                tokio::task::yield_now().await;
-                tokio::time::advance(CHANGE_REQUEST_MIN_REFRESH_INTERVAL).await;
-                for _ in 0..10 {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
-        }
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn unrelated_repo_delta_does_not_refresh_convoy_change_requests() {
-        let (event_tx, _) = broadcast::channel(1);
-        let aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), event_tx);
-        let repo_identity = RepoIdentity { authority: "github.com".into(), path: "flotilla-org/flotilla".into() };
-        let empty = RepoDelta { seq: 1, prev_seq: 0, repo_identity: repo_identity.clone(), repo: None, changes: Vec::new() };
-        assert!(!aggregator.repo_delta_changed_change_requests(&empty));
-        let checkout = RepoDelta {
-            changes: vec![Change::Checkout {
-                key: flotilla_protocol::qualified_path::QualifiedPath::from_host_name(&HostName::new("local"), "/work/flotilla"),
-                op: flotilla_protocol::EntryOp::Removed,
-            }],
-            ..empty.clone()
-        };
-        assert!(!aggregator.repo_delta_changed_change_requests(&checkout));
-        let removed =
-            RepoDelta { changes: vec![Change::ChangeRequest { key: "815".into(), op: flotilla_protocol::EntryOp::Removed }], ..empty };
-        assert!(aggregator.repo_delta_changed_change_requests(&removed));
-    }
-
     fn convoy_names(rows: &Rows) -> Vec<&str> {
         rows.as_convoys().expect("convoy rows").iter().map(|row| row.name.as_str()).collect()
     }
@@ -6590,14 +5183,6 @@ mod tests {
                 return event;
             }
         }
-    }
-
-    async fn apply_next_change_request_resolution(aggregator: &mut Aggregator) {
-        let resolution = timeout(Duration::from_secs(1), aggregator.change_request_refresh_queue.rx.recv())
-            .await
-            .expect("change request resolution timed out")
-            .expect("change request resolution channel closed");
-        aggregator.apply_change_request_resolution(resolution).await;
     }
 
     #[bon::builder]
@@ -7393,8 +5978,7 @@ mod tests {
     }
 
     // Behaviour (stale needs_you on landed convoys): a crew session's change, a change in the
-    // environment it runs in, a convoy's change request and the fulfilment kind placing its vessel
-    // each project only the convoy they touch, so a busy fleet's convoy events are not queued
+    // environment it runs in and the fulfilment kind placing its vessel each project only the convoy they touch, so a busy fleet's convoy events are not queued
     // behind whole projections.
     #[tokio::test]
     async fn a_convoys_own_inputs_project_it_alone() {
@@ -7432,27 +6016,6 @@ mod tests {
             let before = summarized(&aggregator);
             let ((), environment_reads) = measure(aggregator.environment_changed(Some(EnvironmentChange::Changed("env-0".into())))).await;
             assert_eq!(summarized(&aggregator) - before, 1, "an environment's change projects the convoy crewed in it alone");
-
-            let reference = aggregator.convoy_ref("flotilla", "convoy-0");
-            let generation = uuid::Uuid::new_v4();
-            aggregator.change_request_refresh_generations.insert(reference.clone(), generation);
-            let before = summarized(&aggregator);
-            let resolution = ChangeRequestResolution {
-                reference: reference.clone(),
-                generation,
-                branch: "feat/convoy".into(),
-                result: ConvoyBranchRefresh {
-                    primary: Ok(Some(ConvoyChangeRequest {
-                        id: "7".into(),
-                        status: flotilla_protocol::ChangeRequestStatus::Open,
-                        repository_key: RepositoryKey("repo_flotilla".into()),
-                    })),
-                    repositories: Vec::new(),
-                },
-            };
-            let ((), resolution_reads) = measure(aggregator.apply_change_request_resolution(resolution)).await;
-            assert_eq!(summarized(&aggregator) - before, 1, "a change request's resolution projects its convoy alone");
-            assert!(aggregator.convoy_change_requests.contains_key(&reference));
 
             for index in 0..convoys {
                 let vessel = flotilla_provisioning_testkit::object::<Vessel>(
@@ -7495,7 +6058,7 @@ mod tests {
             };
             assert_eq!(crewing("convoy-0"), BTreeSet::new());
             assert_eq!(crewing("convoy-1"), BTreeSet::from(["terminal-convoy-0".to_string(), "terminal-convoy-1".to_string()]));
-            costs.push((session_reads, environment_reads, resolution_reads, kind_reads));
+            costs.push((session_reads, environment_reads, kind_reads));
         }
         assert_eq!(costs[0], costs[1], "engine reads for one change at 2 and at 16 convoys");
     }
@@ -7785,8 +6348,8 @@ mod tests {
             for model in [None, Some("gpt-6.1-sol".to_string())] {
                 let state = AggregatorProjectionState::new();
                 let (events, _) = broadcast::channel(16);
-                let mut aggregator = Aggregator::new(state, HostName::new("kiwi"), events)
-                    .with_origin_resolver(Arc::new(OriginHosts::of("remote-placement", "feta")));
+                let mut aggregator =
+                    Aggregator::new(state, HostName::new("kiwi"), events).with_hosts([named_host("remote-placement", "feta")]);
                 let host = HostName::new(if remote { "feta" } else { "kiwi" });
                 let provenance = if remote {
                     let origin = flotilla_protocol::NodeId::new("remote-placement");
@@ -7853,7 +6416,7 @@ mod tests {
             let engine = flotilla_provisioning_testkit::VesselsFixture::at(OWN_HOME);
             let (mut aggregator, _convoys) = with_convoy_engine(
                 Aggregator::new(AggregatorProjectionState::new(), HostName::new("kiwi"), events)
-                    .with_origin_resolver(Arc::new(OriginHosts::of("udder-node", "udder")))
+                    .with_hosts([named_host("udder-node", "udder")])
                     .with_lifecycle_reads(engine.reads.clone()),
             );
             let origin = flotilla_protocol::NodeId::new("udder-node");
@@ -7996,11 +6559,8 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
             let state = AggregatorProjectionState::new();
             let (event_tx, _) = broadcast::channel(128);
-            let resolver = OriginHosts(HashMap::from([
-                (flotilla_protocol::NodeId::new("origin-0"), HostName::new("remote-0")),
-                (flotilla_protocol::NodeId::new("origin-1"), HostName::new("remote-1")),
-            ]));
-            let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_origin_resolver(Arc::new(resolver));
+            let named = [named_host("origin-0", "remote-0"), named_host("origin-1", "remote-1")];
+            let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_hosts(named);
             let object = checkout_object("same-name", "/srv/widgets", RepositoryKey("widgets".into())).await;
             discover_checkouts(&mut aggregator, std::slice::from_ref(&object)).await;
             let mut expected = [None, None];
@@ -8217,6 +6777,41 @@ mod tests {
             ConvoyStatus { phase: ResourceConvoyPhase::Failed, message: Some("missing input 'topic'".into()), ..Default::default() };
 
         assert!(!convoy_is_initializing(Some(&status)));
+    }
+
+    // Behaviour: an aggregator whose engine serves no checkout records does not start; it
+    // returns why, rather than never following them.
+    #[tokio::test(start_paused = true)]
+    async fn an_aggregator_without_the_engines_records_refuses_to_run() {
+        let durable = ResourceBackend::new(InMemoryBackend::default());
+        let (tx, _rx) = broadcast::channel(16);
+        let aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), tx)
+            .with_lifecycle_reads(Arc::new(crate::ports::NoLifecycleReads));
+        let error = aggregator.run(resource_resolvers(&durable)).await.expect_err("no engine records");
+        assert!(error.to_string().contains("checkout records are not served without the engine"), "{error}");
+    }
+
+    // Behaviour: a convoy whose engine read fails is published as unreadable with the read's
+    // error, in place of its last row.
+    #[tokio::test(start_paused = true)]
+    async fn a_convoy_the_engine_cannot_read_shows_why() {
+        let state = AggregatorProjectionState::new();
+        let (event_tx, _) = broadcast::channel(8);
+        let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
+        let mut convoy = convoy_with_vessel("standing").await;
+        aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
+        let result = state.result_set().await;
+        let rows = result.rows.as_convoys().expect("convoys");
+        assert_eq!(rows[0].unreadable, None, "{rows:?}");
+
+        // A standing convoy with no recorded ensure role has no engine name to read it by.
+        convoy.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.to_owned(), "standing".to_owned());
+        aggregator.apply_convoy_event(WatchEvent::Modified(convoy)).await;
+        let result = state.result_set().await;
+        let rows = result.rows.as_convoys().expect("convoys");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].unreadable.as_deref(), Some("standing convoy `standing` has no recorded ensure role"), "{rows:?}");
+        assert_eq!(rows[0].phase, None, "{rows:?}");
     }
 
     fn resource_resolvers(d: &ResourceBackend) -> AggregatorResolvers {

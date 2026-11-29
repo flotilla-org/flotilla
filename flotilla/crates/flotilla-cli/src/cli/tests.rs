@@ -377,6 +377,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
             endpoint: "ssh.daytona.example:22".into(),
             mode: "local_forward".into(),
         }),
+        agent_connection_error: None,
     }];
     let rendered = format_convoy_explanation_human(&deliveries);
     for expected in [
@@ -387,6 +388,10 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     ] {
         assert!(rendered.contains(expected), "{expected}\n{rendered}");
     }
+    deliveries.access_deliveries[0].agent_connection = None;
+    deliveries.access_deliveries[0].agent_connection_error = Some("read environment env-b1: store lock poisoned".into());
+    let rendered = format_convoy_explanation_human(&deliveries);
+    assert!(rendered.contains("  agent connection unknown: read environment env-b1: store lock poisoned"), "{rendered}");
     let mut all_active = explanation.clone();
     for ledger in &mut all_active.decision_ledgers {
         ledger.completed_while_crew_active = true;

@@ -600,6 +600,9 @@ pub struct ExplainedAccessDelivery {
     /// What the place's provider reports it chose to reach its vessel agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection: Option<crate::provider::AgentConnectionReport>,
+    /// Why the place's Environment did not read, so its connection is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_connection_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

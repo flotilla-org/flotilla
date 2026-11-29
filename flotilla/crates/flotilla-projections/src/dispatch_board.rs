@@ -55,8 +55,8 @@ impl Shared {
 }
 
 /// The board poll is the dispatch probe: each source read once is refreshed every
-/// REFRESH_INTERVAL until retired, and a refresh that changes its issues, or recovers
-/// from a failure, publishes a change.
+/// REFRESH_INTERVAL until retired, and a refresh that changes its issues, fails with a new
+/// error or recovers from a failure, publishes a change.
 #[derive(Clone)]
 pub struct DispatchBoardCache {
     shared: Arc<Shared>,
@@ -156,8 +156,9 @@ async fn refresh(shared: Weak<Shared>, source: IssueSource, entry: SharedEntry) 
                     if let Some(board) = &mut state.board {
                         Arc::make_mut(board).refresh_error = Some(error.clone());
                     }
+                    let changed = state.error.as_ref() != Some(&error);
                     state.error = Some(error);
-                    false
+                    changed
                 }
             }
         };
@@ -539,7 +540,8 @@ pub mod tests {
     }
 
     // The probe needs no readers: each retained source refreshes every interval and publishes a
-    // change only when its issues change, or when it recovers from a failure. A retired source stops.
+    // change only when its issues change, when it fails with a new error, or when it recovers from
+    // a failure. A retired source stops.
     #[tokio::test(start_paused = true)]
     async fn the_probe_refreshes_unread_sources_and_publishes_issue_changes() {
         let marked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -575,7 +577,12 @@ pub mod tests {
         *response.lock().unwrap() = Err("forge offline".into());
         next_refresh(&cache, &source).await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert!(!changes.has_changed().unwrap(), "a failure keeps the last facts");
+        assert!(changes.has_changed().unwrap(), "a failure is published");
+        changes.mark_unchanged();
+        let (_, kept) = cached(&cache, &source).await.expect("the last facts");
+        assert_eq!((kept.issues.len(), kept.refresh_error.as_deref()), (first.issues.len(), Some("forge offline")));
+        next_refresh(&cache, &source).await;
+        assert!(!changes.has_changed().unwrap(), "the same failure again");
 
         *response.lock().unwrap() = Ok(first.clone());
         next_refresh(&cache, &source).await;
@@ -585,7 +592,7 @@ pub mod tests {
         *response.lock().unwrap() = Ok(board(&source, 2));
         next_refresh(&cache, &source).await;
         assert!(changes.has_changed().unwrap(), "new issues");
-        assert_eq!(marked.lock().unwrap().len(), 3);
+        assert_eq!(marked.lock().unwrap().len(), 4);
 
         cache.retain_sources(&BTreeSet::new()).await;
         for _ in 0..3 {
@@ -594,7 +601,7 @@ pub mod tests {
                 tokio::task::yield_now().await;
             }
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
     }
 
     // Tracker snapshots preserve every issue and remain separated by source,

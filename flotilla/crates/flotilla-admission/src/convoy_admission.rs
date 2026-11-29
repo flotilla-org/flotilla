@@ -325,7 +325,7 @@ impl ConvoyAdmission {
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         match change_request_id {
             Some(id) => self.resolve_bound_convoy_change_request(repository_keys, id).await,
-            None => self.refresh_convoy_branch(repository_keys, branch, None).await.primary,
+            None => self.branch_change_request(repository_keys, branch).await,
         }
     }
 
@@ -398,71 +398,24 @@ impl ConvoyAdmission {
         failures.into_iter().next().map_or(Ok(None), |error| Err(error.to_string()))
     }
 
-    pub async fn refresh_convoy_branch(
-        &self,
-        repository_keys: &[RepositoryKey],
-        branch: &str,
-        binding: Option<&flotilla_resources::BoundChangeRequest>,
-    ) -> flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh {
+    /// The first change request the forge observers recorded on `branch` across the repositories
+    /// of `repository_keys`, in their order; with none, the first read that failed.
+    async fn branch_change_request(&self, repository_keys: &[RepositoryKey], branch: &str) -> Result<Option<ConvoyChangeRequest>, String> {
         let namespace = self.provisioning_namespace().await;
-        let mut keys = repository_keys.to_vec();
-        if let Some(binding) = binding {
-            keys.push(binding.repository_ref.clone());
-        }
-        let reads = match self.change_request_read_inventory(&namespace, &keys, binding.map_or("", |binding| binding.id.as_str())).await {
-            Ok(reads) => reads,
-            Err(error) => {
-                return flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh {
-                    primary: Err(error.clone()),
-                    repositories: repository_keys.iter().cloned().map(|key| (key, Err(error.clone()))).collect(),
-                }
-            }
-        };
-        let bound = match binding {
-            Some(binding) => Some(
-                self.resolve_bound_convoy_change_request_from_inventory(
-                    &reads,
-                    &namespace,
-                    std::slice::from_ref(&binding.repository_ref),
-                    &binding.id,
-                )
-                .await,
-            ),
-            None => None,
-        };
-        let mut results = Vec::new();
+        let reads = self.change_request_read_inventory(&namespace, repository_keys, "").await?;
         let mut failures = Vec::new();
-        let mut primary = None;
         let mut seen = BTreeSet::new();
         for key in repository_keys {
             if !seen.insert(key.clone()) {
                 continue;
             }
-            let result = if binding.is_some_and(|binding| binding.repository_ref == *key) {
-                // The admitted ID remains authoritative for this repository;
-                // reuse its lookup for discovery just as for the primary row.
-                bound.as_ref().expect("binding has a lookup").clone().map_err(ObservationError::Failed)
-            } else {
-                self.recorded_branch_change_request(&reads, &namespace, key, branch).await.map_err(ObservationError::Failed)
-            };
-            match &result {
-                Ok(Some(request)) if primary.is_none() => primary = Some(request.clone()),
-                Err(error) => failures.push(error.clone()),
-                _ => {}
+            match self.recorded_branch_change_request(&reads, &namespace, key, branch).await {
+                Ok(Some(request)) => return Ok(Some(request)),
+                Ok(None) => {}
+                Err(error) => failures.push(error),
             }
-            results.push((key.clone(), result.map_err(|error| error.to_string())));
         }
-        // An admitted ID remains authoritative even on absence or failure;
-        // matches in other repositories still contribute discovery results.
-        let primary = if let Some(bound) = bound {
-            bound
-        } else if primary.is_some() {
-            Ok(primary)
-        } else {
-            let error = failures.iter().find(|error| matches!(error, ObservationError::RateLimited { .. })).or_else(|| failures.first());
-            error.map_or(Ok(None), |error| Err(error.to_string()))
-        };
-        flotilla_observation::convoy_branch_refresh::ConvoyBranchRefresh { primary, repositories: results }
+        failures.into_iter().next().map_or(Ok(None), Err)
     }
 
     /// Installs the forge observers' branch records with the engine (#3108).

@@ -9,24 +9,22 @@ use super::support::{admit, claim_crew, ensure_vessel, stall_test_daemon, stall_
 
 // #2202, #3108: the forge observer's branch probe is the only forge read. Each
 // repository's probe records what it finds; a failed probe records nothing.
-// Row publication and subject discovery then read those records, once per
-// repository even when a duplicate key is supplied, and never reach the forge.
+// Subject discovery then reads those records and never reaches the forge.
 #[tokio::test]
-async fn convoy_branch_refresh_reuses_repository_results() {
+async fn convoy_branch_discovery_reads_only_the_probes_records() {
     // Every pair of found, absent, ordinary failure, and classified limit, with
-    // and without empty input and duplicate keys. Async interleavings are covered
-    // by the aggregator's generation/cancellation tests; this seam is sequential.
+    // and without repositories.
     let replies = [RestAdmissionReply::Success, RestAdmissionReply::Absent, RestAdmissionReply::Ordinary, RestAdmissionReply::Limited];
     for first in replies {
         for second in replies {
-            for (empty, duplicate) in [(false, false), (false, true), (true, false), (true, true)] {
-                convoy_branch_refresh_case([first, second], empty, duplicate).await;
+            for empty in [false, true] {
+                convoy_branch_discovery_case([first, second], empty).await;
             }
         }
     }
 }
 
-async fn convoy_branch_refresh_case(outcomes: [RestAdmissionReply; 2], empty: bool, duplicate: bool) {
+async fn convoy_branch_discovery_case(outcomes: [RestAdmissionReply; 2], empty: bool) {
     let fixture = rest_admission_fixture(outcomes, RestAdmissionLookup::Branch).await;
     let snapshots = fixture
         .keys
@@ -49,10 +47,6 @@ async fn convoy_branch_refresh_case(outcomes: [RestAdmissionReply; 2], empty: bo
         .build();
     let convoys = fixture.daemon.resource_backend().using::<ResourceConvoy>("flotilla");
     let launch = admit(&fixture.daemon, "refresh-reuse", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-    let mut keys = if empty { Vec::new() } else { fixture.keys.clone() };
-    if !empty && duplicate {
-        keys.push(keys[0].clone());
-    }
     for (key, outcome) in fixture.keys.iter().zip(outcomes) {
         let (repository, _) = fixture.daemon.repository_address_of("flotilla", key).await.expect("repository address");
         let probed = fixture.daemon.observe_change_request_branch(&repository, "feature/wanted").await;
@@ -60,26 +54,13 @@ async fn convoy_branch_refresh_case(outcomes: [RestAdmissionReply; 2], empty: bo
         assert_eq!(probed.is_err(), failed, "{outcome:?}: {probed:?}");
     }
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 2, "one probe per repository");
-    let refresh = fixture.daemon.refresh_convoy_branch(&keys, "feature/wanted", None).await;
-    fixture
-        .daemon
-        .discover_convoy_branch_subjects_with_resolution("flotilla", &launch, "feature/wanted", Some(&refresh))
-        .await
-        .expect("discovery reads only records");
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2, "neither the refresh nor discovery reads the forge");
-    assert_eq!(refresh.repositories.len(), if empty { 0 } else { 2 });
+    fixture.daemon.discover_convoy_branch_subjects("flotilla", &launch, "feature/wanted").await.expect("discovery reads only records");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2, "discovery does not read the forge");
     let expected_found = if empty { 0 } else { outcomes.iter().filter(|reply| **reply == RestAdmissionReply::Success).count() };
     let convoy = convoys.get(&launch).await.expect("convoy");
     let status = convoy.status.unwrap_or_default();
     assert_eq!(status.subjects.len(), expected_found);
     assert!(status.branch_subject_scan_error.is_none());
-    let primary = refresh.primary.expect("records read");
-    if expected_found > 0 {
-        let expected_index = outcomes.iter().position(|reply| *reply == RestAdmissionReply::Success).expect("match");
-        assert_eq!(primary.expect("match").repository_key, fixture.keys[expected_index]);
-    } else {
-        assert!(primary.is_none());
-    }
 }
 
 // #3586: a PR-less role settles its ledger promise from its own artifact without

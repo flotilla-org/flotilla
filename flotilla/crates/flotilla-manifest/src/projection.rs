@@ -608,7 +608,7 @@ fn project_standing_role(catalog: &mut Catalog, role: &StandingRoleRow, convoys:
         facts.push((KEY_SUMMARY_TEXT, MetadataValue::text(summary)));
     }
     match attach {
-        Some((target, recipe)) if role.hold.is_none() => {
+        Some((target, recipe)) => {
             catalog.assert_entity(entity.clone(), action_facts(&recipe, "workspace"), None);
             if let Some(vessel) = live.and_then(|convoy| (convoy.vessels.len() == 1).then(|| &convoy.vessels[0])) {
                 facts.extend(vessel_direct_facts(vessel, mint));
@@ -616,8 +616,8 @@ fn project_standing_role(catalog: &mut Catalog, role: &StandingRoleRow, convoys:
             facts.push((KEY_WORKSPACE_PRIMARY_STATE, MetadataValue::text("ready")));
             facts.push((KEY_WORKSPACE_PRIMARY_TARGET, MetadataValue::text(target.action_target())));
         }
-        // Held retains whatever content a bound workspace already shows.
-        _ => facts.push((KEY_WORKSPACE_PRIMARY_STATE, MetadataValue::text("held"))),
+        // With nothing to attach, a bound workspace keeps whatever content it already shows.
+        None => facts.push((KEY_WORKSPACE_PRIMARY_STATE, MetadataValue::text("held"))),
     }
     catalog.assert_entity(entity, facts, None);
 }

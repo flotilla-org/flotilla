@@ -1489,6 +1489,25 @@ fn held_standing_role_without_an_attempt_remains_visible_and_asks_for_attention(
     assert_eq!(text(facts, KEY_SUMMARY_TEXT), "crew exited");
 }
 
+// Behaviour: a held role whose attempt is still live publishes both its hold and the attempt's
+// attach.
+#[test]
+fn held_standing_role_with_a_live_attempt_shows_the_hold_and_the_attach() {
+    let mut role = standing_role("p", "governor");
+    role.hold = Some(StandingRoleHold::BackingUnverified);
+    let live =
+        attempt().name("convoy-a").role("governor").generation(1).phase(ConvoyPhase::Active).ensured_from("ensure-p-governor").call();
+    let patches = role_catalog(&[role], &[live]).reassert_patches();
+    let facts = find_entity(&patches, &role_entity_for("p", "governor"));
+    assert_eq!(text(facts, KEY_ROLE_HOLD), "backing_unverified");
+    assert_eq!(text(facts, KEY_WORKSPACE_PRIMARY_STATE), "ready");
+    assert_eq!(
+        text(facts, KEY_WORKSPACE_PRIMARY_TARGET),
+        entity::vessel("kiwi", "convoy-a", "govern").expect("valid address").action_target()
+    );
+    assert_eq!(text(facts, KEY_PRIMARY_ACTION_TARGET), "session:feta/terminal-convoy-a-0");
+}
+
 #[test]
 fn live_attempt_without_a_single_attachable_vessel_stays_held() {
     let role = standing_role("p", "governor");
