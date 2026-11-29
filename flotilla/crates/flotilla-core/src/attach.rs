@@ -1,5 +1,6 @@
 //! Attach target indexing, role resolution, and plan construction.
 
+use flotilla_address::{Address, Kind};
 use flotilla_discovery::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -400,6 +401,8 @@ impl<'a> AttachResolver<'a> {
         if reference.trim().is_empty() {
             return Err("attach reference is required".to_string());
         }
+        let reference = self.subject_reference(reference).await?;
+        let reference = reference.as_str();
         let index = self.attach_candidate_index(&[reference.to_string()]).await?;
         if let Some(record) = self.resolve_live_convoy_record(reference, project_context, &index).await? {
             if let Some(requested) = host {
@@ -466,6 +469,36 @@ impl<'a> AttachResolver<'a> {
             }
             Err(error) => Err(error.into_message()),
             Ok(resolved) => Ok(resolved),
+        }
+    }
+
+    /// The name form a subject address attaches by: a convoy address its convoy's record, and a
+    /// session address the session of the terminal launch declaring that agent session at the
+    /// address's home. Any other reference is its own.
+    async fn subject_reference(&self, reference: &str) -> Result<String, String> {
+        let Ok(address) = reference.parse::<Address>() else { return Ok(reference.to_owned()) };
+        match address.kind() {
+            Kind::Convoy => {
+                let namespace = self.provisioning_namespace().await;
+                // A standing launch's record name parses as a convoy address that names no convoy.
+                let record = flotilla_store::subject_record_name(self.resource_backend, &namespace, &address).await?;
+                Ok(record.unwrap_or_else(|| reference.to_owned()))
+            }
+            Kind::Session => {
+                let home = address.get(Kind::Host).ok_or_else(|| format!("session {address} names no home"))?;
+                let launch = self
+                    .lifecycle_reads
+                    .terminals()?
+                    .at(home)?
+                    .into_iter()
+                    .find(|launch| launch.agent_session.as_deref() == Some(address.name()))
+                    .ok_or_else(|| format!("session {address} has no terminal on {home}"))?;
+                if launch.ended() {
+                    return Err(format!("session {} no longer exists on {home}", launch.session_name()));
+                }
+                Ok(launch.session_name().to_owned())
+            }
+            _ => Ok(reference.to_owned()),
         }
     }
 
