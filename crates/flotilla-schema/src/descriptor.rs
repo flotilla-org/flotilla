@@ -136,6 +136,26 @@ pub enum Described {
     },
     /// A command facet: `argv` templates filled from the row's fields and `{address}`.
     Command { label: &'static str, argv: &'static [&'static str] },
+    /// Text columns a read takes from `table`'s record named and homed as the row, each as
+    /// `(field, column)`: a fact the kind keeps in a record of its own.
+    Joined { table: &'static str, columns: &'static [(&'static str, &'static str)] },
+    /// A text field a read derives from the row's fields, absent when any part's field is.
+    Computed { column: &'static str, parts: &'static [Part] },
+}
+
+/// One part of a [`Described::Computed`] field, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Text(&'static str),
+    /// `field`'s text after `after`, up to `until` when it holds it; absent unless it begins
+    /// with `after`.
+    Field {
+        field: &'static str,
+        after: &'static str,
+        until: Option<char>,
+    },
+    /// Nothing, but absent while `field` is.
+    Present(&'static str),
 }
 
 /// The subject of a table's rows (#4182 ruling 1): the ADR 0066 address kind of each row's

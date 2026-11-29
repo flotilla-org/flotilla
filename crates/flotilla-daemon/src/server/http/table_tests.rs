@@ -11,7 +11,11 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
 use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::{access_delivery::access_key, AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec};
+use flotilla_resources::{
+    access_delivery::access_key,
+    terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
+    AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec,
+};
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
@@ -1277,8 +1281,9 @@ async fn described(router: &Router, table: &str) -> DescribedSource {
 
 // Behaviour (#4438 acceptance): a binnacle-described client finds what a surface opens from the
 // tables alone. The listing names the session subject table and the facet tables. An agent's
-// running launch is a facet of its session and opens its cleat session at its pool and home; an
-// ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
+// running launch is a facet of its session and opens its cleat session through its vessel's
+// Tender publication, with host paths for a viewer on its machine; a session in no vessel has only
+// the host paths, and an ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
 // and its attach command renders with its address.
 #[tokio::test]
 async fn a_described_client_finds_subjects_parents_and_facets() {
@@ -1286,11 +1291,20 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let terminals = TerminalsFixture::over_service(&service);
+    let cleat = TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "default@3".into())), ..Default::default() };
     let running = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
-    terminals.ready(&running, "cleat-7", &Default::default());
+    terminals.ready(&running, "cleat-7", &cleat);
     let ended = terminals.request(&TerminalsFixture::agent("v1", "review", "env-a"));
-    terminals.ready(&ended, "cleat-8", &Default::default());
+    terminals.ready(&ended, "cleat-8", &cleat);
     terminals.lost(&ended, "pool restarted");
+    let tool = TerminalLaunchRequest {
+        session: "terminal-tool".into(),
+        vessel: None,
+        source: TerminalLaunchSource::Tool { command: "htop".into() },
+        ..TerminalsFixture::agent("v1", "tool", "env-a")
+    };
+    let standalone = terminals.request(&tool);
+    terminals.ready(&standalone, "cleat-9", &cleat);
     let backend = engine_home_backend();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
@@ -1335,14 +1349,23 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let of = launches.row_facet_of(agent).expect("an agent's launch is a facet of its session");
     assert_eq!((of.resource(), of.values.clone()), (Some("agent_session"), vec![&Wire::Text("home".into()), &Wire::Text(running.clone())]));
     let cleat = |row| launches.row_facets(row).into_iter().find(|facet| facet.facet.recipe == "cleat-session").expect("cleat facet");
-    let terminal = cleat(agent);
-    let Opening::Endpoint(endpoint) = &terminal.opening else { panic!("an endpoint") };
     let text = |value: &str| Wire::Text(value.into());
+    let opened = |row| {
+        let Opening::Endpoint(endpoint) = cleat(row).opening else { panic!("an endpoint") };
+        endpoint.into_iter().map(|(field, value)| (field.to_owned(), value.clone())).collect::<BTreeMap<_, _>>()
+    };
+    let host_paths = [("session", "cleat-7"), ("host", "home"), ("runtime_root", "/run/cleat"), ("daemon", "default@3")]
+        .map(|(f, v)| (f.to_owned(), text(v)));
+    let publication = terminals.record(&running).cleat_endpoint().expect("a cleat endpoint").publication("v1");
+    let published = [("scope", publication.scope), ("name", publication.name), ("label", publication.label)];
+    assert_eq!(opened(agent), host_paths.clone().into_iter().chain(published.map(|(f, v)| (f.to_owned(), Wire::Text(v)))).collect());
+    assert!(cleat(agent).reachable);
+    let unpublished = opened(key(&launches, &standalone));
     assert_eq!(
-        (endpoint.get("session"), endpoint.get("pool"), endpoint.get("host")),
-        (Some(&&text("cleat-7")), Some(&&text("cleat")), Some(&&text("home")))
+        unpublished.keys().collect::<Vec<_>>(),
+        ["daemon", "host", "runtime_root", "session"],
+        "a session in no vessel has only host paths"
     );
-    assert!(terminal.reachable);
     let gone = cleat(key(&launches, &ended));
     assert!(!gone.reachable, "an ended terminal cannot be reached");
     assert_eq!(gone.reason, Some("Lost"));
