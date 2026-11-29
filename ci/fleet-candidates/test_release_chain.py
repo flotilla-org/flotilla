@@ -202,7 +202,7 @@ class FinalizeChainTests(unittest.TestCase):
                 self.finalize.parse_args()
 
 
-class FinalizeChannelTests(unittest.TestCase):
+class ChannelCommitTests(unittest.TestCase):
     """The channel commit, pushed to a bare repository standing in for lab/fleet-channels."""
 
     FLOTILLA = "d20b3fea94e7" + "0" * 28
@@ -231,8 +231,8 @@ class FinalizeChannelTests(unittest.TestCase):
         }
 
     def commit(self, run):
-        return self.finalize.commit_channel(str(self.remote), "main", "dev", "/nonexistent/key", "/nonexistent/known_hosts",
-                                            self.FLOTILLA, self.generations(run))
+        return validation.commit_channel(str(self.remote), "main", "dev", "/nonexistent/key", "/nonexistent/known_hosts",
+                                         self.FLOTILLA, self.generations(run), "test@test")
 
     def committed(self):
         return json.loads(self.git("--git-dir", str(self.remote), "show", "main:channels/dev.json"))
@@ -257,7 +257,7 @@ class FinalizeChannelTests(unittest.TestCase):
     def test_a_channel_naming_a_later_run_is_not_moved_back(self):
         with mock.patch("sys.stdout", io.StringIO()):
             self.commit(990)
-        with self.assertRaisesRegex(self.finalize.FinalizationError, "from a later run than .*-r988-.*; not moving it back"):
+        with self.assertRaisesRegex(validation.ValidationError, "from a later run than .*-r988-.*; not moving it back"):
             self.commit(988)
         self.assertEqual(self.committed()["sequence"], 1)
 
