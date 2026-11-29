@@ -870,3 +870,35 @@ async fn a_teardown_releases_its_own_workflow_snapshot_and_no_other() {
     assert_eq!(kept.metadata.labels.get(CONVOY_LABEL), Some(&second));
     assert!(!kept.spec.vessels.is_empty(), "it names the convoy's vessels");
 }
+
+// A crew on its host's own host-direct kind whose terminal session vanishes from its pool is
+// relaunched, as a crew in a container is, and its convoy stays live. The dummy crew cannot reach
+// a host-direct daemon socket here, so the scenario stops at the relaunched session.
+#[tokio::test(start_paused = true)]
+async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
+    let daemon = TestDaemon::builder().host_direct(true).start().await;
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    let kind = kinds
+        .iter()
+        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
+        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
+        .metadata
+        .name
+        .clone();
+    let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
+    let launch = |session: &ResourceObject<TerminalSession>| {
+        session.metadata.annotations.get(flotilla_resources::terminal_records::LAUNCH_ANNOTATION).cloned()
+    };
+    let running = |session: &ResourceObject<TerminalSession>| {
+        session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy)
+            && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Running)
+    };
+    let first = daemon.wait("the coder's session", running).await;
+    assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
+    daemon
+        .wait("the coder relaunched", |session: &ResourceObject<TerminalSession>| running(session) && launch(session) != launch(&first))
+        .await;
+    assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
+    let phase = daemon.get::<Convoy>(&convoy).await.and_then(|found| found.status).map(|status| status.phase);
+    assert_eq!(phase, Some(ConvoyPhase::Active));
+}
