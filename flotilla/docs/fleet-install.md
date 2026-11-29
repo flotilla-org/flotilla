@@ -64,9 +64,11 @@ then pair each pair of hosts, and each host with the person's own machine:
 tender trust pair <ssh-destination> --expect-fingerprint <fingerprint>
 ```
 
-Run it on one side; it trusts the far key and has the far side trust this one (`--return`
-names how the far side reaches this host). Nothing is trusted before the fingerprint is
-confirmed, which is why pairing is not part of the roll.
+Run it on one side; it trusts the far key and has the far side trust this one, and both
+follow each other over the one connection this side dialled. Pairing sets up no return
+route: never pass `--return`, since everything works over one connection and a host the far
+side cannot dial still reaches it over that link. Nothing is trusted before the fingerprint
+is confirmed, which is why pairing is not part of the roll.
 
 flotillad publishes each vessel's Cleat daemon through the Tender instance of the account it
 runs as (#4401), which may be a service account rather than the person's own: identity
