@@ -959,3 +959,26 @@ async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
     let phase = daemon.get::<Convoy>(&convoy).await.and_then(|found| found.status).map(|status| status.phase);
     assert_eq!(phase, Some(ConvoyPhase::Active));
 }
+
+// A crew dispatched onto the host-direct kind after its daemon's process restarts launches in the
+// same pool the kind's crews ran in before, not in whichever pool the restarted host lists first.
+#[tokio::test(start_paused = true)]
+async fn a_host_direct_crew_launches_in_the_fleet_pool_after_a_process_restart() {
+    let daemon = TestDaemon::builder().host_direct(true).start().await.restart_process().await;
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    let kind = kinds
+        .iter()
+        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
+        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
+        .metadata
+        .name
+        .clone();
+    let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
+    daemon
+        .wait("the coder's session", |session: &ResourceObject<TerminalSession>| {
+            session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy)
+                && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Running)
+        })
+        .await;
+    assert_eq!(daemon.counts().sessions_launched, 1, "the coder launched in the fleet's pool: {:?}", daemon.counts());
+}
