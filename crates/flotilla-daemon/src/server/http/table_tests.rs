@@ -1367,3 +1367,73 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let attach = agents.row_facets(session).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), address]));
 }
+
+/// Asserts that the card of `source`'s row keyed `key` is captioned `caption`: its first
+/// `caption` field holds that text.
+fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
+    let row = source.row_key(key).unwrap_or_else(|| panic!("{key:?}"));
+    let field = source.schema().unwrap().role_fields("caption").next().expect("a caption field");
+    let cell = source.cell(row, source.column_key(&field.name).unwrap());
+    assert_eq!(cell, Some(&binnacle_described::typed(field, &Wire::Text(caption.into()))), "{}", source.table());
+}
+
+// Behaviour (#4501 acceptance): a binnacle-described client builds the tree from a project down.
+// The listing names `projects` a subject table; a convoy's parent key reaches its project's row,
+// so a session reaches the project through its convoy; the project's card is captioned by its
+// name and the convoy's by its role; and the project's attach command renders with its address.
+#[tokio::test]
+async fn a_described_client_reaches_a_project_through_its_convoys() {
+    use flotilla_provisioning::engine::{definitions::EngineDefinitions, projects::EngineProjects};
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_resources::SystemClock);
+    let backend = engine_home_backend();
+    backend.serve_engine_in("default");
+    backend.install_engine_records(Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    backend.install_engine_records(Arc::new(EngineProjects::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    let project = flotilla_resources::ProjectSpec::builder().display_name("Flotilla".into()).build();
+    let meta = InputMeta::builder().name("flotilla".into()).build();
+    backend.using::<flotilla_resources::Project>("default").create(&meta, &project).await.unwrap();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, clock, engine.reads());
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("subject-facets".into()).build();
+    let launched = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
+        .await;
+    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
+    sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+    let router = HttpRouter::builder()
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .build()
+        .into_router();
+
+    let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
+    assert!(listing.subject_tables().any(|table| table == "projects"), "{listing:?}");
+
+    let text = |value: &str| Wire::Text(value.into());
+    let agents = described(&router, "agent_session").await;
+    let session = agents.row_key(&[text("home"), text("session-a")]).expect("the session row");
+    let parent = agents.row_parent(session).expect("a session's parent");
+    let convoy_rows = described(&router, "convoys").await;
+    let convoy = convoy_rows.row_key(&parent.values.into_iter().cloned().collect::<Vec<_>>()).expect("the session's convoy row");
+    let parent = convoy_rows.row_parent(convoy).expect("a convoy's parent");
+    assert_eq!((parent.resource(), parent.values.clone()), (Some("projects"), vec![&text("flotilla")]));
+    let projects = described(&router, "projects").await;
+    let project = projects.row_key(&[text("flotilla")]).expect("the convoy's parent key reaches its project's row");
+    assert_eq!(projects.row_parent(project), None, "a project is a root");
+
+    assert_caption(&convoy_rows, &[text(&launched)], "subject-facets");
+    assert_caption(&projects, &[text("flotilla")], "Flotilla");
+    assert_eq!(projects.row_subject(project), Some("project:flotilla"));
+    let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
+    assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
+}

@@ -157,6 +157,14 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         }
     }
     let mut table = layout.finish().tables.remove(0);
+    let marks = subject.map_or(&[][..], |subject| subject.described);
+    for mark in marks {
+        let (Described::Role { column, .. } | Described::Parent { column, .. }) = *mark else { continue };
+        if !table.key.iter().chain(&table.columns).any(|declared| declared.name == column) {
+            table.columns.push(flotilla_schema::ColumnDef::new(column, ColumnType::Text, true));
+        }
+    }
+    table.described.extend_from_slice(marks);
     for field in
         [KEY, "metadata.namespace", "metadata.resourceVersion", "metadata.creationTimestamp", "metadata.deletionTimestamp", "status.phase"]
     {

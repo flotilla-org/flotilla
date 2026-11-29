@@ -385,14 +385,28 @@ pub async fn resolve_convoy_record(backend: &crate::ResourceBackend, namespace: 
     }
 }
 
-/// Registers the convoy subject table (#4355): `convoys` rows, each addressed as
+/// Registers the project and convoy subject tables (#4355): `projects` rows, each addressed as
+/// `project:<name>` and captioned by its display name, and `convoys` rows, each addressed as
 /// [`ConvoyName`] selects it ([`ConvoyIdentity::address`]), so a row's address resolves to that
-/// row's convoy.
+/// row's convoy. A convoy's parent is its project's row, and its caption is its role.
 pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<(), flotilla_verbs::Duplicate> {
+    use flotilla_resources::Resource;
+    use flotilla_schema::Described;
+    const PROJECTS: &str = flotilla_resources::Project::API_PATHS.plural;
+    registry.register_subject(flotilla_verbs::SubjectTable {
+        kind: flotilla_address::Kind::Project,
+        table: PROJECTS,
+        address: |document| flotilla_address::Address::project(document["metadata"]["name"].as_str()?).ok(),
+        described: &[Described::Role { column: "spec.display_name", role: "caption" }],
+    })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Convoy,
-        table: <flotilla_resources::Convoy as flotilla_resources::Resource>::API_PATHS.plural,
+        table: flotilla_resources::Convoy::API_PATHS.plural,
         address: |document| ConvoyIdentity::of_document(document)?.address(),
+        described: &[
+            Described::Parent { column: "spec.project_ref", table: PROJECTS, key: "metadata.name" },
+            Described::Role { column: "spec.role", role: "caption" },
+        ],
     })
 }
 

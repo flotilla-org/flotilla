@@ -324,6 +324,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
                 .and_then(|role| role.child(AddressKind::Session, name))
                 .ok()
         },
+        described: &[],
     })
 }
 
