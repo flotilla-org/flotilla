@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/conversation-events", "crates/fearnought-client"]
+members = ["crates/conversation-events", "crates/fearnought", "crates/fearnought-client"]
 resolver = "2"
 
 [workspace.package]
@@ -10,7 +10,9 @@ license = "MIT"
 # Declared by branch, as rigging's README asks; Cargo.lock holds the commit.
 flotilla-cbor = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-http-client = { git = "https://github.com/flotilla-org/rigging", branch = "main", default-features = false }
+rigging-http-serve = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-http-wire = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+rigging-process = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = { version = "0.8", default-features = false }
@@ -20,3 +22,4 @@ reqwest = { version = "0.13", default-features = false }
 tokio = "1"
 
 conversation-events = { path = "crates/conversation-events" }
+fearnought-client = { path = "crates/fearnought-client" }

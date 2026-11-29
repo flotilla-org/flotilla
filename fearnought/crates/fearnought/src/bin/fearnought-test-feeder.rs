@@ -1,0 +1,217 @@
+//! A scripted feeder for the server's tests, and the smallest example of the
+//! interface (docs/feeders.md). Synthetic content only: the repo is public.
+//!
+//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
+//!
+//! A prompt is echoed back, except `ask`, which waits on an approval;
+//! `task`, which starts task `k1`; `flood`, which writes thousands of events;
+//! and `exit`, which exits mid-run. An answer of `slow` is refused after a
+//! second, and task `cut`'s output fails after its first part.
+use std::collections::HashSet;
+use std::io::{stdin, stdout, BufRead, Write};
+use std::process::exit;
+use std::thread::sleep;
+use std::time::Duration;
+
+use fearnought::feeder::{Control, ControlKind, RefusalKind, Reply};
+use serde::Serialize;
+use serde_json::{json, to_writer, Value};
+
+struct Feeder {
+    runs: u64,
+    /// Interrupts waiting for an answer, as (thread, id).
+    waiting: HashSet<(String, String)>,
+}
+
+fn write(line: &impl Serialize) {
+    let mut out = stdout().lock();
+    let _ = to_writer(&mut out, line);
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+}
+
+fn emit(thread: &str, kind: &str, mut fields: Value) {
+    fields["type"] = Value::from(kind);
+    fields["threadId"] = Value::from(thread);
+    write(&fields);
+}
+
+fn message(thread: &str, id: &str, role: &str, text: &str) {
+    emit(thread, "TextMessageStart", json!({"messageId": id, "role": role}));
+    emit(thread, "TextMessageContent", json!({"messageId": id, "delta": text}));
+    emit(thread, "TextMessageEnd", json!({"messageId": id}));
+}
+
+fn status(thread: &str, value: &str) {
+    emit(thread, "StateSnapshot", json!({"key": "status", "mediaType": "application/json", "snapshot": value}));
+}
+
+impl Feeder {
+    fn run_id(&mut self) -> String {
+        self.runs += 1;
+        format!("r{}", self.runs)
+    }
+
+    fn answer(&mut self, control: Control) -> Reply {
+        let id = control.id.as_str();
+        match control.kind {
+            ControlKind::Run { thread_id, input } => self.run(id, &thread_id, &input),
+            ControlKind::Stop { thread_id } => {
+                let waiting: Vec<_> = self.waiting.iter().filter(|(t, _)| *t == thread_id).cloned().collect();
+                if waiting.is_empty() {
+                    return Reply::ok(id, json!({"stopped": false}));
+                }
+                let resume: Vec<Value> = waiting.iter().map(|(_, i)| json!({"interruptId": i, "status": "cancelled"})).collect();
+                for entry in &waiting {
+                    self.waiting.remove(entry);
+                }
+                let run = self.run_id();
+                emit(&thread_id, "RunStarted", json!({"runId": run, "input": {"resume": resume}}));
+                emit(&thread_id, "RunFinished", json!({"runId": run, "outcome": {"type": "cancelled"}}));
+                status(&thread_id, "idle");
+                Reply::ok(id, json!({"stopped": true}))
+            }
+            ControlKind::StopTask { task_id, .. } if task_id == "k1" => Reply::ok(id, json!({"stopped": true})),
+            ControlKind::ReadOutput { task_id, .. } if task_id == "k1" => {
+                write(&Reply { more: true, ..Reply::ok(id, json!({"data": "part one\n", "mediaType": "text/x-ansi"})) });
+                Reply::ok(id, json!({"data": "part two\n"}))
+            }
+            ControlKind::ReadOutput { task_id, .. } if task_id == "cut" => {
+                write(&Reply { more: true, ..Reply::ok(id, json!({"data": "part one\n"})) });
+                Reply::refused(id, RefusalKind::Unavailable, "the output went away")
+            }
+            ControlKind::StopTask { task_id, .. } | ControlKind::ReadOutput { task_id, .. } => {
+                Reply::refused(id, RefusalKind::NotFound, format!("no task {task_id}"))
+            }
+            ControlKind::Search { query, limit, .. } => {
+                let found = [json!({"path": format!("src/{query}.rs"), "kind": "file"}), json!({"path": "src", "kind": "dir"})];
+                Reply::ok(id, Value::from(found.into_iter().take(limit as usize).collect::<Vec<_>>()))
+            }
+        }
+    }
+
+    fn run(&mut self, id: &str, thread: &str, input: &Value) -> Reply {
+        let resume = input["resume"].as_array().cloned().unwrap_or_default();
+        for entry in &resume {
+            let interrupt = entry["interruptId"].as_str().unwrap_or_default().to_owned();
+            if !self.waiting.contains(&(thread.to_owned(), interrupt.clone())) {
+                return Reply::refused(id, RefusalKind::NotFound, format!("no interrupt {interrupt}"));
+            }
+            if entry["payload"]["decision"] == "slow" {
+                sleep(Duration::from_secs(1));
+                return Reply::refused(id, RefusalKind::Refused, "too slow");
+            }
+            if entry["status"] != "cancelled" && !matches!(entry["payload"]["decision"].as_str(), Some("allow" | "deny")) {
+                return Reply::refused(id, RefusalKind::Refused, format!("no such choice for {interrupt}"));
+            }
+        }
+        if !resume.is_empty() {
+            for entry in &resume {
+                self.waiting.remove(&(thread.to_owned(), entry["interruptId"].as_str().unwrap_or_default().to_owned()));
+            }
+            let run = self.run_id();
+            emit(thread, "RunStarted", json!({"runId": run, "input": {"resume": resume}}));
+            let decisions: Vec<&str> = resume.iter().map(|e| e["payload"]["decision"].as_str().unwrap_or("cancelled")).collect();
+            message(thread, &format!("{run}-a"), "assistant", &format!("answered: {}", decisions.join(", ")));
+            emit(thread, "RunFinished", json!({"runId": run}));
+            status(thread, "idle");
+        }
+        let messages = input["messages"].as_array().cloned().unwrap_or_default();
+        let Some(prompt) = messages.iter().rev().find(|m| m["role"] == "user") else { return Reply::ok(id, json!({})) };
+        let text = prompt["content"].as_str().unwrap_or_default();
+        let run = self.run_id();
+        emit(thread, "RunStarted", json!({"runId": run}));
+        status(thread, "running");
+        message(thread, prompt["id"].as_str().unwrap_or(&format!("{run}-u")), "user", text);
+        match text {
+            "ask" => {
+                let interrupt = format!("{run}-i");
+                self.waiting.insert((thread.to_owned(), interrupt.clone()));
+                let decision = json!({"oneOf": [{"const": "allow", "title": "Approve"}, {"const": "deny", "title": "Deny"}]});
+                let schema = json!({"type": "object", "required": ["decision"], "properties": {"decision": decision}});
+                let interrupts = json!([{"id": interrupt, "reason": "approval", "message": "Run the tests?", "responseSchema": schema}]);
+                emit(thread, "RunFinished", json!({"runId": run, "outcome": {"type": "interrupt", "interrupts": interrupts}}));
+                status(thread, "requires_action");
+            }
+            "flood" => {
+                for n in 0..20_000 {
+                    emit(thread, "TextMessageContent", json!({"messageId": format!("{run}-u"), "delta": format!("flood {n} ")}));
+                }
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
+            }
+            "exit" => {
+                write(&Reply::ok(id, json!({})));
+                exit(3);
+            }
+            "task" => {
+                let output = json!({"url": format!("/threads/{thread}/tasks/k1/output"), "mediaType": "text/x-ansi"});
+                let task = json!({"id": "k1", "kind": "shell", "title": "make test", "status": "running", "startedAt": 1, "awaited": false, "output": output});
+                emit(
+                    thread,
+                    "StateSnapshot",
+                    json!({"key": "tasks", "mediaType": "application/vnd.flotilla.tasks+json", "snapshot": [task]}),
+                );
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
+            }
+            text => {
+                message(thread, &format!("{run}-a"), "assistant", &format!("echo: {text}"));
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
+            }
+        }
+        Reply::ok(id, json!({}))
+    }
+}
+
+fn main() {
+    let (mut threads, mut history, mut watch_only) = (vec![], 0, false);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--thread" => threads.extend(args.next()),
+            "--history" => history = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            "--watch-only" => watch_only = true,
+            _ => {
+                eprintln!("test feeder: unknown argument {arg}");
+                exit(2);
+            }
+        }
+    }
+    if threads.is_empty() {
+        threads.push("t1".to_owned());
+    }
+    if watch_only {
+        // A root that would search, were the feeder taking controls.
+        write(&json!({"type": "Hello", "contract": 2, "capabilities": {"input": false, "roots": [{"path": "/w", "search": true}]}}));
+    } else {
+        let roots = json!([{"path": "/w", "local": true, "search": true}]);
+        write(
+            &json!({"type": "Hello", "contract": 2, "capabilities": {"input": true, "modes": ["steer", "queue"], "commands": true, "roots": roots}}),
+        );
+    }
+    for thread in &threads {
+        emit(thread, "Hello", json!({"contract": 2, "title": format!("Thread {thread}"), "cwd": "/w"}));
+        for turn in 1..=history {
+            emit(thread, "RunStarted", json!({"runId": format!("h{turn}")}));
+            message(thread, &format!("h{turn}-u"), "user", &format!("question {turn}"));
+            message(thread, &format!("h{turn}-a"), "assistant", &format!("answer {turn}"));
+            emit(thread, "RunFinished", json!({"runId": format!("h{turn}")}));
+        }
+        status(thread, "idle");
+    }
+    let mut feeder = Feeder { runs: 0, waiting: HashSet::new() };
+    for line in stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if watch_only {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+        match serde_json::from_value::<Control>(value.clone()) {
+            Ok(control) => write(&feeder.answer(control)),
+            // A control this feeder doesn't know is answered all the same.
+            Err(_) => write(&Reply::refused(value["id"].as_str().unwrap_or_default(), RefusalKind::NotFound, "no such control")),
+        }
+    }
+}
