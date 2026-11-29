@@ -1253,6 +1253,9 @@ impl ChangeRequestRefresher {
         let source = stored_source(subject);
         if let Some(owner) = crate::forge_observation::source_owner(&self.inner.backend, subject.namespace(), &source).await? {
             if owner.to_string() != self.inner.authority {
+                // Only the owner writes the source's records, so a copy kept here would stand
+                // frozen beside the owner's.
+                self.collect_local_subject(subject).await.map_err(|error| error.to_string())?;
                 return Ok(false);
             }
             let name = subject.record_name();
