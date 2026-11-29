@@ -2,13 +2,14 @@ use flotilla_resources::ResumeIntent;
 use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, DaemonEvent, HostName};
 use flotilla_resources::{
     Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalAttention, TerminalAttentionSource,
     TerminalAttentionState, TerminalSession as ResourceTerminalSession, TerminalSessionPhase as ResourceTerminalSessionPhase,
 };
+use futures::StreamExt;
 
 use flotilla_state_machines::machines::agent_session::Activity;
 
@@ -21,7 +22,12 @@ use crate::testkits::discovery::fake_discovery;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_store_testkit::cr_name;
 
-#[tokio::test]
+/// Where a hand-advanced clock starts.
+fn start() -> DateTime<Utc> {
+    "2026-01-01T00:00:00Z".parse().expect("start instant")
+}
+
+#[tokio::test(start_paused = true)]
 async fn crew_fail_requires_operator_force() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let error = daemon
@@ -70,7 +76,7 @@ async fn crew_fail_requires_operator_force() {
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_idle_crew_stalls_and_working_crew_clears() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
@@ -90,7 +96,7 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
     .await;
     // The screen read Idle six seconds ago: quiet from a second ago, after the screen debounce,
     // so the three-second grace runs out two seconds from now.
-    let idle_at = Utc::now() - chrono::Duration::seconds(6);
+    let idle_at = daemon.clock().now() - chrono::Duration::seconds(6);
     let launch = stall_test_session(
         &engine,
         &idle_crew,
@@ -101,7 +107,7 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
     .await;
     let agents = agent_sessions(&daemon, &[&launch]);
     agents.observe_screen(&launch, Activity::Idle, engine_at(idle_at)).expect("idle activity");
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge inside the grace");
     assert!(convoys.get(&idle_crew).await.expect("convoy").status.expect("status").stalled.is_none());
     let status = wait_for_stall(&backend, &idle_crew, true).await;
     let stalled = status.stalled.expect("stalled");
@@ -137,16 +143,16 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
     observe_attention(
         &engine,
         &launch,
-        TerminalAttention { state: TerminalAttentionState::Working, as_of: Utc::now(), source: TerminalAttentionSource::Screen },
+        TerminalAttention { state: TerminalAttentionState::Working, as_of: daemon.clock().now(), source: TerminalAttentionSource::Screen },
     );
-    agents.observe_screen(&launch, Activity::Working, engine_at(Utc::now())).expect("working activity");
+    agents.observe_screen(&launch, Activity::Working, engine_at(daemon.clock().now())).expect("working activity");
     assert!(wait_for_stall(&backend, &idle_crew, false).await.stalled.is_none());
     watch.abort();
 }
 
 // The stall judge hears an agent's activity from its AgentSession's writes (#3108): an idle crew
 // working again clears its stall though nothing else about its session changed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
@@ -164,7 +170,7 @@ async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
         snapshot,
     )
     .await;
-    let idle_at = Utc::now() - chrono::Duration::seconds(6);
+    let idle_at = daemon.clock().now() - chrono::Duration::seconds(6);
     let launch = stall_test_session(
         &engine,
         &idle_crew,
@@ -176,12 +182,12 @@ async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
     let agents = agent_sessions(&daemon, &[&launch]);
     agents.observe_screen(&launch, Activity::Idle, engine_at(idle_at)).expect("idle activity");
     assert!(wait_for_stall(&backend, &idle_crew, true).await.stalled.is_some());
-    agents.observe_screen(&launch, Activity::Working, engine_at(Utc::now())).expect("working activity");
+    agents.observe_screen(&launch, Activity::Working, engine_at(daemon.clock().now())).expect("working activity");
     assert!(wait_for_stall(&backend, &idle_crew, false).await.stalled.is_none());
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_working_attention_does_not_stall_crew() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
@@ -199,17 +205,17 @@ async fn stale_working_attention_does_not_stall_crew() {
         "coder",
         TerminalAttention {
             state: TerminalAttentionState::Working,
-            as_of: Utc::now() - chrono::Duration::minutes(3),
+            as_of: daemon.clock().now() - chrono::Duration::minutes(3),
             source: TerminalAttentionSource::Hook,
         },
     )
     .await;
-    tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
+    daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge the stale attention");
     assert!(convoys.get(&stale_crew).await.expect("convoy").status.expect("status").stalled.is_none());
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let repository = flotilla_resources::RepositoryKey("repo".into());
@@ -235,29 +241,26 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("leaf template"),
     )])));
     let landed = admit_snapshot(&daemon, "landed-claim", spec, snapshot).await;
+    let records = backend.clone().using::<flotilla_resources::ChangeRequest>("flotilla");
+    let record_name = cr_name("github.com", "flotilla-org/flotilla", 1392);
+    let mut demands = records.watch(flotilla_resources::WatchStart::Now).await.expect("change request watch");
     // The coder's work is complete: the convoy is Landing.
     complete_work(&daemon, &landed, "work").await;
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    // The exit row demands its change request's observation record once it is armed.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if daemon
-                .crew
-                .subscription_diagnostics()
-                .rows()
-                .await
-                .iter()
-                .any(|row| matches!(&row.watcher, flotilla_resources::LeafWatcher::ReconcilerWake { convoy } if *convoy == landed))
+            if let flotilla_resources::WatchEvent::Added(record) = demands.next().await.expect("watch open").expect("change request event")
             {
-                break;
+                if record.metadata.name == record_name {
+                    break;
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
     .expect("exit row armed");
-    let records = backend.clone().using::<flotilla_resources::ChangeRequest>("flotilla");
-    let record_name = cr_name("github.com", "flotilla-org/flotilla", 1392);
     let record = records.get(&record_name).await.expect("demanded observation record");
-    let fresh = Utc::now();
+    let fresh = daemon.clock().now();
     records
         .update_status(
             &record_name,
@@ -283,15 +286,15 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
         &landed,
         "idle-landing-session",
         "coder",
-        TerminalAttention { state: TerminalAttentionState::Idle, as_of: Utc::now(), source: TerminalAttentionSource::Hook },
+        TerminalAttention { state: TerminalAttentionState::Idle, as_of: daemon.clock().now(), source: TerminalAttentionSource::Hook },
     )
     .await;
-    tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
+    daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge the idle landing seat");
     assert!(convoys.get(&landed).await.expect("convoy").status.expect("status").stalled.is_none());
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_without_armed_exit_rows_stalls() {
     let (daemon, backend, _temp, watch, _engine) = stall_test_daemon().await;
     // Its coder's work is complete, so it is Landing, and it declares no exit.
@@ -309,11 +312,11 @@ async fn landing_without_armed_exit_rows_stalls() {
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 // #3412: the real daemon keeps stale evidence unknown during observer grace,
 // then attributes unrecovered evidence to observer lag after its deadline.
 async fn stale_change_request_observation_stalls_landing_convoy() {
-    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(Utc::now()));
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start()));
     let (daemon, backend, _temp, watch, _engine) = super::support::stall_test_daemon_with_clock(clock.clone()).await;
     // The test judges by hand: the daemon's own judge would sync the rows beside it from its
     // own convoy revision, and arm the change request's observer before the test writes it.
@@ -358,7 +361,7 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
         )
         .await
         .expect("observation record");
-    let old = Utc::now() - chrono::Duration::hours(1);
+    let old = daemon.clock().now() - chrono::Duration::hours(1);
     records
         .update_status(
             &record_name,
@@ -398,9 +401,9 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
     assert_eq!(stalled.source, flotilla_resources::StallEvidenceSource::Observation);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn idle_standing_role_without_obligation_never_stalls_convoy() {
-    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(Utc::now()));
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start()));
     let (daemon, backend, _temp, watch, engine) = super::support::stall_test_daemon_with_clock(clock.clone()).await;
     let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
     // A standing governor owes only its lifetime duty, no promise.
@@ -414,7 +417,7 @@ async fn idle_standing_role_without_obligation_never_stalls_convoy() {
         "governor",
         TerminalAttention {
             state: TerminalAttentionState::Idle,
-            as_of: Utc::now() - chrono::Duration::seconds(10),
+            as_of: daemon.clock().now() - chrono::Duration::seconds(10),
             source: TerminalAttentionSource::Screen,
         },
     )
@@ -426,7 +429,7 @@ async fn idle_standing_role_without_obligation_never_stalls_convoy() {
     watch.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_wake_engine_does_not_write_stalled_condition() {
     let authority = flotilla_engine_convoys_testkit::EngineHome::open("authority");
     let convoys = authority.backend().clone().using::<ResourceConvoy>("flotilla");
@@ -457,6 +460,8 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     let watch = daemon.reconciler_wake_watch();
     let replica_check = replica.clone();
     let task = tokio::spawn(async move { watch.spawn(replica.clone(), "flotilla".into(), sender).await.expect("replica watch") });
+    // Its health is what it does over time: the runtime runs it until it idles, then a second
+    // of virtual time on.
     tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
     assert!(!task.is_finished(), "replica watch must remain healthy");
     assert!(replica_check.using::<ResourceConvoy>("flotilla").list().await.expect("local convoys").items.is_empty());
@@ -477,19 +482,23 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
 // Process exit leaves unfinished work resumable in its existing checkout. An
 // operator follow-up relaunches a stopped session instead of waiting for a hook
 // that an exited agent cannot send; both observed and not-yet-observed exits work.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_relaunches_exited_active_and_interrupted_crew() {
     // The coder is an agent, the shape its agent session is launched for: only an agent's exit
     // interrupts its seat.
-    let (daemon, backend, probe) =
-        resume_staging_fixture_shaped(engine_home_backend(), Arc::new(flotilla_resources::SystemClock), false, |_, snapshot| {
+    let (daemon, backend, probe) = resume_staging_fixture_shaped(
+        engine_home_backend(),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
+        false,
+        |_, snapshot| {
             snapshot.vessels[0].crew[0].source = CrewSource::Agent {
                 selector: Selector { capability: "code".to_string(), adapter: None, model: None },
                 prompt: None,
                 brief_template: None,
             };
-        })
-        .await;
+        },
+    )
+    .await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
     let sessions = backend.clone().using::<ResourceTerminalSession>("flotilla");
@@ -535,7 +544,7 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
 
 // ADR 0061: crew retraction is immediate only for crew-sourced promises;
 // template/dispatch retractions stall with the promise and reason preserved.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn promise_retractions_stall_unless_crew_sourced() {
     use flotilla_protocol::commands::CrewPromiseOperation;
     use flotilla_resources::promises::{PromiseKind, PromiseState};

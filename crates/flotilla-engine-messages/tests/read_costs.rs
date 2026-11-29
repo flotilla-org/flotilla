@@ -10,7 +10,7 @@ use flotilla_address::Address;
 use flotilla_engine_messages_testkit::{designate_fleet, party, EngineMessagesHome};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
-use flotilla_resources::MessageRelation;
+use flotilla_resources::{Clock, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
 use flotilla_store::{
@@ -18,6 +18,8 @@ use flotilla_store::{
     ResourceBackend,
 };
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
+use std::sync::Arc;
 
 const NAMESPACE: &str = "flotilla";
 const BUSY: &str = "flotilla/coder";
@@ -47,17 +49,16 @@ fn measured_now<T>(work: impl FnOnce() -> T) -> (T, (u64, u64)) {
     (value, cost(&reads))
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     designate_fleet(&backend, NAMESPACE).await;
-    let home = EngineMessagesHome::open("home-a", NAMESPACE, &backend);
+    let clock = Arc::new(PausedClock::start());
+    let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
     let primitives = home.primitives();
     let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
-    let session = primitives
-        .register("session-coder", agent_session_request(), Timestamp::from_datetime(&chrono::Utc::now()))
-        .await
-        .expect("register");
+    let session =
+        primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&clock.now())).await.expect("register");
     primitives.inbox().bind(inbox.clone(), session.clone()).await.expect("bind");
 
     for n in 0..SETTLED {
@@ -68,7 +69,8 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
         primitives.inbox().deliver(&id, Deliver { receiver: session.clone(), transport: Transport::Turn }).await.expect("deliver");
     }
     // Two more settle after a mark, for the read of those settled since.
-    let mark = Timestamp::from_datetime(&chrono::Utc::now());
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    let mark = Timestamp::from_datetime(&clock.now());
     for n in 0..2 {
         let name = format!("late-{n}");
         primitives.admit(&name, &intent(BUSY, &name)).await.expect("admit");
