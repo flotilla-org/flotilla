@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Start the promotion chain for each fleet-candidates run that succeeds.
+
+Runs as a service on raclette. It subscribes to the ntfy topic a Forgejo `action_run_success`
+webhook on lab/flotilla feeds, and on every connect and every message lists recent runs with the
+actions-read token, so a missed message costs latency only. The message carries no run id and is
+only a wake-up. A dropped stream ends the process; its service manager reconnects.
+
+A run starts its chain at most once: a run with a promoted record (lab-fleet-promote
+--record-generation-file RECORDS_DIR/<run id>) or a start marker is never started again, and only
+the newest successful run above every handled run starts; older ones are superseded by it.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import generation_validation as validation
+
+WORKFLOW = "fleet-candidates.yml"
+RECENT_RUNS = 20
+
+
+class FollowError(RuntimeError):
+    pass
+
+
+def recent_runs(server_url, token):
+    url = (
+        f"{server_url.rstrip('/')}/api/v1/repos/lab/flotilla/actions/runs"
+        f"?status=success&event=workflow_dispatch&limit={RECENT_RUNS}&page=1"
+    )
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "Authorization": f"token {token}"})
+    try:
+        with validation.http_open(request, 30) as response:
+            document = json.load(response)
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as error:
+        raise FollowError(f"cannot list runs at {url}: {error}") from error
+    runs = document.get("workflow_runs") if isinstance(document, dict) else None
+    if not isinstance(runs, list):
+        raise FollowError(f"run listing at {url} has no workflow_runs")
+    return runs
+
+
+def promotable(run):
+    return (
+        isinstance(run, dict)
+        and isinstance(run.get("id"), int)
+        and not isinstance(run.get("id"), bool)
+        and run["id"] > 0
+        and run.get("status") == "success"
+        and run.get("workflow_id") == WORKFLOW
+        and run.get("trigger_event") == "workflow_dispatch"
+    )
+
+
+def handled_runs(records_dir, started_dir):
+    handled = set()
+    for directory in (records_dir, started_dir):
+        if directory.is_dir():
+            handled.update(int(path.name) for path in directory.iterdir() if path.name.isdigit())
+    return handled
+
+
+def start_chain(run_id, started_dir, command):
+    started_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        # Exclusive: a second follower, or a second wake, never starts the same run.
+        with open(started_dir / str(run_id), "x") as marker:
+            marker.write(f"{run_id}\n")
+    except FileExistsError:
+        return
+    invocation = [part.replace("{run}", str(run_id)) for part in command]
+    print(f"lab-fleet-promote-follow: starting the promotion of run {run_id}: {' '.join(invocation)}", flush=True)
+    try:
+        result = subprocess.run(invocation)
+    except OSError as error:
+        print(f"lab-fleet-promote-follow: cannot start run {run_id}'s promotion: {error}", file=sys.stderr, flush=True)
+        return
+    if result.returncode != 0:
+        print(
+            f"lab-fleet-promote-follow: starting run {run_id}'s promotion exited {result.returncode}; "
+            f"it is not started again (remove {started_dir / str(run_id)} to allow it)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def wake(args, token):
+    if args.hold_file and Path(args.hold_file).exists():
+        print(f"lab-fleet-promote-follow: held ({args.hold_file})", flush=True)
+        return
+    started_dir = Path(args.state_dir) / "started"
+    handled = handled_runs(Path(args.records_dir), started_dir)
+    watermark = max(handled, default=0)
+    fresh = sorted(run["id"] for run in recent_runs(args.server_url, token) if promotable(run) and run["id"] > watermark)
+    if not fresh:
+        return
+    for superseded in fresh[:-1]:
+        print(f"lab-fleet-promote-follow: run {superseded} is superseded by run {fresh[-1]}", flush=True)
+    start_chain(fresh[-1], started_dir, args.command)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Start the promotion chain for each successful fleet-candidates run")
+    parser.add_argument("--server-url", required=True)
+    parser.add_argument("--read-token-file", required=True, help="the actions-read token")
+    parser.add_argument("--records-dir", required=True, help="where lab-fleet-promote records each promoted run")
+    parser.add_argument("--state-dir", required=True, help="the follower's start markers and last ntfy message id")
+    parser.add_argument("--ntfy-config", default=os.path.expanduser("~/.config/flotilla/fleet-follow.json"),
+                        help="ntfy_url, ntfy_token_file and candidates_topic over their defaults")
+    parser.add_argument("--hold-file", help="while this file exists, nothing is started")
+    parser.add_argument("command", nargs=argparse.REMAINDER,
+                        help="after --: the command that starts one run's chain; {run} is the run id")
+    args = parser.parse_args()
+    if args.command[:1] == ["--"]:
+        args.command = args.command[1:]
+    if not args.command or not any("{run}" in part for part in args.command):
+        parser.error("give the chain's start command after --, naming the run as {run}")
+    return args
+
+
+def main():
+    args = parse_args()
+    try:
+        config = validation.follow_config(args.ntfy_config)
+        token = validation.read_secret(args.read_token_file, private=False)
+        ntfy_token = validation.read_secret(config["ntfy_token_file"], private=False)
+    except (validation.ValidationError, OSError, json.JSONDecodeError) as error:
+        raise FollowError(str(error)) from error
+    since_path = Path(args.state_dir) / "ntfy-since"
+    since = since_path.read_text().strip() if since_path.exists() else ""
+    topic = config["candidates_topic"]
+    try:
+        for kind, message_id in validation.ntfy_events(config["ntfy_url"], topic, ntfy_token, since):
+            if kind == "open":
+                print(f"lab-fleet-promote-follow: following {topic}", flush=True)
+            else:
+                Path(args.state_dir).mkdir(parents=True, exist_ok=True)
+                validation.write_atomically(since_path, message_id + "\n")
+            wake(args, token)
+    except validation.ValidationError as error:
+        raise FollowError(str(error)) from error
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except FollowError as error:
+        print(f"lab-fleet-promote-follow: {error}", file=sys.stderr)
+        raise SystemExit(1)

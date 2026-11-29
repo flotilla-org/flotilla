@@ -34,7 +34,7 @@ class Refusals(unittest.TestCase):
     # names both hashes, and cannot trigger a bootstrap write.
     def test_lab_matrix(self):
         self.assertEqual(self.run_check(), ([], []))
-        for host, names in [('raclette', ['lab-fleet-promote', 'lab-fleet-finalize-darwin', 'generation_validation.py']),
+        for host, names in [('raclette', ['lab-fleet-promote', 'lab-fleet-promote-follow', 'lab-fleet-finalize-darwin', 'generation_validation.py']),
                             ('comte', ['lab-darwin-sign', 'generation_validation.py'])]:
             for name in names:
                 with self.subTest(host=host, name=name):
@@ -241,7 +241,7 @@ os.replace, os.fsync = replace, fsync
             fixture = Path(directory)
             files = {
                 'raclette': [('usr/local/sbin/' + name, ROOT / 'ci/fleet-candidates' / name) for name in
-                             ['lab-fleet-promote', 'lab-fleet-finalize-darwin', 'generation_validation.py']],
+                             ['lab-fleet-promote', 'lab-fleet-promote-follow', 'lab-fleet-finalize-darwin', 'generation_validation.py']],
                 'comte': [('.local/libexec/' + name, ROOT / 'ci/fleet-candidates' / name) for name in
                           ['lab-darwin-sign', 'generation_validation.py']],
                 'feta': [('.local/bin/fleet-install', ROOT / 'scripts/fleet-install'),
