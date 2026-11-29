@@ -847,6 +847,47 @@ async fn a_daemon_restart_restores_an_active_convoy_and_lands() {
     assert_eq!(fleet.counts().sessions_launched, 1, "the surviving process is adopted");
 }
 
+// A convoy that ended with its change request open, before a restart, retires once the change
+// request closes: the restarted daemon still resolves the ended convoy's submission.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_ended_before_a_restart_retires_once_its_change_request_closes() {
+    let fleet = TestDaemon::builder()
+        .change_request("merge_after_ms = 300000\nclose_rate = 1.0")
+        .settings("host_name = \"restart-proof\"\n")
+        .start()
+        .await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let fleet = fleet.restart().await;
+    fleet
+        .wait_reached("Retired", "convoy", "Retired", |row| {
+            row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name.as_str())
+        })
+        .await;
+}
+
+/// A coder's convoy abandoned once its change request is submitted, while the change request is
+/// still open.
+pub(crate) async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
+    use flotilla_resources::promises::{PromiseKind, PromiseState};
+
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let submitted = |status: &ConvoyStatus| {
+        status
+            .promises
+            .values()
+            .flat_map(BTreeMap::values)
+            .flatten()
+            .any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+    };
+    fleet.wait("the coder's change request submitted", convoy(&name, submitted)).await;
+    let abandoned = fleet
+        .execute(CommandAction::ConvoyAbandon { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: "end it".into() })
+        .await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+    fleet.wait("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
+    name
+}
+
 // A daemon restart in the middle of a long runner's exchange, with the crews' processes
 // surviving as a real harness's do, keeps one holder of each role: the crews' turns to each other
 // deliver after it without a refused command.
