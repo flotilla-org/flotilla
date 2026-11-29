@@ -497,14 +497,20 @@ async fn assert_unstalled(daemon: &TestDaemon, convoy: &str, when: &str) {
     assert!(status.stalls.is_empty() && status.stalled.is_none(), "{when}: stalled: {:?}", status.stalled);
 }
 
-// A vendor that refuses to provision fails the convoy before any crew launches;
-// once it accepts again, the next convoy lands.
+// A vendor that refuses to provision fails the convoy before any crew launches, and the convoy
+// says why; once it accepts again, the next convoy lands.
 #[tokio::test(start_paused = true)]
 async fn a_vendor_refusing_to_provision_fails_its_convoy() {
     let daemon = TestDaemon::builder().start().await;
     daemon.vendor().refuse_provisioning(true);
     let refused = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("Failed", in_phase(&refused, ConvoyPhase::Failed)).await;
+    let failed = daemon
+        .wait("ended Failed", |found: &ResourceObject<Convoy>| {
+            in_phase(&refused, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.finished_at.is_some())
+        })
+        .await;
+    let reason = failed.status.and_then(|status| status.message).unwrap_or_default();
+    assert!(reason.contains("dummy vendor refuses to provision"), "the convoy names why its work failed: {reason}");
     assert_eq!((daemon.counts().environments_provisioned, daemon.counts().sessions_launched), (0, 0));
     daemon.vendor().refuse_provisioning(false);
     let accepted = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
@@ -918,4 +924,36 @@ async fn a_teardown_releases_its_own_workflow_snapshot_and_no_other() {
     let kept = daemon.get::<WorkflowTemplate>(&second_snapshot).await.expect("the second convoy's snapshot is kept");
     assert_eq!(kept.metadata.labels.get(CONVOY_LABEL), Some(&second));
     assert!(!kept.spec.vessels.is_empty(), "it names the convoy's vessels");
+}
+
+// A crew on its host's own host-direct kind whose terminal session vanishes from its pool is
+// relaunched, as a crew in a container is, and its convoy stays live. The dummy crew cannot reach
+// a host-direct daemon socket here, so the scenario stops at the relaunched session.
+#[tokio::test(start_paused = true)]
+async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
+    let daemon = TestDaemon::builder().host_direct(true).start().await;
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    let kind = kinds
+        .iter()
+        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
+        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
+        .metadata
+        .name
+        .clone();
+    let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
+    let launch = |session: &ResourceObject<TerminalSession>| {
+        session.metadata.annotations.get(flotilla_resources::terminal_records::LAUNCH_ANNOTATION).cloned()
+    };
+    let running = |session: &ResourceObject<TerminalSession>| {
+        session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy)
+            && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Running)
+    };
+    let first = daemon.wait("the coder's session", running).await;
+    assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
+    daemon
+        .wait("the coder relaunched", |session: &ResourceObject<TerminalSession>| running(session) && launch(session) != launch(&first))
+        .await;
+    assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
+    let phase = daemon.get::<Convoy>(&convoy).await.and_then(|found| found.status).map(|status| status.phase);
+    assert_eq!(phase, Some(ConvoyPhase::Active));
 }
