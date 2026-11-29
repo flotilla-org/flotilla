@@ -1703,13 +1703,14 @@ impl CrewService {
         let now = self.clock.now();
         let mut refusals = Vec::new();
         for checkout in checkout_list.iter().filter(|checkout| expected.contains(checkout.checkout_name())) {
-            // Committed Gone endings include Failed after realisation. A failure before
-            // realisation is GaveUp and still follows the protection checks below.
+            // Committed Gone endings include Failed after realisation. A launch that gave up was
+            // never realised, so no crew worked in it and there is no work to protect.
             if matches!(
                 checkout.reading,
                 flotilla_protocol::LifecycleReading::Lost { .. }
                     | flotilla_protocol::LifecycleReading::Released
                     | flotilla_protocol::LifecycleReading::Failed { .. }
+                    | flotilla_protocol::LifecycleReading::GaveUp { .. }
             ) {
                 continue;
             }

@@ -210,3 +210,30 @@ async fn a_forced_delete_of_an_ended_convoy_names_the_checkout_its_reclaim_waits
         _ => fleet.wait_gone::<Convoy>(&name).await,
     }
 }
+
+// A checkout that gave up before it was created holds no work: it does not stop its convoy's
+// delete. The second convoy's branch already has the first one's merged change request, so its
+// checkout is refused the branch and gives up.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_that_gave_up_before_it_was_created_does_not_block_a_delete() {
+    use flotilla_resources::{Checkout, CheckoutPhase};
+
+    let fleet = TestDaemon::builder().start().await;
+    let first = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("Landed", in_phase(&first, ConvoyPhase::Landed)).await;
+    let mut intent = start_of("reuses-the-branch", CrewMix::Coder);
+    // The branch a dummy coder opens its change request from.
+    intent.branch = Some(format!("dummy/{first}/coder"));
+    let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let name =
+        fleet.list::<Convoy>().await.into_iter().find(|convoy| convoy.spec.role == "reuses-the-branch").expect("convoy").metadata.name;
+    fleet
+        .wait("its checkout given up", |checkout: &ResourceObject<Checkout>| {
+            checkout.metadata.name.contains(&format!("{name}-"))
+                && checkout.status.as_ref().is_some_and(|status| status.phase == CheckoutPhase::Failed)
+        })
+        .await;
+    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false }).await;
+    assert_eq!(deleted, CommandValue::Ok);
+}

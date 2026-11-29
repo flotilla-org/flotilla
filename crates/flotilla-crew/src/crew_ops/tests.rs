@@ -437,8 +437,8 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
     assert!(crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect_err("checked read").contains("poisoned"));
 }
 
-// Teardown reads Checkout endings from the engine's records of the convoy's checkouts: a live or
-// given-up launch refuses, and a released or lost one has ended and passes.
+// Teardown reads Checkout endings from the engine's records of the convoy's checkouts: a live
+// launch refuses, and a released, lost or given-up one has ended and passes.
 #[tokio::test]
 async fn teardown_reads_checkout_endings_from_the_engine() {
     use flotilla_provisioning_testkit::{CheckoutFixture, Ending};
@@ -463,10 +463,9 @@ async fn teardown_reads_checkout_endings_from_the_engine() {
             Some(&engine.holder("crew")),
         );
         assert!(crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &[engine.record(&launch)], false).await.is_err());
-        let gave_up = matches!(ending, Ending::GaveUp(_));
         engine.finish(&launch, ending);
         for _ in 0..2 {
-            assert_eq!(crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &[engine.record(&launch)], false).await.is_ok(), !gave_up);
+            assert!(crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &[engine.record(&launch)], false).await.is_ok());
         }
     }
 }
