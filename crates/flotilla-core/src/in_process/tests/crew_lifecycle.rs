@@ -153,7 +153,9 @@ async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
     snapshot.stall_nudges.insert(
         "work/coder".into(),
-        flotilla_resources::StallNudgePolicy { max_per_episode: 2, max_refusals: None, idle_grace_seconds: Some(0) },
+        // No nudges: a nudge waiting for delivery leaves the seat unjudged, which would end the
+        // stall before the agent works again.
+        flotilla_resources::StallNudgePolicy { max_per_episode: 0, max_refusals: None, idle_grace_seconds: Some(0) },
     );
     let idle_crew = admit_snapshot(
         &daemon,
