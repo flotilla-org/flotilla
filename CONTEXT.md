@@ -510,11 +510,32 @@ Anything executing aboard a **Vessel**: an **AgentSession**'s harness process,
 tools, services (a Codex app-server, an MCP server), the cleat daemon for its
 environment, and one-shot jobs. A terminal is something some processes have,
 not what makes them processes. Tools that workflows declare as crew today
-(`CrewSource::Tool`) are vessel-declared processes (ADR 0059). Today only
-terminal-backed processes are modelled, as **TerminalSessions**; the cleat
-daemon and services have no record yet.
+(`CrewSource::Tool`) are vessel-declared processes (ADR 0059). An agent's
+Process records the **Shape** that launched it; the **AgentSession** never
+does. A **Feeder** is a Process; terminal-backed processes are still modelled
+as **TerminalSessions**, which fold into Process (#2914). The cleat daemon and
+other services have no record yet.
 _Avoid_: Pane, terminal (presentation concerns), crew member (for a non-agent
 process), session.
+
+**Feeder**:
+A **Process** under a vessel's Fearnought server that serves one agent
+conversation as contract events and, when it takes input, accepts runs. It
+either runs the harness itself (the Claude Agent SDK, a Codex app-server) or
+translates the session log of a harness running elsewhere, such as a CLI in
+cleat, and then takes no input. A Feeder is a **Facet** of its AgentSession,
+keyed by the harness's thread id (#2914).
+_Avoid_: Producer (Wheelhouse's word for whatever serves a conversation),
+bridge, adapter (a harness's definition).
+
+**Shape**:
+One way a harness runs a session, declared by its connector: `tui` (a CLI in
+cleat), `sdk` (the Claude Agent SDK under a **Feeder**) or `app-server` (Codex
+under a Feeder). It is chosen as a segment of the agent selector, as in
+`claude-code:opus:sdk`; each segment is recognised by its value and an omitted
+one takes the default. One AgentSession may run in different Shapes over its
+life, and in more than one at once (#2914).
+_Avoid_: Mode, launch type, adapter (a Shape is not a separate harness).
 
 **TerminalSession**:
 The **Home-bound Runtime** resource for one terminal-backed **Process** in a
@@ -539,8 +560,8 @@ claim it), TerminalSession, agent (the abstract notion).
 **Facet**:
 One way to open a subject: a recipe naming an endpoint (`cleat-session`, a
 command, …). It is described in the table its facts already live in, never
-stored on its own: an agent's terminal launch is a facet of the AgentSession it
-declares. Opening a facet never starts anything (#4438).
+stored on its own: an agent's terminal launch and its **Feeder** are facets of
+the AgentSession they declare. Opening a facet never starts anything (#4438).
 _Avoid_: form, view, pane.
 
 **Role Binding**:
@@ -564,7 +585,8 @@ _Avoid_: Holder, assignment.
 **AgentChannel**:
 One live way input reaches an **AgentSession**: a **Transport** at a concrete
 endpoint on the session's current **Process**. A session can have several at
-once, registered by its harness connector for each live session shape. A router
+once, derived from its live **Facets**: a running terminal is a `keystroke`
+channel, and a running **Feeder** that takes input is a `fearnought` one. A router
 picks one per delivery by policy and configuration: never two where that can be
 avoided, and at least one must deliver. The delivery receipt names the
 transport used and records what it proves (ADR 0059).
@@ -573,8 +595,8 @@ transport, connection.
 
 **Transport**:
 A way of putting input into a harness: `keystroke` (typing into its terminal
-through cleat), `codex-app-server` (JSON-RPC turns) or `claude-channels`
-(Claude Code's Channels). The harness connector declares which transports a
+through cleat), `codex-app-server` (JSON-RPC turns), `claude-channels`
+(Claude Code's Channels) or `fearnought` (a run posted to its **Feeder**). The harness connector declares which transports a
 harness supports, by operation and harness version; a session's
 **AgentChannels** record which are live (ADR 0059). Distinct from the
 **Federation** transport (ssh) and the daemon's framed socket sessions; say
