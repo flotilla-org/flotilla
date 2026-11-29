@@ -2198,3 +2198,66 @@ async fn controller_loop_reconciles_an_engine_change_committed_during_its_initia
 
     harness.shutdown().await;
 }
+
+// Behaviour: a name two homes hold reads as the copy listed last, and a change to either copy
+// changes it. Here the copy that sorts first changes, while the selected one stands: the watch
+// still reports the name modified, carrying the selected copy, and the controller reconciles it.
+#[tokio::test(start_paused = true)]
+async fn a_change_to_a_names_first_copy_wakes_its_watchers_with_the_selected_copy() {
+    use flotilla_resources::WatchStart;
+    use futures::StreamExt;
+
+    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let profile = flotilla_kind_records_testkit::Profile {
+        writes: false,
+        status: false,
+        labels: false,
+        annotations: false,
+        status_moves_version: false,
+    };
+    let records = Arc::new(flotilla_kind_records_testkit::MemoryRecords::<PrimaryResource>::with_profile("zulu", profile));
+    records.hold("alpha", "shared", PrimarySpec { value: "alpha's".into() }, None);
+    records.hold("zulu", "shared", PrimarySpec { value: "zulu's".into() }, None);
+    backend.install_engine_kind::<PrimaryResource>(Arc::clone(&records) as Arc<dyn KindRecords<PrimaryResource>>);
+    let primaries = backend.clone().using::<PrimaryResource>("flotilla");
+    let mut watch = primaries.watch(WatchStart::Now).await.expect("watch");
+
+    let reconciled = Arc::new(Mutex::new(Vec::new()));
+    let notify = Arc::new(Notify::new());
+    let mut harness = TestLoopHarness::new();
+    harness.spawn(
+        ControllerLoop {
+            primary: primaries,
+            secondaries: Vec::new(),
+            reconciler: RecordingReconciler::with_notify(Arc::clone(&reconciled), Arc::clone(&notify)),
+            backend,
+        }
+        .run(),
+    );
+    let reconciles = || reconciled.lock().expect("reconciled lock").iter().filter(|name| *name == "shared").count();
+    timeout(Duration::from_secs(5), async {
+        while reconciles() == 0 {
+            notify.notified().await;
+        }
+    })
+    .await
+    .expect("the listed name is reconciled");
+
+    records.hold("alpha", "shared", PrimarySpec { value: "alpha's, changed".into() }, None);
+    let event = timeout(Duration::from_secs(5), watch.next()).await.expect("an event").expect("open watch").expect("event");
+    match event {
+        flotilla_resources::WatchEvent::Modified(object) => {
+            assert_eq!((object.metadata.name.as_str(), object.spec.value.as_str()), ("shared", "zulu's"))
+        }
+        other => panic!("expected the name modified, got {other:?}"),
+    }
+    timeout(Duration::from_secs(5), async {
+        while reconciles() < 2 {
+            notify.notified().await;
+        }
+    })
+    .await
+    .expect("the change to the first copy reconciles the name again");
+
+    harness.shutdown().await;
+}

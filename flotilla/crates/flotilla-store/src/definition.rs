@@ -463,25 +463,27 @@ impl<T: Resource> DefinitionResolver<T> {
         }))
     }
 
-    /// The watch events taking `seen` to every record, with the built-ins: a record whose home,
-    /// version, labels and annotations are unchanged keeps its earlier read without decoding again.
-    /// A name several homes hold reads as the last listed.
+    /// The watch events taking `seen` to every record, with the built-ins: a name whose copies'
+    /// homes, versions, labels and annotations are unchanged keeps its earlier read without
+    /// decoding again. A name several homes hold reads as the last listed, and is modified when
+    /// any home's copy changes.
     fn diff(&self, home: &str, records: &Copies<T>, seen: &mut SeenReads<T>) -> Result<Vec<ReadWatchEvent<T>>, ResourceError> {
         let mut current = BTreeMap::new();
-        for record in records.values().flatten() {
-            let stamp = RecordStamp::of(record);
-            let read = self.read_of(home, record, &stamp, seen);
-            current.insert(record.name.clone(), (Some(stamp), read));
+        for (name, copies) in records {
+            if let Some(selected) = self.selected(home, copies, seen) {
+                current.insert(name.clone(), selected);
+            }
         }
         for object in builtin_objects::<T>(T::API_PATHS.kind, &self.namespace)? {
-            current.insert(object.metadata.name.clone(), (None, ReadResourceObject { object, provenance: ResourceProvenance::Local }));
+            current
+                .insert(object.metadata.name.clone(), (Vec::new(), ReadResourceObject { object, provenance: ResourceProvenance::Local }));
         }
         let mut previous = std::mem::take(&mut seen.reads);
         let mut pending = Vec::new();
-        for (name, (_, read)) in &current {
+        for (name, (stamps, read)) in &current {
             match previous.remove(name) {
                 None => pending.push(ReadWatchEvent::Added(clone_read(read))),
-                Some((_, before)) if changed(&before, read) => pending.push(ReadWatchEvent::Modified(clone_read(read))),
+                Some((before, _)) if before != *stamps => pending.push(ReadWatchEvent::Modified(clone_read(read))),
                 Some(_) => {}
             }
         }
@@ -495,21 +497,17 @@ impl<T: Resource> DefinitionResolver<T> {
     fn diff_names(&self, home: &str, records: &Copies<T>, names: &BTreeSet<String>, seen: &mut SeenReads<T>) -> Vec<ReadWatchEvent<T>> {
         let mut pending = Vec::new();
         for name in names.iter().filter(|name| !flotilla_resources::builtins::is_builtin(T::API_PATHS.kind, name)) {
-            let current = records.get(name).and_then(|copies| copies.last()).map(|record| {
-                let stamp = RecordStamp::of(record);
-                let read = self.read_of(home, record, &stamp, seen);
-                (stamp, read)
-            });
+            let current = records.get(name).and_then(|copies| self.selected(home, copies, seen));
             match (seen.reads.remove(name), current) {
-                (None, Some((stamp, read))) => {
+                (None, Some((stamps, read))) => {
                     pending.push(ReadWatchEvent::Added(clone_read(&read)));
-                    seen.reads.insert(name.clone(), (Some(stamp), read));
+                    seen.reads.insert(name.clone(), (stamps, read));
                 }
-                (Some((_, before)), Some((stamp, read))) => {
-                    if changed(&before, &read) {
+                (Some((before, _)), Some((stamps, read))) => {
+                    if before != stamps {
                         pending.push(ReadWatchEvent::Modified(clone_read(&read)));
                     }
-                    seen.reads.insert(name.clone(), (Some(stamp), read));
+                    seen.reads.insert(name.clone(), (stamps, read));
                 }
                 (Some((_, before)), None) => pending.push(ReadWatchEvent::Deleted(before)),
                 (None, None) => {}
@@ -518,12 +516,16 @@ impl<T: Resource> DefinitionResolver<T> {
         pending
     }
 
-    /// `record`'s read: the one `seen` holds while its stamp is unchanged, else converted afresh.
-    fn read_of(&self, home: &str, record: &Record<T>, stamp: &RecordStamp, seen: &SeenReads<T>) -> ReadResourceObject<T> {
-        match seen.reads.get(&record.name) {
-            Some((Some(before), read)) if before == stamp => clone_read(read),
+    /// The stamps of a name's `copies`, every home's, and the read of the last listed: the one
+    /// `seen` holds while that copy's stamp is unchanged, else converted afresh. `None` for no copy.
+    fn selected(&self, home: &str, copies: &[Record<T>], seen: &SeenReads<T>) -> Option<(Vec<RecordStamp>, ReadResourceObject<T>)> {
+        let record = copies.last()?;
+        let stamps = copies.iter().map(RecordStamp::of).collect::<Vec<_>>();
+        let read = match seen.reads.get(&record.name) {
+            Some((before, read)) if before.last() == stamps.last() => clone_read(read),
             _ => self.read(home, record.clone()),
-        }
+        };
+        Some((stamps, read))
     }
 
     /// Writes `spec` under `meta`'s name at this home, with the origin `meta`'s stamps name.
@@ -1209,7 +1211,8 @@ impl<T: Resource> EngineWatch<T> {
 }
 
 struct SeenReads<T: Resource> {
-    reads: BTreeMap<String, (Option<RecordStamp>, ReadResourceObject<T>)>,
+    /// Each name's read, with the stamps of every home's copy it was read among; a built-in has none.
+    reads: BTreeMap<String, (Vec<RecordStamp>, ReadResourceObject<T>)>,
 }
 
 impl<T: Resource> Default for SeenReads<T> {
@@ -1231,13 +1234,6 @@ impl RecordStamp {
     fn of<T: Resource>(record: &Record<T>) -> Self {
         Self { home: record.home.clone(), version: record.version, labels: record.labels.clone(), annotations: record.annotations.clone() }
     }
-}
-
-/// Whether `read` shows a change from `before`: its version, labels or annotations moved.
-fn changed<T: Resource>(before: &ReadResourceObject<T>, read: &ReadResourceObject<T>) -> bool {
-    before.object.metadata.resource_version != read.object.metadata.resource_version
-        || before.object.metadata.labels != read.object.metadata.labels
-        || before.object.metadata.annotations != read.object.metadata.annotations
 }
 
 /// A copy of `read`; `ReadResourceObject` is `Clone` only for `Clone` kinds.
