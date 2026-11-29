@@ -56,7 +56,7 @@ done
 # A floor above the host's capacity refuses before downloads, links, locks or
 # service changes, including first installation into a missing state directory.
 if HOME="$root/home" XDG_STATE_HOME="$root/state" \
-  "$installer" --min-free-bytes 999999999999999 --max-wait-seconds 600 latest >"$root/refusal" 2>&1; then
+  "$installer" --min-free-bytes 999999999999999 --max-wait-seconds 600 channel dev >"$root/refusal" 2>&1; then
   fail 'low-space host accepted'
 fi
 grep -Fq 'below free-space floor' "$root/refusal" || fail 'missing actionable space refusal'

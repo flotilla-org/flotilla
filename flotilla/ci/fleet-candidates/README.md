@@ -45,7 +45,7 @@ Until non-flotillad hosts are reconciled, provision the reviewed tools and the
 shared module together (the Python programs import the module from their own
 directory):
 
-- Raclette guest 106: install `lab-fleet-promote`,
+- Raclette guest 106: install `lab-fleet-promote`, `lab-fleet-promote-follow`,
   `lab-fleet-finalize-darwin`, and `generation_validation.py` from this
   directory into `/usr/local/sbin`, mode 0755.
 - Comte: install `lab-darwin-sign` and `generation_validation.py` into
@@ -78,6 +78,15 @@ Two options let the hosts chain promote, sign and finalize without an operator
   timeout fails naming the signer's status on Comte).
 
 Both are optional; the manual invocations are unchanged.
+
+Two more close the loop from a dispatch to the fleet (`docs/fleet-install.md#release-channels`):
+
+- `lab-fleet-promote-follow` starts the chain for the newest successful
+  candidate run, woken by the ntfy topic `fleet-candidates` and listing runs on
+  every wake. Each run starts at most once.
+- `lab-fleet-finalize-darwin --channel NAME --channel-repository URL
+  --channel-deploy-key PATH --channel-known-hosts PATH` commits
+  `channels/NAME.json` to `lab/fleet-channels` once the generation is finalized.
 
 ### Rolling out archive-link support (#3190)
 
@@ -440,11 +449,12 @@ the gate. An open Message with the same gap stays a refusal.
 A malformed `daemon.toml` is a fatal validation error; it cannot silently disable
 the gate.
 
-Pulls are operator initiated and never move a fleet-wide desired-state pin:
+Hosts follow the `dev` channel (`fleet-install follow dev`, the `fleet-follow`
+user service), which the finalize step moves. By hand:
 
 ```sh
 fleet-install status
-fleet-install latest
+fleet-install channel dev
 fleet-install <generation>
 fleet-install rollback
 ```

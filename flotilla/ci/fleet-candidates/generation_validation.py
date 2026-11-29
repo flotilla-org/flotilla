@@ -20,6 +20,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 from xml.parsers.expat import ExpatError
@@ -1098,24 +1101,6 @@ def validate_fixture(path):
     validate_skill_bundle(fixture["skill_bundle"], sources)
 
 
-def collect_package_page(response, package_name, output_path):
-    packages = json.loads(Path(response).read_text())
-    if not isinstance(packages, list):
-        raise ValidationError("package listing is not an array")
-    with open(output_path, "a") as output:
-        for package in packages:
-            if package.get("type") == "generic" and package.get("name") == package_name:
-                print(json.dumps([package.get("created_at", ""), package.get("version", "")]), file=output)
-    print(len(packages))
-
-
-def package_versions(path):
-    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
-    rows = [row for row in rows if row[0] and row[1]]
-    for row in sorted(rows, reverse=True):
-        print(row[1])
-
-
 def manifest_value(manifest, expression):
     value = json.loads(Path(manifest).read_text())
     for part in expression.split("."):
@@ -1442,6 +1427,234 @@ def write_launchd_tender_agent(destination, label, tender, path, stderr_path, st
         plistlib.dump(content, output, sort_keys=False)
 
 
+# A release channel names, per platform, one generation and the sha256 of its generation.json.
+# The file is one of the two contracts kept stable across installer generations (with the
+# `__activate` handoff): change its shape only with a new schema number.
+CHANNEL_SCHEMA = 1
+CHANNEL_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+CHANNEL_PLATFORMS = {"linux-x86_64-gnu2.36": "linux-x86_64", "darwin-aarch64": "darwin-aarch64"}
+FOLLOW_DEFAULTS = {
+    "ntfy_url": "https://ntfy.lab.flotilla.work",
+    "ntfy_token_file": "~/.config/flotilla/fleet-ntfy-token",
+    "channels_topic": "fleet-channels",
+    "status_topic": "fleet-status",
+    "candidates_topic": "fleet-candidates",
+    "channel_token_file": "~/.config/flotilla/fleet-channel-token",
+    "channel_repository": "lab/fleet-channels",
+    "channel_ref": "main",
+    "hold_file": "~/.config/flotilla/fleet-follow.hold",
+}
+# ntfy sends a keepalive every 45 seconds by default: a stream silent for longer has dropped.
+NTFY_SILENCE_SECONDS = 150
+NTFY_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    # A credential is never forwarded through a redirect.
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(request.full_url, code, f"refused redirect to {newurl}", headers, fp)
+
+
+def http_open(request, timeout):
+    return urllib.request.build_opener(_RefuseRedirect).open(request, timeout=timeout)
+
+
+def follow_config(path):
+    """The follower's endpoints, topics and credential paths: the file's keys over the defaults."""
+    values = dict(FOLLOW_DEFAULTS)
+    try:
+        document = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        document = {}
+    if not isinstance(document, dict):
+        raise ValidationError(f"follow configuration must be a JSON object: {path}")
+    unknown = sorted(set(document) - set(FOLLOW_DEFAULTS))
+    if unknown:
+        raise ValidationError(f"follow configuration {path} has unknown keys: {', '.join(unknown)}")
+    for key, value in document.items():
+        if not isinstance(value, str) or not value or "\n" in value:
+            raise ValidationError(f"follow configuration {path} has an invalid {key}")
+        values[key] = value
+    for key in values:
+        if key.endswith("_file"):
+            values[key] = os.path.expanduser(values[key])
+    return values
+
+
+def read_secret(path, private=True):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValidationError(f"credential is not a regular file: {path}")
+    if private and stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValidationError(f"credential must have mode 0600: {path} (has {stat.S_IMODE(info.st_mode):o})")
+    token = Path(path).read_text().strip()
+    if not token or any(character.isspace() for character in token):
+        raise ValidationError(f"credential is empty or malformed: {path}")
+    return token
+
+
+def require_channel_name(name):
+    if not CHANNEL_NAME_PATTERN.fullmatch(name):
+        raise ValidationError(f"invalid channel name: {name}")
+    return name
+
+
+def channel_url(api_url, config, name):
+    require_channel_name(name)
+    repository = config["channel_repository"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValidationError(f"invalid channel repository: {repository}")
+    ref = urllib.parse.quote(config["channel_ref"], safe="")
+    return f"{api_url.rstrip('/')}/repos/{repository}/raw/channels/{name}.json?ref={ref}"
+
+
+def fetch_channel(url, token, destination, etag=""):
+    """Reads the channel file; returns its ETag, or None when it is unchanged since `etag`."""
+    headers = {"Authorization": f"token {token}"}
+    if etag:
+        headers["If-None-Match"] = etag
+    try:
+        with http_open(urllib.request.Request(url, headers=headers), 30) as response:
+            Path(destination).write_bytes(response.read())
+            return response.headers.get("ETag", "")
+    except urllib.error.HTTPError as error:
+        if error.code == 304 and etag:
+            return None
+        raise ValidationError(f"channel request {url} returned HTTP {error.code}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise ValidationError(f"channel request {url} failed: {error}") from error
+
+
+def validate_channel(document, name):
+    if not isinstance(document, dict):
+        raise ValidationError(f"channel {name} must be a JSON object")
+    unknown = sorted(set(document) - {"schema", "channel", "sequence", "flotilla", "generations"})
+    if unknown:
+        raise ValidationError(f"channel {name} has unknown fields: {', '.join(unknown)}")
+    if document.get("schema") != CHANNEL_SCHEMA or isinstance(document.get("schema"), bool):
+        raise ValidationError(f"channel {name} has unsupported schema {document.get('schema')!r}")
+    if document.get("channel") != name:
+        raise ValidationError(f"channel file for {name} names channel {document.get('channel')!r}")
+    sequence = document.get("sequence")
+    if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+        raise ValidationError(f"channel {name} has an invalid sequence")
+    flotilla = document.get("flotilla")
+    if not isinstance(flotilla, str) or not SHA_PATTERN.fullmatch(flotilla):
+        raise ValidationError(f"channel {name} has an invalid flotilla commit")
+    generations = document.get("generations")
+    if not isinstance(generations, dict) or not generations:
+        raise ValidationError(f"channel {name} names no generations")
+    for platform, entry in generations.items():
+        if platform not in CHANNEL_PLATFORMS.values():
+            raise ValidationError(f"channel {name} names an unknown platform {platform!r}")
+        if not isinstance(entry, dict) or set(entry) != {"generation", "manifest_sha256"}:
+            raise ValidationError(f"channel {name} has an invalid {platform} entry")
+        match = GENERATION_PATTERN.fullmatch(entry["generation"]) if isinstance(entry["generation"], str) else None
+        if match is None:
+            raise ValidationError(f"channel {name} has an invalid {platform} generation")
+        if match.group(2) != flotilla[:12]:
+            raise ValidationError(f"channel {name} {platform} generation is not of flotilla {flotilla}")
+        if not isinstance(entry["manifest_sha256"], str) or not DIGEST_PATTERN.fullmatch(entry["manifest_sha256"]):
+            raise ValidationError(f"channel {name} has an invalid {platform} manifest_sha256")
+    return document
+
+
+def channel_entry(path, name, platform):
+    document = validate_channel(json.loads(Path(path).read_text()), name)
+    key = CHANNEL_PLATFORMS.get(platform)
+    entry = document["generations"].get(key)
+    if entry is None:
+        raise ValidationError(f"channel {name} names no {key} generation")
+    return document["sequence"], entry["generation"], entry["manifest_sha256"]
+
+
+def read_channel_state(path):
+    try:
+        state = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(state, dict)
+        or not isinstance(state.get("channel"), str)
+        or not isinstance(state.get("sequence"), int)
+        or isinstance(state.get("sequence"), bool)
+    ):
+        raise ValidationError(f"channel state is malformed; inspect it: {path}")
+    return state
+
+
+def channel_position(path, name, sequence):
+    """Where `sequence` of channel `name` stands against the sequence this host last acted on."""
+    state = read_channel_state(path)
+    if state is None or state["channel"] != name:
+        return "newer", ""
+    if sequence > state["sequence"]:
+        return "newer", state["sequence"]
+    return ("same" if sequence == state["sequence"] else "lower"), state["sequence"]
+
+
+def write_atomically(path, content):
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.new")
+    temporary.write_text(content)
+    os.replace(temporary, path)
+
+
+def record_channel(path, name, sequence):
+    require_channel_name(name)
+    write_atomically(path, json.dumps({"channel": name, "sequence": sequence}) + "\n")
+
+
+def ntfy_events(url, topic, token, since=""):
+    """Yields ("open", None) once subscribed, then ("message", id) per message, until the stream drops."""
+    query = f"?since={urllib.parse.quote(since, safe='')}" if since else ""
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}/{urllib.parse.quote(topic, safe='')}/json{query}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with http_open(request, NTFY_SILENCE_SECONDS) as response:
+            for line in response:
+                event = json.loads(line)
+                if event.get("event") == "open":
+                    yield "open", None
+                elif event.get("event") == "message":
+                    if not isinstance(event.get("id"), str) or not NTFY_ID_PATTERN.fullmatch(event["id"]):
+                        raise ValidationError(f"ntfy topic {topic} sent a message with an invalid id")
+                    yield "message", event["id"]
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, AttributeError) as error:
+        raise ValidationError(f"ntfy topic {topic} stream dropped: {error}") from error
+    raise ValidationError(f"ntfy topic {topic} stream closed")
+
+
+def ntfy_publish(url, topic, token, title, body):
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}/{urllib.parse.quote(topic, safe='')}",
+        data=body,
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Title": title},
+    )
+    try:
+        with http_open(request, 30) as response:
+            response.read()
+    except (urllib.error.URLError, OSError) as error:
+        raise ValidationError(f"cannot post to ntfy topic {topic}: {error}") from error
+
+
+def write_launchd_follow_agent(destination, label, installer, channel, path, fleet_root, bin_dir, stderr_path, stdout_path):
+    content = {
+        "Label": label,
+        "ProgramArguments": [installer, "follow", channel],
+        "EnvironmentVariables": {"PATH": path, "FLEET_INSTALL_ROOT": fleet_root, "FLEET_INSTALL_BIN_DIR": bin_dir},
+        "StandardErrorPath": stderr_path,
+        "StandardOutPath": stdout_path,
+        "RunAtLoad": True,
+        "KeepAlive": True,
+    }
+    with open(destination, "wb") as output:
+        plistlib.dump(content, output, sort_keys=False)
+
+
 def refresh_darwin_payload(source, destination):
     # Preserve recovery ordering: prune stale libraries first, then publish each
     # file atomically. This is not a tree-wide transaction: a later copy failure
@@ -1608,12 +1821,6 @@ def main():
     helper.add_argument("source", help="crates/flotilla-client/src/sibling.rs")
     helper = sub.add_parser("sibling-commands")
     helper.add_argument("release")
-    helper = sub.add_parser("package-page")
-    helper.add_argument("response")
-    helper.add_argument("package_name")
-    helper.add_argument("output_path")
-    helper = sub.add_parser("package-versions")
-    helper.add_argument("path")
     helper = sub.add_parser("value")
     helper.add_argument("manifest")
     helper.add_argument("expression")
@@ -1678,6 +1885,42 @@ def main():
     helper = sub.add_parser("launchd-tender-agent")
     for argument in ("destination", "label", "tender", "path", "stderr_path", "stdout_path"):
         helper.add_argument(argument)
+    helper = sub.add_parser("launchd-follow-agent")
+    for argument in ("destination", "label", "installer", "channel", "path", "fleet_root", "bin_dir", "stderr_path", "stdout_path"):
+        helper.add_argument(argument)
+    helper = sub.add_parser("follow-config")
+    helper.add_argument("path")
+    helper = sub.add_parser("channel-url")
+    helper.add_argument("api_url")
+    helper.add_argument("config")
+    helper.add_argument("channel")
+    helper = sub.add_parser("channel-fetch")
+    helper.add_argument("url")
+    helper.add_argument("token_file")
+    helper.add_argument("destination")
+    helper.add_argument("etag_file", nargs="?", default="")
+    helper = sub.add_parser("channel-entry")
+    helper.add_argument("path")
+    helper.add_argument("channel")
+    helper.add_argument("platform")
+    helper = sub.add_parser("channel-position")
+    helper.add_argument("state")
+    helper.add_argument("channel")
+    helper.add_argument("sequence", type=int)
+    helper = sub.add_parser("record-channel")
+    helper.add_argument("state")
+    helper.add_argument("channel")
+    helper.add_argument("sequence", type=int)
+    helper = sub.add_parser("followed-channel")
+    helper.add_argument("state")
+    helper = sub.add_parser("ntfy-stream")
+    helper.add_argument("url")
+    helper.add_argument("topic")
+    helper.add_argument("token_file")
+    helper.add_argument("since", nargs="?", default="")
+    helper = sub.add_parser("ntfy-publish")
+    for argument in ("url", "topic", "token_file", "title", "body_file"):
+        helper.add_argument(argument)
     helper = sub.add_parser("darwin-payload")
     helper.add_argument("source")
     helper.add_argument("destination")
@@ -1739,6 +1982,34 @@ def main():
                 args.stderr_path,
                 args.stdout_path,
             )
+        elif args.command == "launchd-follow-agent":
+            write_launchd_follow_agent(args.destination, args.label, args.installer, args.channel, args.path, args.fleet_root,
+                                       args.bin_dir, args.stderr_path, args.stdout_path)
+        elif args.command == "follow-config":
+            for key, value in follow_config(args.path).items():
+                print(f"{key}={value}")
+        elif args.command == "channel-url":
+            print(channel_url(args.api_url, follow_config(args.config), args.channel))
+        elif args.command == "channel-fetch":
+            etag_path = Path(args.etag_file) if args.etag_file else None
+            etag = etag_path.read_text().strip() if etag_path and etag_path.exists() else ""
+            fetched = fetch_channel(args.url, read_secret(args.token_file), args.destination, etag)
+            print("304" if fetched is None else f"200 {fetched}")
+        elif args.command == "channel-entry":
+            print(*channel_entry(args.path, args.channel, args.platform))
+        elif args.command == "channel-position":
+            print(*channel_position(args.state, args.channel, args.sequence))
+        elif args.command == "record-channel":
+            record_channel(args.state, args.channel, args.sequence)
+        elif args.command == "followed-channel":
+            state = read_channel_state(args.state)
+            if state is not None:
+                print(require_channel_name(state["channel"]))
+        elif args.command == "ntfy-stream":
+            for kind, message_id in ntfy_events(args.url, args.topic, read_secret(args.token_file), args.since):
+                print(kind if message_id is None else f"{kind} {message_id}", flush=True)
+        elif args.command == "ntfy-publish":
+            ntfy_publish(args.url, args.topic, read_secret(args.token_file), args.title, Path(args.body_file).read_bytes())
         elif args.command == "darwin-payload":
             refresh_darwin_payload(args.source, args.destination)
         elif args.command == "disarm-confirmation":
@@ -1764,10 +2035,6 @@ def main():
             verify_generation_signature(args.manifest, args.signature, args.trusted_certificate)
         elif args.command == "release":
             validate_release(args.root, json.loads(Path(args.manifest).read_text()), args.platform)
-        elif args.command == "package-page":
-            collect_package_page(args.response, args.package_name, args.output_path)
-        elif args.command == "package-versions":
-            package_versions(args.path)
         elif args.command == "value":
             manifest_value(args.manifest, args.expression)
         elif args.command == "platform-value":

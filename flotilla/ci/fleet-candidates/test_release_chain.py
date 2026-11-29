@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -197,6 +198,80 @@ class FinalizeChainTests(unittest.TestCase):
                     self.assertRaisesRegex(self.finalize.FinalizationError, "invalid format"):
                 self.finalize.parse_args()
         for argv in (["finalize", *common], ["finalize", GENERATION, "--generation-file", "x", *common]):
+            with mock.patch("sys.argv", argv), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                self.finalize.parse_args()
+
+
+class FinalizeChannelTests(unittest.TestCase):
+    """The channel commit, pushed to a bare repository standing in for lab/fleet-channels."""
+
+    FLOTILLA = "d20b3fea94e7" + "0" * 28
+
+    def setUp(self):
+        self.finalize = load("lab-fleet-finalize-darwin")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.remote = self.root / "fleet-channels.git"
+        self.git("init", "--quiet", "--bare", "--initial-branch=main", str(self.remote))
+        seed = self.root / "seed"
+        self.git("clone", "--quiet", str(self.remote), str(seed))
+        (seed / "README").write_text("channels\n")
+        self.git("-C", str(seed), "add", "README")
+        self.git("-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "seed")
+        self.git("-C", str(seed), "push", "--quiet", "origin", "HEAD:refs/heads/main")
+
+    def git(self, *arguments):
+        return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True).stdout
+
+    def generations(self, run):
+        return {
+            "linux-x86_64": {"generation": f"20261120T024335Z-r{run}-fd20b3fea94e7-cdbdee9dc38bd", "manifest_sha256": "a" * 64},
+            "darwin-aarch64": {"generation": f"20261120T030000Z-r{run}-fd20b3fea94e7-cdbdee9dc38bd", "manifest_sha256": "b" * 64},
+        }
+
+    def commit(self, run):
+        return self.finalize.commit_channel(str(self.remote), "main", "dev", "/nonexistent/key", "/nonexistent/known_hosts",
+                                            self.FLOTILLA, self.generations(run))
+
+    def committed(self):
+        return json.loads(self.git("--git-dir", str(self.remote), "show", "main:channels/dev.json"))
+
+    def commits(self):
+        return int(self.git("--git-dir", str(self.remote), "rev-list", "--count", "main"))
+
+    def test_each_finalized_run_moves_the_channel_to_the_next_sequence(self):
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.commit(988), 1)
+            self.assertEqual(self.commit(990), 2)
+        self.assertEqual(self.committed(), {
+            "schema": 1, "channel": "dev", "sequence": 2, "flotilla": self.FLOTILLA, "generations": self.generations(990)})
+        validation.validate_channel(self.committed(), "dev")
+
+    def test_finalizing_the_same_generations_again_commits_nothing(self):
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.commit(988)
+            self.assertEqual(self.commit(988), 1)
+        self.assertEqual(self.commits(), 2)
+
+    def test_a_channel_naming_a_later_run_is_not_moved_back(self):
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.commit(990)
+        with self.assertRaisesRegex(self.finalize.FinalizationError, "from a later run than .*-r988-.*; not moving it back"):
+            self.commit(988)
+        self.assertEqual(self.committed()["sequence"], 1)
+
+    def test_channel_options_go_together(self):
+        common = ["finalize", GENERATION, "--server-url", "https://forge", "--read-token-file", "r", "--package-token-file", "w",
+                  "--package-username", "u", "--trusted-certificate-file", "c", "--expected-identity", "i",
+                  "--expected-team-id", "t", "--expected-entitlements-file", "e"]
+        channel = ["--channel", "dev", "--channel-repository", "git@manchego.lab.flotilla.work:lab/fleet-channels.git",
+                   "--channel-deploy-key", "/etc/lab-fleet-promote/channel-deploy-key",
+                   "--channel-known-hosts", "/etc/lab-fleet-promote/channel-known_hosts"]
+        with mock.patch("sys.argv", [*common, *channel]):
+            args = self.finalize.parse_args()
+        self.assertEqual((args.channel, args.channel_branch), ("dev", "main"))
+        for argv in ([*common, *channel[:2]], [*common, "--channel", "Dev!", *channel[2:]]):
             with mock.patch("sys.argv", argv), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 self.finalize.parse_args()
 

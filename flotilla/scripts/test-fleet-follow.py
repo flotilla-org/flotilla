@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""`fleet-install channel` and `fleet-install follow`, driven through the installer's command line.
+
+Run by scripts/test-fleet-install.sh, which builds the generation fixtures and the process
+doubles (systemctl, loginctl, the package-store curl) this suite installs with. One stand-in
+server plays Forgejo's raw-file API for the channel repository and ntfy's JSON stream and publish
+endpoints; the suite waits on what that server receives, never on a clock.
+"""
+import hashlib
+import json
+import os
+import plistlib
+import queue
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+INSTALLER = os.environ["FLEET_TEST_INSTALLER"]
+ROOT = Path(os.environ["FLEET_TEST_ROOT"])
+FAKE_BIN = os.environ["FLEET_TEST_FAKE_BIN"]
+FIXTURES = Path(os.environ["FLEET_TEST_FIXTURE_ROOT"])
+GENERATION_ONE, GENERATION_TWO, GENERATION_REFUSED = os.environ["FLEET_TEST_GENERATIONS"].split()
+FLOTILLA = {generation: generation.split("-f")[1].split("-c")[0] * 4 for generation in (GENERATION_ONE, GENERATION_TWO, GENERATION_REFUSED)}
+CHANNEL_TOKEN = "channel-token"
+NTFY_TOKEN = "ntfy-token"
+WAIT = 120
+
+
+def manifest_sha256(generation):
+    return hashlib.sha256((FIXTURES / generation / "generation.json").read_bytes()).hexdigest()
+
+
+def channel(sequence, generation, digest=None, platform="linux-x86_64"):
+    return {
+        "schema": 1,
+        "channel": "dev",
+        "sequence": sequence,
+        "flotilla": FLOTILLA[generation][:40],
+        "generations": {platform: {"generation": generation, "manifest_sha256": digest or manifest_sha256(generation)}},
+    }
+
+
+class StandIn:
+    """Forgejo's raw channel file and ntfy's topics, as the follower uses them."""
+
+    def __init__(self):
+        self.channel = None
+        self.reads = queue.Queue()
+        self.connections = queue.Queue()
+        self.posts = queue.Queue()
+        self.streams = []
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                if url.path == "/api/v1/repos/lab/fleet-channels/raw/channels/dev.json":
+                    stand_in.serve_channel(self, parse_qs(url.query))
+                elif url.path == "/fleet-channels/json":
+                    stand_in.serve_stream(self, parse_qs(url.query).get("since", [None])[0])
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                if self.path != "/fleet-status" or self.headers.get("Authorization") != f"Bearer {NTFY_TOKEN}":
+                    self.send_error(403)
+                    return
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                stand_in.posts.put((self.headers.get("Title"), body))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        for stream in self.streams:
+            stream.put(None)
+        self.server.shutdown()
+        self.server.server_close()
+
+    def serve_channel(self, handler, query):
+        if handler.headers.get("Authorization") != f"token {CHANNEL_TOKEN}" or query.get("ref") != ["main"]:
+            handler.send_error(403)
+            return
+        content = json.dumps(self.channel).encode()
+        etag = f'"{hashlib.sha256(content).hexdigest()}"'
+        unchanged = handler.headers.get("If-None-Match") == etag
+        self.reads.put(304 if unchanged else 200)
+        handler.send_response(304 if unchanged else 200)
+        handler.send_header("ETag", etag)
+        handler.send_header("Content-Length", "0" if unchanged else str(len(content)))
+        handler.end_headers()
+        if not unchanged:
+            handler.wfile.write(content)
+
+    def serve_stream(self, handler, since):
+        if handler.headers.get("Authorization") != f"Bearer {NTFY_TOKEN}":
+            handler.send_error(403)
+            return
+        events = queue.Queue()
+        self.streams.append(events)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/x-ndjson")
+        handler.end_headers()
+        handler.wfile.write(b'{"id":"open","event":"open","topic":"fleet-channels"}\n')
+        handler.wfile.flush()
+        self.connections.put((since, events))
+        while (message := events.get()) is not None:
+            handler.wfile.write(json.dumps({"id": message, "event": "message", "topic": "fleet-channels",
+                                            "message": "channel refs/heads/main 0000"}).encode() + b"\n")
+            handler.wfile.flush()
+
+
+class FollowTests(unittest.TestCase):
+    def setUp(self):
+        self.stand_in = StandIn()
+        self.addCleanup(self.stand_in.close)
+        self.home = Path(tempfile.mkdtemp(dir=ROOT, prefix="follow-home."))
+        config = self.home / ".config/flotilla"
+        config.mkdir(parents=True)
+        for name, token in (("fleet-reader-token", "test-token"), ("fleet-channel-token", CHANNEL_TOKEN),
+                            ("fleet-ntfy-token", NTFY_TOKEN)):
+            (config / name).write_text(token + "\n")
+            (config / name).chmod(0o600)
+        (config / "fleet-follow.json").write_text(json.dumps({"ntfy_url": self.stand_in.url}))
+        self.fleet_root = self.home / ".local/opt/flotilla-fleet"
+        self.systemctl_log = Path(f"{self.home}.systemctl.log")
+        self.followers = []
+        self.addCleanup(self.stop_followers)
+
+    def stop_followers(self):
+        for follower in self.followers:
+            if follower.poll() is None:
+                follower.kill()
+                follower.wait()
+
+    def environment(self, darwin=False):
+        platform = {
+            "FLEET_INSTALL_UNAME_S": "Darwin",
+            "FLEET_INSTALL_UNAME_M": "arm64",
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "LAUNCHCTL_LOG": f"{self.home}.launchctl.log",
+            "LAUNCHCTL_STATE": f"{self.home}/launchctl-state",
+            "CODESIGN_LOG": f"{self.home}.codesign.log",
+            "FLEET_INSTALL_ROOT": str(self.fleet_root),
+            "FLEET_INSTALL_TESTING": "1",
+            "FLEET_INSTALL_TEST_CODESIGN": f"{FAKE_BIN}/codesign",
+        } if darwin else {"FLEET_INSTALL_UNAME_S": "Linux", "FLEET_INSTALL_UNAME_M": "x86_64"}
+        return {
+            **os.environ,
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "PATH": f"{self.home}/.local/bin:{FAKE_BIN}:{os.environ['PATH']}",
+            "SHELL": f"{FAKE_BIN}/zsh",
+            "LOGIN_SHELL_PATH": f"{self.home}/.local/bin:{FAKE_BIN}:/usr/bin:/bin",
+            "FIXTURE_ROOT": str(FIXTURES),
+            "SYSTEMCTL_LOG": str(self.systemctl_log),
+            "LOGINCTL_LOG": f"{self.home}.loginctl.log",
+            "TENDER_LOG": f"{self.home}.tender.log",
+            **platform,
+            "FLEET_INSTALL_API_URL": f"{self.stand_in.url}/api/v1",
+            "FLEET_INSTALL_PACKAGE_URL": "https://test.invalid/api/packages",
+            "FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS": "30",
+        }
+
+    def install(self, *args, expect=0, darwin=False):
+        result = subprocess.run([INSTALLER, *args], env=self.environment(darwin), capture_output=True, text=True)
+        self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def install_from_channel(self, sequence, generation):
+        self.stand_in.channel = channel(sequence, generation)
+        self.install("channel", "dev")
+        self.assertEqual(self.read(), 200)
+
+    def current(self):
+        return os.path.basename(os.readlink(self.fleet_root / "current"))
+
+    def follow(self):
+        log = open(f"{self.home}.follow.{len(self.followers)}.log", "w+")
+        self.addCleanup(log.close)
+        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(), stdout=log, stderr=subprocess.STDOUT)
+        self.followers.append(follower)
+        follower.log = log
+        return follower
+
+    def connected(self):
+        return self.stand_in.connections.get(timeout=WAIT)
+
+    def read(self):
+        return self.stand_in.reads.get(timeout=WAIT)
+
+    def post(self):
+        return self.stand_in.posts.get(timeout=WAIT)
+
+    def ended(self, follower, events):
+        events.put(None)
+        follower.wait(timeout=WAIT)
+        follower.log.seek(0)
+        output = follower.log.read()
+        self.assertNotEqual(follower.returncode, 0, output)
+        self.assertIn("the fleet-channels stream dropped", output)
+        return output
+
+    def test_channel_installs_the_generation_it_pins_and_starts_the_follower(self):
+        self.stand_in.channel = channel(5, GENERATION_ONE)
+        output = self.install("channel", "dev")
+        self.assertIn(f"channel dev sequence 5 names {GENERATION_ONE}", output)
+        self.assertEqual(self.current(), GENERATION_ONE)
+        unit = (self.home / ".config/systemd/user/fleet-follow.service").read_text()
+        self.assertIn('ExecStart="%h/.local/opt/flotilla-fleet/current/install.sh" follow dev\n', unit)
+        calls = self.systemctl_log.read_text().splitlines()
+        self.assertIn("--user enable fleet-follow.service", calls)
+        self.assertEqual(calls[-1], "--user restart fleet-follow.service")
+
+    def test_darwin_channel_install_bootstraps_the_follow_agent_and_never_unloads_it(self):
+        self.stand_in.channel = channel(5, GENERATION_ONE, platform="darwin-aarch64")
+        self.install("channel", "dev", darwin=True)
+        self.stand_in.channel = channel(6, GENERATION_TWO, platform="darwin-aarch64")
+        self.install("channel", "dev", darwin=True)
+        self.assertEqual(self.current(), GENERATION_TWO)
+        agent = self.home / "Library/LaunchAgents/work.flotilla.fleet-follow.plist"
+        with open(agent, "rb") as plist:
+            content = plistlib.load(plist)
+        self.assertEqual(content["ProgramArguments"], [f"{self.fleet_root}/current/install.sh", "follow", "dev"])
+        self.assertEqual(content["EnvironmentVariables"]["FLEET_INSTALL_ROOT"], str(self.fleet_root))
+        self.assertTrue(content["KeepAlive"])
+        calls = [line.split("|")[0] for line in Path(f"{self.home}.launchctl.log").read_text().splitlines()
+                 if "work.flotilla.fleet-follow" in line]
+        uid = os.getuid()
+        self.assertEqual(calls, [f"enable gui/{uid}/work.flotilla.fleet-follow", f"print gui/{uid}/work.flotilla.fleet-follow",
+                                 f"bootstrap gui/{uid} {agent}",
+                                 f"enable gui/{uid}/work.flotilla.fleet-follow", f"print gui/{uid}/work.flotilla.fleet-follow",
+                                 f"kickstart -k gui/{uid}/work.flotilla.fleet-follow"])
+
+    def test_channel_refuses_a_manifest_other_than_the_one_it_pins(self):
+        self.stand_in.channel = channel(5, GENERATION_ONE, digest="0" * 64)
+        output = self.install("channel", "dev", expect=1)
+        self.assertIn(f"not the {'0' * 64} channel dev pins; nothing changed", output)
+        self.assertFalse((self.fleet_root / "current").exists())
+        self.assertFalse((self.home / ".config/systemd/user/fleet-follow.service").exists())
+
+    def test_channel_refuses_a_lower_sequence(self):
+        self.stand_in.channel = channel(7, GENERATION_ONE)
+        self.install("channel", "dev")
+        self.stand_in.channel = channel(6, GENERATION_TWO)
+        output = self.install("channel", "dev", expect=1)
+        self.assertIn("channel dev is at sequence 6, lower than sequence 7 this host already installed from", output)
+        self.assertEqual(self.current(), GENERATION_ONE)
+
+    def test_status_names_what_the_followed_channel_names(self):
+        self.stand_in.channel = channel(5, GENERATION_ONE)
+        self.install("channel", "dev")
+        self.stand_in.channel = channel(6, GENERATION_TWO)
+        status = self.install("status")
+        self.assertIn(f"current: {GENERATION_ONE} (peer protocol 20)", status)
+        self.assertIn(f"channel: dev sequence 6 names {GENERATION_TWO} (peer protocol 21)", status)
+        self.assertIn("warning: peer protocol changes from 20 to 21", status)
+
+    def test_follower_installs_a_moved_channel_reports_and_continues_as_the_new_installer(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        follower = self.follow()
+        since, events = self.connected()
+        self.assertIsNone(since)
+        self.assertEqual(self.read(), 200)
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        events.put("m1")
+        self.assertEqual(self.read(), 200)
+        title, body = self.post()
+        self.assertEqual(title, f"fleet-install {os.uname().nodename.split('.')[0]}")
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", body)
+        self.assertEqual(self.current(), GENERATION_TWO)
+        # The same process, now the new generation's installer, subscribes from the message it
+        # acted on and reads the channel again: unchanged.
+        since, events = self.connected()
+        self.assertEqual(since, "m1")
+        self.assertEqual(self.read(), 304)
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+
+    def test_failed_install_reports_unhealthy_and_is_not_retried_until_the_channel_moves(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        follower = self.follow()
+        _, events = self.connected()
+        self.assertEqual(self.read(), 200)
+        self.stand_in.channel = channel(2, GENERATION_REFUSED)
+        events.put("m1")
+        self.assertEqual(self.read(), 200)
+        _, body = self.post()
+        self.assertIn(f"UNHEALTHY: installing generation {GENERATION_REFUSED} from channel dev sequence 2 failed", body)
+        self.assertIn(f"current is {GENERATION_ONE}", body)
+        self.assertIn("incoming installer refused activation", body)
+        since, events = self.connected()
+        self.assertEqual(self.read(), 304)
+        events.put("m2")
+        self.assertEqual(self.read(), 304)
+        self.ended(follower, events)
+        # A restarted follower reads the same channel and still does not retry it.
+        follower = self.follow()
+        since, events = self.connected()
+        self.assertEqual(since, "m2")
+        self.assertEqual(self.read(), 304)
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+        self.assertEqual(self.current(), GENERATION_ONE)
+
+    def test_hold_file_pauses_following_until_released(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        hold = self.home / ".config/flotilla/fleet-follow.hold"
+        hold.touch()
+        follower = self.follow()
+        _, events = self.connected()
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        events.put("m1")
+        output = self.ended(follower, events)
+        self.assertEqual(output.count("following dev is held"), 2)
+        self.assertTrue(self.stand_in.reads.empty())
+        self.assertEqual(self.current(), GENERATION_ONE)
+        hold.unlink()
+        follower = self.follow()
+        self.connected()
+        self.assertEqual(self.read(), 200)
+        _, body = self.post()
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO}", body)
+        _, events = self.connected()
+        self.ended(follower, events)
+
+
+if __name__ == "__main__":
+    unittest.main()
