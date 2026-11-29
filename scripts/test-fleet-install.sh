@@ -22,10 +22,11 @@ fail() {
 
 # An incomplete installer/module deployment refuses before creating fleet state,
 # for both download selection and mutations (including rollback).
-for operation in latest 20260815T210000Z-r1-f111111111111-caaaaaaaaaaaa rollback --prune; do
+for operation in 'channel dev' 20260815T210000Z-r1-f111111111111-caaaaaaaaaaaa rollback --prune; do
+  # shellcheck disable=SC2086
   if FLEET_INSTALL_ROOT="$test_root/missing-validator-root" \
     FLEET_GENERATION_VALIDATOR="$test_root/missing-validator.py" \
-    bash "$installer" "$operation" >"$test_root/missing-validator.log" 2>&1; then
+    bash "$installer" $operation >"$test_root/missing-validator.log" 2>&1; then
     fail "missing validator allowed $operation"
   fi
   grep -Fq 'generation validator is missing or unreadable:' "$test_root/missing-validator.log" \
@@ -277,15 +278,6 @@ source_generation_one="20260815T205500Z-r1-f111111111111-caaaaaaaaaaaa"
 add_darwin_derivative "$generation_one" "$source_generation_one" 20
 add_darwin_derivative "$generation_two" "$source_generation_two" 21
 
-cat >"$fixture_root/packages-page-1.json" <<JSON
-[
-  {"type":"generic","name":"flotilla-fleet","version":"$generation_one","created_at":"2026-08-15T21:00:00Z"},
-  {"type":"generic","name":"another-package","version":"ignored","created_at":"2026-08-15T23:00:00Z"},
-  {"type":"generic","name":"flotilla-fleet","version":"$generation_two","created_at":"2026-08-15T22:00:00Z"},
-  {"type":"generic","name":"flotilla-fleet","version":"$generation_incomplete","created_at":"2026-08-15T22:50:00Z"}
-]
-JSON
-
 cat >"$fake_bin/curl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -302,12 +294,6 @@ while (($#)); do
   esac
 done
 [[ -n "$destination" && -n "$url" ]]
-if [[ "$url" == *'/api/v1/packages/'* ]]; then
-  page="${url##*page=}"
-  source="$FIXTURE_ROOT/packages-page-$page.json"
-  if [[ ! -f "$source" ]]; then printf '[]\n' >"$destination"; else cp "$source" "$destination"; fi
-  exit 0
-fi
 generation="$(basename "$(dirname "$url")")"
 file="$(basename "$url")"
 source="$FIXTURE_ROOT/$generation/$file"
@@ -414,7 +400,16 @@ if [[ -L "$FLEET_INSTALL_ROOT/current" ]]; then
 fi
 printf '%s|%s\n' "$*" "$current" >>"$LAUNCHCTL_LOG"
 # Process boundary double: model launchd registration separately from its process.
-# Tender is a separate launchd job: its registration is kept apart from flotillad's.
+# Tender and the follower are separate launchd jobs: their registrations are kept apart from flotillad's.
+if [[ "$*" == *work.flotilla.fleet-follow* ]]; then
+  case "$1" in
+    print) [[ -f "$LAUNCHCTL_STATE.follow.loaded" ]] || exit 1 ;;
+    bootout) rm -f "$LAUNCHCTL_STATE.follow.loaded" ;;
+    bootstrap) touch "$LAUNCHCTL_STATE.follow.loaded" ;;
+    kickstart) [[ -f "$LAUNCHCTL_STATE.follow.loaded" ]] || exit 1 ;;
+  esac
+  exit 0
+fi
 if [[ "$*" == *work.flotilla.tender* ]]; then
   case "$1" in
     print) [[ -f "$LAUNCHCTL_STATE.tender.loaded" ]] || exit 1 ;;
@@ -695,11 +690,8 @@ grep -Fq 'tender answers identity' "$test_root/linux-dev-mode-install.out" \
 
 status="$(run_installer status 2>"$test_root/status.err")"
 grep -Fq "current: $generation_one (peer protocol 20)" <<<"$status" || fail 'status omitted current manifest protocol'
-grep -Fq "latest:  $generation_two (peer protocol 21)" <<<"$status" || fail 'status selected the wrong promoted generation'
+grep -Fq 'channel:' <<<"$status" && fail 'status named a channel on a host that installs from none'
 grep -Fq 'fleet:   unavailable (daemon not running)' <<<"$status" || fail 'status did not report unavailable fleet spread'
-grep -Fq 'warning: peer protocol changes from 20 to 21' <<<"$status" || fail 'status omitted wire-bump warning'
-grep -Fq "skipping incomplete linux-x86_64-gnu2.36 generation $generation_incomplete" "$test_root/status.err" \
-  || fail 'latest did not explain why it skipped an incomplete generation'
 
 # The binary owns grouping and response validation; the shell only delegates.
 fleet_spread=$'fleet wire generations:\n  generation-fixture: host-fixture (local)'
@@ -715,14 +707,6 @@ fi
 grep -Fq "generation $generation_incomplete is not complete for linux-x86_64-gnu2.36" \
   "$test_root/incomplete-exact.out" || fail 'incomplete exact-generation error was unclear'
 
-if FAIL_MANIFEST_FOR="$generation_two" run_installer status >"$test_root/latest-fetch.out" 2>&1; then
-  fail 'latest silently downgraded after a promoted-generation fetch failure'
-fi
-grep -Fq "generation manifest request returned HTTP 503" "$test_root/latest-fetch.out" \
-  || fail 'latest hid the promoted-generation fetch failure'
-if grep -Fq "could not verify advertised generation $generation_two" "$test_root/latest-fetch.out"; then
-  fail 'fatal generation fetch was incorrectly treated as a skippable generation'
-fi
 
 before_manifest="$(file_sha256 "$test_root/home/.local/opt/flotilla-fleet/releases/$generation_one/manifest.json")"
 printf '# managed by fleet-install\nstale unit\n' >"$unit"
@@ -849,16 +833,16 @@ for _ in {1..50}; do
 done
 [[ -n "$orphan_confirmation_log" ]] || fail 'detached watchdog did not retain a completed rollback audit log'
 
-POST_INSTALL_LOG="$test_root/post-install.log" DAEMON_RUNNING=1 STOP_FAIL=0 run_installer latest >"$test_root/latest.out"
-grep -Fq "handing off activation to generation $generation_two installer" "$test_root/latest.out" \
+POST_INSTALL_LOG="$test_root/post-install.log" DAEMON_RUNNING=1 STOP_FAIL=0 run_installer "$generation_two" >"$test_root/upgrade.out"
+grep -Fq "handing off activation to generation $generation_two installer" "$test_root/upgrade.out" \
   || fail 'upgrade did not adopt the incoming generation installer'
-grep -Fq "generation $generation_two confirmed healthy" "$test_root/latest.out" \
+grep -Fq "generation $generation_two confirmed healthy" "$test_root/upgrade.out" \
   || fail 'healthy Linux upgrade was not confirmed'
 compgen -G "$test_root/home/.local/opt/flotilla-fleet/.confirmation.*.log" >/dev/null \
   && fail 'completed health watchdog left a confirmation log behind'
-grep -Fq "$generation_one -> $generation_two" "$test_root/latest.out" || fail 'latest did not print the exact transition'
-grep -Fq 'daemon stop requested' "$test_root/latest.out" || fail 'running daemon was not stopped before switching'
-test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_two" || fail 'latest did not select newest promoted generation'
+grep -Fq "$generation_one -> $generation_two" "$test_root/upgrade.out" || fail 'upgrade did not print the exact transition'
+grep -Fq 'daemon stop requested' "$test_root/upgrade.out" || fail 'running daemon was not stopped before switching'
+test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_two" || fail 'upgrade did not select the requested generation'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/previous")" = "$generation_one" || fail 'switch did not record previous generation'
 if leftover_work_dirs="$(compgen -G "$test_root/home/.local/opt/flotilla-fleet/.fleet-install.*")"; then
   fail "successful upgrade left fleet-install work directories behind: $leftover_work_dirs"
@@ -868,9 +852,9 @@ fi
 expected_post_install="$test_root/home/.local/opt/flotilla-fleet/releases/$generation_two/bin/flotilla"
 grep -Fq "$expected_post_install|--socket $test_root/home/.config/flotilla/run/flotilla.sock --json fleet post-install --cleat-bin $test_root/home/.local/opt/flotilla-fleet/releases/$generation_two/bin/cleat --generation $generation_two --diagnostics-dir $test_root/home/.local/opt/flotilla-fleet/diagnostics" "$test_root/post-install.log" \
   || fail 'roll did not invoke the incoming post-install binary with its cleat and diagnostics paths'
-grep -Fq 'post-install fixture report' "$test_root/latest.out" || fail 'post-install report was swallowed'
+grep -Fq 'post-install fixture report' "$test_root/upgrade.out" || fail 'post-install report was swallowed'
 # The managed launcher's `flotilla table` finds the generation's sibling and its build check passes.
-grep -Fxq 'fleet-install: flotilla table runs flotilla-table of build 222222222222' "$test_root/latest.out" \
+grep -Fxq 'fleet-install: flotilla table runs flotilla-table of build 222222222222' "$test_root/upgrade.out" \
   || fail 'roll did not check the generation sibling through the launcher'
 # Post-install failure cannot undo the confirmed incoming generation.
 if POST_INSTALL_EXIT=7 run_installer "$generation_two" >"$test_root/post-install-failed.out" 2>&1; then
@@ -1379,8 +1363,9 @@ run_pushed_installer() {
     FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=30 \
     "$installer" "$@"
 }
-for operand in latest status rollback --prune; do
-  if run_pushed_installer --from "$fixture_root" "$operand" >"$test_root/pushed-refused.out" 2>&1; then
+for operand in 'channel dev' 'follow dev' status rollback --prune; do
+  # shellcheck disable=SC2086
+  if run_pushed_installer --from "$fixture_root" $operand >"$test_root/pushed-refused.out" 2>&1; then
     fail "--from accepted $operand"
   fi
   grep -Fq -- '--from installs a named generation only' "$test_root/pushed-refused.out" \
@@ -1585,6 +1570,11 @@ fi
 grep -Fq "failed health confirmation; rolled back to $generation_one" "$test_root/default-rollback.out" \
   || fail 'the default no longer rolls an unhealthy generation back'
 test "$(link_generation "$default_home/.local/opt/flotilla-fleet/current")" = "$generation_one" || fail 'the default rollback did not restore'
+
+# Channel installs and the follower, against a stand-in Forgejo and ntfy.
+FLEET_TEST_INSTALLER="$installer" FLEET_TEST_ROOT="$test_root" FLEET_TEST_FAKE_BIN="$fake_bin" \
+  FLEET_TEST_FIXTURE_ROOT="$fixture_root" FLEET_TEST_GENERATIONS="$generation_one $generation_two $generation_handoff_failure" \
+  python3 "$repo_root/scripts/test-fleet-follow.py"
 
 # The module unit tests cover Darwin copy policy through its public function.
 "$repo_root/scripts/test-fleet-canary.sh"

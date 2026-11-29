@@ -1,8 +1,95 @@
 # Fleet installation and macOS privacy
 
-Run `scripts/fleet-install latest` (or a generation ID) using the configured
-fleet reader credential. `scripts/fleet-install rollback` restores the previous
-verified generation. `status` reports the selection and wire generations.
+A host follows a release channel: `fleet-install follow <channel>` runs as its
+own user service and installs each generation the channel moves to (see
+[Release channels](#release-channels)). `scripts/fleet-install channel <channel>`
+installs what a channel names once, and `scripts/fleet-install <generation>`
+installs a named generation by hand, using the configured fleet reader
+credential. `scripts/fleet-install rollback` restores the previous verified
+generation. `status` reports the current generation, what the followed channel
+names, and the wire generations.
+
+## Release channels
+
+A roll is one dispatch. A successful `fleet-candidates` run wakes raclette's
+promote follower (`ci/fleet-candidates/lab-fleet-promote-follow`), which starts
+the promotion chain; the chain's finalize commits the channel file; each host's
+follower sees the commit and installs.
+
+The channel file is the authority. `channels/<channel>.json` on the `main`
+branch of `lab/fleet-channels` on the lab Forgejo names, for each platform, one
+generation and the sha256 of its `generation.json`:
+
+```json
+{
+  "schema": 1,
+  "channel": "dev",
+  "sequence": 1002,
+  "flotilla": "<full commit>",
+  "generations": {
+    "linux-x86_64":   {"generation": "<generation>", "manifest_sha256": "<sha256 of that generation.json>"},
+    "darwin-aarch64": {"generation": "<generation>", "manifest_sha256": "<sha256>"}
+  }
+}
+```
+
+The manifest digest pins the exact `generation.json`; everything below it is
+verified as for a named install (archive digests, the Darwin Developer ID
+signature, data validation, health, and the commit descending from live).
+`sequence` only rises: a host records the channel and the sequence it last acted
+on in `~/.local/opt/flotilla-fleet/channel.json`, and refuses a lower one.
+Moving a channel needs push permission on `lab/fleet-channels`; there is no
+signing key. Keep the file at `schema: 1` and the `__activate` handoff unchanged
+across installer generations: an installer of any generation reads both.
+
+`fleet-install channel <channel>` reads the channel, installs the generation it
+names for this platform, and from then on writes and starts the follower beside
+flotillad and Tender on every activation.
+
+### The follower
+
+`fleet-install follow <channel>` runs as `fleet-follow.service` (a systemd user
+unit) on Linux and the `work.flotilla.fleet-follow` launch agent on macOS,
+independent of flotillad. Both run `current/install.sh`, so after an install the
+follower continues as the new generation's installer. It:
+
+1. subscribes to the ntfy topic `fleet-channels` (`/fleet-channels/json`, with
+   `?since=<last message id>` once it has seen one);
+2. reads the channel file with a conditional GET on the Forgejo raw-file API;
+3. when this platform's generation differs from current and the sequence is
+   newer, runs the install path, then posts the result to the ntfy topic
+   `fleet-status`: `HEALTHY`, or `UNHEALTHY` with the tail of the install log;
+4. waits for the next message, and reads the channel again on each one.
+
+A dropped stream ends the process and its service manager reconnects it after
+a few seconds; every connect reads the channel again. There is no timer and no
+fixed poll. A failed install is not retried until the channel moves: the
+sequence is recorded once the pinned manifest is verified. While the hold file
+exists the follower reads nothing and installs nothing; remove it and restart the
+follower (`systemctl --user restart fleet-follow.service`, or `launchctl
+kickstart -k gui/$(id -u)/work.flotilla.fleet-follow`), or the next channel
+message resumes it. A manual install while following restarts the follower so it
+runs the installer now current; the follower does not move the host until the
+channel moves again.
+
+Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
+`FLEET_INSTALL_FOLLOW_CONFIG`), a JSON object whose keys all default:
+
+| Key | Default |
+| --- | --- |
+| `ntfy_url` | `https://ntfy.lab.flotilla.work` |
+| `ntfy_token_file` | `~/.config/flotilla/fleet-ntfy-token` (subscribes to `fleet-channels`, publishes to `fleet-status`) |
+| `channels_topic` | `fleet-channels` |
+| `status_topic` | `fleet-status` |
+| `candidates_topic` | `fleet-candidates` (raclette's promote follower) |
+| `channel_token_file` | `~/.config/flotilla/fleet-channel-token` (a Forgejo token that reads `lab/fleet-channels`) |
+| `channel_repository` | `lab/fleet-channels` |
+| `channel_ref` | `main` |
+| `hold_file` | `~/.config/flotilla/fleet-follow.hold` |
+
+Token files hold one token and have mode `0600`. ntfy is called with
+`Authorization: Bearer <token>`; the channel is read from
+`$FLEET_INSTALL_API_URL/repos/<channel_repository>/raw/channels/<channel>.json?ref=<channel_ref>`.
 
 ## Sibling binaries
 
@@ -152,7 +239,7 @@ setting it below 60 seconds can expire before the first pending warning.
 Flags precede `--skip-canary`, `--canary`, or the operation, for example:
 
 ```sh
-scripts/fleet-install --min-free-bytes 8589934592 --max-wait-seconds 900 latest
+scripts/fleet-install --min-free-bytes 8589934592 --max-wait-seconds 900 channel dev
 ```
 
 ### No automatic rollback
@@ -244,8 +331,7 @@ The daemon need not be restarted to resume provisioning.
 
 ## Pre-activation canary on feta
 
-After finalization, every normal `fleet-install latest` or explicit-generation
-install gates activation on a canary on feta. Before any launch service or
+After finalization, every normal channel or explicit-generation install gates activation on a canary on feta. Before any launch service or
 `current` link changes, the incoming installer stages that generation on feta
 and runs its own unpacked `flotillad`, `flotilla`, and `cleat`. Consumers on other
 hosts send the incoming installer and validator over authenticated, batch-mode
@@ -299,7 +385,7 @@ recorded by that canary and its `/tmp/fleet-canary.*` directory.
 
 `fleet-install --canary <generation>` stages and probes without activation and
 is accepted only on feta. For an explicit emergency bypass, use
-`fleet-install --skip-canary <generation>` (or `--skip-canary latest`); every
+`fleet-install --skip-canary <generation>`; every
 activation prints a warning identifying `FLEET_INSTALL_SKIP_CANARY=1`, which can
 also be set explicitly in the environment. Rollback retains the previous-generation path and
 does not run a new canary. The real-Codex optional probe is not implemented.

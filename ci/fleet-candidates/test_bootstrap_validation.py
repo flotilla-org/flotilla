@@ -258,8 +258,8 @@ class BootstrapValidationTests(unittest.TestCase):
                 self.assertNotIn(path, validation.REQUIRED_PAYLOAD)
             self.assertFalse(validation.allowed_payload("share/other/xterm-ghostty", platform))
 
-    # Exercise the executable boundary with installer argument ordering, including
-    # a dash-leading package name. Validation failures produce concise refusals.
+    # Exercise the executable boundary with installer argument ordering.
+    # Validation failures produce concise refusals.
     def test_cli_dispatch(self):
         def run(*args):
             return subprocess.run([sys.executable, validation.__file__, *map(str, args)], capture_output=True, text=True)
@@ -281,13 +281,6 @@ class BootstrapValidationTests(unittest.TestCase):
             result = run(*args)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, expected)
-        page = self.root / "page.json"
-        rows = self.root / "rows.jsonl"
-        page.write_text(json.dumps([{"type": "generic", "name": "-fleet", "created_at": "today", "version": "v1"}]))
-        result = run("package-page", "--", page, "-fleet", rows)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "1\n")
-        self.assertEqual(json.loads(rows.read_text()), ["today", "v1"])
         broken = self.root / "broken"
         broken.write_text("not an archive or plist")
         for args in (("value", manifest, "missing"), ("extract", broken, self.root / "out", "linux"),
@@ -327,25 +320,6 @@ class BootstrapValidationTests(unittest.TestCase):
         path.write_text("not json")
         self.assertEqual(output(validation.protocol_version, path), "")
         self.assertEqual(output(validation.protocol_version, self.root / "missing"), "")
-
-    # Pagination counts every row, appends only exact generic package matches,
-    # and sorts complete versions by creation time/version, retaining duplicates.
-    def test_package_pages_and_order(self):
-        response = self.root / "page.json"
-        rows = self.root / "rows.jsonl"
-        pages = [[], [{"type": "generic", "name": "fleet", "created_at": "b", "version": "2"},
-                     {"type": "generic", "name": "other", "created_at": "z", "version": "bad"},
-                     {"type": "npm", "name": "fleet", "created_at": "z", "version": "bad"}],
-                 [{"type": "generic", "name": "fleet", "created_at": "a", "version": "1"},
-                  {"type": "generic", "name": "fleet", "created_at": "b", "version": "2"},
-                  {"type": "generic", "name": "fleet", "version": "incomplete"}]]
-        for page in pages:
-            response.write_text(json.dumps(page))
-            self.assertEqual(output(validation.collect_package_page, response, "fleet", rows), f"{len(page)}\n")
-        self.assertEqual(output(validation.package_versions, rows), "2\n2\n1\n")
-        response.write_text("{}")
-        with self.assertRaisesRegex(validation.ValidationError, "not an array"):
-            validation.collect_package_page(response, "fleet", rows)
 
     def archive(self, entries):
         path = self.root / "bundle.tar.gz"

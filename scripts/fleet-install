@@ -12,7 +12,9 @@ readonly SYSTEMD_USER_DIR="${FLEET_INSTALL_SYSTEMD_USER_DIR:-${XDG_CONFIG_HOME:-
 readonly LAUNCH_AGENT_DIR="${FLEET_INSTALL_LAUNCH_AGENT_DIR:-$HOME/Library/LaunchAgents}"
 readonly LAUNCH_AGENT_LABEL="work.flotilla.flotillad"
 readonly TENDER_LAUNCH_AGENT_LABEL="work.flotilla.tender"
+readonly FOLLOW_LAUNCH_AGENT_LABEL="work.flotilla.fleet-follow"
 readonly DAEMON_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/flotilla"
+readonly FOLLOW_CONFIG="${FLEET_INSTALL_FOLLOW_CONFIG:-$DAEMON_CONFIG_DIR/fleet-follow.json}"
 readonly DAEMON_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/flotilla"
 readonly DAEMON_INSTALL_MARKER="$DAEMON_CONFIG_DIR/run/install-in-progress"
 readonly DAEMON_INSTALL_WINDOW_LOCK="$DAEMON_CONFIG_DIR/run/install-window.lock"
@@ -24,6 +26,10 @@ readonly CURRENT_LINK="$FLEET_ROOT/current"
 readonly DARWIN_TCC_ROOT="$FLEET_ROOT/tcc"
 readonly PREVIOUS_LINK="$FLEET_ROOT/previous"
 readonly PENDING_CONFIRMATION="$FLEET_ROOT/.pending-confirmation"
+# The channel this host installs from and the last sequence it acted on: a lower one is refused.
+readonly CHANNEL_STATE="$FLEET_ROOT/channel.json"
+readonly FOLLOW_SINCE="$FLEET_ROOT/.follow-since"
+readonly FOLLOW_ETAG="$FLEET_ROOT/.follow-etag"
 readonly TRUSTED_APPLE_TEAM_ID="973L4GV58R"
 readonly FLEET_INSTALL_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -n "${FLEET_GENERATION_VALIDATOR:-}" ]]; then
@@ -50,6 +56,9 @@ DAEMON_INSTALL_MARKER_HELD=0
 DAEMON_INSTALL_WINDOW_OPEN=0
 DAEMON_SERVICE_DISABLED=0
 TENDER_SERVICE_DISABLED=0
+FOLLOW_SERVICE_DISABLED=0
+FOLLOWED_CHANNEL=""
+STREAM_PID=""
 DARWIN_RECOVERY_GENERATION=""
 CONFIRMATION_PID=""
 CONFIRMATION_LOG=""
@@ -90,6 +99,7 @@ cleanup() {
     fi
   fi
   end_darwin_install_window
+  [[ -z "$STREAM_PID" ]] || kill "$STREAM_PID" 2>/dev/null || true
   [[ -z "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
   if ((INSTALL_LOCK_HELD)); then
     python3 "$GENERATION_VALIDATOR" release-lock -- "$INSTALL_LOCK_PATH" "$INSTALL_LOCK_OWNER"
@@ -191,41 +201,6 @@ download_generation_manifest() {
   return "$rc"
 }
 
-latest_generation() {
-  make_work_dir
-  local page=1
-  local all="$WORK_DIR/packages.jsonl"
-  : >"$all"
-  while true; do
-    local response="$WORK_DIR/packages-$page.json"
-    download "$FLEET_API_URL/packages/$FLEET_OWNER?type=generic&q=$FLEET_PACKAGE&limit=100&page=$page" "$response"
-    local count
-    count="$(python3 "$GENERATION_VALIDATOR" package-page -- "$response" "$FLEET_PACKAGE" "$all"
-)"
-    [[ "$count" =~ ^[0-9]+$ ]] || die 'invalid package listing response'
-    (( count == 100 )) || break
-    ((page += 1))
-  done
-  local candidate index=0
-  while IFS= read -r candidate; do
-    index=$((index + 1))
-    local result
-    if fetch_generation_manifest "$candidate" "$WORK_DIR/latest-$index-generation.json"; then
-      printf '%s\n' "$candidate"
-      return 0
-    else
-      result=$?
-    fi
-    if ((result == GENERATION_INCOMPLETE_EXIT)); then
-      printf 'fleet-install: skipping incomplete %s generation %s\n' "$PLATFORM" "$candidate" >&2
-      continue
-    fi
-    die "could not verify advertised generation $candidate"
-  done < <(python3 "$GENERATION_VALIDATOR" package-versions -- "$all"
-)
-  die "Forgejo has no completed $PLATFORM flotilla-fleet generations"
-}
-
 # Copies one file of a generation from the pushed package directory, laid out
 # like the package store (<dir>/<generation>/<file>). A missing manifest means
 # the generation is incomplete, as a 404 does for the store.
@@ -276,6 +251,177 @@ require_generation_manifest() {
     die "generation $generation is not complete for $PLATFORM"
   fi
   die "could not fetch requested generation $generation"
+}
+
+# The follower's configuration: endpoints, topics and credential paths, from FOLLOW_CONFIG over
+# the defaults generation_validation.py documents.
+load_follow_config() {
+  [[ -z "${FOLLOW_CHANNEL_TOKEN_FILE:-}" ]] || return 0
+  local config key value
+  config="$(python3 "$GENERATION_VALIDATOR" follow-config -- "$FOLLOW_CONFIG")" || die "cannot read $FOLLOW_CONFIG"
+  while IFS='=' read -r key value; do
+    case "$key" in
+      ntfy_url) FOLLOW_NTFY_URL="$value" ;;
+      ntfy_token_file) FOLLOW_NTFY_TOKEN_FILE="$value" ;;
+      channels_topic) FOLLOW_CHANNELS_TOPIC="$value" ;;
+      status_topic) FOLLOW_STATUS_TOPIC="$value" ;;
+      channel_token_file) FOLLOW_CHANNEL_TOKEN_FILE="$value" ;;
+      hold_file) FOLLOW_HOLD_FILE="$value" ;;
+    esac
+  done <<<"$config"
+}
+
+require_channel_name() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || die "invalid channel name: $1"
+}
+
+followed_channel() {
+  python3 "$GENERATION_VALIDATOR" followed-channel -- "$CHANNEL_STATE"
+}
+
+# Reads channel NAME into DESTINATION. With an ETag file, an unchanged channel prints 304;
+# otherwise it prints `200 <etag>`.
+fetch_channel() {
+  local name="$1" destination="$2" etag_file="${3:-}" url
+  load_follow_config
+  url="$(python3 "$GENERATION_VALIDATOR" channel-url -- "$FLEET_API_URL" "$FOLLOW_CONFIG" "$name")" || return 1
+  python3 "$GENERATION_VALIDATOR" channel-fetch -- "$url" "$FOLLOW_CHANNEL_TOKEN_FILE" "$destination" ${etag_file:+"$etag_file"}
+}
+
+# Sets CHANNEL_SEQUENCE, CHANNEL_GENERATION and CHANNEL_MANIFEST_SHA256 from this platform's entry.
+resolve_channel() {
+  local name="$1" file="$2" entry
+  entry="$(python3 "$GENERATION_VALIDATOR" channel-entry -- "$file" "$name" "$PLATFORM")" || return 1
+  read -r CHANNEL_SEQUENCE CHANNEL_GENERATION CHANNEL_MANIFEST_SHA256 <<<"$entry"
+}
+
+# Prints `newer`, `same` or `lower`, then the sequence this host last acted on for NAME.
+channel_position() {
+  python3 "$GENERATION_VALIDATOR" channel-position -- "$CHANNEL_STATE" "$1" "$2"
+}
+
+record_channel() {
+  mkdir -p "$FLEET_ROOT"
+  python3 "$GENERATION_VALIDATOR" record-channel -- "$CHANNEL_STATE" "$1" "$2"
+}
+
+# `fleet-install channel NAME`: install, once, the generation the channel names for this platform.
+install_channel() {
+  local name="$1" position recorded
+  require_channel_name "$name"
+  require_generation_validator
+  host_preflight
+  make_work_dir
+  fetch_channel "$name" "$WORK_DIR/channel.json" >/dev/null || die "cannot read channel $name"
+  resolve_channel "$name" "$WORK_DIR/channel.json" || die "channel $name is not installable here"
+  position="$(channel_position "$name" "$CHANNEL_SEQUENCE")" || die "cannot read $CHANNEL_STATE"
+  read -r position recorded <<<"$position"
+  [[ "$position" != lower ]] \
+    || die "channel $name is at sequence $CHANNEL_SEQUENCE, lower than sequence $recorded this host already installed from; nothing changed"
+  printf 'fleet-install: channel %s sequence %s names %s\n' "$name" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
+  install_generation "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$name" "$CHANNEL_SEQUENCE"
+}
+
+post_follow_status() {
+  local title="$1" body="$2"
+  python3 "$GENERATION_VALIDATOR" ntfy-publish -- "$FOLLOW_NTFY_URL" "$FOLLOW_STATUS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$title" "$body" \
+    || printf 'fleet-install: could not post the result to %s\n' "$FOLLOW_STATUS_TOPIC" >&2
+}
+
+# One reading of the channel. Returns 10 after an install attempt, so the caller continues as
+# the installer of the generation now current; 0 when nothing was installed.
+follow_step() {
+  local name="$1" response etag position recorded
+  if [[ -e "$FOLLOW_HOLD_FILE" ]]; then
+    printf 'fleet-install: following %s is held (%s)\n' "$name" "$FOLLOW_HOLD_FILE"
+    return 0
+  fi
+  if ! response="$(fetch_channel "$name" "$WORK_DIR/channel.json" "$FOLLOW_ETAG")"; then
+    printf 'fleet-install: cannot read channel %s; reading it again on the next message or reconnect\n' "$name" >&2
+    return 0
+  fi
+  [[ "$response" != 304 ]] || return 0
+  etag="${response#200}"
+  etag="${etag# }"
+  if ! resolve_channel "$name" "$WORK_DIR/channel.json"; then
+    printf 'fleet-install: channel %s is not installable here; waiting for it to move\n' "$name" >&2
+    printf '%s\n' "$etag" >"$FOLLOW_ETAG"
+    return 0
+  fi
+  position="$(channel_position "$name" "$CHANNEL_SEQUENCE")" || die "cannot read $CHANNEL_STATE"
+  read -r position recorded <<<"$position"
+  printf '%s\n' "$etag" >"$FOLLOW_ETAG"
+  case "$position" in
+    lower)
+      printf 'fleet-install: refusing channel %s sequence %s, lower than sequence %s this host already acted on\n' \
+        "$name" "$CHANNEL_SEQUENCE" "$recorded" >&2
+      return 0
+      ;;
+    same) return 0 ;;
+  esac
+  if [[ "$CHANNEL_GENERATION" == "$(current_generation)" ]]; then
+    record_channel "$name" "$CHANNEL_SEQUENCE"
+    return 0
+  fi
+  local log="$WORK_DIR/install.log" body="$WORK_DIR/status.txt" host result=0
+  host="$(hostname -s)"
+  printf 'fleet-install: channel %s sequence %s names %s; installing\n' "$name" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
+  if FLEET_INSTALL_FOLLOWER=1 "$FLEET_INSTALL_SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" __install_pinned \
+    "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$name" "$CHANNEL_SEQUENCE" 7<&- </dev/null 2>&1 | tee "$log"; then
+    printf '%s: HEALTHY: generation %s from channel %s sequence %s is installed\n' \
+      "$host" "$CHANNEL_GENERATION" "$name" "$CHANNEL_SEQUENCE" >"$body"
+  else
+    result=$?
+    {
+      printf '%s: UNHEALTHY: installing generation %s from channel %s sequence %s failed (exit %s); current is %s\n' \
+        "$host" "$CHANNEL_GENERATION" "$name" "$CHANNEL_SEQUENCE" "$result" "$(current_generation)"
+      tail -n 40 "$log"
+    } >"$body"
+  fi
+  post_follow_status "fleet-install $host" "$body"
+  return 10
+}
+
+stop_stream() {
+  [[ -n "$STREAM_PID" ]] || return 0
+  kill "$STREAM_PID" 2>/dev/null || true
+  wait "$STREAM_PID" 2>/dev/null || true
+  STREAM_PID=""
+  exec 7<&-
+}
+
+# `fleet-install follow NAME`, the user service: subscribe, read the channel, install when it
+# names another generation at a newer sequence, then wait for the next message. A dropped stream
+# ends the process and its service manager reconnects; every connect reads the channel again.
+follow_channel() {
+  local name="$1" line since="" result
+  require_channel_name "$name"
+  require_generation_validator
+  PLATFORM="$(host_platform)"
+  load_follow_config
+  make_work_dir
+  [[ ! -f "$FOLLOW_SINCE" ]] || since="$(<"$FOLLOW_SINCE")"
+  mkfifo "$WORK_DIR/stream"
+  python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
+    >"$WORK_DIR/stream" &
+  STREAM_PID=$!
+  exec 7<"$WORK_DIR/stream"
+  # Reading only once subscribed means a move published meanwhile still arrives as a message.
+  IFS= read -r line <&7 && [[ "$line" == open ]] || die "the $FOLLOW_CHANNELS_TOPIC stream did not open"
+  printf 'fleet-install: following channel %s on %s\n' "$name" "$FOLLOW_CHANNELS_TOPIC"
+  while true; do
+    result=0
+    follow_step "$name" || result=$?
+    if ((result == 10)); then
+      stop_stream
+      rm -rf -- "$WORK_DIR"
+      WORK_DIR=""
+      exec "$CURRENT_LINK/install.sh" follow "$name"
+    fi
+    ((result == 0)) || exit "$result"
+    IFS= read -r line <&7 || die "the $FOLLOW_CHANNELS_TOPIC stream dropped"
+    [[ "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
+  done
 }
 
 # Every sibling the selected generation ships (`bin/flotilla-<command>`, #4249) answers
@@ -529,6 +675,41 @@ UNIT
   mv -f "$temporary" "$unit"
 }
 
+# The follower runs the selected generation's installer, so it continues as the generation it
+# installs. It is written only on a host that installs from a channel.
+write_follow_systemd_unit() {
+  [[ "$PLATFORM" == linux-* && -n "$FOLLOWED_CHANNEL" ]] || return 0
+  local unit="$SYSTEMD_USER_DIR/fleet-follow.service"
+  local temporary installer_path fleet_bin_path root_value bin_value
+  installer_path="$(systemd_path "$FLEET_ROOT/current/install.sh")"
+  fleet_bin_path="$(systemd_path "$FLEET_BIN_DIR")"
+  root_value="$(systemd_path "$FLEET_ROOT")"
+  bin_value="$(systemd_path "$FLEET_BIN_DIR")"
+  mkdir -p "$SYSTEMD_USER_DIR"
+  temporary="$(mktemp "$SYSTEMD_USER_DIR/.fleet-follow.service.fleet-install.XXXXXX")"
+  cat >"$temporary" <<UNIT
+# managed by fleet-install
+[Unit]
+Description=Flotilla fleet channel follower
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart="$installer_path" follow $FOLLOWED_CHANNEL
+Environment="PATH=$fleet_bin_path:/usr/local/bin:/usr/bin:/bin"
+Environment="FLEET_INSTALL_ROOT=$root_value"
+Environment="FLEET_INSTALL_BIN_DIR=$bin_value"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$unit"
+}
+
 # True when the selected generation ships Tender: one built before it did has no `bin/tender`.
 generation_ships_tender() {
   [[ -x "$CURRENT_LINK/bin/tender" ]]
@@ -552,8 +733,14 @@ prepare_linux_daemon_service() {
     && [[ "$(systemctl --user is-enabled tender.service 2>/dev/null || true)" == disabled ]]; then
     TENDER_SERVICE_DISABLED=1
   fi
+  FOLLOWED_CHANNEL="$(followed_channel)" || die "cannot read $CHANNEL_STATE"
+  if [[ -n "$FOLLOWED_CHANNEL" && -f "$SYSTEMD_USER_DIR/fleet-follow.service" ]] \
+    && [[ "$(systemctl --user is-enabled fleet-follow.service 2>/dev/null || true)" == disabled ]]; then
+    FOLLOW_SERVICE_DISABLED=1
+  fi
   write_systemd_user_unit
   write_tender_systemd_unit
+  write_follow_systemd_unit
   # Re-enabling linger can be denied by polkit outside a login session even
   # when linger is already on; only attempt the transition that is needed.
   local user
@@ -569,6 +756,9 @@ prepare_linux_daemon_service() {
   fi
   if ((!TENDER_SERVICE_DISABLED)); then
     systemctl --user enable tender.service
+  fi
+  if [[ -n "$FOLLOWED_CHANNEL" ]] && ((!FOLLOW_SERVICE_DISABLED)); then
+    systemctl --user enable fleet-follow.service
   fi
 }
 
@@ -660,6 +850,9 @@ read_darwin_service_disabled() {
   if grep -Fq "\"$TENDER_LAUNCH_AGENT_LABEL\" => true" <<<"$disabled_services"; then
     TENDER_SERVICE_DISABLED=1
   fi
+  if grep -Fq "\"$FOLLOW_LAUNCH_AGENT_LABEL\" => true" <<<"$disabled_services"; then
+    FOLLOW_SERVICE_DISABLED=1
+  fi
 }
 
 # A marker whose window lock is free was left by an installer that died
@@ -715,6 +908,42 @@ prepare_darwin_daemon_service() {
   write_launchd_agent
   launchctl bootout "$domain/$TENDER_LAUNCH_AGENT_LABEL" >/dev/null 2>&1 || true
   write_tender_launchd_agent
+  # Never booted out here: the follower may be the process running this install.
+  FOLLOWED_CHANNEL="$(followed_channel)" || die "cannot read $CHANNEL_STATE"
+  write_follow_launchd_agent
+}
+
+write_follow_launchd_agent() {
+  [[ "$PLATFORM" == darwin-* && -n "$FOLLOWED_CHANNEL" ]] || return 0
+  local plist="$LAUNCH_AGENT_DIR/$FOLLOW_LAUNCH_AGENT_LABEL.plist"
+  local temporary
+  mkdir -p "$LAUNCH_AGENT_DIR" "$LAUNCH_LOG_DIR"
+  temporary="$(mktemp "$LAUNCH_AGENT_DIR/.$FOLLOW_LAUNCH_AGENT_LABEL.plist.fleet-install.XXXXXX")"
+  python3 "$GENERATION_VALIDATOR" launchd-follow-agent -- "$temporary" "$FOLLOW_LAUNCH_AGENT_LABEL" "$FLEET_ROOT/current/install.sh" \
+    "$FOLLOWED_CHANNEL" "$FLEET_BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$FLEET_ROOT" "$FLEET_BIN_DIR" \
+    "$LAUNCH_LOG_DIR/fleet-follow.stderr.log" "$LAUNCH_LOG_DIR/fleet-follow.stdout.log"
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$plist"
+}
+
+# After an activation the follower runs the installer now current. One that this activation runs
+# under continues as it by itself; any other is restarted, or started for the first time.
+start_follow_service() {
+  [[ -n "$FOLLOWED_CHANNEL" ]] && ((!FOLLOW_SERVICE_DISABLED)) || return 0
+  [[ "${FLEET_INSTALL_FOLLOWER:-0}" != 1 ]] || return 0
+  if [[ "$PLATFORM" == linux-* ]]; then
+    systemctl --user restart fleet-follow.service || printf 'fleet-install: could not start fleet-follow.service\n' >&2
+    return 0
+  fi
+  local domain="gui/$(id -u)"
+  local target="$domain/$FOLLOW_LAUNCH_AGENT_LABEL"
+  launchctl enable "$target" || true
+  if ! launchctl print "$target" >/dev/null 2>&1; then
+    launchctl bootstrap "$domain" "$LAUNCH_AGENT_DIR/$FOLLOW_LAUNCH_AGENT_LABEL.plist" \
+      || printf 'fleet-install: could not start %s\n' "$FOLLOW_LAUNCH_AGENT_LABEL" >&2
+    return 0
+  fi
+  launchctl kickstart -k "$target" || printf 'fleet-install: could not restart %s\n' "$FOLLOW_LAUNCH_AGENT_LABEL" >&2
 }
 
 # Copy, never symlink: TCC resolves symlinks to the generation's changing path.
@@ -1180,6 +1409,7 @@ activate_staged_generation() {
     die "post-install cleat drain failed or warned; installed generation $generation remains active; inspect diagnostics and retry (no rollback)"
   fi
   check_siblings "$release" "$generation"
+  start_follow_service
 }
 
 handoff_activation() {
@@ -1302,8 +1532,10 @@ record_roll() {
     "$flotilla" "$cleat" "$(id -un)" "$reason" >>"$ROLL_LOG"
 }
 
+# A channel install passes the manifest digest the channel pins, and the channel and sequence
+# recorded once that manifest is verified, before anything is staged or switched.
 install_generation() {
-  local generation="$1"
+  local generation="$1" pinned_manifest="${2:-}" channel="${3:-}" sequence="${4:-}"
   require_generation "$generation"
   require_generation_validator
   host_preflight
@@ -1324,6 +1556,13 @@ install_generation() {
   make_work_dir
   local outer="$WORK_DIR/generation.json"
   require_generation_manifest "$generation" "$outer"
+  if [[ -n "$pinned_manifest" ]]; then
+    local manifest_sha256
+    manifest_sha256="$(sha256_file "$outer")"
+    [[ "$manifest_sha256" == "$pinned_manifest" ]] \
+      || die "generation $generation manifest has sha256 $manifest_sha256, not the $pinned_manifest channel $channel pins; nothing changed"
+    record_channel "$channel" "$sequence"
+  fi
   guard_roll_direction "$generation" "$outer" "$old"
   printf 'fleet-install: %s -> %s\n' "${old:-<none>}" "$generation"
   if [[ -d "$RELEASES_DIR/$generation" ]]; then
@@ -1356,19 +1595,24 @@ install_generation() {
   ((CANARY_ONLY)) || printf 'fleet-install: generation %s is installed\n' "$generation"
 }
 
+# The channel row appears only on a host that installs from a channel; it names what the channel
+# names now for this platform, read from Forgejo.
 show_status() {
   make_work_dir
-  local current latest target_manifest current_version target_version
+  local current channel current_version target_version
   current="$(current_generation)"
-  latest="$(latest_generation)"
-  target_manifest="$WORK_DIR/latest-manifest.json"
-  require_generation_manifest "$latest" "$target_manifest"
   current_version="$(protocol_version "$CURRENT_LINK")"
-  target_version="$(manifest_value "$target_manifest" peer_protocol_version)"
   printf 'current: %s (peer protocol %s)\n' "${current:-<none>}" "${current_version:-unknown}"
-  printf 'latest:  %s (peer protocol %s)\n' "$latest" "$target_version"
+  channel="$(followed_channel)" || die "cannot read $CHANNEL_STATE"
+  if [[ -n "$channel" ]]; then
+    fetch_channel "$channel" "$WORK_DIR/channel.json" >/dev/null || die "cannot read channel $channel"
+    resolve_channel "$channel" "$WORK_DIR/channel.json" || die "channel $channel is not installable here"
+    require_generation_manifest "$CHANNEL_GENERATION" "$WORK_DIR/channel-manifest.json"
+    target_version="$(manifest_value "$WORK_DIR/channel-manifest.json" peer_protocol_version)"
+    printf 'channel: %s sequence %s names %s (peer protocol %s)\n' "$channel" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION" "$target_version"
+  fi
   show_fleet_spread
-  if [[ -n "$current_version" && "$current_version" != "$target_version" ]]; then
+  if [[ -n "$current_version" && -n "${target_version:-}" && "$current_version" != "$target_version" ]]; then
     printf 'warning: peer protocol changes from %s to %s; mixed generations may not peer\n' "$current_version" "$target_version"
   fi
 }
@@ -1433,11 +1677,12 @@ host_preflight() {
 }
 
 usage() {
-  echo 'usage: fleet-install [--min-free-bytes N] [--max-wait-seconds N] [--from DIR] [--rollback --reason WHY] [--offline [--start]] [--no-rollback] [--skip-canary] <latest|generation> | --canary <generation> | status | rollback | --prune-dry-run | --prune' >&2
+  echo 'usage: fleet-install [--min-free-bytes N] [--max-wait-seconds N] [--from DIR] [--rollback --reason WHY] [--offline [--start]] [--no-rollback] [--skip-canary] <generation> | channel <name> | --canary <generation> | follow <channel> | status | rollback | --prune-dry-run | --prune' >&2
   echo '--offline installs onto a stopped host: it refuses a running daemon, validates the stores on disk with the candidate (records decoded, retirement, frozen references, operational entries), switches current, and does not start flotillad; --start then starts it and confirms its health and drains cleat as an online install does' >&2
   echo '--no-rollback: a failed health confirmation is reported as UNHEALTHY and the new generation stays installed and current; without it, the previous generation is restored' >&2
   echo '--rollback --reason WHY installs a generation whose flotilla commit is older than the live one (on a forward install the flag is ignored and no reason is recorded); every install compares commits, which needs github.com (override: FLEET_INSTALL_FLOTILLA_REPOSITORY, for tests)' >&2
   echo 'defaults: --min-free-bytes 5368709120 (5 GiB); --max-wait-seconds 600; ordinary confirmation 90 seconds' >&2
+  echo 'channel NAME installs, once, the generation channel NAME names for this platform (the channel file is read from Forgejo with ~/.config/flotilla/fleet-channel-token); follow NAME runs as the fleet-follow user service and installs each generation the channel moves to' >&2
   echo '--from DIR installs a named generation from a pushed package directory (DIR/<generation>/generation.json and archive) instead of Forgejo; no package token is read' >&2
   exit 2
 }
@@ -1480,12 +1725,13 @@ main() {
   export FLEET_INSTALL_OFFLINE="$OFFLINE" FLEET_INSTALL_START="$START_DAEMON" FLEET_INSTALL_NO_ROLLBACK="$NO_ROLLBACK"
   if [[ -n "$SOURCE_DIR" ]]; then
     [[ -d "$SOURCE_DIR" && ! -L "$SOURCE_DIR" ]] || die "pushed package directory is missing or not a directory: $SOURCE_DIR"
-    # Only a named generation can come from a pushed directory: there is no
-    # package listing to select `latest` from, and the other commands never fetch.
+    # Only a named generation can come from a pushed directory: a channel is read from
+    # Forgejo, and the other commands never fetch.
     local operand="${*: -1}"
     case "$operand" in
-      ''|latest|status|rollback|--prune|--prune-dry-run|-h|--help|__*) die "--from installs a named generation only" ;;
+      ''|status|rollback|--prune|--prune-dry-run|-h|--help|__*) die "--from installs a named generation only" ;;
     esac
+    [[ "${1:-}" != channel && "${1:-}" != follow ]] || die "--from installs a named generation only"
     [[ "${1:-}" != --canary ]] || die '--from cannot stage a canary; gate the generation before pushing it'
   fi
   [[ "$MIN_FREE_BYTES" =~ ^[0-9]{1,15}$ ]] || die 'minimum free bytes must be a non-negative integer (at most 15 digits)'
@@ -1523,6 +1769,26 @@ main() {
     fi
     return
   fi
+  if [[ "${1:-}" == follow ]]; then
+    [[ $# -eq 2 ]] || usage
+    ((!rollback_requested && !mode_flags)) || die 'follow takes no install flags: it installs what the channel names'
+    follow_channel "$2"
+    return
+  fi
+  if [[ "${1:-}" == channel ]]; then
+    [[ $# -eq 2 ]] || usage
+    PLATFORM="$(host_platform)"
+    install_channel "$2"
+    return
+  fi
+  if [[ "${1:-}" == __install_pinned ]]; then
+    [[ $# -eq 5 ]] || usage
+    require_channel_name "$4"
+    [[ "$5" =~ ^[0-9]+$ ]] || usage
+    PLATFORM="$(host_platform)"
+    install_generation "$2" "$3" "$4" "$5"
+    return
+  fi
   if [[ "${1:-}" == __validate_fixture ]]; then
     [[ $# -eq 2 ]] || usage
     require_generation_validator
@@ -1556,16 +1822,6 @@ main() {
     status)
       READ_ONLY=1
       show_status
-      ;;
-    latest)
-      require_generation_validator
-      host_preflight
-      local generation
-      # Allocate in the parent shell so cleanup and the activation handoff
-      # retain ownership when latest_generation runs in command substitution.
-      make_work_dir
-      generation="$(latest_generation)"
-      install_generation "$generation"
       ;;
     --prune-dry-run) prune_generations 1 ;;
     --prune) acquire_install_lock; prune_generations ;;
