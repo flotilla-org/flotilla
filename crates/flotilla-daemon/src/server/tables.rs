@@ -157,6 +157,14 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         }
     }
     let mut table = layout.finish().tables.remove(0);
+    let marks = subject.map_or(&[][..], |subject| subject.described);
+    for mark in marks {
+        let (Described::Role { column, .. } | Described::Parent { column, .. }) = *mark else { continue };
+        if !table.key.iter().chain(&table.columns).any(|declared| declared.name == column) {
+            table.columns.push(flotilla_schema::ColumnDef::new(column, ColumnType::Text, true));
+        }
+    }
+    table.described.extend_from_slice(marks);
     for field in
         [KEY, "metadata.namespace", "metadata.resourceVersion", "metadata.creationTimestamp", "metadata.deletionTimestamp", "status.phase"]
     {
@@ -679,13 +687,13 @@ pub(crate) struct Description {
     pub schema: Value,
     pub markdown: String,
 }
-/// The registered kinds read as tables: every one but `ImageBuild`, which the engine holds as
-/// demands and launches with no resource view, so its table could only refuse. A kind's table is
-/// served only where the engine serves the kind from the decided store its position is read from.
+/// The registered kinds read as resource tables: those a subject registration reads its rows
+/// from. Every other kind is read as its engine table alone. A kind's table is served only where
+/// the engine serves the kind from the decided store its position is read from.
 fn resource_tables(catalog: &Catalog) -> impl Iterator<Item = &'static flotilla_store::RegisteredResourceKind> + '_ {
     REGISTERED_RESOURCE_KINDS
         .iter()
-        .filter(|kind| kind.kind != "ImageBuild")
+        .filter(|kind| catalog.subjects.of_table(kind.plural).is_some())
         .filter(|kind| catalog.service.is_some() && catalog.backend.engine_codes(kind.kind).is_some())
 }
 
@@ -703,6 +711,23 @@ impl TableSource {
         if let Some(service) = &catalog.service {
             kinds.extend(decided::list(service).await?);
         }
+        // One entry per kind: a kind read both as its resource table and as its engine tables
+        // lists them all, rooted at the resource table its subject registration names.
+        let mut merged: Vec<Value> = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            let Some(first) = merged.iter_mut().find(|first| first["kind"] == kind["kind"]) else {
+                merged.push(kind);
+                continue;
+            };
+            for field in ["tables", "facets"] {
+                let Some(more) = kind[field].as_array() else { continue };
+                match first[field].as_array_mut() {
+                    Some(names) => names.extend(more.iter().cloned()),
+                    None => first[field] = json!(more),
+                }
+            }
+        }
+        let mut kinds = merged;
         // A surface finds the tables it builds its tree from without a compiled-in list (#4438).
         for kind in &mut kinds {
             let listed = |field: &str| kind[field].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);

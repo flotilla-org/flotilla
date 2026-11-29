@@ -7,8 +7,8 @@ use flotilla_state_machines::{
         consumer::ConsumerKind,
         convoy::{AdmissionBytes, AdmittedPromise, ConvoyRequest, Priority, PromiseId, PromiseKinds, PromiseSource, SeatName},
         message::{
-            Deliver, DropMessage, DropReason, Expectation, MemoryMessageWorld, Message, MessageBody, MessageReference, MessageSpec,
-            MessageState, MessageWorld, Receiver, Relation, RequestBody, Settle, Settlement, Supersedes,
+            Deliver, DropMessage, DropReason, Expectation, InboxBinding, MemoryMessageWorld, Message, MessageBody, MessageReference,
+            MessageSpec, MessageState, MessageWorld, Receiver, Relation, RequestBody, Settle, Settlement, Supersedes,
         },
     },
     Ref, Resource, Transport,
@@ -211,8 +211,11 @@ pub fn candidates(tc: &TestCase, message: &Resource<Message>) -> Vec<Candidate<M
         candidates.push((DropMessage { reason: DropReason::Expired }.into(), boxed(world), past));
     }
     let mut world = MemoryMessageWorld::default();
-    world.delivery_failure.put(&own(), ());
+    world.binding.put(&Ref::new(spec.inbox.as_str()), InboxBinding::Unbound { since: Timestamp(i64::MIN) });
     candidates.push((DropMessage { reason: DropReason::Undeliverable }.into(), boxed(world), now));
+    let mut world = MemoryMessageWorld::default();
+    world.delivery_failure.put(&own(), ());
+    candidates.push((DropMessage { reason: DropReason::Failed { detail: text(tc) } }.into(), boxed(world), now));
     candidates
 }
 

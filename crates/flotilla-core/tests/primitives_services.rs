@@ -115,8 +115,10 @@ async fn a_request_to_an_unbound_inspector_fails() {
     assert!(matches!(primitives.request_answer("absent").await.expect("answer"), RequestAnswer::Dropped { .. }));
 }
 
-// Behaviour (#4478): a bound service that cannot do what a request asked drops it as Failed with
-// its own reason, and the request's gate reads the drop with that reason rather than a bare one.
+// Behaviour (#4478, #4503): a bound service that cannot do what a request asked drops it as Failed
+// with its own reason, and the request's gate reads it as failed with that reason, not as a
+// request that was never answered. A sweep after the failure is published does not take it as
+// undeliverable first.
 #[tokio::test]
 async fn a_failed_request_carries_the_services_reason() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -127,13 +129,16 @@ async fn a_failed_request_carries_the_services_reason() {
     inbox.bind(request.inbox.clone(), inspector).await.expect("bind");
     let message = inbox.enqueue(request).await.expect("enqueued");
 
+    primitives.world().update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message.as_str()), ()));
+    let report = primitives.sweep(NAMESPACE, Timestamp(now().0 + 1_000_000), &mut OpenMessages::default()).await.expect("sweep");
+    assert_eq!(report.undeliverable, 0, "a bound service's failed request is no undeliverable one");
     primitives.fail_request(&message, "git ls-remote: could not read from remote").await.expect("failed");
 
     let dropped = inbox.get_async(&message).await.expect("read").expect("kept");
     assert_eq!(dropped.state().drop_reason(), Some(&DropReason::Failed { detail: "git ls-remote: could not read from remote".into() }));
     assert_eq!(
         primitives.request_answer(&message).await.expect("answer"),
-        RequestAnswer::Dropped { reason: "git ls-remote: could not read from remote".into() }
+        RequestAnswer::Failed { reason: "git ls-remote: could not read from remote".into() }
     );
 }
 

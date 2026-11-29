@@ -450,6 +450,19 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     flight_failures: BTreeMap<String, u32>,
 }
 
+/// What a finished flight leaves to decide for its resource at once.
+enum Landed {
+    /// It is judged for its own trigger.
+    Judge,
+    /// It is looked at again at once: a holding kind's resource just realised, observed for what
+    /// it holds once realised; or a realised resource whose backing was found gone or broken after
+    /// its holder ended, whose release owns the ending, so the finding ends nothing and the
+    /// release is tried again.
+    Again,
+    /// Its next try waits for the time just scheduled.
+    Waits,
+}
+
 /// Why a requeued resource is looked at again, and the try its requeue moved forward, which is
 /// kept for its own time.
 struct Requeued {
@@ -607,8 +620,11 @@ where
             }
             _ => false,
         };
-        let trigger = if self.finish(runner, &name, done).await { Trigger::Recheck } else { trigger };
-        self.evaluate(runner, BTreeMap::from([(name.clone(), trigger)])).await;
+        match self.finish(runner, &name, done).await {
+            Landed::Judge => self.evaluate(runner, BTreeMap::from([(name.clone(), trigger)])).await,
+            Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
+            Landed::Waits => {}
+        }
         if unseen {
             self.evaluate(runner, BTreeMap::from([(name, Trigger::Dependency)])).await;
         }
@@ -617,10 +633,9 @@ where
     async fn woken(&mut self, runner: &mut Runner<Done>, wake: LifecycleWake) -> ControlFlow<()> {
         match wake {
             LifecycleWake::Backing(event) => {
-                let trigger = if self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
-                    Trigger::Recheck
-                } else {
-                    Trigger::Own
+                let trigger = match self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
+                    Landed::Again => Trigger::Recheck,
+                    Landed::Judge | Landed::Waits => Trigger::Own,
                 };
                 self.evaluate(runner, BTreeMap::from([(event.name, trigger)])).await;
             }
@@ -807,24 +822,22 @@ where
         }
     }
 
-    /// Records what a flight, or a pushed backing fact, found. True when the resource is to be
-    /// looked at again at once: a holding kind's resource just realised, observed for what it holds
-    /// once realised; or a realised resource whose backing it found gone or broken after its holder
-    /// ended, whose release owns the ending, so the finding ends nothing and the release is tried
-    /// again.
-    async fn finish(&mut self, runner: &mut Runner<Done>, name: &str, done: Done) -> bool {
+    /// Records what a flight, or a pushed backing fact, found, and says what is decided for the
+    /// resource at once (see [`Landed`]).
+    async fn finish(&mut self, runner: &mut Runner<Done>, name: &str, done: Done) -> Landed {
         let resource = match self.records.get(name) {
             Ok(Some(resource)) => resource,
-            Ok(None) => return false,
+            Ok(None) => return Landed::Judge,
             // Observed again: what the flight found is found again.
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "controller read failed; what the flight found is not recorded");
                 self.read_failed(runner, name, Trigger::Start);
-                return false;
+                return Landed::Judge;
             }
         };
         let state = resource.state().clone();
         let mut again = false;
+        let mut waits = false;
         let observed = matches!(done, Done::Observed(Ok(_), _));
         // A new try ran: what it found decides any later one.
         let scheduled = if matches!(done, Done::Observed(..) | Done::Held(Ok(_))) { None } else { runner.unschedule(name) };
@@ -835,7 +848,9 @@ where
             (Done::Held(Ok(holdings)), _) => {
                 self.holdings.insert(name.to_owned(), holdings);
             }
-            (Done::Held(Err(failure)), LifecycleState::Requested { .. }) => self.failed(runner, name, &state, failure, scheduled).await,
+            (Done::Held(Err(failure)), LifecycleState::Requested { .. }) => {
+                waits = self.failed(runner, name, &state, failure, scheduled).await;
+            }
             // A realised resource's holdings read again: its observation, not this read, ends it.
             (Done::Held(Err(failure)), _) => warn!(kind = K::NAME, name, cause = ?failure.cause, "holdings could not be read"),
             (Done::Realised(Ok(identity)), _) => {
@@ -858,7 +873,7 @@ where
                     }
                 }
             }
-            (Done::Realised(Err(failure)), _) => self.failed(runner, name, &state, failure, scheduled).await,
+            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled).await,
             (Done::Released(Ok(())), state) if state.live() => {
                 self.release_failed.remove(name);
                 self.flight_failures.remove(name);
@@ -866,7 +881,7 @@ where
             }
             (Done::Released(Err(failure)), LifecycleState::Requested { .. }) => {
                 self.release_failed.insert(name.to_owned());
-                self.failed(runner, name, &state, failure, scheduled).await;
+                waits = self.failed(runner, name, &state, failure, scheduled).await;
             }
             (Done::Released(Err(failure)), _) => {
                 // A realised resource has no failed-teardown edge yet, so the failure is not
@@ -884,6 +899,15 @@ where
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
                 self.write(runner, name, Step::Realised { identity }).await;
             }
+            // Not found to adopt, or not found out: a requested resource is realised, on its
+            // backoff after a failed try. Observing it again would learn no more than realising.
+            (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Requested { .. }) => {
+                self.schedule(runner, name, Some(runner.now()));
+            }
+            (Done::Observed(Err(cause), _), LifecycleState::Requested { .. }) => {
+                warn!(kind = K::NAME, name, ?cause, "observation failed; realised instead, on its backoff");
+                self.schedule(runner, name, Some(runner.now()));
+            }
             (Done::Observed(Ok(Backing::Absent { reason }), _), LifecycleState::Realised { .. }) => {
                 again = self.vanish(runner, name, resource.spec(), VanishCause::Lost { reason }).await;
             }
@@ -899,7 +923,11 @@ where
         if observed {
             self.flight_failures.remove(name);
         }
-        again
+        match (again, waits) {
+            (true, _) => Landed::Again,
+            (false, true) => Landed::Waits,
+            (false, false) => Landed::Judge,
+        }
     }
 
     /// Ends realised `name` vanished for `cause`, unless its holder has ended: then a release is
@@ -931,7 +959,8 @@ where
     /// Records a try at `name`, made in `state`, that failed so, and schedules the next. A try
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
-    /// how often something woke the resource.
+    /// how often something woke the resource. True when the next try waits for its time: a
+    /// failure that is not counted is tried again on the backoff, not at once.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
@@ -939,7 +968,7 @@ where
         state: &LifecycleState,
         failure: ProviderFailure,
         scheduled: Option<Timestamp>,
-    ) {
+    ) -> bool {
         let retry_at = failure.retry_at.filter(|_| failure.retryable);
         let (cause, retryable) = (failure.cause, failure.retryable);
         let now = runner.now();
@@ -956,7 +985,7 @@ where
             warn!(kind = K::NAME, name, cause = %cause.detail, "a try failed without learning anything of it; tried again on its backoff");
             let due = now.saturating_add(K::policy().backoff(failures.max(1)));
             runner.retry_at(name, retry_at.map_or(due, |at| at.max(due)));
-            return;
+            return true;
         }
         match judge::<K>(state) {
             Judgement::Retrying { next, .. } if now < next => {
@@ -968,6 +997,7 @@ where
                 self.schedule(runner, name, retry_at);
             }
         }
+        false
     }
 
     /// Tries `name` again at `retry_at`, no sooner than its kind's backoff after the failure just

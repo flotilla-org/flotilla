@@ -324,6 +324,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
                 .and_then(|role| role.child(AddressKind::Session, name))
                 .ok()
         },
+        described: &[],
     })
 }
 
@@ -425,11 +426,11 @@ pub enum RequestAnswer {
     Waiting,
     /// The service took it: its receipt is written, after the records it wrote for it.
     Answered { receiver: Receiver },
-    /// It will never be answered: dropped as undeliverable (the inbox stayed unbound), failed by
-    /// its service (whose own reason this is), expired, superseded or withdrawn, or gone. The gate
-    /// fails, never proceeds on older evidence.
+    /// It will never be answered: dropped as undeliverable (the inbox stayed unbound), expired,
+    /// superseded or withdrawn, or gone. The gate fails, never proceeds on older evidence.
     Dropped { reason: String },
-    /// It was taken, and settled with no receiver.
+    /// Its service could not do it, for the service's own reason; or it was taken, and settled
+    /// with no receiver.
     Failed { reason: String },
 }
 
@@ -467,7 +468,7 @@ impl RequestAnswer {
     pub fn of(state: &MessageState) -> RequestAnswer {
         match state {
             MessageState::Pending => RequestAnswer::Waiting,
-            MessageState::Dropped { reason: DropReason::Failed { detail }, .. } => RequestAnswer::Dropped { reason: detail.clone() },
+            MessageState::Dropped { reason: DropReason::Failed { detail }, .. } => RequestAnswer::Failed { reason: detail.clone() },
             MessageState::Dropped { reason, .. } => RequestAnswer::Dropped { reason: format!("the request was dropped: {reason:?}") },
             MessageState::Awaiting { receiver, .. } | MessageState::Settled { receiver: Some(receiver), .. } => {
                 RequestAnswer::Answered { receiver: receiver.clone() }

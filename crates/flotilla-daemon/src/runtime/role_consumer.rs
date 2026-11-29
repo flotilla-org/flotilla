@@ -1,7 +1,8 @@
 //! A host's service role served through its inbox (#3108): a service bound to
 //! `host:<h>/role:<role>`, answering each request as it arrives. A request is taken with the
-//! service's receipt, which its sender reads as the answer, or dropped as undeliverable when
-//! the service could not do what it asked. It wakes on the inbox's watch only.
+//! service's receipt, which its sender reads as the answer, or dropped as failed, with the
+//! service's own reason, when the service could not do what it asked. It wakes on the inbox's
+//! watch only.
 
 use std::sync::Arc;
 

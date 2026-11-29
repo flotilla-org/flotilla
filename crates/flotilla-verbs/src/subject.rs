@@ -2,6 +2,7 @@
 //! owns the kind and registered beside the verbs, so the daemon serves subjects without naming
 //! any kind.
 use flotilla_address::{Address, Kind};
+use flotilla_schema::Described;
 use serde_json::Value;
 
 /// The table holding `kind`'s rows, and how a row finds its subject's canonical address: the one
@@ -14,4 +15,8 @@ pub struct SubjectTable {
     /// The canonical address of the subject a row is about, from what the row is read from: the
     /// resource document for a resource table, the row's own fields for an engine table.
     pub address: fn(&Value) -> Option<Address>,
+    /// What a resource table's rows say beyond the columns every resource table has: each
+    /// column a mark names is read from the resource document at its dotted path. An engine
+    /// table's machine declares its own marks, so its registration names none.
+    pub described: &'static [Described],
 }
