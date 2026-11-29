@@ -560,8 +560,8 @@ impl TestDaemon {
 
     /// The rows of the table `table` that satisfy `condition` (the tables
     /// API's `where`, none when empty), as an operator reads them with `curl
-    /// --unix-socket` from `/tables/{table}/rows`: this home's, for an engine
-    /// kind.
+    /// --unix-socket` from `/tables/{table}/rows`: every home's this daemon
+    /// holds, for an engine kind.
     pub async fn rows(&self, table: &str, condition: &str) -> Vec<Row> {
         let mut target = format!("/tables/{table}/rows?limit=10000");
         if !condition.is_empty() {

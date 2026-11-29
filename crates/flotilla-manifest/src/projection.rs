@@ -344,8 +344,9 @@ impl Catalog {
                 .filter(|(key, update)| prior.and_then(|prior| prior.get(*key)) != Some(*update))
                 .map(|(key, update)| (key.clone(), update.clone()))
                 .collect::<BTreeMap<_, _>>();
-            let unset: Vec<String> =
+            let mut unset: Vec<String> =
                 prior.map(|prior| prior.keys().filter(|key| !facts.contains_key(*key)).cloned().collect()).unwrap_or_default();
+            unset.extend(direct_absent(&set, facts).into_iter().filter(|key| prior.is_none_or(|prior| !prior.contains_key(key))));
             if !set.is_empty() || !unset.is_empty() {
                 patches.push(patch(target.clone(), set, unset, self.ttl_ms));
             }
@@ -388,6 +389,24 @@ impl Catalog {
             entry.insert(key, update);
         }
     }
+}
+
+/// An entity's direct-attach facts, one state: its Cleat publication or why it has none.
+const DIRECT_KEYS: [&str; 5] = [
+    KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE,
+    KEY_PRIMARY_DIRECT_PUBLICATION_NAME,
+    KEY_PRIMARY_DIRECT_PUBLICATION_LABEL,
+    KEY_PRIMARY_DIRECT_SESSION,
+    KEY_PRIMARY_DIRECT_REASON,
+];
+
+/// The direct-attach keys `facts` lacks, where `set` sets any: a patch stating the direct state
+/// unsets the rest of it, which an earlier publication this catalog never held may have left.
+fn direct_absent(set: &BTreeMap<String, MetadataValueUpdate>, facts: &BTreeMap<String, MetadataValueUpdate>) -> Vec<String> {
+    if !DIRECT_KEYS.iter().any(|key| set.contains_key(*key)) {
+        return Vec::new();
+    }
+    DIRECT_KEYS.iter().filter(|key| !facts.contains_key(**key)).map(|key| (*key).to_owned()).collect()
 }
 
 fn patch(target: MetadataTarget, mut set: BTreeMap<String, MetadataValueUpdate>, unset: Vec<String>, ttl_ms: Option<u64>) -> MetadataPatch {
