@@ -477,7 +477,6 @@ impl ConvoyRecord {
                     started_at: facts.and_then(|facts| facts.started_at),
                     finished_at: facts.and_then(|facts| facts.finished_at).or(finished_at.filter(|_| phase.is_terminal())),
                     message: facts.and_then(|facts| facts.message.clone()),
-                    placement: None,
                 };
                 (name.clone(), state)
             })

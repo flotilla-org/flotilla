@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -20,7 +20,6 @@ use flotilla_resources::Observation;
 use flotilla_resources::ObservedChangeRequestState;
 use flotilla_resources::ObservedChecks;
 use flotilla_resources::ObservedMergeability;
-use flotilla_resources::PlacementStatus;
 use flotilla_resources::ResourceObject;
 use flotilla_resources::WorkPhase;
 use flotilla_store::controller::Reconciler;
@@ -96,14 +95,7 @@ impl WorldBuilder for ConvoyWorldBuilder {
         let mut status = created.status.expect("convoy fixture status");
         status.phase = ConvoyPhase::Landing;
         status.observed_workflow_ref = Some("wf".to_string());
-        let mut work = common::work_state().phase(WorkPhase::Complete).call();
-        work.placement = Some(PlacementStatus {
-            fields: BTreeMap::from([(
-                "checkout_refs".to_string(),
-                serde_json::json!(BTreeMap::from([(created.spec.repositories[0].repo_ref.clone(), "checkout-a".to_string())])),
-            )]),
-        });
-        status.work.insert("work".to_string(), work);
+        status.work.insert("work".to_string(), common::work_state().phase(WorkPhase::Complete).call());
         let current =
             convoys.update_status("convoy-a", &created.metadata.resource_version, &status).await.map_err(|error| error.to_string())?;
 

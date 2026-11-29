@@ -200,7 +200,6 @@ fn work_state(phase: WorkPhase, started_at: Option<DateTime<Utc>>, finished_at: 
         started_at,
         finished_at,
         message: None,
-        placement: None,
     }
 }
 
