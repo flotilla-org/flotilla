@@ -46,7 +46,9 @@ across installer generations: an installer of any generation reads both.
 
 `fleet-install channel <channel>` reads the channel, installs the generation it
 names for this platform, and from then on writes and starts the follower beside
-flotillad and Tender on every activation.
+flotillad and Tender on every activation. When that generation is already
+current, it records the channel and starts the follower without reinstalling:
+flotillad and Tender keep running.
 
 ### The follower
 

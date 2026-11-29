@@ -234,6 +234,19 @@ class FollowTests(unittest.TestCase):
         self.assertIn("--user enable fleet-follow.service", calls)
         self.assertEqual(calls[-1], "--user restart fleet-follow.service")
 
+    def test_channel_naming_the_current_generation_follows_without_reinstalling(self):
+        self.install(GENERATION_ONE)
+        self.systemctl_log.write_text("")
+        self.stand_in.channel = channel(5, GENERATION_ONE)
+        output = self.install("channel", "dev")
+        self.assertIn(f"generation {GENERATION_ONE} is current; following channel dev", output)
+        self.assertNotIn("handing off activation", output)
+        self.assertEqual(self.systemctl_log.read_text().splitlines(),
+                         ["--user daemon-reload", "--user enable fleet-follow.service", "--user restart fleet-follow.service"])
+        unit = (self.home / ".config/systemd/user/fleet-follow.service").read_text()
+        self.assertIn('ExecStart="%h/.local/opt/flotilla-fleet/current/install.sh" follow dev\n', unit)
+        self.assertIn(f"channel: dev sequence 5 names {GENERATION_ONE}", self.install("status"))
+
     def test_darwin_channel_install_bootstraps_the_follow_agent_and_never_unloads_it(self):
         self.stand_in.channel = channel(5, GENERATION_ONE, platform="darwin-aarch64")
         self.install("channel", "dev", darwin=True)

@@ -331,7 +331,32 @@ install_channel() {
   [[ "$position" != lower ]] \
     || die "channel $name is at sequence $CHANNEL_SEQUENCE, lower than sequence $recorded this host already installed from; nothing changed"
   printf 'fleet-install: channel %s sequence %s names %s\n' "$name" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
+  if [[ "$CHANNEL_GENERATION" == "$(current_generation)" ]]; then
+    follow_without_installing "$name"
+    return
+  fi
   install_generation "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$name" "$CHANNEL_SEQUENCE"
+}
+
+# The channel names the current generation: record it and start its follower, leaving flotillad
+# and Tender running as they are.
+follow_without_installing() {
+  local name="$1"
+  acquire_install_lock
+  record_channel "$CHANNEL_STATE" "$name" "$CHANNEL_SEQUENCE"
+  FOLLOWED_CHANNEL="$name"
+  if [[ "$PLATFORM" == linux-* ]]; then
+    command -v systemctl >/dev/null || die 'cannot install fleet-follow.service: systemctl is not available'
+    if linux_follow_service_disabled; then FOLLOW_SERVICE_DISABLED=1; fi
+    write_follow_systemd_unit
+    systemctl --user daemon-reload
+    ((FOLLOW_SERVICE_DISABLED)) || systemctl --user enable fleet-follow.service
+  else
+    read_darwin_service_disabled
+    write_follow_launchd_agent
+  fi
+  start_follow_service
+  printf 'fleet-install: generation %s is current; following channel %s\n' "$CHANNEL_GENERATION" "$name"
 }
 
 post_follow_status() {
@@ -770,6 +795,11 @@ UNIT
   mv -f "$temporary" "$unit"
 }
 
+linux_follow_service_disabled() {
+  [[ -f "$SYSTEMD_USER_DIR/fleet-follow.service" ]] \
+    && [[ "$(systemctl --user is-enabled fleet-follow.service 2>/dev/null || true)" == disabled ]]
+}
+
 # True when the selected generation ships Tender: one built before it did has no `bin/tender`.
 generation_ships_tender() {
   [[ -x "$CURRENT_LINK/bin/tender" ]]
@@ -794,8 +824,7 @@ prepare_linux_daemon_service() {
     TENDER_SERVICE_DISABLED=1
   fi
   FOLLOWED_CHANNEL="$(followed_channel)" || die "cannot read $CHANNEL_STATE"
-  if [[ -n "$FOLLOWED_CHANNEL" && -f "$SYSTEMD_USER_DIR/fleet-follow.service" ]] \
-    && [[ "$(systemctl --user is-enabled fleet-follow.service 2>/dev/null || true)" == disabled ]]; then
+  if [[ -n "$FOLLOWED_CHANNEL" ]] && linux_follow_service_disabled; then
     FOLLOW_SERVICE_DISABLED=1
   fi
   write_systemd_user_unit
