@@ -65,11 +65,10 @@ fn codes(column: &ColumnDef) -> Option<BTreeMap<String, Param>> {
         .then(|| column.categories.iter().map(|(code, name)| (name.clone(), Param::Text(code.clone()))).collect())
 }
 
-/// The statement that reads table `name` of `home` with `filter` applied, its arguments, and the
-/// table it describes.
+/// The statement that reads table `name` of every home this store holds, with `filter` applied, its
+/// arguments, and the table it describes.
 pub(crate) fn statement(
     kinds: &KindRegistry,
-    home: &str,
     name: &str,
     filter: Option<&Checked<Condition>>,
 ) -> Result<(String, Vec<SqlValue>, Table), StoreError> {
@@ -134,12 +133,9 @@ pub(crate) fn statement(
         expressions.push(format!("{expression} AS {}", quote_ident(&column.name)));
     }
     let table = table.readable();
-    let (clause, mut arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
-    // The filter's parameters are `?1`…`?n`; the home's follow them.
-    let (domain, home_param) = (arguments.len() + 1, arguments.len() + 2);
-    arguments.extend([SqlValue::Text(flotilla_schema::HOME_DOMAIN.to_string()), SqlValue::Text(home.into())]);
+    let (clause, arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
     let sql = format!(
-        "SELECT {} FROM {} t JOIN resource_identity i ON i.id=t.{} WHERE i.home=(SELECT id FROM strings WHERE domain=?{domain} AND s=?{home_param}) AND ({clause})",
+        "SELECT {} FROM {} t JOIN resource_identity i ON i.id=t.{} WHERE {clause}",
         expressions.join(","),
         quote_ident(name),
         quote_ident(owner)
@@ -147,21 +143,19 @@ pub(crate) fn statement(
     Ok((sql, arguments, table))
 }
 
+/// Every home's last sequence summed: it moves with each entry any home's log adds here.
+const SEQUENCE: &str = "SELECT coalesce(sum(last),0) FROM home_sequence";
+
 pub(crate) fn read(
     conn: &Connection,
     kinds: &KindRegistry,
-    home: &str,
     name: &str,
     filter: Option<&Checked<Condition>>,
 ) -> Result<TableRead, StoreError> {
-    let (sql, arguments, table) = statement(kinds, home, name, filter)?;
+    let (sql, arguments, table) = statement(kinds, name, filter)?;
     let columns: Vec<_> = table.key.iter().chain(&table.columns).collect();
     let tx = conn.unchecked_transaction()?;
-    let sequence = tx.query_row(
-        "SELECT coalesce((SELECT last FROM home_sequence WHERE home=(SELECT id FROM strings WHERE domain=? AND s=?)),0)",
-        [flotilla_schema::HOME_DOMAIN.as_str(), home],
-        |row| row.get(0),
-    )?;
+    let sequence = tx.query_row(SEQUENCE, [], |row| row.get(0))?;
     let rows = {
         let mut statement = tx.prepare(&sql)?;
         let mapped = statement.query_map(params_from_iter(arguments), |row| {
@@ -201,7 +195,6 @@ pub(crate) fn observed(conn: &Connection, kind: &str, home: &str, name: Option<&
 pub(crate) fn read_log(
     conn: &Connection,
     kinds: &KindRegistry,
-    home: &str,
     name: &str,
     filter: Option<&Checked<Condition>>,
     limit: usize,
@@ -225,15 +218,11 @@ pub(crate) fn read_log(
         })
         .collect();
     let (clause, mut values) = translate(filter, &Columns { fields: descriptor.filterable(), columns })?;
-    // The filter's parameters are `?1`…`?n`; the inner query's `kind` and `home`, and the limit, follow.
-    let (kind_param, home_param, limit_param) = (values.len() + 1, values.len() + 2, values.len() + 3);
-    values.extend([SqlValue::Text(set.code.to_string()), SqlValue::Text(home.into()), SqlValue::Integer(limit as i64)]);
+    // The filter's parameters are `?1`…`?n`; the inner query's `kind` and the limit follow.
+    let (kind_param, limit_param) = (values.len() + 1, values.len() + 2);
+    values.extend([SqlValue::Text(set.code.to_string()), SqlValue::Integer(limit as i64)]);
     let tx = conn.unchecked_transaction()?;
-    let sequence = tx.query_row(
-        "SELECT coalesce((SELECT last FROM home_sequence WHERE home=(SELECT id FROM strings WHERE domain=? AND s=?)),0)",
-        [flotilla_schema::HOME_DOMAIN.as_str(), home],
-        |row| row.get(0),
-    )?;
+    let sequence = tx.query_row(SEQUENCE, [], |row| row.get(0))?;
     let rows = {
         let projected: Vec<String> = stored
             .key
@@ -245,7 +234,7 @@ pub(crate) fn read_log(
             })
             .collect();
         let sql = format!(
-            "SELECT * FROM (SELECT {} FROM log_view WHERE kind=?{kind_param} AND home=?{home_param}) WHERE {clause} ORDER BY home_seq LIMIT ?{limit_param}",
+            "SELECT * FROM (SELECT {} FROM log_view WHERE kind=?{kind_param}) WHERE {clause} ORDER BY home, home_seq LIMIT ?{limit_param}",
             projected.join(","),
         );
         let mut statement = tx.prepare(&sql)?;

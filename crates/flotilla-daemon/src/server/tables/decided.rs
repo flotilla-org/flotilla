@@ -53,9 +53,8 @@ pub(super) async fn read(service: &Arc<Service>, name: &str, query: &Query) -> R
 fn read_sync(service: &Service, name: &str, query: &Query) -> Result<(u64, Table, Vec<Row>), String> {
     service
         .with_store(|store| {
-            let home = home(&query.namespace, store.home());
             // The filter checked against the served description, which is the store's own readable one.
-            let result = store.table_read(&home, name, query.filter.as_ref(), query.limit + 1)?;
+            let result = store.table_read(name, query.filter.as_ref(), query.limit + 1)?;
             let columns: BTreeMap<_, _> =
                 result.descriptor.key.iter().chain(&result.descriptor.columns).map(|column| (column.name.as_str(), &column.ty)).collect();
             let rows = result

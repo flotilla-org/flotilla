@@ -277,6 +277,54 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
     assert_eq!(reading(&elsewhere), Some(at_home));
 }
 
+// A daemon's tables serve every row it holds: another home's convoy and its agent session read
+// here as they read at their home, and the convoy's changes there reach a watch here as they
+// replicate. The watch opens before the convoy exists, so its row arrives as a change.
+#[tokio::test(start_paused = true)]
+async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_watch() {
+    let (a, b) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"tables-a\"\n").start(),
+        TestDaemon::builder().settings("host_name = \"tables-b\"\n").start()
+    );
+    // Read before the peering, while a holds only its own Host.
+    let a_home = home(&a).await;
+    let _peering = TestDaemon::peer(&a, &b).await;
+    let mut convoys = b.watch_table("convoys").await;
+    let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let session = b
+        .wait_row("a's crew session", "agent_session", "", |row| text(row, "convoy") == convoy && text(row, "resource.home") == a_home)
+        .await;
+    assert!(!text(&session, "address").is_empty(), "{session:?}");
+    use flotilla_resources::Resource as _;
+    // Both homes hold the dummy fulfilment kind under one name; a table keyed by name shows one
+    // row of it, this home's.
+    let mut kinds = b.watch_table(flotilla_resources::FulfilmentKind::API_PATHS.plural).await;
+    let mut held = Vec::new();
+    loop {
+        match kinds.next().await {
+            Message::Rows { rows, .. } => held.extend(rows.into_iter().filter(|row| text(row, "metadata.name") == DUMMY_FULFILMENT_KIND)),
+            Message::Synced { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0]["metadata.annotations"].get(flotilla_resources::ORIGIN_ROOT_ANNOTATION).is_none(), "b's own copy: {held:?}");
+    // The convoy's creation at a, then a later change there, each arrive as an upsert.
+    let mut upserts = Vec::new();
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(60 * 60), async {
+        while upserts.len() < 2 {
+            if let Message::Upsert { row, .. } = convoys.next().await {
+                if text(&row, "metadata.name") == convoy {
+                    assert!(row["metadata.annotations"].get(flotilla_resources::ORIGIN_ROOT_ANNOTATION).is_some(), "a's row: {row:?}");
+                    upserts.push(row);
+                }
+            }
+        }
+    })
+    .await;
+    assert!(changed.is_ok(), "the convoy's changes at a reach b's watch: {upserts:?}");
+}
+
 // Once the peering drops, another home's crew reading goes stale here at the moment it stops
 // being current: HOME_HEARD_WITHIN after this daemon last heard from that home. Nothing else
 // happens then, so the row changing shows the reader's one deadline wake. The daemons' clock
@@ -434,7 +482,8 @@ async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemo
     (a, b, convoy, peering)
 }
 
-/// The home `daemon`'s engine records are written at, as its Host row names it.
+/// The home `daemon`'s engine records are written at, as its Host row names it: read before it
+/// peers, while the only Host it holds is its own.
 async fn home(daemon: &TestDaemon) -> String {
     let host = daemon.wait_row("its Host", "host", "", |_| true).await;
     text(&host, "resource.home").to_owned()

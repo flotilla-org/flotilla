@@ -58,7 +58,7 @@ fn store() -> Store {
 }
 
 fn described(store: &Store) -> Table {
-    store.table_read(LOCAL, "mailbox", None, 1).expect("read").descriptor
+    store.table_read("mailbox", None, 1).expect("read").descriptor
 }
 
 fn check(table: &Table, text: &str) -> Checked<Condition> {
@@ -66,7 +66,7 @@ fn check(table: &Table, text: &str) -> Checked<Condition> {
 }
 
 fn names(store: &Store, filter: &Checked<Condition>) -> BTreeSet<String> {
-    let read = store.table_read(LOCAL, "mailbox", Some(filter), 1).expect("filtered read");
+    let read = store.table_read("mailbox", Some(filter), 1).expect("filtered read");
     read.rows
         .iter()
         .map(|row| match &row["resource.name"] {
@@ -125,7 +125,7 @@ fn under_in_sql_agrees_with_the_evaluator_and_is_under(tc: TestCase) {
 
 /// The detail column of each row of the statement's query plan.
 fn plan(store: &Store, filter: &Checked<Condition>) -> Vec<String> {
-    let (sql, arguments) = store.table_read_statement(LOCAL, "mailbox", Some(filter)).expect("statement");
+    let (sql, arguments) = store.table_read_statement("mailbox", Some(filter)).expect("statement");
     let mut statement = store.connection().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
     let rows = statement.query_map(rusqlite::params_from_iter(arguments), |row| row.get::<_, String>(3)).expect("plan");
     rows.collect::<Result<_, _>>().expect("plan rows")

@@ -12,8 +12,8 @@ use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_resources::{ResourceError, WatchStart};
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
 use flotilla_store::{
-    get_resource_kind, query_resource_kind, subject_record_name, watch_resource_kind_from, ResourceBackend, StoreQuery,
-    REGISTERED_RESOURCE_KINDS,
+    get_resource_kind, query_resource_kind, replica::ORIGIN_ROOT_ANNOTATION, subject_record_name,
+    watch_resource_kind_including_replicas_from, ResourceBackend, StoreQuery, REGISTERED_RESOURCE_KINDS,
 };
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
@@ -627,11 +627,12 @@ impl Catalog {
                 };
                 Ok(resource_rows(&json!({ "items": [read] }), table, subject.as_ref())?.into_iter().next())
             }
-            source @ TableSource::Decided { .. } => {
+            TableSource::Decided { service, name, subject } => {
                 let Some(record) = flotilla_address::record_name(address) else { return Ok(None) };
-                // An engine subject is this daemon's own record: read at the store's home, which
-                // the `default` namespace names, whatever resource namespace the caller acts in.
-                let params = [("namespace".into(), "default".to_owned()), ("where".into(), format!("resource.name == {}", json!(record)))];
+                // An engine subject is this daemon's own record: read at the store's home.
+                let condition = format!("resource.home == {} && resource.name == {}", json!(service.home()), json!(record));
+                let source = TableSource::Decided { service, name, subject };
+                let params = [("where".into(), condition)];
                 let query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
                 let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
                 Ok(rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())))
@@ -894,8 +895,10 @@ impl TableSource {
                 };
                 let declared = flotilla_store::declared_resource_kinds().into_iter().find(|entry| entry.paths.plural == *name);
                 let queryable = declared.map_or(&[][..], |entry| entry.queryable_fields);
-                let filter = filter::pushdown(query.filter.as_ref(), &query.fields, queryable);
-                let document = query_resource_kind(backend, &query.namespace, name, &filter).await.map_err(source_failure)?;
+                // Every home's records this daemon holds, as the kind's own readers read them.
+                let filter = filter::pushdown(query.filter.as_ref(), &query.fields, queryable).with_replicas();
+                let mut document = query_resource_kind(backend, &query.namespace, name, &filter).await.map_err(source_failure)?;
+                one_per_name(&mut document);
                 Ok(Snapshot {
                     rows: resource_rows(&document, table, subject.as_ref())?.into_iter().filter(|row| query.keeps(row)).collect(),
                     sequence: position.sequence + unlogged.unwrap_or(0),
@@ -946,13 +949,14 @@ impl TableSource {
     /// snapshot, so they are opened before it: a change committed during the read wakes a read.
     async fn watched(&self, table: &Table, query: &Query) -> Result<(Snapshot, BoxStream<'static, Result<(), String>>), Failure> {
         if let Self::Resource { backend, name, .. } = self {
-            let watch = watch_resource_kind_from(backend, &query.namespace, name, WatchStart::Now).await.map_err(source_failure)?;
+            let watch = watch_resource_kind_including_replicas_from(backend, &query.namespace, name, WatchStart::Now)
+                .await
+                .map_err(source_failure)?;
             let snapshot = self.snapshot(table, query).await?;
             return Ok((snapshot, self.resource_events(query, watch.stream)));
         }
         let snapshot = self.snapshot(table, query).await?;
-        let events = self.events(query, &snapshot);
-        Ok((snapshot, events))
+        Ok((snapshot, self.events()))
     }
     fn resource_events(
         &self,
@@ -963,46 +967,34 @@ impl TableSource {
         let (backend, name, namespace) = (backend.clone(), name.clone(), query.namespace.clone());
         let opener: Opener = Box::new(move || {
             let (backend, name, namespace) = (backend.clone(), name.clone(), namespace.clone());
-            Box::pin(async move { watch_resource_kind_from(&backend, &namespace, &name, WatchStart::Now).await })
+            Box::pin(async move { watch_resource_kind_including_replicas_from(&backend, &namespace, &name, WatchStart::Now).await })
         });
         resource_events(opener, opened).boxed()
     }
     /// The events of a source whose snapshot comes first; a resource table's open in `watched`.
-    fn events(&self, query: &Query, snapshot: &Snapshot) -> BoxStream<'static, Result<(), String>> {
+    fn events(&self) -> BoxStream<'static, Result<(), String>> {
         match self {
             Self::Resource { .. } => unreachable!("a resource table's events open before its snapshot"),
             Self::Decided { service, .. } => {
-                // The store's commit wake: each commit moving the table's home wakes a read of its
-                // sequence. The first read covers commits between the snapshot and the listener.
-                let home = decided::home(&query.namespace, service.home());
+                // The store's commit wake: each commit moving any home's log here, replicated or
+                // its own, wakes a read. The first read covers commits between the snapshot and
+                // the listener.
                 let wake = Arc::new(tokio::sync::Notify::new());
                 let listener: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
-                    let (wake, home) = (Arc::clone(&wake), home.clone());
+                    let wake = Arc::clone(&wake);
                     Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
-                        if committed.moved(&home) {
+                        if committed.rescan || !committed.homes.is_empty() {
                             wake.notify_one();
                         }
                     })
                 };
                 // The store holds the listener weakly; the stream holds it while it lives.
                 service.on_commit(Arc::downgrade(&listener));
-                let state = (service.clone(), home, snapshot.sequence, wake, listener, true);
-                futures::stream::unfold(state, |(service, home, mut sequence, wake, listener, mut first)| async move {
-                    loop {
-                        if !first {
-                            wake.notified().await;
-                        }
-                        first = false;
-                        let scope = home.clone();
-                        match decided::blocking(&service, move |store| store.read()?.last_sequence(&scope)).await {
-                            Ok(latest) if latest == sequence => continue,
-                            Ok(latest) => {
-                                sequence = latest;
-                                return Some((Ok(()), (service, home, sequence, wake, listener, first)));
-                            }
-                            Err(error) => return Some((Err(error), (service, home, sequence, wake, listener, first))),
-                        }
+                futures::stream::unfold((wake, listener, true), |(wake, listener, first)| async move {
+                    if !first {
+                        wake.notified().await;
                     }
+                    Some((Ok(()), (wake, listener, false)))
                 })
                 .boxed()
             }
@@ -1497,6 +1489,30 @@ mod properties {
         assert_eq!(seen, expected);
     }
 }
+/// One item per name, the key of a resource table: this home's where it holds one, else the
+/// copy of the least origin, as the kind's typed list chooses between homes.
+fn one_per_name(document: &mut Value) {
+    let Some(items) = document["items"].as_array_mut() else { return };
+    let origin =
+        |item: &Value| item.pointer("/metadata/annotations").and_then(|annotations| annotations.get(ORIGIN_ROOT_ANNOTATION)).cloned();
+    let (mut chosen, mut unnamed) = (BTreeMap::<String, Value>::new(), Vec::new());
+    for item in items.drain(..) {
+        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str).map(str::to_owned) else {
+            unnamed.push(item);
+            continue;
+        };
+        let keep = chosen.get(&name).is_some_and(|held| match (origin(held), origin(&item)) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(held), Some(other)) => held.as_str() <= other.as_str(),
+        });
+        if !keep {
+            chosen.insert(name, item);
+        }
+    }
+    items.extend(chosen.into_values().chain(unnamed));
+}
+
 pub(crate) fn resource_rows(document: &Value, table: &Table, subject: Option<&SubjectTable>) -> Result<Vec<Row>, String> {
     document["items"]
         .as_array()

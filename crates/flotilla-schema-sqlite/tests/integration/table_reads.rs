@@ -11,7 +11,7 @@ use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand,
 
 use crate::fixtures::{
     origin, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
-    TerminalSession, Ticket, Vessel, LOCAL,
+    TerminalSession, Ticket, Vessel,
 };
 
 type Rows = Vec<BTreeMap<String, Value>>;
@@ -35,7 +35,7 @@ fn filled<K: Fixture>(tc: &TestCase) -> Store {
 }
 
 fn read(store: &Store, table: &str, filter: Option<&Checked<Condition>>) -> Result<(Table, Rows), flotilla_schema_sqlite::StoreError> {
-    store.table_read(LOCAL, table, filter, 10_000).map(|read| (read.descriptor, read.rows))
+    store.table_read(table, filter, 10_000).map(|read| (read.descriptor, read.rows))
 }
 
 /// `column == "value"`, checked against the read's description.
