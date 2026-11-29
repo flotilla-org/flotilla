@@ -336,10 +336,11 @@ fn expiry_with_a_consumer_waits_for_the_watermark_and_records_it() {
 
 // Undeliverable (spec, `inbox_delivery`): only from Pending; never with an
 // observed receipt from any session; otherwise only when no consumer has been
-// bound past the threshold (counted from unbind) or the consumer published a
-// delivery failure. An undeliverable message has no receiver.
+// bound past the threshold (counted from unbind). A consumer's published
+// delivery failure is no evidence of it: that message is Failed. An
+// undeliverable message has no receiver.
 #[test]
-fn undeliverable_needs_no_receipt_and_an_unbound_inbox_or_a_failure() {
+fn undeliverable_needs_no_receipt_and_an_inbox_unbound_past_its_threshold() {
     let (mut delivered, world) = awaiting(None);
     assert_eq!(delivered.apply("m", drop(DropReason::Undeliverable), &world, t(20)).err(), refused(MessageRefusal::WrongState));
 
@@ -350,8 +351,9 @@ fn undeliverable_needs_no_receipt_and_an_unbound_inbox_or_a_failure() {
     assert_eq!(pending.apply("m", drop(DropReason::Undeliverable), &world, t(20)).err(), refused(MessageRefusal::ReceiptConfirmed));
     world.receipts.remove(&Ref::new("m"));
     bound(&mut world);
-    assert_eq!(pending.apply("m", drop(DropReason::Undeliverable), &world, t(20)).err(), refused(MessageRefusal::MissingEvidence));
     world.delivery_failure.put(&Ref::new("m"), ());
+    assert_eq!(pending.apply("m", drop(DropReason::Undeliverable), &world, t(20)).err(), refused(MessageRefusal::MissingEvidence));
+    world.binding.put(&Ref::new(INBOX), InboxBinding::Unbound { since: t(0) });
     pending.apply("m", drop(DropReason::Undeliverable), &world, t(20)).expect("dropped");
     assert_eq!(
         *state(&pending),

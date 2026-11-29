@@ -97,6 +97,15 @@ impl Table {
             .iter()
             .chain(&this.columns)
             .filter_map(|column| {
+                // A parent mark names its key itself, so a column read from a document, which
+                // stores no reference, still reaches its parent's table.
+                let parent = this.described.iter().find_map(|mark| match *mark {
+                    Described::Parent { column: name, table, key } if name == column.name => Some((table, key)),
+                    _ => None,
+                });
+                if let Some((table, key)) = parent {
+                    return Some(json!({"fields":[column.name],"reference":{"resource":table,"fields":[key]},"relation":"parent"}));
+                }
                 column.reference.as_ref().map(|target| {
                     let (fields, keys) = if target == "resource_identity" {
                         (
@@ -107,14 +116,8 @@ impl Table {
                         (vec![format!("{}.home", column.name), column.name.clone()], vec!["resource.home", "resource.name"])
                     };
                     let mut key = json!({"fields":fields,"reference":{"resource":target,"fields":keys}});
-                    for mark in &this.described {
-                        match *mark {
-                            Described::Parent { column: name, table, key: field } if name == column.name => {
-                                key = json!({"fields":[name],"reference":{"resource":table,"fields":[field]},"relation":"parent"});
-                            }
-                            Described::FacetOf(name) if name == column.name => key["relation"] = json!("facet-of"),
-                            _ => {}
-                        }
+                    if this.described.iter().any(|mark| matches!(*mark, Described::FacetOf(name) if name == column.name)) {
+                        key["relation"] = json!("facet-of");
                     }
                     key
                 })

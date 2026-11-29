@@ -283,7 +283,7 @@ pub enum DropReason {
     #[store(code = "cu")]
     ConsumerUnreachable { by: Address, authority: Address },
     /// The service the request asked could not do it; `detail` is the service's own reason
-    /// (#4478). Its gate is Undeliverable's published delivery failure.
+    /// (#4478). Its gate is the service's published delivery failure.
     #[store(code = "fa")]
     Failed { detail: String },
 }
@@ -857,7 +857,8 @@ fn expired(h: &mut Handle<'_, Message>) -> Result<(), MessageRefusal> {
 
 // Spec Undeliverable: only from Pending; any observed receipt refuses; then no
 // consumer bound past the threshold (nobody bound since longer than
-// `unbound_after`), or a published delivery failure.
+// `unbound_after`). A consumer's published failure is no evidence here: that
+// message found its consumer, which answers it as Failed.
 fn undeliverable(h: &mut Handle<'_, Message>) -> Result<(), MessageRefusal> {
     if *h.state() != MessageState::Pending {
         return Err(MessageRefusal::WrongState);
@@ -866,18 +867,9 @@ fn undeliverable(h: &mut Handle<'_, Message>) -> Result<(), MessageRefusal> {
         return Err(MessageRefusal::ReceiptConfirmed);
     }
     let spec = h.spec();
-    let unbound_past_threshold = match h.read(&Ref::<Binding>::new(spec.inbox.as_str())) {
-        Some(InboxBinding::Unbound { since }) => h.now().since(*since) > spec.unbound_after,
-        _ => false,
-    };
-    if unbound_past_threshold {
-        return Ok(());
-    }
-    let own = h.name().to_string();
-    if h.read(&Ref::<DeliveryFailure>::new(own)).is_some() {
-        Ok(())
-    } else {
-        Err(MessageRefusal::MissingEvidence)
+    match h.read(&Ref::<Binding>::new(spec.inbox.as_str())) {
+        Some(InboxBinding::Unbound { since }) if h.now().since(*since) > spec.unbound_after => Ok(()),
+        _ => Err(MessageRefusal::MissingEvidence),
     }
 }
 

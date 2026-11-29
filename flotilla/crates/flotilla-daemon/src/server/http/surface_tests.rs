@@ -16,7 +16,7 @@ use flotilla_protocol::{
     AgentHookTerminalRef, Command, CommandAction, EnvironmentId, HostName, QueryCursor, QueryId, Request as RpcRequest,
     Response as RpcResponse,
 };
-use flotilla_resources::{AccessDelivery, Convoy, ConvoySpec, InputMeta};
+use flotilla_resources::{AccessDelivery, Convoy, ConvoySpec, InputMeta, Project};
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::engine_home_backend;
 use futures::{SinkExt, StreamExt};
@@ -31,7 +31,7 @@ use tower::ServiceExt;
 
 use super::{
     surface,
-    table_tests::{delivery, engine_backend, EngineStore},
+    table_tests::{delivery, engine_backend, project, EngineStore},
     CallerAuth, HttpRouter, ListenerOrigin, LoginStore,
 };
 use crate::testkits::engine::admit_convoy;
@@ -162,17 +162,17 @@ fn types(messages: &[&Value]) -> Vec<String> {
 }
 
 fn subscribe(id: &str) -> Value {
-    json!({"type": "subscribe", "id": id, "table": "accessdeliveries", "namespace": "test", "columns": ["spec"]})
+    json!({"type": "subscribe", "id": id, "table": "projects", "namespace": "test", "columns": ["spec"]})
 }
 
-// The table subscriptions follow AccessDelivery, which the engine's home takes creates and deletes
-// of through the backend (see `engine_backend`).
+// The table subscriptions follow Project, which the engine's home takes creates and deletes of
+// through the backend (see `engine_backend`).
 async fn create(backend: &ResourceBackend, name: &str) {
-    backend.using::<AccessDelivery>("test").create(&InputMeta::builder().name(name.into()).build(), &delivery("demo")).await.unwrap();
+    backend.using::<Project>("test").create(&InputMeta::builder().name(name.into()).build(), &project("demo")).await.unwrap();
 }
 
 async fn delete(backend: &ResourceBackend, name: &str) {
-    backend.using::<AccessDelivery>("test").delete(name).await.unwrap();
+    backend.using::<Project>("test").delete(name).await.unwrap();
 }
 
 /// A subscriber's copy of its table, built only from the messages it received.
@@ -332,30 +332,30 @@ async fn a_cursor_moves_only_with_its_tables_kinds_at_any_home() {
     other.repository(&another.key().0, &another).await;
     replicate_home_tail(other.service(), other.home(), &store.service);
     assert_eq!(resumed(&mut client, "another-kind", &cursor).await, ["synced"]);
-    let deliveries = flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries::open(
+    let projects = flotilla_provisioning::engine::projects::EngineProjects::open(
         Arc::clone(other.service()),
         Arc::new(flotilla_resources::SystemClock),
     )
     .unwrap();
-    deliveries.apply("remote", None, &BTreeMap::new(), &BTreeMap::new(), &delivery("demo")).await.unwrap();
+    projects.apply("remote", None, &BTreeMap::new(), &BTreeMap::new(), &project("demo")).await.unwrap();
     replicate_home_tail(other.service(), other.home(), &store.service);
     assert_eq!(resumed(&mut client, "table-kind", &cursor).await, ["resync", "table", "rows", "synced"]);
 }
 
-// A table read wholly from the log resumes across a daemon restart. One with state its home holds
-// in memory, as Projects' dispatch judgements are, starts again with each daemon run.
+// A table read wholly from the log, as an engine kind's is, resumes across a daemon restart. One
+// with state its home holds in memory, as Projects' dispatch judgements are, starts again with
+// each daemon run.
 #[tokio::test]
 async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_the_log() {
     let (backend, store) = engine_backend();
     create(&backend, "a").await;
+    backend.using::<AccessDelivery>("test").create(&InputMeta::builder().name("a".into()).build(), &delivery("demo")).await.unwrap();
     let served = router(backend.clone(), &store);
     let mut client = user(&served, surface::CBOR).await;
-    let tables = [("logged", "accessdeliveries"), ("held", "projects")];
+    let tables = [("logged", "access_delivery"), ("held", "projects")];
     let mut cursors = Vec::new();
     for (id, table) in tables {
-        let mut request = subscribe(id);
-        request["table"] = json!(table);
-        client.send(request).await;
+        client.send(json!({"type": "subscribe", "id": id, "table": table, "namespace": "test"})).await;
         let snapshot = client.until(|message| message["id"] == id && message["type"] == "synced").await;
         let snapshot = of(&snapshot, id);
         cursors.push(json!({"incarnation": snapshot[0]["incarnation"], "sequence": snapshot.last().unwrap()["sequence"]}));
@@ -364,20 +364,18 @@ async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_th
     let (backend, store) = store.restart("test");
     let restarted = router(backend, &store);
     let mut client = user(&restarted, surface::CBOR).await;
-    let [(logged, logged_table), (held, held_table)] = tables;
-    assert_eq!(resumed_on(&mut client, logged, logged_table, &cursors[0]).await, ["synced"]);
-    assert_eq!(resumed_on(&mut client, held, held_table, &cursors[1]).await, ["resync", "table", "rows", "synced"]);
+    let mut resumed = Vec::new();
+    for ((id, table), cursor) in tables.into_iter().zip(cursors) {
+        client.send(json!({"type": "subscribe", "id": id, "table": table, "namespace": "test", "cursor": cursor})).await;
+        let messages = client.until(|message| message["id"] == id && message["type"] == "synced").await;
+        resumed.push(types(&of(&messages, id)));
+    }
+    assert_eq!(resumed, [vec!["synced"], vec!["resync", "table", "rows", "synced"]]);
 }
 
 /// The message types a subscription `id` from `cursor` receives up to its `synced`.
 async fn resumed(client: &mut Client, id: &str, cursor: &Value) -> Vec<String> {
-    resumed_on(client, id, "accessdeliveries", cursor).await
-}
-
-/// [`resumed`], subscribing to `table`.
-async fn resumed_on(client: &mut Client, id: &str, table: &str, cursor: &Value) -> Vec<String> {
     let mut request = subscribe(id);
-    request["table"] = json!(table);
     request["cursor"] = cursor.clone();
     client.send(request).await;
     let messages = client.until(|message| message["id"] == id && message["type"] == "synced").await;
@@ -525,7 +523,7 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async move {
         let (backend, store) = engine_backend();
-        let deliveries = backend.using::<AccessDelivery>("test");
+        let projects = backend.using::<Project>("test");
         let router = router(backend.clone(), &store);
         let mut client = user(&router, surface::CBOR).await;
         let mut mirrors: BTreeMap<String, Mirror> = BTreeMap::new();
@@ -535,7 +533,7 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
             match op {
                 Op::Subscribe => {
                     let id = format!("s{step}");
-                    client.send(json!({"type": "subscribe", "id": id, "table": "accessdeliveries", "namespace": "test"})).await;
+                    client.send(json!({"type": "subscribe", "id": id, "table": "projects", "namespace": "test"})).await;
                     mirrors.insert(id.clone(), Mirror::default());
                     live.push(id);
                 }
@@ -544,22 +542,21 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
                     client.send(json!({"type": "unsubscribe", "id": id})).await;
                 }
                 Op::Unsubscribe(_) => {}
-                Op::Toggle(name) => match deliveries.get(&name).await {
-                    Ok(_) => deliveries.delete(&name).await.unwrap(),
+                Op::Toggle(name) => match projects.get(&name).await {
+                    Ok(_) => projects.delete(&name).await.unwrap(),
                     Err(_) => create(&backend, &name).await,
                 },
                 Op::Edit(name) => {
-                    if let Ok(current) = deliveries.get(&name).await {
+                    if let Ok(current) = projects.get(&name).await {
                         let meta = InputMeta::builder().name(name.clone()).build();
-                        deliveries.update(&meta, &current.metadata.resource_version, &delivery(&format!("demo-{step}"))).await.unwrap();
+                        projects.update(&meta, &current.metadata.resource_version, &project(&format!("demo-{step}"))).await.unwrap();
                     }
                 }
             }
             received.extend(client.fence().await);
         }
         create(&backend, "fence").await;
-        let expected: BTreeSet<String> =
-            deliveries.list().await.unwrap().items.into_iter().map(|delivery| delivery.metadata.name).collect();
+        let expected: BTreeSet<String> = projects.list().await.unwrap().items.into_iter().map(|project| project.metadata.name).collect();
         let converged = |mirrors: &BTreeMap<String, Mirror>| live.iter().all(|id| mirrors[id].names() == expected);
         let mut applied = 0;
         loop {
@@ -858,7 +855,7 @@ async fn a_client_that_never_reads_is_dropped() {
     }
     let mut client = user(&router, surface::CBOR).await;
     for index in 0..10 {
-        client.send(json!({"type": "subscribe", "id": format!("s{index}"), "table": "accessdeliveries", "namespace": "test"})).await;
+        client.send(json!({"type": "subscribe", "id": format!("s{index}"), "table": "projects", "namespace": "test"})).await;
     }
     tokio::time::sleep(surface::WRITE_LIMIT * 2).await;
     let probe = client.socket.send(Frame::Text("{}".into())).await;

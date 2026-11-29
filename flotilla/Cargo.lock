@@ -4185,6 +4185,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
+ "flotilla-schema",
  "flotilla-schema-derive",
  "serde",
  "serde_json",
