@@ -30,7 +30,7 @@ use flotilla_state_machines::{
 use flotilla_store_testkit::VirtualClock;
 use tokio::sync::{mpsc, Notify};
 
-use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Usability};
+use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Recheck, Usability};
 use crate::{
     engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
     stored::{
@@ -111,6 +111,8 @@ struct Script {
     release: BTreeMap<String, VecDeque<Result<(), ProviderFailure>>>,
     /// Each key's tries at releasing, failed or not.
     release_tries: Vec<String>,
+    /// The keys of those tries made under a person's ruling.
+    ruled_tries: Vec<String>,
     /// How many times the controller has read a holder, as it does for each resource it looks at.
     reads: usize,
     /// `reads` at the latest try at realising: a later read is the look the try's end leads to.
@@ -180,6 +182,11 @@ impl Actuator<EnvironmentKind> for Scripted {
         };
         self.progress.notify_waiters();
         released
+    }
+
+    async fn release_ruled(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), ProviderFailure> {
+        self.script().ruled_tries.push(key(request));
+        self.release(name, request, identity).await
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -261,6 +268,7 @@ struct World {
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
     backing: Option<mpsc::Sender<BackingEvent>>,
+    rechecks: Option<mpsc::Sender<Recheck>>,
 }
 
 impl World {
@@ -279,7 +287,17 @@ impl World {
         service.on_commit(Arc::downgrade(&listener));
         let actuator = Arc::new(Scripted::default());
         actuator.script().records = Some(Arc::clone(&records));
-        Self { _directory: directory, service, environments, records, actuator, commits, _listener: listener, backing: None }
+        Self {
+            _directory: directory,
+            service,
+            environments,
+            records,
+            actuator,
+            commits,
+            _listener: listener,
+            backing: None,
+            rechecks: None,
+        }
     }
 
     /// Starts the controller over the records as they are now.
@@ -297,8 +315,10 @@ impl World {
         )
         .expect("controller");
         let (sender, receiver) = mpsc::channel(8);
+        let (rechecks, recheck_receiver) = mpsc::channel(8);
         self.backing = Some(sender);
-        tokio::spawn(controller.run(receiver));
+        self.rechecks = Some(rechecks);
+        tokio::spawn(controller.run_with(receiver, recheck_receiver));
     }
 
     fn now() -> Timestamp {
@@ -692,6 +712,34 @@ async fn a_failed_release_with_no_time_is_tried_again_on_the_backoff() {
     world.record_step("holder-a", Step::Released);
     world.until("a released at its second try", |world| world.state("a").gone()).await;
     assert_eq!(world.actuator.script().release_tries, ["a", "a"]);
+}
+
+// A person's ruling that comes while a release of its resource is under way, which that try does
+// not carry, is carried by the try made once it has ended.
+#[tokio::test(start_paused = true)]
+async fn a_ruling_during_a_release_is_carried_by_the_next_try() {
+    let mut world = World::open();
+    let (releasing, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    world.actuator.script().release_gate = Some((Arc::clone(&releasing), Arc::clone(&permits)));
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(failure("held on its work", true))]));
+    world.record("holder-a");
+    world.start();
+    world.request("a");
+    world.until("a realised", |world| world.state("a").realised()).await;
+
+    let reached = releasing.notified();
+    world.record_step("holder-a", Step::Released);
+    reached.await;
+    let looked = world.actuator.script().reads;
+    world.rechecks.as_ref().expect("started").send(Recheck { name: "a".into(), ruled_release: true }).await.expect("send");
+    // The controller reads a resource's holder each time it looks at it: it has taken the ruling.
+    world.until("the ruling taken", |world| world.actuator.script().reads > looked).await;
+    permits.add_permits(2);
+
+    world.until("a released", |world| world.state("a").gone()).await;
+    let script = world.actuator.script();
+    assert_eq!(script.release_tries, ["a", "a"]);
+    assert_eq!(script.ruled_tries, ["a"], "the second try carries the ruling");
 }
 
 // A pushed backing fact is recorded: a realised resource whose backing died is lost.

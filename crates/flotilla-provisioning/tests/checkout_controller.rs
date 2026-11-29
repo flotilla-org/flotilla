@@ -644,8 +644,12 @@ async fn a_release_whose_inputs_do_not_read_waits_for_them() {
     inputs.unread.store(true, std::sync::atomic::Ordering::SeqCst);
     world.checkouts.abandon_convoy("c1", "deleted");
     world.until("a release tried", |_| inputs.refused.load(std::sync::atomic::Ordering::SeqCst) > 0).await;
-    // Time for the try to have removed it, had it gone on.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The controller tries one resource at a time, so the second try's read begins only once
+    // the first try has returned: had it gone on, it has removed the worktree by then.
+    world.rechecks.send(launch.clone()).await.expect("recheck");
+    world
+        .until("a second release tried", |world| inputs.refused.load(std::sync::atomic::Ordering::SeqCst) >= 2 || world.released(&launch))
+        .await;
     assert!(world.ready(&launch), "kept");
     assert!(world.provider.asked().removals.is_empty(), "nothing removed");
     assert!(world.holds.held().is_empty(), "nor held for a person");

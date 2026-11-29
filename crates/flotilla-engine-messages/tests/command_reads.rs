@@ -8,7 +8,7 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference};
-use flotilla_resources::MessageRelation;
+use flotilla_resources::{Clock, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
 use flotilla_store::{
@@ -16,6 +16,8 @@ use flotilla_store::{
     ResourceBackend,
 };
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
+use std::sync::Arc;
 
 const NAMESPACE: &str = "flotilla";
 const CODER: &str = "flotilla/coder";
@@ -45,13 +47,12 @@ fn escalation(body: &str) -> Intent {
 async fn seeded(others: usize) -> (EngineMessagesHome, ResourceBackend) {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     designate_fleet(&backend, NAMESPACE).await;
-    let home = EngineMessagesHome::open("home-a", NAMESPACE, &backend);
+    let clock = Arc::new(PausedClock::start());
+    let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
     let primitives = home.primitives();
     let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
-    let session = primitives
-        .register("session-coder", agent_session_request(), Timestamp::from_datetime(&chrono::Utc::now()))
-        .await
-        .expect("register");
+    let session =
+        primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&clock.now())).await.expect("register");
     primitives.inbox().bind(inbox.clone(), session.clone()).await.expect("bind");
     for n in 0..others {
         let name = format!("history-{n}");
@@ -104,7 +105,7 @@ async fn command_reads(others: usize) -> Vec<(String, ReadCounts)> {
 
 // Behaviour: each command read answers the same, and reads the same Messages, rows and other
 // records, whether 2 or 20 messages are held elsewhere and in the inbox's history; it converts none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn command_reads_do_not_grow_with_the_messages_held() {
     let small = command_reads(2).await;
     let large = command_reads(20).await;
