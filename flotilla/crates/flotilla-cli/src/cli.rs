@@ -1790,6 +1790,7 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
             )
         }
         DaemonEvent::LeafFired(fire) => format!("[leaf]      {} fired (value: {})", fire.leaf, fire.value),
+        DaemonEvent::LeafWaitFailed(failure) => format!("[leaf]      wait {} failed: {}", failure.subscription_id, failure.reason),
     }
 }
 
@@ -1808,7 +1809,8 @@ fn event_stream_seq(event: &DaemonEvent) -> Option<(StreamKey, u64)> {
         | DaemonEvent::CommandFinished { .. }
         | DaemonEvent::CommandStepUpdate { .. }
         | DaemonEvent::PeerStatusChanged { .. }
-        | DaemonEvent::LeafFired(_) => None,
+        | DaemonEvent::LeafFired(_)
+        | DaemonEvent::LeafWaitFailed(_) => None,
     }
 }
 

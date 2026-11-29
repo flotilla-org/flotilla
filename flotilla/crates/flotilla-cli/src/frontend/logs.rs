@@ -45,7 +45,10 @@ pub async fn run_wait(
     let wait = async move {
         loop {
             match events.recv().await {
-                Ok(fire) if fire.subscription_id == subscription_id => break Ok(fire),
+                Ok(Ok(fire)) if fire.subscription_id == subscription_id => break Ok(fire),
+                Ok(Err(failure)) if failure.subscription_id == subscription_id => {
+                    break Err(color_eyre::eyre::eyre!("wait failed: {}", failure.reason));
+                }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     break Err(color_eyre::eyre::eyre!("wait event stream lagged by {skipped} event(s); condition may have fired"));

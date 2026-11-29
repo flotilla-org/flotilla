@@ -32,8 +32,12 @@
 //! A retryable failure is recorded and nothing else: the resource is tried again on an event
 //! that could change the outcome, or at the time its provider named, no sooner than the kind's
 //! backoff allows. A non-retryable failure, or a spent failure limit, gives up. A failed release
-//! is tried again only on a change of a record it depends on or at its provider's time, never at
-//! once.
+//! is tried again on a change of a record it depends on, at its provider's time, or, when its
+//! provider names none, on [`LOCAL_RETRY_BACKOFF`]; never at once.
+//!
+//! A resource whose read fails, whose flight's finding cannot be recorded, or whose observation
+//! fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at most [`LOCAL_RETRY_LIMIT`] times in a
+//! row; then it waits for its next event.
 //!
 //! Who writes what: the holder's controller requests a resource (`Lifecycles::request`, or
 //! `replace_launch` for a successor launch); this controller writes every edge after that,
@@ -51,7 +55,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_resources::Clock;
+use flotilla_resources::{Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT};
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use flotilla_state_machines::{
@@ -439,6 +443,18 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     stale_holdings: BTreeSet<String>,
     /// The resource a recheck carrying a person's release ruling is evaluating, for that pass only.
     ruled: Option<String>,
+    /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
+    requeued: BTreeMap<String, Requeued>,
+    /// Each resource's failed reads in a row, and its failed observations and releases in a row.
+    read_failures: BTreeMap<String, u32>,
+    flight_failures: BTreeMap<String, u32>,
+}
+
+/// Why a requeued resource is looked at again, and the try its requeue moved forward, which is
+/// kept for its own time.
+struct Requeued {
+    trigger: Trigger,
+    displaced: Option<Timestamp>,
 }
 
 /// A recheck of one resource: by a host probe that saw its backing change, or by a person, whose
@@ -505,6 +521,9 @@ where
                 holding: BTreeSet::new(),
                 stale_holdings: BTreeSet::new(),
                 ruled: None,
+                requeued: BTreeMap::new(),
+                read_failures: BTreeMap::new(),
+                flight_failures: BTreeMap::new(),
             },
         })
     }
@@ -558,7 +577,19 @@ where
     }
 
     /// Decides and acts for each touched resource, in a span of its kind.
-    async fn evaluate(&mut self, runner: &mut Runner<Done>, touched: BTreeMap<String, Trigger>) {
+    async fn evaluate(&mut self, runner: &mut Runner<Done>, mut touched: BTreeMap<String, Trigger>) {
+        let now = runner.now();
+        for (name, trigger) in touched.iter_mut().filter(|(_, trigger)| **trigger == Trigger::Retry) {
+            let Some(Requeued { trigger: requeued, displaced }) = self.requeued.remove(name) else { continue };
+            *trigger = match displaced {
+                Some(at) if at > now => {
+                    runner.retry_at(name, at);
+                    requeued
+                }
+                Some(_) => requeued.max(Trigger::Retry),
+                None => requeued,
+            };
+        }
         let span = info_span!("engine_controller.evaluate", kind = K::NAME, touched = touched.len());
         self.evaluate_touched(runner, touched).instrument(span).await
     }
@@ -614,10 +645,15 @@ where
         let mut held = Vec::new();
         for (name, trigger) in touched {
             match self.records.get(&name) {
-                Ok(Some(resource)) if resource.state().live() => held.push((name, trigger, resource)),
+                Ok(Some(resource)) if resource.state().live() => {
+                    self.read_failures.remove(&name);
+                    held.push((name, trigger, resource))
+                }
                 Ok(_) => self.forget(runner, &name),
-                // Read again at the next event touching it.
-                Err(error) => warn!(kind = K::NAME, name, %error, "controller read failed"),
+                Err(error) => {
+                    warn!(kind = K::NAME, name, %error, "controller read failed");
+                    self.read_failed(runner, &name, trigger);
+                }
             }
         }
         if held.is_empty() {
@@ -652,8 +688,10 @@ where
         let found = match found {
             Ok(found) => found,
             Err(error) => {
-                // Read again at the next event touching them.
                 warn!(kind = K::NAME, %error, "controller read failed");
+                for (name, trigger, _) in held {
+                    self.read_failed(runner, &name, trigger);
+                }
                 return;
             }
         };
@@ -778,13 +816,16 @@ where
         let resource = match self.records.get(name) {
             Ok(Some(resource)) => resource,
             Ok(None) => return false,
+            // Observed again: what the flight found is found again.
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "controller read failed; what the flight found is not recorded");
+                self.read_failed(runner, name, Trigger::Start);
                 return false;
             }
         };
         let state = resource.state().clone();
         let mut again = false;
+        let observed = matches!(done, Done::Observed(Ok(_), _));
         // A new try ran: what it found decides any later one.
         let scheduled = if matches!(done, Done::Observed(..) | Done::Held(Ok(_))) { None } else { runner.unschedule(name) };
         if let Done::Observed(_, Some(holdings)) = &done {
@@ -820,6 +861,7 @@ where
             (Done::Realised(Err(failure)), _) => self.failed(runner, name, &state, failure, scheduled).await,
             (Done::Released(Ok(())), state) if state.live() => {
                 self.release_failed.remove(name);
+                self.flight_failures.remove(name);
                 self.write(runner, name, Step::Released).await;
             }
             (Done::Released(Err(failure)), LifecycleState::Requested { .. }) => {
@@ -830,11 +872,13 @@ where
                 // A realised resource has no failed-teardown edge yet, so the failure is not
                 // counted: a change of a record its release depends on, or the next start, tries
                 // the release again, and so does the time its actuator asks for, which bounds
-                // its own tries.
+                // its own tries, or else the requeue's backoff.
                 self.release_failed.insert(name.to_owned());
                 warn!(kind = K::NAME, name, cause = ?failure.cause, "release failed");
-                if let Some(retry_at) = failure.retry_at.filter(|_| failure.retryable) {
-                    runner.retry_at(name, retry_at);
+                match failure.retry_at {
+                    Some(retry_at) if failure.retryable => runner.retry_at(name, retry_at),
+                    _ if failure.retryable => self.flight_failed(runner, name, Trigger::Recheck),
+                    _ => {}
                 }
             }
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
@@ -846,8 +890,14 @@ where
             (Done::Observed(Ok(Backing::Failed { reason }), _), LifecycleState::Realised { .. }) => {
                 again = self.vanish(runner, name, resource.spec(), VanishCause::Failed { reason }).await;
             }
-            (Done::Observed(Err(cause), _), _) => warn!(kind = K::NAME, name, ?cause, "observation failed"),
+            (Done::Observed(Err(cause), _), _) => {
+                warn!(kind = K::NAME, name, ?cause, "observation failed");
+                self.flight_failed(runner, name, Trigger::Start);
+            }
             _ => {}
+        }
+        if observed {
+            self.flight_failures.remove(name);
         }
         again
     }
@@ -857,7 +907,7 @@ where
     /// releasing it does, not a loss. Read from the store, not from what this controller holds in
     /// memory, so a failed release try does not hand the ending back to the next finding. True
     /// when the ending was left to the release.
-    async fn vanish(&self, runner: &Runner<Done>, name: &str, request: &K::Request, cause: VanishCause) -> bool {
+    async fn vanish(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, cause: VanishCause) -> bool {
         let actuator = Arc::clone(&self.actuator);
         let (owned, request) = (name.to_owned(), request.clone());
         match runner.watch().read(move |read| Ok(actuator.holder(read, &owned, &request)?.ended)).await {
@@ -869,9 +919,10 @@ where
                 self.write(runner, name, Step::Vanished { cause }).await;
                 false
             }
-            // Judged again at its next observation.
+            // Observed again: the finding is found again.
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "holder read failed; the finding is not recorded");
+                self.read_failed(runner, name, Trigger::Start);
                 false
             }
         }
@@ -954,7 +1005,44 @@ where
         runner.link(name, depends);
     }
 
+    /// A read of `name`, woken for `trigger`, failed: it is looked at again on the backoff.
+    fn read_failed(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger) {
+        let failures = self.read_failures.entry(name.to_owned()).or_default();
+        *failures += 1;
+        let failures = *failures;
+        self.requeue(runner, name, trigger, failures);
+    }
+
+    /// An observation or a release of `name` failed with no time of its provider's: it is looked
+    /// at again for `trigger` on the backoff.
+    fn flight_failed(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger) {
+        let failures = self.flight_failures.entry(name.to_owned()).or_default();
+        *failures += 1;
+        let failures = *failures;
+        self.requeue(runner, name, trigger, failures);
+    }
+
+    /// Looks at `name` again for `trigger` after its `failures`-th failure in a row, on
+    /// [`LOCAL_RETRY_BACKOFF`], unless those passed [`LOCAL_RETRY_LIMIT`]. A try already due later
+    /// is kept for its own time.
+    fn requeue(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, failures: u32) {
+        if failures > LOCAL_RETRY_LIMIT {
+            warn!(kind = K::NAME, name, failures, "keeps failing; looked at again at its next event");
+            return;
+        }
+        let delay = i64::try_from(LOCAL_RETRY_BACKOFF.delay(failures).as_micros()).unwrap_or(i64::MAX);
+        let at = runner.now().saturating_add(delay);
+        let displaced = runner.unschedule(name);
+        let requeued = self.requeued.entry(name.to_owned()).or_insert(Requeued { trigger, displaced: None });
+        requeued.trigger = requeued.trigger.max(trigger);
+        requeued.displaced = requeued.displaced.into_iter().chain(displaced).min();
+        runner.retry_at(name, requeued.displaced.map_or(at, |displaced| displaced.min(at)));
+    }
+
     fn forget(&mut self, runner: &mut Runner<Done>, name: &str) {
+        self.requeued.remove(name);
+        self.read_failures.remove(name);
+        self.flight_failures.remove(name);
         self.usable.remove(name);
         self.holdings.remove(name);
         self.stale_holdings.remove(name);

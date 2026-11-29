@@ -817,3 +817,25 @@ async fn leaf_read_backoff_is_cancelled_by_disconnect() {
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
+
+// Reads that keep failing end the wait with the last failure once LOCAL_RETRY_LIMIT retries are
+// spent, rather than retrying forever.
+#[tokio::test(start_paused = true)]
+async fn leaf_reads_that_keep_failing_end_the_wait_with_their_reason() {
+    let (backend, home) = engine_backend().await;
+    let table = supervision_wake(&backend, &home).subscriptions;
+    let row = overload_row(uuid::Uuid::new_v4(), "busy#1");
+    table.inner.rows.lock().await.insert(row.id, row.clone());
+    let (dependencies, changes) = table.register_routing(&row).await.expect("register");
+    let attempts = AtomicUsize::new(0);
+    // Store-I/O seam: the store stays unavailable.
+    let ended = table
+        .watch_registered_row(row, &dependencies.names, changes, || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            async { Err(ResourceError::other("store unavailable")) }
+        })
+        .await
+        .expect_err("the wait fails");
+    assert_eq!(attempts.load(Ordering::SeqCst) as u32, flotilla_resources::LOCAL_RETRY_LIMIT + 1);
+    assert!(ended.to_string().contains("store unavailable"), "{ended}");
+}

@@ -43,7 +43,7 @@ pub use host_summary::{
     DiscoveryFact, HostEnvironment, HostIdentity, HostProviderStatus, HostSnapshot, HostSummary, NodeInfo, SystemInfo, ToolInventory,
     AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
-pub use leaf::{Leaf, LeafAddress, LeafFire, LeafKind, LeafOperator, WaitSubscriptionRequest};
+pub use leaf::{Leaf, LeafAddress, LeafFire, LeafKind, LeafOperator, LeafWaitFailure, WaitSubscriptionRequest};
 pub use lifecycle::{LifecycleAuthority, LifecycleReading};
 pub use path_context::{DaemonHostPath, ExecutionEnvironmentPath};
 pub use peer::{CommandPeerEvent, GoodbyeReason, PeerWireMessage, RoutedPeerMessage};
@@ -640,6 +640,9 @@ pub enum DaemonEvent {
     /// One leaf in a connection-owned wait subscription evaluated true.
     #[serde(rename = "leaf_fired")]
     LeafFired(LeafFire),
+    /// A connection-owned wait subscription failed, and why.
+    #[serde(rename = "leaf_wait_failed")]
+    LeafWaitFailed(LeafWaitFailure),
 }
 
 /// Peer connection state as seen by the TUI.

@@ -29,7 +29,8 @@ async fn fixture() -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir)
 }
 
 // A healthy convoy that has no session after the bound returns a successful
-// still-starting notice. A subsequently recorded failure remains an error.
+// still-starting notice, naming why it cannot be attached. A subsequently
+// recorded failure remains an error.
 #[tokio::test(start_paused = true)]
 async fn slow_start_attach_does_not_fail() {
     use super::support::test_engine;
@@ -44,6 +45,7 @@ async fn slow_start_attach_does_not_fail() {
     let (_, notice) = result.unwrap();
     assert!(notice.as_deref().unwrap().contains("still starting"));
     assert!(notice.as_deref().unwrap().contains("environment"));
+    assert!(notice.as_deref().unwrap().contains("cannot be attached yet: no session available"), "{notice:?}");
     assert!(notice.unwrap().contains("flotilla attach coder@flotilla"));
 
     let convoys = backend.using::<Convoy>("flotilla");

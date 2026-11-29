@@ -389,3 +389,42 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
         }
     });
 }
+
+// A change request subject whose forge is not declared names no record to follow: its convoy's
+// rows stand as one that stalls it with why, not as no rows at all.
+#[tokio::test]
+async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
+    let (backend, home) = engine_backend().await;
+    let wake = supervision_wake(&backend, &home);
+    let repo_ref = RepositoryKey("repo".to_string());
+    let spec = ConvoySpec::builder()
+        .project_ref("flotilla".into())
+        .workflow_ref("workflow".to_string())
+        .repositories(vec![ConvoyRepositorySpec::builder()
+            .url("https://forge.invalid/team/one".to_string())
+            .repo_ref(repo_ref.clone())
+            .source_ref("feature".to_string())
+            .target_ref("main".to_string())
+            .workspace_slug("one".to_string())
+            .subpaths(Vec::new())
+            .build()])
+        .change_request(BoundChangeRequest::builder().id("1".to_string()).repository_ref(repo_ref).title("unaddressed".to_string()).build())
+        .build();
+    let launch = standard_landing(&backend, &home, "unaddressed", spec).await;
+    let convoy = backend.using::<Convoy>("flotilla").get(&launch).await.expect("convoy");
+    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), convoy)])).await.expect("rows");
+    let rows = wake.subscriptions.rows().await;
+    let retry = rows
+        .iter()
+        .find_map(|row| match &row.maker {
+            LeafMaker::Controller { resource_kind, name, retry, .. }
+                if resource_kind == "ConvoySubjects" && name.as_deref() == Some(launch.as_str()) =>
+            {
+                Some(retry.clone())
+            }
+            _ => None,
+        })
+        .expect("the convoy's subjects row");
+    let reason = retry.stall_reason(Utc::now(), RetryCeiling::default()).expect("a reason");
+    assert!(reason.contains("forge.invalid"), "{reason}");
+}

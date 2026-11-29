@@ -296,7 +296,10 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
             assert!(restarted.environment_registry_for_environment(&env_id).is_none());
             continue;
         }
-        result.expect("readopt running environment");
+        // The interior's agent never answers: the environment is adopted, and the pass says what
+        // waits for its agent.
+        let waiting = result.expect_err("the pass reports the agent that is not ready");
+        assert!(waiting.contains("its agent is not ready"), "{waiting}");
 
         assert!(restarted.environment_registry_for_environment(&env_id).is_some(), "interior provider registry should be restored");
         assert!(
@@ -588,7 +591,9 @@ async fn failed_environment_readoption_does_not_block_a_live_sibling() {
         "host-direct-test".to_string(),
     ));
 
-    reconcile_provisioned_environments(&state, NAMESPACE).await.expect("fail one environment without aborting its sibling");
+    // The good sibling is adopted; the pass reports only that its agent is not ready yet.
+    let reported = reconcile_provisioned_environments(&state, NAMESPACE).await.expect_err("the sibling's agent waits");
+    assert!(reported.starts_with("environment env-good: its agent is not ready"), "{reported}");
 
     let observed = observed_backings(&state);
     assert!(

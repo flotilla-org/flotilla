@@ -2,8 +2,10 @@ use super::*;
 use flotilla_provisioning_testkit::EngineBackend;
 use flotilla_resources::{definition_provenance::SEEDING_MANAGER, FulfilmentGrant, PlacementImageSource};
 
+// A kind whose host ref is this host's display name is this host's: it receives the host's facts.
+// One whose display name is shared by two hosts is neither's, and does not block the others.
 #[tokio::test(start_paused = true)]
-async fn canonicalizes_display_name_kind_host_refs_to_the_host_id() {
+async fn display_name_kind_host_refs_receive_this_hosts_facts() {
     let host_id = "b2aac222-host-id";
     let home = EngineBackend::open_in(host_id, NAMESPACE);
     let backend = home.backend.clone();
@@ -51,12 +53,6 @@ async fn canonicalizes_display_name_kind_host_refs_to_the_host_id() {
     backend
         .clone()
         .using::<FulfilmentKind>(NAMESPACE)
-        .create(&empty_meta("orphan-udder"), &legacy_kind)
-        .await
-        .expect("seed standalone legacy kind");
-    backend
-        .clone()
-        .using::<FulfilmentKind>(NAMESPACE)
         .create(&empty_meta("a-collision"), &host_direct("collision"))
         .await
         .expect("seed ambiguous kind");
@@ -87,13 +83,6 @@ async fn canonicalizes_display_name_kind_host_refs_to_the_host_id() {
     .expect("observe legacy kind");
     assert!(facts.contains_key("direct-udder"), "display-name kind must receive host facts");
     assert!(!facts.contains_key("a-collision"), "ambiguous kind must not block healthy facts");
-
-    canonicalize_kind_hosts(&backend, NAMESPACE, host_id).await.expect("canonicalize kinds");
-
-    let kinds = backend.clone().using::<FulfilmentKind>(NAMESPACE);
-    assert_eq!(kinds.get("direct-udder").await.expect("kind exists").spec.host_ref, host_id);
-    assert_eq!(kinds.get("orphan-udder").await.expect("orphan kind exists").spec.host_ref, host_id);
-    assert_eq!(kinds.get("a-collision").await.expect("ambiguous kind").spec.host_ref, "collision");
 }
 
 #[tokio::test(start_paused = true)]

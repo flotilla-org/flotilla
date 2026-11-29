@@ -8,9 +8,9 @@ use std::{
 use flotilla_core::in_process::InProcessDaemon;
 
 use flotilla_resources::{
-    canonical_host_id, definition_provenance::SEEDING_MANAGER, is_prepared_snapshot, CloneSpec, EnvironmentSpec, FulfilmentGrant,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource,
-    Platform, Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND,
+    canonical_host_id, definition_provenance::SEEDING_MANAGER, CloneSpec, EnvironmentSpec, FulfilmentGrant, FulfilmentKind,
+    FulfilmentKindSpec, FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource, Platform,
+    Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL,
 };
 use flotilla_store::{ResourceBackend, TypedResolver};
 use tracing::warn;
@@ -207,7 +207,7 @@ pub(super) async fn ensure_default_kinds(
         };
         seed_kind(backend, namespace, &profile.docker_policy_name(), docker).await?;
     }
-    canonicalize_kind_hosts(backend, namespace, &profile.host_id).await
+    Ok(())
 }
 
 async fn seed_kind(backend: &ResourceBackend, namespace: &str, name: &str, desired: FulfilmentKindSpec) -> Result<(), String> {
@@ -259,40 +259,6 @@ pub(super) fn kind_belongs_to_host(
             false
         }
     }
-}
-
-/// Repairs this host's kinds whose host ref names it other than by its Host's name.
-pub(super) async fn canonicalize_kind_hosts(backend: &ResourceBackend, namespace: &str, host_ref: &str) -> Result<(), String> {
-    let hosts = backend.clone().using::<Host>(namespace).list().await.map_err(|error| error.to_string())?.items;
-    canonicalize_kinds_for(backend, namespace, &hosts, host_ref).await
-}
-
-/// [`canonicalize_kind_hosts`], with the Hosts its caller has read.
-pub(super) async fn canonicalize_kinds_for(
-    backend: &ResourceBackend,
-    namespace: &str,
-    hosts: &[ResourceObject<Host>],
-    host_ref: &str,
-) -> Result<(), String> {
-    let kinds = backend.clone().using::<FulfilmentKind>(namespace);
-    // Idempotent: after the first successful pass the stored ref is the Host's name.
-    for kind in kinds.list().await.map_err(|error| error.to_string())?.items {
-        if kind.metadata.deletion_timestamp.is_some()
-            || kind.spec.host_ref == host_ref
-            || is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND)
-        {
-            continue;
-        }
-        if kind_belongs_to_host(hosts, &kind, host_ref, "kind canonicalization") {
-            let mut spec = kind.spec.clone();
-            spec.host_ref = host_ref.to_string();
-            kinds
-                .update(&InputMeta::from(&kind.metadata), &kind.metadata.resource_version, &spec)
-                .await
-                .map_err(|error| format!("canonicalize fulfilment kind {}: {error}", kind.metadata.name))?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn empty_meta(name: &str) -> InputMeta {
