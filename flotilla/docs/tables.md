@@ -2,6 +2,8 @@
 
 flotillad serves its resource kinds and engine kinds as self-describing tables. A client reads a table's description, then a stream of row messages.
 
+A daemon's tables serve every row it holds: its own home's records and those it holds from other homes' logs, which replication brings it. One connection to one daemon reads the fleet, and a watch carries other homes' changes as they replicate here. Every stored kind replicates whole; what a home only observes in memory (a terminal launch's attention, occupancy and screen, an environment's runtime) is not stored, so another home's rows carry none of it. Nothing is read from another daemon on request.
+
 Fenced blocks tagged `list <name>` below (routes, messages, column types, `where` operators) are checked against the code by a test.
 
 ## Routes
@@ -60,11 +62,11 @@ Parameters apply to the rows route. Each is validated against the table's descri
 - `offset`: rows to skip (default 0).
 - `cursor`: the `cursor` of the previous `rows` message when it was not null. It is opaque, and bound to the table, `namespace`, `sort` and the canonical text of `scope` and `where`, conjoined, of the query that produced it, so another spelling of the same conditions continues it; a cursor used with a different query, or one issued before conditions took this language, yields a `resync` message instead of rows. Paging is keyset: rows strictly after the cursor's sort values are returned, so inserts and deletes between pages do not shift it.
 - `count=exact|estimate`: adds a `count` message, carrying the rows matching every condition and the `total` matching the `scope` alone.
-- `namespace` (default `default`): the scope read. Flotilla's own records live in the `flotilla` namespace, so a client that omits `namespace` gets empty tables and no error; pass `namespace=flotilla`. For engine kinds, a namespace other than `default` names the home.
+- `namespace` (default `default`): the scope a resource kind's table reads. Flotilla's own records live in the `flotilla` namespace, so a client that omits `namespace` gets empty resource tables and no error; pass `namespace=flotilla`. Engine kinds have no namespace: their tables read every home's rows whatever `namespace` says, and `where=resource.home == "<home>"` reads one home's.
 - `watch` (bare, or `true`): keep the stream open and send changes.
 - `query`: on a named query's tables only, the query to read, as the JSON of its framed-protocol query id (`{"convoys":{"scope":{"namespace":"flotilla","name":"demo"}}}`). It must be of the table's family. Absent, a table reads its family's fleet-wide query; `issue_row` tables need one, and answer `invalid_request` without it.
 
-`.log` tables accept no `watch`, `cursor`, `offset`, `count`, `values` or custom `sort`; they return a bounded snapshot in `home, sequence` order.
+`.log` tables accept no `watch`, `cursor`, `offset`, `count`, `values` or custom `sort`; they return a bounded snapshot of every home's log in `home, sequence` order.
 
 ## Conditions
 
@@ -224,7 +226,7 @@ Cells are absent-as-`null` for nullable columns.
 
 ### References and keys
 
-A column with a `reference` produces a `foreignKeys` entry naming the target table. The table lists extra text columns for the target's natural key: `<column>.home`, and `<column>.kind` when the target is any resource (`resource_identity`). Cells never carry store-local ids. Tables of engine kinds are keyed by `resource.home` and `resource.name` ahead of their own key.
+A column with a `reference` produces a `foreignKeys` entry naming the target table. The table lists extra text columns for the target's natural key: `<column>.home`, and `<column>.kind` when the target is any resource (`resource_identity`). Cells never carry store-local ids. Tables of engine kinds are keyed by `resource.home` and `resource.name` ahead of their own key, so each home's rows keep their own keys. An engine table's `sequence` is the sum of every home's last sequence this daemon holds.
 
 ### Properties in use
 
@@ -253,7 +255,7 @@ A surface builds its tree, cards and opens from the descriptions alone, in binna
 
 `GET /tables` is the authority. The tables are:
 
-- Resource kinds: one table each, named by the kind's plural, with the shared columns `metadata.*`, `status.phase`, `status.conditions`, `spec` and `status`, and `address` where the kind's rows are a registered subject's (`convoys`).
+- Resource kinds: one table each, named by the kind's plural, with the shared columns `metadata.*`, `status.phase`, `status.conditions`, `spec` and `status`, and `address` where the kind's rows are a registered subject's (`convoys`). A row is keyed by its name, so where homes hold records of one name the table shows one: this home's where it holds one, else the copy of the least origin. A record homed elsewhere names its home's root in `metadata.annotations["flotilla.work/origin-root"]`.
 - Named queries: a root table per query family (`convoy_row`, `independent_row`, `issue_row`, `checkout_row`, `awareness_node`, `standing_role_row`, `project_repositories_row`, `dispatch_queue_row`) and a child table per nested list, described by the row type. A child row carries its parent's key ahead of its own (`pos` for a list, `key` for a map). The listing entry names the family in `query`. The rows are the aggregator's result set, the same content the framed protocol's `SubscribeQueries` delivers, and `sequence` is the result set's sequence. A result set's sequence restarts with the daemon, and an issues query's also restarts each time it is materialised again: when its last subscriber has left and another subscribes. `awareness_node` sequences follow the ready-issue materialisations they read. So `incarnation` names the daemon run and, for `issue_row` and `awareness_node` tables, those materialisations. Listed only when the daemon serves them.
 - Engine kinds: a root table per kind, a table per nested collection, and `<root>.log`, the kind's event log projection with the columns `home`, `sequence`, `name`, `cause`, `edge`, `from`, `to`, `at`. `cause` (`Create`, `Edit`, `Edge`, `Delete`, `Expunge`), `edge` (the kind's edge names) and `from` and `to` (its state's labels) are enum columns.
 

@@ -67,6 +67,10 @@
 //! | `action.primary.direct.session` | Cleat session id on that daemon. |
 //! | `action.primary.direct.reason` | Why only the command recipe is available. |
 //!
+//! The `action.primary.direct.*` keys are one state: an entity holds its publication's four keys
+//! or a reason, never both. A patch setting any of them unsets the rest the entity lacks, so a
+//! fact an earlier connector published does not outlive the state it described.
+//!
 //! In session/checkout action targets, split on the first `/` after the kind:
 //! the mint refuses hosts containing `/`; the remaining ref/path may contain it.
 //! Consumers read command argv from index zero and stop at the first missing

@@ -268,20 +268,20 @@ impl Store {
     pub(crate) fn share_carriers(&mut self, carriers: Carriers) {
         self.runtime.carriers = carriers;
     }
-    /// Read one described table with `filter` applied in SQLite. The filter is checked against the
-    /// table's readable description ([`flotilla_schema::Table::filterable`]). Natural identities
-    /// replace owner ids; interned strings and object bytes are resolved in the query.
+    /// Read one described table, every home's rows this store holds, with `filter` applied in
+    /// SQLite. The filter is checked against the table's readable description
+    /// ([`flotilla_schema::Table::filterable`]). Natural identities replace owner ids; interned
+    /// strings and object bytes are resolved in the query. The sequence is every home's summed.
     pub fn table_read(
         &self,
-        home: &str,
         name: &str,
         filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
         log_limit: usize,
     ) -> Result<crate::TableRead, StoreError> {
         if name.ends_with(".log") {
-            crate::table_read::read_log(&self.conn, &self.runtime.kinds, home, name, filter, log_limit)
+            crate::table_read::read_log(&self.conn, &self.runtime.kinds, name, filter, log_limit)
         } else {
-            crate::table_read::read(&self.conn, &self.runtime.kinds, home, name, filter)
+            crate::table_read::read(&self.conn, &self.runtime.kinds, name, filter)
         }
     }
 
@@ -290,11 +290,10 @@ impl Store {
     #[doc(hidden)]
     pub fn table_read_statement(
         &self,
-        home: &str,
         name: &str,
         filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
     ) -> Result<(String, Vec<rusqlite::types::Value>), StoreError> {
-        crate::table_read::statement(&self.runtime.kinds, home, name, filter).map(|(sql, arguments, _)| (sql, arguments))
+        crate::table_read::statement(&self.runtime.kinds, name, filter).map(|(sql, arguments, _)| (sql, arguments))
     }
     /// Counts of observed state transitions, scoped to one registered kind and home.
     pub fn observed_edges(&self, kind: &str, home: &str, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {

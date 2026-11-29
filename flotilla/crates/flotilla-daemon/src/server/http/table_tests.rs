@@ -511,7 +511,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     service
         .with_store(|store| {
-            let bounded = store.table_read("home", "table_sample.log", None, 1)?;
+            let bounded = store.table_read("table_sample.log", None, 1)?;
             assert_eq!(bounded.rows.len(), 1, "SQL must apply the log limit before materializing rows");
             let fields = bounded.descriptor.filterable();
             let check =
@@ -520,9 +520,9 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
                 assert!(check(text).is_err(), "{text}");
             }
             let null_edge = check("!has(edge)").unwrap();
-            assert_eq!(store.table_read("home", "table_sample.log", Some(&null_edge), 1)?.rows.len(), 1);
-            assert!(store.table_read("home", "table_sample.log", None, 0).is_err());
-            assert!(store.table_read("home", "table_sample.log", None, 10_002).is_err());
+            assert_eq!(store.table_read("table_sample.log", Some(&null_edge), 1)?.rows.len(), 1);
+            assert!(store.table_read("table_sample.log", None, 0).is_err());
+            assert!(store.table_read("table_sample.log", None, 10_002).is_err());
             Ok(())
         })
         .unwrap();
@@ -540,9 +540,12 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
     assert!(projected
         .iter()
         .any(|message| matches!(message,Message::Rows{rows,..}if rows[0]["reference.home"]=="remote"&&rows[0]["reference"]=="one")));
-    let target =
-        messages(&router, &format!("/tables/table_sample/rows?namespace=remote&where={}", condition(r#"resource.name == "one""#)), false)
-            .await;
+    let target = messages(
+        &router,
+        &format!("/tables/table_sample/rows?where={}", condition(r#"resource.home == "remote" && resource.name == "one""#)),
+        false,
+    )
+    .await;
     assert!(target.iter().any(|message|matches!(message,Message::Rows{rows,..}if rows.len()==1&&rows[0]["text"]=="remote target"&&rows[0]["resource.home"]=="remote")));
     let ranged = messages(
         &router,

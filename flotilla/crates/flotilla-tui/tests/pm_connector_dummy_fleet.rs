@@ -22,7 +22,7 @@ use flotilla_manifest::{
     entity::EntityRef,
     keys::{
         KEY_PRIMARY_ACTION_KIND, KEY_PRIMARY_ACTION_TARGET, KEY_PRIMARY_DIRECT_PUBLICATION_LABEL, KEY_PRIMARY_DIRECT_PUBLICATION_NAME,
-        KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE, KEY_READINESS_ATTACH_AVAILABLE,
+        KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE, KEY_PRIMARY_DIRECT_REASON, KEY_PRIMARY_DIRECT_SESSION, KEY_READINESS_ATTACH_AVAILABLE,
     },
     recipe::{FlotillaRecipes, ViewerBinding, ViewerBindings},
     sink::PatchSink,
@@ -95,11 +95,14 @@ impl Sink {
 /// The PM connector over `fleet`, minting with `mint`, publishing into the returned sink.
 fn connect(fleet: &TestDaemon, mint: FlotillaRecipes) -> (Arc<Sink>, tokio::task::JoinHandle<Result<(), String>>) {
     let sink = Arc::new(Sink::default());
-    let connector = tokio::spawn({
-        let (daemon, sink) = (fleet.handle(), sink.clone());
-        async move { Connector::default().run(daemon, sink, Arc::new(mint), Duration::from_secs(60)).await }
-    });
+    let connector = run_into(fleet, mint, &sink);
     (sink, connector)
+}
+
+/// A PM connector over `fleet`, minting with `mint`, publishing into `sink`.
+fn run_into(fleet: &TestDaemon, mint: FlotillaRecipes, sink: &Arc<Sink>) -> tokio::task::JoinHandle<Result<(), String>> {
+    let (daemon, sink) = (fleet.handle(), sink.clone());
+    tokio::spawn(async move { Connector::default().run(daemon, sink, Arc::new(mint), Duration::from_secs(60)).await })
 }
 
 #[tokio::test(start_paused = true)]
@@ -193,4 +196,36 @@ async fn a_running_crews_vessel_names_its_cleat_publication() {
     assert_eq!(facts[KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE], MetadataValue::Text(scope));
     assert_eq!(facts[KEY_PRIMARY_DIRECT_PUBLICATION_NAME], MetadataValue::Text(name));
     assert_eq!(facts[KEY_PRIMARY_DIRECT_PUBLICATION_LABEL], MetadataValue::Text("cleat".to_owned()));
+}
+
+// #4499: an entity's direct-attach facts are its current state, whatever an earlier connector
+// published: once the vessel's publication can be bound its reason is gone, and once it cannot
+// its publication is. Each connector run starts afresh against the PM, which keeps the facts the
+// last run left.
+#[tokio::test(start_paused = true)]
+async fn a_vessels_direct_facts_are_its_publication_or_why_it_has_none() {
+    let fleet = TestDaemon::builder().settings("host_name = \"feta\"\n").agent("turn_delay_ms = 60000").start().await;
+    let launch = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let vessel = fleet.wait("a launched Vessel", |vessel: &ResourceObject<Vessel>| vessel.spec.convoy_ref == launch).await;
+    let bound =
+        ViewerBinding { scope: format!("vessel/{}", vessel.metadata.name), name: format!("cleat/{DUMMY_CLEAT_DAEMON}"), reachable: Ok(()) };
+    let target = entity::vessel(fleet.host_name().as_str(), &launch, &vessel.spec.vessel_name).expect("valid address");
+    let publication = [
+        KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE,
+        KEY_PRIMARY_DIRECT_PUBLICATION_NAME,
+        KEY_PRIMARY_DIRECT_PUBLICATION_LABEL,
+        KEY_PRIMARY_DIRECT_SESSION,
+    ];
+    let sink = Arc::new(Sink::default());
+    for (listing, published) in [(vec![], false), (vec![bound], true), (vec![], false)] {
+        let mint = FlotillaRecipes::new("flotilla").with_bindings(ViewerBindings::new(Ok(listing)));
+        let connector = run_into(&fleet, mint, &sink);
+        let wanted = if published { KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE } else { KEY_PRIMARY_DIRECT_REASON };
+        let facts = sink.wait_facts(&target, |facts| facts.contains_key(wanted)).await;
+        connector.abort();
+        assert_eq!(facts.contains_key(KEY_PRIMARY_DIRECT_REASON), !published, "{facts:#?}");
+        for key in publication {
+            assert_eq!(facts.contains_key(key), published, "{key}: {facts:#?}");
+        }
+    }
 }
