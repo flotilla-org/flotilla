@@ -39,6 +39,20 @@ impl Table {
         table.columns = expand(&self.columns);
         table
     }
+    /// The table with the text fields its [`Described::Joined`] and [`Described::Computed`] marks
+    /// add to a read, after its own columns; none of them is stored in it.
+    pub fn with_read_fields(&self) -> Table {
+        let mut table = self.clone();
+        for mark in &self.described {
+            let names = match *mark {
+                Described::Joined { columns, .. } => columns.iter().map(|(field, _)| *field).collect(),
+                Described::Computed { column, .. } => vec![column],
+                _ => continue,
+            };
+            table.columns.extend(names.into_iter().map(|name| crate::ColumnDef::new(name, ColumnType::Text, true)));
+        }
+        table
+    }
     /// The table as the rows wire carries it: every enum column holds its readable names (the
     /// Rust variant names, `Landed`), in code order, in place of its stored codes. Short codes
     /// stay in storage and SQL; a stored kind's reads name them through this view (ADR 0047: the

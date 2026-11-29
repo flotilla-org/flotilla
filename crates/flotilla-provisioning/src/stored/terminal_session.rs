@@ -7,8 +7,9 @@
 
 use std::collections::BTreeMap;
 
+use flotilla_protocol::result_set::CLEAT_PUBLICATION_LABEL;
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{Described, Frozen, IndexQuery, Ref, Stored};
+use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored};
 use flotilla_state_machines::{
     launch_name,
     machines::{
@@ -40,10 +41,35 @@ impl LifecycleKind for TerminalSessionKind {
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "source_adapter", role: "badge" },
         Described::Role { column: "source_model", role: "badge" },
+        Described::Joined {
+            table: "terminal_launch_facts",
+            columns: &[("runtime_root", "endpoint_runtime_root"), ("daemon", "endpoint_daemon")],
+        },
+        // The Tender publication of a vessel's Cleat daemon, as `CleatEndpoint::publication` names
+        // it. A session in no vessel is published under its host's instance scope, which no record
+        // holds, so it has none.
+        Described::Computed {
+            column: "scope",
+            parts: &[Part::Text("vessel/"), Part::Field { field: "holder", after: "vessel:", until: None }],
+        },
+        Described::Computed {
+            column: "name",
+            parts: &[Part::Present("scope"), Part::Text("cleat/"), Part::Field { field: "daemon", after: "", until: Some('@') }],
+        },
+        Described::Computed { column: "label", parts: &[Part::Present("name"), Part::Text(CLEAT_PUBLICATION_LABEL)] },
+        // The host paths serve only a viewer on the session's own machine.
         Described::Facet {
             recipe: "cleat-session",
             label: "Terminal",
-            endpoint: &[("host", "resource.home"), ("pool", "pool"), ("session", "identity")],
+            endpoint: &[
+                ("scope", "scope"),
+                ("name", "name"),
+                ("label", "label"),
+                ("session", "identity"),
+                ("host", "resource.home"),
+                ("runtime_root", "runtime_root"),
+                ("daemon", "daemon"),
+            ],
             state: "state",
             reachable: &["Realised"],
             reason: "ending",
