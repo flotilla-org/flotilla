@@ -348,52 +348,16 @@ fn actionable_author(item: &serde_json::Value, pr_author: Option<&str>, review_b
 
 fn substantive_feedback(item: &serde_json::Value, review_bot_login: &str) -> bool {
     let raw = item["body"].as_str().unwrap_or_default();
-    let body = raw.trim().trim_end_matches(['!', '.', '?']).trim_end();
-    !body.is_empty()
-        && !matches!(body.to_ascii_lowercase().as_str(), "thanks" | "thank you" | "lgtm" | "+1" | "approved")
+    !raw.trim().is_empty()
         // A review wake is for findings the crew still has to act on (#3083).
-        && !(item["author"]["login"].as_str() == Some(review_bot_login) && bot_reports_no_findings(raw))
+        && !(item["author"]["login"].as_str() == Some(review_bot_login) && review_findings(raw) == Some(0))
 }
 
-/// Opening sentences with which the review bot reports nothing new to act on.
-const NO_FINDINGS_SENTENCES: [&str; 8] = [
-    "no new issues found",
-    "no new issues",
-    "i found no new issues",
-    "no new findings",
-    "i found no new findings",
-    "no issues found",
-    "i found no issues",
-    "no findings",
-];
-
-/// Section headings that carry findings, even after a quiet opening sentence.
-const FINDINGS_SECTIONS: [&str; 5] = ["things to consider", "worth addressing", "non-blocking", "findings", "issues"];
-
-/// True when a review-bot comment reports no findings for the crew.
-///
-/// A `<!-- review-findings: N -->` marker on the comment's last line is
-/// authoritative; a marker elsewhere (quoted, say) is not. Without one, the
-/// first sentence after any heading must be exactly a no-findings sentence,
-/// and no later heading may introduce findings.
-fn bot_reports_no_findings(body: &str) -> bool {
-    let lines = body.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>();
-    let marked = lines.last().and_then(|last| {
-        last.strip_prefix("<!--")?.strip_suffix("-->")?.trim().strip_prefix("review-findings:")?.trim().parse::<u64>().ok()
-    });
-    if let Some(findings) = marked {
-        return findings == 0;
-    }
-    let heading = |line: &str| line.starts_with('#') || (line.len() > 4 && line.starts_with("**") && line.ends_with("**"));
-    let plain = |line: &str| line.trim_matches(|c: char| matches!(c, '#' | '*' | '_') || c.is_whitespace()).to_ascii_lowercase();
-    let Some(opening) = lines.iter().copied().find(|line| !heading(line)) else { return false };
-    let opening = plain(opening);
-    let first_sentence = opening.split(['.', '!', '?', ':', ';']).next().unwrap_or_default().trim();
-    NO_FINDINGS_SENTENCES.contains(&first_sentence)
-        && !lines.iter().copied().filter(|line| heading(line)).any(|line| {
-            let title = plain(line);
-            FINDINGS_SECTIONS.iter().any(|section| title.starts_with(section))
-        })
+/// The findings a `<!-- review-findings: N -->` marker on a comment's last line counts; a
+/// marker elsewhere (quoted, say) counts nothing.
+fn review_findings(body: &str) -> Option<u64> {
+    let last = body.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    last.strip_prefix("<!--")?.strip_suffix("-->")?.trim().strip_prefix("review-findings:")?.trim().parse().ok()
 }
 
 fn github_comment_id(comment: &serde_json::Value) -> Option<u64> {
@@ -472,7 +436,7 @@ mod tests {
 
     #[test]
     fn commented_feedback_after_approval_is_actionable() {
-        let mut request = serde_json::json!({
+        let request = serde_json::json!({
             "reviewDecision": "APPROVED", "author": {"login": "author"},
             "commits": {"nodes": [{"commit": {"committedDate": "2026-09-30T10:00:00Z"}}]},
             "reviews": {"nodes": [
@@ -484,9 +448,7 @@ mod tests {
                  "state": "COMMENTED", "body": "One more concern"}
             ]}
         });
-        assert!(review_actionable(request.clone()));
-        request["reviews"]["nodes"][2]["body"] = "LGTM.".into();
-        assert!(!review_actionable(request));
+        assert!(review_actionable(request));
     }
 
     #[test]
@@ -557,8 +519,7 @@ mod tests {
             "commits": {"nodes": [{"commit": {"committedDate": "2026-09-30T10:00:00Z"}}]},
             "comments": {"nodes": [
                 {"databaseId": 1, "createdAt": "2026-09-30T11:00:00Z", "author": {"login": "codecov", "__typename": "Bot"}, "body": "Coverage dropped"},
-                {"databaseId": 2, "createdAt": "2026-09-30T11:00:00Z", "author": {"login": "author", "__typename": "User"}, "body": "Thanks"},
-                {"databaseId": 6, "createdAt": "2026-09-30T11:00:00Z", "author": {"login": "reviewer", "__typename": "User"}, "body": "Thanks!"}
+                {"databaseId": 2, "createdAt": "2026-09-30T11:00:00Z", "author": {"login": "author", "__typename": "User"}, "body": "Thanks"}
             ]},
             "reviews": {"nodes": [
                 {"fullDatabaseId": "3", "submittedAt": "2026-09-30T11:00:00Z", "author": {"login": "reviewer"}, "state": "APPROVED", "body": ""},
@@ -573,12 +534,11 @@ mod tests {
         assert!(review_actionable(request));
     }
 
-    // #3083 (option A): a review wake is for findings the crew still has to act
-    // on. A bot re-review at a new head that reports no new findings is not
-    // actionable; one with a new, unanswered finding still is; a human comment
-    // with the same words is unaffected; the bot's findings marker is authoritative.
+    // A review wake is for findings the crew still has to act on. The
+    // configured bot's last-line `<!-- review-findings: 0 -->` marker says it found none; every
+    // other comment, a bot's without that marker and anyone else's with it included, is feedback.
     #[test]
-    fn bot_rereview_without_new_findings_does_not_wake_crew() {
+    fn only_the_bots_findings_marker_quiets_a_review() {
         let observe = |body: &str, login: &str, typename: &str| {
             review_actionable(serde_json::json!({
                 "reviewDecision": null, "author": {"login": "author"},
@@ -593,38 +553,21 @@ mod tests {
                 ]}
             }))
         };
-        for quiet in [
-            "**Re-review (static)**\n\nI found no new issues. The earlier points are resolved in abc123.",
-            "**Static review**\n\nNo new issues found. I checked the earlier review threads against the current head.",
-            "Looks settled; see the threads above.\n\n<!-- review-findings: 0 -->",
-            // Pinned: a quiet opening followed by a bare list reads as quiet. Real
-            // re-reviews list resolved items this way; the marker (#3702) is what
-            // distinguishes a bare list of new findings.
-            "**Static review**\n\nNo new issues found.\n\n- Episode history is capped at 32.\n- The `@` assumption is documented.",
-        ] {
-            assert!(!observe(quiet, "claude", "Bot"), "{quiet}");
-        }
+        assert!(!observe("Looks settled; see the threads above.\n\n<!-- review-findings: 0 -->", "claude", "Bot"));
         for finding in [
-            "**Re-review**\n\n1. `retry_at` can overflow when attempts exceed 63.",
-            "**Review: episode limit**\n\nNo correctness bugs found.\n\n**Things to consider**\n\n1. `episodes` is now unbounded.",
+            "**Re-review (static)**\n\nI found no new issues. The earlier points are resolved in abc123.",
             "No new issues found in the parser.\n\n1. The new cap drops queued episodes.\n\n<!-- review-findings: 1 -->",
-            // A quiet-sounding opening that goes on to a finding.
-            "No issues found in the parser, but the cache invalidation is wrong: it never expires.",
-            "No findings are blocking. However, 1. the retry loop never ends.",
-            "**Review**\n\nNo issues found.\n\n**Things to consider**\n\n1. `episodes` is now unbounded.",
-            // Only a marker on the last line is authoritative; a quoted one is not.
+            // Only a marker on the last line counts; a quoted one does not.
             "Please fix the race.\n\nThe bot now ends with `<!-- review-findings: 0 -->`.\n\n1. Rename `run`.",
         ] {
             assert!(observe(finding, "claude", "Bot"), "{finding}");
         }
-        // A human's words are judged as before; only the configured review bot reports findings this way.
-        assert!(observe("No new issues found, but please rename `run` before merging.", "reviewer", "User"));
-        assert!(observe("<!-- review-findings: 0 -->\nPlease rename `run`.", "reviewer", "User"));
+        assert!(observe("LGTM.\n\n<!-- review-findings: 0 -->", "reviewer", "User"), "only the configured bot's marker counts");
     }
 
     // #3083 review: a formal changes-requested review from the bot stays
-    // actionable whatever its body says; only comment-style reviews are judged
-    // by the no-findings reading.
+    // actionable whatever its body says; only comment-style reviews are quieted
+    // by the findings marker.
     #[test]
     fn bot_changes_requested_review_stays_actionable_despite_quiet_body() {
         let request = serde_json::json!({

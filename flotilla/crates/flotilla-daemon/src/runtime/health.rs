@@ -383,11 +383,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     }
     let report = HeartbeatReport {
         description: summary,
-        providers: runtime_health
-            .host_observations
-            .provider_advertisements()
-            .await
-            .unwrap_or_else(|| profile.environment_providers.clone()),
+        providers: runtime_health.host_observations.provider_advertisements().await,
         held_credentials,
         credential_expiry,
         agent_adapter_baseline: adapter_assessment.baseline,
@@ -469,7 +465,8 @@ pub(super) fn below_floor(free: Option<u64>, floor: u64) -> Option<bool> {
 #[derive(Debug, Clone)]
 pub(super) struct HeartbeatReport {
     description: HostSummary,
-    providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>,
+    /// `None` until this process has probed its environment providers.
+    providers: Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>>,
     held_credentials: BTreeSet<String>,
     credential_expiry: BTreeMap<String, CredentialExpiry>,
     agent_adapter_baseline: BTreeSet<String>,
@@ -506,14 +503,17 @@ impl HeartbeatReport {
     }
 
     fn patch(&self, profile: &LocalProvisioningProfile, heartbeat_at: chrono::DateTime<Utc>) -> HostStatusPatch {
+        let mut capabilities = BTreeMap::from([
+            (AGENT_ADAPTERS_CAPABILITY.to_string(), json!(profile.available_agent_adapters)),
+            (HELD_CREDENTIALS_CAPABILITY.to_string(), json!(self.held_credentials)),
+            (CREDENTIAL_EXPIRY_CAPABILITY.to_string(), json!(self.credential_expiry)),
+        ]);
+        if let Some(providers) = &self.providers {
+            capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.to_string(), json!(providers));
+        }
         HostStatusPatch::Heartbeat {
             description: Some(Box::new(self.description.clone())),
-            capabilities: BTreeMap::from([
-                (flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.to_string(), json!(self.providers)),
-                (AGENT_ADAPTERS_CAPABILITY.to_string(), json!(profile.available_agent_adapters)),
-                (HELD_CREDENTIALS_CAPABILITY.to_string(), json!(self.held_credentials)),
-                (CREDENTIAL_EXPIRY_CAPABILITY.to_string(), json!(self.credential_expiry)),
-            ]),
+            capabilities,
             agent_adapter_baseline: Some(self.agent_adapter_baseline.clone()),
             heartbeat_at,
             ready: self.ready,

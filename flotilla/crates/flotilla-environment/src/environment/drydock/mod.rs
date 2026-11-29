@@ -43,6 +43,15 @@ const LAB_HOSTNAME: &str = "forgejo.lab.flotilla.work";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What drydock last declared for this instance, with the versions it reported.
+#[derive(Clone)]
+struct Declared {
+    declaration: wire::ProviderDeclaration,
+    host_version: String,
+    /// `None` when drydock does not list the instance's module among those it loads.
+    module_version: Option<String>,
+}
+
 pub struct DrydockEnvironmentProvider {
     api: Arc<dyn ProviderApi>,
     link: Arc<dyn AgentLink>,
@@ -53,8 +62,7 @@ pub struct DrydockEnvironmentProvider {
     agent_timeout: Duration,
     owner: Arc<()>,
     executable: Arc<tokio::sync::OnceCell<Vec<u8>>>,
-    declaration: RwLock<Option<wire::ProviderDeclaration>>,
-    versions: RwLock<(String, String)>,
+    declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
@@ -72,8 +80,7 @@ impl DrydockEnvironmentProvider {
             agent_timeout: AGENT_CONNECT_TIMEOUT,
             owner: Arc::new(()),
             executable: Default::default(),
-            declaration: RwLock::new(None),
-            versions: Default::default(),
+            declared: RwLock::new(None),
             provision_locks: Default::default(),
             observations: Default::default(),
             active: Default::default(),
@@ -119,14 +126,9 @@ impl DrydockEnvironmentProvider {
             Err(error) if error.is_not_found() => return Err("instance absent from drydock".into()),
             Err(error) => return Err(api_error(error)),
         };
-        let module_version = hello
-            .loadable_modules
-            .iter()
-            .find(|m| m.name == declaration.module)
-            .map(|m| m.version.clone())
-            .unwrap_or_else(|| "unknown".into());
-        *self.versions.write().expect("version lock") = (hello.host_version, module_version);
-        *self.declaration.write().expect("declaration lock") = Some(declaration.clone());
+        let module_version = hello.loadable_modules.iter().find(|m| m.name == declaration.module).map(|m| m.version.clone());
+        *self.declared.write().expect("declaration lock") =
+            Some(Declared { declaration: declaration.clone(), host_version: hello.host_version, module_version });
         Ok(declaration)
     }
     /// A handle for `environment`. A provisioned handle gets an agent; an
@@ -139,6 +141,8 @@ impl DrydockEnvironmentProvider {
         provisioned: bool,
     ) -> Result<Arc<DrydockEnvironment>, String> {
         let label = environment.label.as_ref().ok_or("unlabelled backing cannot be adopted")?;
+        let declared = self.declared.read().expect("declaration lock").clone().ok_or("drydock has not declared this instance")?;
+        let capabilities = capabilities(&declared.declaration.capabilities);
         let id = EnvironmentId::new(label.clone());
         let platform = environment.platform.ok_or("guest platform unknown in recorded drydock environment")?;
         let report = Arc::new(std::sync::Mutex::new(None));
@@ -162,17 +166,14 @@ impl DrydockEnvironmentProvider {
             api: self.api.clone(),
             instance: self.instance.clone(),
             id,
-            descriptor: {
-                let versions = self.versions.read().expect("version lock");
-                flotilla_resources::EnvironmentProviderDescriptor {
-                    instance: self.instance.clone(),
-                    kind: self.kind(),
-                    image_digest: image.clone(),
-                    host_version: versions.0.clone(),
-                    module_version: versions.1.clone(),
-                    capabilities: self.capabilities(),
-                    agent_connection: None,
-                }
+            descriptor: flotilla_resources::EnvironmentProviderDescriptor {
+                instance: self.instance.clone(),
+                kind: self.kind(),
+                image_digest: image.clone(),
+                host_version: declared.host_version,
+                module_version: declared.module_version,
+                capabilities: capabilities.clone(),
+                agent_connection: None,
             },
             watch: self
                 .observations
@@ -181,7 +182,7 @@ impl DrydockEnvironmentProvider {
             backing: environment.id,
             image: ImageId::new(image),
             env: RwLock::new(env),
-            capabilities: self.capabilities(),
+            capabilities,
             exposures,
             created_for_setup: std::sync::atomic::AtomicBool::new(false),
             agent,
@@ -233,8 +234,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     fn kind(&self) -> ProviderKind {
         ProviderKind::new(EnvironmentClass::CloudSandbox, &self.module)
     }
-    fn capabilities(&self) -> ProviderCapabilities {
-        self.declaration.read().expect("declaration lock").as_ref().map(|p| capabilities(&p.capabilities)).unwrap_or_default()
+    fn capabilities(&self) -> Option<ProviderCapabilities> {
+        self.declared.read().expect("declaration lock").as_ref().map(|declared| capabilities(&declared.declaration.capabilities))
     }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
@@ -378,6 +379,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         Ok(handle)
     }
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
+        // Each handle carries drydock's declaration, read now rather than left empty.
+        self.declaration().await?;
         let items = self.api.list(&self.instance).await.map_err(api_error)?;
         items
             .into_iter()

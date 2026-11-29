@@ -306,15 +306,18 @@ impl ProviderSet<dyn EnvironmentProvider> {
     pub async fn advertisements(&self) -> Vec<flotilla_environment::environment::ProviderAdvertisement> {
         let mut advertisements = Vec::new();
         for (instance, (_, provider)) in &self.inner {
+            // Readiness reads what the instance declares, so its capabilities follow it.
+            let readiness =
+                tokio::time::timeout(std::time::Duration::from_secs(5), provider.detect_readiness()).await.unwrap_or_else(|_| {
+                    flotilla_environment::environment::ProviderReadiness::Unknown { reason: "provider readiness probe timed out".into() }
+                });
+            // An instance that has declared nothing is unready, with its readiness's reason.
+            let capabilities = provider.capabilities().unwrap_or_default();
             advertisements.push(flotilla_environment::environment::ProviderAdvertisement {
                 instance: instance.clone(),
                 kind: Some(provider.kind()),
-                capabilities: provider.capabilities(),
-                readiness: tokio::time::timeout(std::time::Duration::from_secs(5), provider.detect_readiness()).await.unwrap_or_else(
-                    |_| flotilla_environment::environment::ProviderReadiness::Unknown {
-                        reason: "provider readiness probe timed out".into(),
-                    },
-                ),
+                capabilities,
+                readiness,
             });
         }
         advertisements
@@ -492,7 +495,7 @@ mod advertisement_tests {
         assert_eq!(advertisements.iter().map(|entry| entry.instance.as_str()).collect::<Vec<_>>(), ["first", "second"]);
         for entry in advertisements {
             assert_eq!(entry.kind.as_ref().unwrap().class, EnvironmentClass::Dummy);
-            assert_eq!(entry.capabilities, provider.capabilities());
+            assert_eq!(Some(entry.capabilities), provider.capabilities());
         }
     }
 }

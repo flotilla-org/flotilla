@@ -269,6 +269,10 @@ pub struct FulfilmentFacts {
     pub gui_session_logged_in: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_vessel_slots: Option<u32>,
+    /// Whether the kind's crew terminal pool is missing here, which keeps the kind full; absent
+    /// when no probe has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_pool_missing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<FulfilmentImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,11 +456,21 @@ impl HostCondition {
 impl FulfilmentFacts {
     /// Whether two observations report the same facts, whenever they were made.
     pub fn same_observation(&self, other: &Self) -> bool {
-        let Self { harnesses, toolchains, gui_session_logged_in, free_vessel_slots, image, image_present, observed_at: _ } = self;
+        let Self {
+            harnesses,
+            toolchains,
+            gui_session_logged_in,
+            free_vessel_slots,
+            crew_pool_missing,
+            image,
+            image_present,
+            observed_at: _,
+        } = self;
         *harnesses == other.harnesses
             && *toolchains == other.toolchains
             && *gui_session_logged_in == other.gui_session_logged_in
             && *free_vessel_slots == other.free_vessel_slots
+            && *crew_pool_missing == other.crew_pool_missing
             && *image == other.image
             && *image_present == other.image_present
     }

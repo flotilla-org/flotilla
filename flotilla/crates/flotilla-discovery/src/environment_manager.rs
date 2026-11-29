@@ -375,7 +375,8 @@ impl EnvironmentManager {
         let (_, env_provider) =
             registry.environment_providers.select(provider).ok_or_else(|| format!("environment provider not available: {provider}"))?;
 
-        let capabilities = env_provider.capabilities();
+        let capabilities =
+            env_provider.capabilities().ok_or_else(|| format!("environment provider {provider} has not declared its capabilities"))?;
         let provisioned_mounts = reference_repo
             .as_ref()
             .zip(capabilities.reference_root.as_ref())

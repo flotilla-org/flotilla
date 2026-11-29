@@ -710,53 +710,54 @@ pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Result
 
 /// An active change-request subject whose address does not resolve, such as
 /// a host-spelled subject whose Forge is undeclared or removed. It cannot be
-/// observed (ADR 0066 §3), so it contributes no leaf.
+/// observed (ADR 0066 §3), so it contributes no leaf, and it holds settlement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedChangeRequestSubject {
     pub subject: Subject,
     pub error: String,
 }
 
-/// The world-terminal leaves of a convoy's active change-request subjects,
-/// with the subjects that were skipped because they have no address.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChangeRequestLeafSet {
-    pub leaves: Vec<Leaf>,
-    pub unresolved: Vec<UnresolvedChangeRequestSubject>,
+/// The active change-request subjects that have no address, however many others do.
+pub fn unaddressed_change_requests(
+    convoy: &crate::ResourceObject<Convoy>,
+    forges: &[crate::ForgeSpec],
+) -> Result<Vec<UnresolvedChangeRequestSubject>, String> {
+    Ok(change_request_addresses(convoy, forges)?.1)
+}
+
+/// Each active change-request subject's leaf address, once each, and the subjects with none.
+fn change_request_addresses(
+    convoy: &crate::ResourceObject<Convoy>,
+    forges: &[crate::ForgeSpec],
+) -> Result<(Vec<LeafAddress>, Vec<UnresolvedChangeRequestSubject>), String> {
+    let mut addresses = Vec::new();
+    let mut unresolved = Vec::new();
+    for subject in active_change_request_subjects(convoy)? {
+        match crate::address::subject_address(&subject, forges).and_then(|address| crate::address::leaf_for(&address)) {
+            Ok(address) if !addresses.contains(&address) => addresses.push(address),
+            Ok(_) => {}
+            Err(error) => unresolved.push(UnresolvedChangeRequestSubject { subject, error }),
+        }
+    }
+    Ok((addresses, unresolved))
 }
 
 /// The world-terminal leaves of every active change-request subject, each
 /// written once in the stored spelling however its subjects are spelled.
 ///
-/// A subject whose address does not resolve is skipped and reported in
-/// [`ChangeRequestLeafSet::unresolved`], so one stale spelling does not hide
-/// the convoy's other subjects. When subjects exist but none resolves, this
-/// is an error rather than an empty set: an empty set means "no change
-/// request", which settlement and optional completion treat differently.
-pub fn change_request_leaf_set(
-    convoy: &crate::ResourceObject<Convoy>,
-    forges: &[crate::ForgeSpec],
-) -> Result<ChangeRequestLeafSet, String> {
-    let mut addresses = Vec::new();
-    let mut unresolved = Vec::new();
-    for subject in active_change_request_subjects(convoy)? {
-        let address = match crate::address::subject_address(&subject, forges).and_then(|address| crate::address::leaf_for(&address)) {
-            Ok(address) => address,
-            Err(error) => {
-                unresolved.push(UnresolvedChangeRequestSubject { subject, error });
-                continue;
-            }
-        };
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
-    }
+/// A subject whose address does not resolve has no leaf, so one stale spelling
+/// does not hide the convoy's other subjects; settlement holds on it and says
+/// why. When subjects exist but none resolves, this is an error rather than an
+/// empty set: an empty set means "no change request", which settlement and
+/// optional completion treat differently.
+pub fn expected_change_request_leaves(convoy: &crate::ResourceObject<Convoy>, forges: &[crate::ForgeSpec]) -> Result<Vec<Leaf>, String> {
+    let (addresses, unresolved) = change_request_addresses(convoy, forges)?;
     if addresses.is_empty() {
         if let Some(first) = unresolved.first() {
             return Err(first.error.clone());
         }
     }
-    let leaves = addresses
+    Ok(addresses
         .into_iter()
         .flat_map(|address| {
             ["merged", "closed"].map(|literal| Leaf {
@@ -766,26 +767,7 @@ pub fn change_request_leaf_set(
                 literal: literal.to_string(),
             })
         })
-        .collect();
-    Ok(ChangeRequestLeafSet { leaves, unresolved })
-}
-
-/// The leaves of [`change_request_leaf_set`], logging each skipped subject.
-/// Debug, not warn: settlement, exit and turn delivery re-derive this on
-/// every pass, and convoy explain shows the subject as unobserved.
-pub fn expected_change_request_leaves(convoy: &crate::ResourceObject<Convoy>, forges: &[crate::ForgeSpec]) -> Result<Vec<Leaf>, String> {
-    let set = change_request_leaf_set(convoy, forges)?;
-    for skipped in &set.unresolved {
-        tracing::debug!(
-            convoy = %convoy.metadata.name,
-            service = %skipped.subject.source.service,
-            scope = %skipped.subject.source.scope,
-            id = %skipped.subject.id,
-            error = %skipped.error,
-            "change request subject has no address; its settlement leaves are skipped"
-        );
-    }
-    Ok(set.leaves)
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3540,7 +3522,7 @@ mod subject_tests {
     // convoy whose subjects all fail to resolve is an error, not "no change
     // request", so optional completion and discovery do not treat it as absent.
     #[test]
-    fn unresolvable_change_request_subject_is_skipped_and_reported() {
+    fn an_unresolvable_change_request_subject_has_no_leaf_and_is_listed_unaddressed() {
         let request = |service: &str, scope: &str, id: &str| Subject {
             kind: flotilla_protocol::SubjectKind::ChangeRequest,
             source: flotilla_protocol::IssueSource { service: service.into(), scope: scope.into() },
@@ -3572,16 +3554,16 @@ mod subject_tests {
         };
 
         let mixed = convoy_with(&[&undeclared, &resolvable]);
-        let set = change_request_leaf_set(&mixed, &[]).expect("resolvable subject yields leaves");
+        let leaves = expected_change_request_leaves(&mixed, &[]).expect("resolvable subject yields leaves");
         let expected = crate::address::leaf_for(&crate::address::subject_address(&resolvable, &[]).expect("address")).expect("leaf");
-        assert_eq!(set.leaves.len(), 2, "merged and closed for the one resolvable subject");
-        assert!(set.leaves.iter().all(|leaf| leaf.address == expected));
-        assert_eq!(set.unresolved.len(), 1);
-        assert_eq!(set.unresolved[0].subject, undeclared);
-        assert_eq!(expected_change_request_leaves(&mixed, &[]).expect("leaves"), set.leaves);
+        assert_eq!(leaves.len(), 2, "merged and closed for the one resolvable subject");
+        assert!(leaves.iter().all(|leaf| leaf.address == expected));
+        let unaddressed = unaddressed_change_requests(&mixed, &[]).expect("subjects");
+        assert_eq!(unaddressed.iter().map(|unresolved| &unresolved.subject).collect::<Vec<_>>(), [&undeclared]);
 
         let only_undeclared = convoy_with(&[&undeclared]);
-        assert!(change_request_leaf_set(&only_undeclared, &[]).is_err(), "no resolvable subject is not an empty set");
+        assert!(expected_change_request_leaves(&only_undeclared, &[]).is_err(), "no resolvable subject is not an empty set");
+        assert_eq!(unaddressed_change_requests(&only_undeclared, &[]).expect("subjects").len(), 1);
     }
 
     #[test]

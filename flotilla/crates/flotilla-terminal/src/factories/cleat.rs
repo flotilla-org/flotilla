@@ -89,7 +89,7 @@ mod tests {
             }
             let dir = tempfile::tempdir().expect("tempdir");
             let config = ConfigStore::with_base(dir.path());
-            let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok("--env-clear --env".into()), Ok("{}".into())]));
+            let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok("{}".into())]));
             let pool = CleatTerminalPoolFactory
                 .probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner.clone() as Arc<dyn CommandRunner>)
                 .await
@@ -98,7 +98,7 @@ mod tests {
                 .await
                 .expect("launch with declared environment");
             let calls = runner.calls();
-            assert_eq!(calls.len(), 3);
+            assert_eq!(calls.len(), 2);
             for (cmd, args) in &calls {
                 assert_eq!(cmd, "/usr/bin/env");
                 assert_eq!(&args[..4], &["-i", "HOME=/execution/home", "PATH=/execution/bin:/usr/bin:/bin", "/usr/local/bin/cleat"]);
@@ -106,8 +106,8 @@ mod tests {
                     .iter()
                     .any(|arg| arg.starts_with("NO_COLOR=") || arg.starts_with("CLAUDE_CODE_") || arg.starts_with("TERM=")));
             }
-            assert!(calls[2].1.iter().any(|arg| arg == "--env-clear"));
-            let env = calls[2].1.windows(2).filter(|args| args[0] == "--env").map(|args| args[1].as_str()).collect::<Vec<_>>();
+            assert!(calls[1].1.iter().any(|arg| arg == "--env-clear"));
+            let env = calls[1].1.windows(2).filter(|args| args[0] == "--env").map(|args| args[1].as_str()).collect::<Vec<_>>();
             assert_eq!(env, vec!["HOME=/execution/home", "LANG=C.UTF-8", "PATH=/execution/bin:/usr/bin:/bin"]);
         }
     }

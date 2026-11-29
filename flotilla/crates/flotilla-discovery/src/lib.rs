@@ -198,9 +198,12 @@ pub struct DiscoveryRuntime {
 
 const HOST_SCAN_CACHE_TTL: Duration = Duration::from_secs(10);
 
+/// An environment's providers, with the facts they were probed from.
+type ProbedEnvironment = (EnvironmentBag, Arc<AsyncOnceCell<HostScopedDiscovery>>);
+
 #[derive(Default)]
 struct HostScopedProviderCache {
-    environments: Mutex<HashMap<EnvironmentId, Arc<AsyncOnceCell<HostScopedDiscovery>>>>,
+    environments: Mutex<HashMap<EnvironmentId, ProbedEnvironment>>,
 }
 
 /// Provider capabilities constructed from host detector assertions and shared
@@ -278,8 +281,8 @@ async fn probe_host_category<T: ?Sized + Send + Sync + 'static>(
 }
 
 impl HostScopedProviderCache {
-    /// Probe host-scoped categories once per environment and retain the provider
-    /// instances for every repository discovered there. All factories in these
+    /// Probe host-scoped categories once per environment's facts and retain the provider
+    /// instances for every repository discovered there; changed facts probe again. All factories in these
     /// categories are audited to depend only on the host bag, process config,
     /// and environment runner; none consumes repository detector state or root.
     async fn discover_for_environment(
@@ -291,13 +294,17 @@ impl HostScopedProviderCache {
         probe_root: &ExecutionEnvironmentPath,
         runner: Arc<dyn CommandRunner>,
     ) -> HostScopedDiscovery {
-        let cell = self
-            .environments
-            .lock()
-            .expect("host-scoped provider cache lock poisoned")
-            .entry(environment_id.clone())
-            .or_insert_with(|| Arc::new(AsyncOnceCell::new()))
-            .clone();
+        let cell = {
+            let mut environments = self.environments.lock().expect("host-scoped provider cache lock poisoned");
+            match environments.get(environment_id) {
+                Some((probed, cell)) if probed == host_bag => Arc::clone(cell),
+                _ => {
+                    let cell = Arc::new(AsyncOnceCell::new());
+                    environments.insert(environment_id.clone(), (host_bag.clone(), Arc::clone(&cell)));
+                    cell
+                }
+            }
+        };
 
         cell.get_or_init(|| async {
             let mut unmet = Vec::new();
@@ -334,8 +341,8 @@ impl HostScopedProviderCache {
 }
 
 impl DiscoveryRuntime {
-    /// Probe host-scoped provider categories once per environment with this
-    /// runtime's factories; later calls for the environment reuse the result.
+    /// Probe host-scoped provider categories once per environment's facts with this
+    /// runtime's factories; later calls with the same facts reuse the result.
     pub async fn discover_host_scoped(
         &self,
         environment_id: &EnvironmentId,
@@ -706,6 +713,34 @@ mod orchestrator_tests {
                 .on_run("git", &["remote", "get-url", "origin"], Ok("git@github.com:testowner/testrepo.git".into()))
                 .build(),
         )
+    }
+
+    // Behaviour: an environment's host-scoped providers follow its facts. The same facts reuse
+    // the providers already probed; a fact the environment gains is probed and installed.
+    #[tokio::test]
+    async fn host_scoped_providers_are_probed_again_when_the_environment_facts_change() {
+        let dir = tempdir().expect("tempdir");
+        let config = TestConfig::new(&dir.path().join("config"));
+        let runtime = DiscoveryRuntime::for_process();
+        let environment = EnvironmentId::new("host");
+        let root = ExecutionEnvironmentPath::new("/");
+        let runner: Arc<dyn CommandRunner> = Arc::new(DiscoveryMockRunner::builder().build());
+        let cleat_pool = |discovered: &HostScopedDiscovery| {
+            let mut registry = ProviderRegistry::new();
+            discovered.install(&mut registry, &mut Vec::new());
+            registry.terminal_pools.get("cleat").map(|(_, pool)| Arc::clone(pool))
+        };
+
+        let without = EnvironmentBag::new();
+        let first = runtime.discover_host_scoped(&environment, &without, &config, &root, Arc::clone(&runner)).await;
+        assert!(cleat_pool(&first).is_none(), "no cleat binary, no cleat pool");
+
+        let with = EnvironmentBag::new().with(EnvironmentAssertion::binary("cleat", "/usr/bin/cleat"));
+        let gained = runtime.discover_host_scoped(&environment, &with, &config, &root, Arc::clone(&runner)).await;
+        let pool = cleat_pool(&gained).expect("the gained binary is probed");
+
+        let again = runtime.discover_host_scoped(&environment, &with, &config, &root, runner).await;
+        assert!(Arc::ptr_eq(&pool, &cleat_pool(&again).expect("still discovered")), "the same facts reuse the probed pool");
     }
 
     #[tokio::test]

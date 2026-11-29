@@ -281,26 +281,33 @@ impl AgentRunner {
     /// Command/file operations use the cached client without a liveness RPC.
     /// A configuration tag this handle did not set means the agent restarted
     /// (or was reconfigured) behind a live link: it gets its state again.
-    pub async fn healthy(&self) -> bool {
+    /// An unhealthy agent's connection is dropped, and the error says why.
+    pub async fn healthy(&self) -> Result<(), String> {
         let client = self.state.lock().await.client.clone();
-        let Some(client) = client else { return false };
-        if let Ok(Ok(current)) = tokio::time::timeout(Duration::from_secs(2), client.configuration_tag()).await {
-            let mut state = self.state.lock().await;
-            if !state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) || state.etag.as_ref() == Some(&current) {
-                return true;
+        let Some(client) = client else { return Err("the vessel agent is not connected".into()) };
+        let reason = match tokio::time::timeout(Duration::from_secs(2), client.configuration_tag()).await {
+            Ok(Ok(current)) => {
+                let mut state = self.state.lock().await;
+                if !state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) || state.etag.as_ref() == Some(&current) {
+                    return Ok(());
+                }
+                tracing::info!("vessel agent lost its configuration; pushing it again");
+                // The state lock is held across the push, so a hung link must
+                // not hold every other caller with it.
+                match tokio::time::timeout(PUSH_TIMEOUT, state.push(client.as_ref())).await {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(error)) => format!("push the vessel agent's configuration again: {error}"),
+                    Err(_) => "pushing the vessel agent's configuration again timed out".to_string(),
+                }
             }
-            tracing::info!("vessel agent lost its configuration; pushing it again");
-            // The state lock is held across the push, so a hung link must
-            // not hold every other caller with it.
-            if matches!(tokio::time::timeout(PUSH_TIMEOUT, state.push(client.as_ref())).await, Ok(Ok(()))) {
-                return true;
-            }
-        }
+            Ok(Err(error)) => format!("read the vessel agent's configuration tag: {error}"),
+            Err(_) => "reading the vessel agent's configuration tag timed out".to_string(),
+        };
         let mut state = self.state.lock().await;
         if state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) {
             state.client = None;
         }
-        false
+        Err(reason)
     }
 
     pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
@@ -619,8 +626,8 @@ impl VesselAgent for Arc<AgentRunner> {
         self.client().await?.has_artifact(sha256).await.map_err(|error| format!("look up artifact {sha256}: {error}"))
     }
     async fn ready(&self) -> Result<(), String> {
-        self.healthy().await;
-        self.client().await.map(|_| ())
+        let Err(unhealthy) = self.healthy().await else { return Ok(()) };
+        self.client().await.map(|_| ()).map_err(|error| format!("{unhealthy}; reconnecting: {error}"))
     }
     async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
         AgentRunner::push_tools(self, tools).await

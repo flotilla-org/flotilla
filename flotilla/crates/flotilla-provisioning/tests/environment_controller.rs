@@ -116,7 +116,7 @@ impl EnvironmentRuntime for RecordingProvider {
                     ),
                     image_digest: cloud.image.clone(),
                     host_version: "1".into(),
-                    module_version: "1".into(),
+                    module_version: Some("1".into()),
                     capabilities: Default::default(),
                     agent_connection: None,
                 }),

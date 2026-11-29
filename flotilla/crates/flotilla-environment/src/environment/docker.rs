@@ -190,8 +190,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
     fn kind(&self) -> super::ProviderKind {
         super::ProviderKind::new(super::EnvironmentClass::Container, "docker")
     }
-    fn capabilities(&self) -> super::ProviderCapabilities {
-        Self::capability_declaration()
+    fn capabilities(&self) -> Option<super::ProviderCapabilities> {
+        Some(Self::capability_declaration())
     }
 
     fn image_build_service(&self, builder: super::OwnedBuilderSettings) -> Option<Arc<dyn super::ImageBuildService>> {
@@ -1545,10 +1545,10 @@ impl DockerEnvironmentProviderInner {
                     let mut delay = Duration::from_secs(2);
                     loop {
                         tokio::time::sleep(delay).await;
-                        if watched.healthy().await {
+                        let Err(unhealthy) = watched.healthy().await else {
                             delay = Duration::from_secs(2);
                             continue;
-                        }
+                        };
                         let Some(inner) = inner.upgrade() else { break };
                         // A successful empty inventory is authoritative removal;
                         // provider API failures instead back off and remain retryable.
@@ -1567,11 +1567,17 @@ impl DockerEnvironmentProviderInner {
                                 break;
                             }
                             Ok(_) => {
-                                if Self::supervise_agent(inner.runner.as_ref(), &backing).await.is_ok() {
-                                    let _ = super::VesselAgent::ready(&watched).await;
+                                let restored = match Self::supervise_agent(inner.runner.as_ref(), &backing).await {
+                                    Ok(_) => super::VesselAgent::ready(&watched).await,
+                                    Err(error) => Err(format!("restart the vessel agent: {error}")),
+                                };
+                                if let Err(error) = restored {
+                                    tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy and not restored");
                                 }
                             }
-                            Err(error) => tracing::debug!(%backing, %error, "agent supervision waiting for provider"),
+                            Err(error) => {
+                                tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy; its container could not be listed")
+                            }
                         }
                         delay = (delay * 2).min(Duration::from_secs(60));
                     }
@@ -2171,7 +2177,7 @@ mod adoption_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(healthy.runner.healthy().await);
+        healthy.runner.healthy().await.unwrap();
         slow.abort();
     }
 }

@@ -1023,14 +1023,19 @@ async fn docker_codex_home_is_a_rw_host_mount_and_is_not_pushed() {
     let provider = DockerEnvironmentProvider::new(Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
     let mut tools = Vec::new();
     let mut mounts = Vec::new();
-    super::super::docker::deliver_agent_material(&provider.capabilities(), std::slice::from_ref(&delivery), &mut tools, &mut mounts)
-        .await
-        .unwrap();
+    super::super::docker::deliver_agent_material(
+        &provider.capabilities().unwrap(),
+        std::slice::from_ref(&delivery),
+        &mut tools,
+        &mut mounts,
+    )
+    .await
+    .unwrap();
     assert_eq!(mounts, vec![delivery.mount.clone()]);
     assert!(registry.codex_home_is_shared("work", &mounts));
     assert!(tools.is_empty(), "the Codex home must never enter the pushed tool layer");
     // Removing Shared must select the pushed route, regardless of tool delivery.
-    let mut capabilities = provider.capabilities();
+    let mut capabilities = provider.capabilities().unwrap();
     capabilities.material_modes.retain(|mode| *mode != flotilla_protocol::provider::MaterialMode::Shared);
     mounts.clear();
     super::super::docker::deliver_agent_material(&capabilities, std::slice::from_ref(&delivery), &mut tools, &mut mounts).await.unwrap();

@@ -611,7 +611,8 @@ impl ReadProjections<'_> {
                 fulfilments_by_host.entry(host_name.clone()).or_default().push(kind);
             }
         }
-        let warning_window_days = self.config.load_daemon_config().unwrap_or_default().credentials.warning_window_days;
+        let warning_window_days =
+            self.config.load_daemon_config().map_err(|error| format!("read daemon config: {error}"))?.credentials.warning_window_days;
         let credential_warning_window = chrono::Duration::days(i64::from(warning_window_days));
         let mut rows = {
             let mut counts = HashMap::<HostName, (usize, HashSet<String>)>::new();

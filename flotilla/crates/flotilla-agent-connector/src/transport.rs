@@ -82,7 +82,7 @@ pub enum TransportOutcome {
         reason: String,
     },
     /// The running build refused the request before writing anything. The
-    /// router falls back without retrying this transport for the session.
+    /// router falls back to the next transport and reports the refusal.
     Unsupported {
         reason: String,
     },

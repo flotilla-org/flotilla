@@ -384,7 +384,7 @@ impl DummyEnvironmentProvider {
             kind: self.kind(),
             image_digest: dummy_image_id(image),
             host_version: "dummy".into(),
-            module_version: "dummy".into(),
+            module_version: Some("dummy".into()),
             capabilities: Self::capability_declaration(),
             agent_connection: None,
         })
@@ -422,8 +422,8 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         };
         super::ProviderKind::new(class, "dummy")
     }
-    fn capabilities(&self) -> super::ProviderCapabilities {
-        Self::capability_declaration()
+    fn capabilities(&self) -> Option<super::ProviderCapabilities> {
+        Some(Self::capability_declaration())
     }
 
     fn legacy_input(&self) -> Option<EnvironmentInput> {

@@ -870,6 +870,13 @@ async fn landed_checkout_on_deleted_squash_branch_does_not_hold_teardown() {
     assert!(refusal.contains("DirtyCheckout"));
     assert!(target.join("uncommitted.txt").exists());
     fs::remove_file(target.join("uncommitted.txt")).expect("clear local work");
+    // An origin that cannot be read is not a deleted branch: the checkout stays, and why is said.
+    let unreachable = temp.path().join("remote-away.git");
+    fs::rename(&remote, &unreachable).expect("take origin away");
+    let refusal = runtime.remove_checkout(&removal).await.expect_err("an unread origin holds teardown");
+    assert!(refusal.contains("read origin's refs/heads/feature/merged"), "{refusal}");
+    assert!(target.exists());
+    fs::rename(&unreachable, &remote).expect("bring origin back");
     assert!(matches!(runtime.remove_checkout(&removal).await.expect("landed removal"), CheckoutRemovalOutcome::ArchivedAndRemoved { .. }));
     assert!(!target.exists());
     assert!(!target.parent().expect("checkout parent").exists(), "landed archived checkout must remove its empty convoy parent");
@@ -1634,8 +1641,9 @@ fn branch_preservation_mapping_rejects_checkout_reasons() {
         core_vcs::CheckoutPreservationReason::DifferentBranch,
         core_vcs::CheckoutPreservationReason::DirtyCheckout,
         core_vcs::CheckoutPreservationReason::OrphanedCheckout,
+        core_vcs::CheckoutPreservationReason::ProbeFailed("origin unreachable".into()),
     ] {
-        let error = branch_preservation_reason(reason).expect_err("checkout reason is not a branch reason");
+        let error = branch_preservation_reason(reason.clone()).expect_err("checkout reason is not a branch reason");
         assert!(error.contains(&format!("{reason:?}")), "invalid category is reported: {error}");
     }
 }

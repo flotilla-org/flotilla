@@ -953,11 +953,10 @@ pub struct StandingRoleRow {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presents_as: Option<String>,
-    /// Whether the role's state could not be read: its hold, strikes, next attempt and failure
-    /// are then unknown, never "not held".
-    #[builder(default)]
-    #[serde(default)]
-    pub state_unknown: bool,
+    /// Why the role's state could not be read, when it could not: its hold, strikes, next attempt
+    /// and failure are then unknown, never "not held".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_unknown: Option<String>,
     /// Its current generation: the newest live one, or the ended one it is held on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convoy_ref: Option<String>,

@@ -463,7 +463,8 @@ impl From<&str> for EnvironmentProvisionError {
 pub trait EnvironmentProvider: Send + Sync {
     /// Descriptive identity only; callers must use capability data for behaviour.
     fn kind(&self) -> ProviderKind;
-    fn capabilities(&self) -> ProviderCapabilities;
+    /// What the instance declares it can do; `None` until it has declared it.
+    fn capabilities(&self) -> Option<ProviderCapabilities>;
     /// Current local readiness. Cloud providers must verify their credential on
     /// this controlling host before returning Ready. Unknown fails closed.
     async fn detect_readiness(&self) -> ProviderReadiness {
@@ -485,7 +486,7 @@ pub trait EnvironmentProvider: Send + Sync {
     /// cleat pool. Per-vessel (Docker-kind) environments do unless their
     /// instance brings its own crew runtime; host adoption never does.
     fn receives_host_tools(&self) -> bool {
-        self.capabilities().receives_host_tools
+        self.capabilities().is_some_and(|capabilities| capabilities.receives_host_tools)
     }
     /// Optional owned build service using the same endpoint as this
     /// instance's local cache, bound to the host's owned builder settings.

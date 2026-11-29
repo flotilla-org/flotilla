@@ -115,8 +115,8 @@ impl TransportOffer {
 /// guarded keystroke send that an older cleat refuses) is offered ahead of
 /// one that does not need that support. When the preferred transport reports
 /// [`TransportOutcome::Unsupported`](crate::TransportOutcome::Unsupported),
-/// nothing was written: the router falls back to the next offer once and
-/// stops choosing the refused transport for that session.
+/// nothing was written: the router falls back to the next offer and reports
+/// the refusal with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationDeclaration {
     pub transports: Vec<TransportOffer>,

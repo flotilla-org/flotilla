@@ -43,8 +43,8 @@ macro_rules! injected_environment_provider {
         fn kind(&self) -> $crate::environment::ProviderKind {
             $crate::environment::injected_kind()
         }
-        fn capabilities(&self) -> $crate::environment::ProviderCapabilities {
-            $crate::environment::injected_capabilities()
+        fn capabilities(&self) -> Option<$crate::environment::ProviderCapabilities> {
+            Some($crate::environment::injected_capabilities())
         }
         fn legacy_input(&self) -> Option<$crate::environment::EnvironmentInput> {
             Some($crate::environment::EnvironmentInput::Docker)

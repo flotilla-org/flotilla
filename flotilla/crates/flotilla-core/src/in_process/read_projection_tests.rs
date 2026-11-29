@@ -613,6 +613,21 @@ mod tests {
         assert_eq!(response.kinds[0].grants, vec!["platform:linux"]);
     }
 
+    // Behaviour: fleet health that cannot read the daemon's configuration fails with why, rather
+    // than judging credential expiry against a default warning window.
+    #[tokio::test]
+    async fn fleet_health_reports_an_unreadable_daemon_config() {
+        let fixture = ProjectionFixture::new();
+        std::fs::write(fixture.temp.path().join("daemon.toml"), "credentials = \"not a table\"\n").expect("daemon config");
+        let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
+        let error = fixture
+            .projections()
+            .fleet_health("flotilla", host_list, Vec::new(), None, Utc::now())
+            .await
+            .expect_err("the configuration does not read");
+        assert!(error.contains("read daemon config"), "{error}");
+    }
+
     #[tokio::test]
     async fn fleet_health_projection_includes_local_fulfilment() {
         let fixture = ProjectionFixture::new();

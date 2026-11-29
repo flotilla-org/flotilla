@@ -19,7 +19,6 @@ use flotilla_provider_runtime::CommandRunner;
 // spawn contracts, with an already-running daemon polluted independently of
 // the environment of the Flotilla client that sends the launch request.
 struct CleatProcessFake {
-    supports_clear: bool,
     daemon_from_client: bool,
     clients: Mutex<Vec<BTreeMap<String, String>>>,
     child: Mutex<Option<BTreeMap<String, String>>>,
@@ -63,14 +62,10 @@ impl CommandRunner for CleatProcessFake {
         match arguments.first().copied() {
             Some("list") => Ok("[]".into()),
             Some("kill") => Ok(String::new()),
-            Some("launch") if arguments.contains(&"--help") => Ok(if self.supports_clear { "--env-clear --env" } else { "--env" }.into()),
             Some("launch") => {
                 let coordinates = environment.clone();
                 let mut child = if self.daemon_from_client { environment } else { polluted_environment() };
                 if arguments.contains(&"--env-clear") {
-                    if !self.supports_clear {
-                        return Err("unknown --env-clear".into());
-                    }
                     child.clear();
                 }
                 // Cleat owns VT identity; use its portable terminfo fallback in this fake.
@@ -182,10 +177,9 @@ async fn controlled_runner_replaces_the_real_process_environment() {
 fn docker_crew_preserves_vessel_environment(tc: hegel::TestCase) {
     use hegel::generators as gs;
 
-    // Generate both Cleat versions, empty/nonempty vessel maps, absent/present PATH,
+    // Generate empty/nonempty vessel maps, absent/present PATH,
     // both bag merge orders, and empty, ordinary and shell-special values.
     // Sequential launches cover session overrides; no global environment is mutated.
-    let supports_clear = tc.draw(gs::booleans());
     // An empty explicitly configured PATH is still a declaration: importing
     // host PATH here would change the contract. Executable selection is separate.
     let configured_path = tc.draw(gs::booleans());
@@ -195,12 +189,7 @@ fn docker_crew_preserves_vessel_environment(tc: hegel::TestCase) {
     let value = values[tc.draw(gs::integers::<usize>().min_value(0).max_value(values.len() - 1))];
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     runtime.block_on(async {
-        let runner = Arc::new(CleatProcessFake {
-            supports_clear,
-            daemon_from_client: true,
-            clients: Mutex::new(Vec::new()),
-            child: Mutex::new(None),
-        });
+        let runner = Arc::new(CleatProcessFake { daemon_from_client: true, clients: Mutex::new(Vec::new()), child: Mutex::new(None) });
         let mut vessel: std::collections::HashMap<String, String> = [
             ("HOME", "/home/crew"),
             ("RUSTUP_HOME", "/usr/local/rustup"),

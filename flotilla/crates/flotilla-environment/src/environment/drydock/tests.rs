@@ -48,18 +48,35 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
 async fn readiness_and_capabilities_follow_the_declaration() {
     let fixture = Fixture::new();
     let provider = fixture.provider();
-    assert!(provider.capabilities().material_modes.is_empty(), "unknown declarations cannot claim Shared");
+    assert_eq!(provider.capabilities(), None, "nothing is declared before drydock is asked");
     fixture.api.declaration.lock().unwrap().readiness = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert!(matches!(provider.detect_readiness().await, ProviderReadiness::MissingCredential { .. }));
     fixture.api.declaration.lock().unwrap().readiness = wire::Readiness::Ready;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
-    let capabilities = provider.capabilities();
+    let capabilities = provider.capabilities().expect("drydock declared the instance");
     assert_eq!(capabilities.material_modes, vec![MaterialMode::Frozen, MaterialMode::Pushed]);
     assert_eq!(capabilities.checkout_strategies, vec![CheckoutStrategy::CloneInVessel]);
     assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
     let absent =
         DrydockEnvironmentProvider::new(fixture.api.clone(), Arc::new(MemoryLink(fixture.agent.clone())), "other".into(), "other".into());
     assert!(matches!(absent.detect_readiness().await, ProviderReadiness::Unknown { reason } if reason.contains("absent")));
+}
+
+// An inventory handle describes its provider as drydock declares it, even from an instance that
+// has not been asked anything yet.
+#[tokio::test]
+async fn an_inventory_handle_describes_what_drydock_declares() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+
+    let fresh = fixture.provider();
+    let listed = fresh.list().await.unwrap();
+    let descriptor = listed[0].provider_descriptor().expect("a cloud backing describes its provider");
+    assert_eq!((descriptor.host_version.as_str(), descriptor.module_version.as_deref()), ("memory-1", Some("module-1")));
+    assert_eq!(Some(descriptor.capabilities), fresh.capabilities());
+    assert!(!fresh.capabilities().unwrap().material_modes.is_empty());
 }
 
 // Prepare asks drydock directly, with no readiness read first, and reports drydock's refusal.
@@ -128,7 +145,7 @@ async fn lifecycle_through_environment_provider() {
     assert_eq!(first.backing_id(), second.backing_id());
     assert!(fixture.workspace.is_dir(), "set-up makes the workspace root");
     let descriptor = first.provider_descriptor().unwrap();
-    assert_eq!((descriptor.host_version.as_str(), descriptor.module_version.as_str()), ("memory-1", "module-1"));
+    assert_eq!((descriptor.host_version.as_str(), descriptor.module_version.as_deref()), ("memory-1", Some("module-1")));
     assert_eq!(descriptor.image_digest, spec().cloud_sandbox.unwrap().image);
     assert_eq!(first.local_image_id(), Some(format!("sha256:{}", "a".repeat(64)).as_str()));
     assert_eq!(

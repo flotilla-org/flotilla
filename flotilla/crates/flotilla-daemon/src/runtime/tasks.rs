@@ -744,7 +744,10 @@ pub(super) async fn apply_host_heartbeat(
     profile: &LocalProvisioningProfile,
     health: &DaemonHealthIdentity,
 ) -> Result<(), String> {
-    apply_host_heartbeat_with_credentials(daemon, namespace, profile, None, health, &RuntimeHealth::default()).await
+    // As at startup, the profile's providers are this process's first probe of them.
+    let runtime_health = RuntimeHealth::default();
+    runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
+    apply_host_heartbeat_with_credentials(daemon, namespace, profile, None, health, &runtime_health).await
 }
 
 pub(super) fn spawn_host_description_projection_task(

@@ -244,7 +244,8 @@ fn judged(
                         .collect(),
                     toolchains: facts.toolchains.clone(),
                     gui_session_logged_in: facts.gui_session_logged_in,
-                    free_vessel_slots: facts.crew_pool_missing.then_some(0),
+                    free_vessel_slots: (facts.crew_pool_missing == Some(true)).then_some(0),
+                    crew_pool_missing: facts.crew_pool_missing,
                     image: None,
                     image_present: None,
                     observed_at,
@@ -308,8 +309,8 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
         (CREDENTIAL_EXPIRY_CAPABILITY.to_owned(), json!(expiry)),
         (IMAGE_DIGESTS_CAPABILITY.to_owned(), json!(images)),
     ]);
-    if observation.codex_central_login {
-        capabilities.insert(CODEX_CENTRAL_LOGIN_CAPABILITY.to_owned(), json!(true));
+    if let Some(login) = observation.codex_central_login {
+        capabilities.insert(CODEX_CENTRAL_LOGIN_CAPABILITY.to_owned(), json!(login));
     }
     if let HostConnection::SshHost { owning_daemon, .. } = connection {
         capabilities.extend([

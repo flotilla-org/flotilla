@@ -1428,7 +1428,6 @@ mod tests {
         let listed = r#"[{"id":"terminal-convoy-c-work#12007-coder","cwd":"/workspace","cmd":null,"status":"Detached"}]"#;
         let runner = Arc::new(MockRunner::new(vec![
             Ok(listed.into()),
-            Ok("      --strict\n      --take\n".into()),
             Ok(r#"[{"name":"default@1","runtime_root":"/var/lib/flotilla/cleat","alive":true}]"#.into()),
             Ok(listed.into()),
         ]));
@@ -1813,9 +1812,6 @@ mod tests {
                 }
                 if args.contains(&"list") {
                     return Ok(r#"[{"id":"session-crew","status":"Detached"}]"#.into());
-                }
-                if args.contains(&"--help") {
-                    return Ok("--strict --take".into());
                 }
                 panic!("unexpected runtime mutation or command: {args:?}");
             }

@@ -197,7 +197,7 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
         assert_eq!(observation.below_free_space_floor, below, "{free:?} {floor:?}");
         assert_eq!(observation.architecture.as_deref(), Some("arm64"));
         assert_eq!(observation.daemon_generation.as_deref(), Some("g7"));
-        assert!(observation.codex_central_login);
+        assert_eq!(observation.codex_central_login, Some(true));
         assert_eq!(
             observation.conditions.keys().collect::<Vec<_>>(),
             ["FileDescriptors", "ResourceStore/DecodeQuarantine", "Transport/SSH"]
@@ -212,15 +212,16 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
         let facts = &observation.facts["docker-on-kiwi"];
         assert_eq!(facts.harnesses, BTreeMap::from([("claude-code".to_owned(), "2.1".to_owned())]));
         assert_eq!(facts.toolchains, BTreeMap::from([("rust".to_owned(), "1.99.0".to_owned())]));
-        assert!(!facts.crew_pool_missing);
+        assert_eq!(facts.crew_pool_missing, None, "the probe did not say");
     }
 }
 
-/// The crew-pool flag of the kind `host-direct` holding `slots`.
-fn pool_missing(spec: HostSpec, slots: Option<u32>) -> bool {
+/// The crew-pool fact the kind `host-direct` keeps from a probe that found `slots` and said `missing`.
+fn pool_missing(spec: HostSpec, slots: Option<u32>, missing: Option<bool>) -> Option<bool> {
     let status = HostStatus {
         fulfilment_facts: serde_json::from_value(json!({"host-direct": {
-            "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "free_vessel_slots": slots}}))
+            "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "free_vessel_slots": slots,
+            "crew_pool_missing": missing}}))
         .expect("facts"),
         ..HostStatus::default()
     };
@@ -228,22 +229,26 @@ fn pool_missing(spec: HostSpec, slots: Option<u32>) -> bool {
     observation.expect("observed").facts["host-direct"].crew_pool_missing
 }
 
-// Behaviour (#3824 layer 4c): on a host without a vessel cap, no free slots means the kind's crew
-// pool is missing, and that fact is kept; any other slot count is a judgement and is dropped.
+// Behaviour: whether a kind's crew pool is missing is the probe's fact, kept as it says and absent
+// when it says nothing; free slots, a judgement under a cap or not, never stand in for it.
 #[test]
-fn a_kind_without_its_crew_pool_stays_full() {
-    assert!(pool_missing(HostSpec::default(), Some(0)));
-    assert!(!pool_missing(HostSpec::default(), Some(3)));
-    assert!(!pool_missing(HostSpec::default(), None));
+fn a_kinds_crew_pool_is_missing_only_as_the_probe_says() {
+    let capped = HostSpec { max_vessels: Some(2), ..HostSpec::default() };
+    for spec in [HostSpec::default(), capped, ssh("kiwi")] {
+        for slots in [Some(0), Some(3), None] {
+            for missing in [Some(true), Some(false), None] {
+                assert_eq!(pool_missing(spec.clone(), slots, missing), missing, "{slots:?} {missing:?}");
+            }
+        }
+    }
 }
 
-// Behaviour (#3824 layer 4c): a capped host that is full, its pool present, also has no free
-// slots; that is a judgement and is dropped, not taken for a missing pool.
+// Behaviour: a host that does not say whether its owning daemon keeps a Codex login has no
+// recorded login, neither one nor none.
 #[test]
-fn a_full_host_with_its_crew_pool_is_not_missing_it() {
-    let capped = HostSpec { max_vessels: Some(2), ..HostSpec::default() };
-    assert!(!pool_missing(capped, Some(0)));
-    assert!(!pool_missing(ssh("kiwi"), Some(0)));
+fn an_unreported_codex_login_stays_absent() {
+    let (_, observation) = observed(HostSpec::default(), HostStatus::default());
+    assert_eq!(observation.expect("observed").codex_central_login, None);
 }
 
 // Behaviour (ADR 0047): an SSH host's markers are dropped as the connection carries them; a
@@ -332,14 +337,18 @@ fn every_environment_class_is_stored() {
     }
 }
 
-/// The host kinds as the build before #3108's free-space ruling rendered them: the free-space
-/// flag NOT NULL.
-fn registry_with_a_required_flag() -> flotilla_schema::KindRegistry {
+/// The host kinds as the builds before rendered them: the free-space flag, the Codex login and the
+/// crew-pool flag NOT NULL.
+fn registry_with_required_flags() -> flotilla_schema::KindRegistry {
     let mut older = flotilla_schema::KindRegistry::new();
     for set in host_kinds::registry().expect("registry").iter() {
         let mut set = set.clone();
         for table in &mut set.tables {
-            for column in table.columns.iter_mut().filter(|column| column.name == "below_free_space_floor") {
+            for column in table
+                .columns
+                .iter_mut()
+                .filter(|column| ["below_free_space_floor", "codex_central_login", "crew_pool_missing"].contains(&column.name.as_str()))
+            {
                 column.nullable = false;
             }
         }
@@ -348,17 +357,26 @@ fn registry_with_a_required_flag() -> flotilla_schema::KindRegistry {
     older
 }
 
-// Behaviour (ADR 0047 N→N+1, #3108): a store written while the free-space flag was required
-// (#4142) opens under this build, which widens the column: each stored row reads back as known,
-// and an unknown flag is then written.
+// Behaviour (ADR 0047 N→N+1, #3108): a store written while the free-space flag, the Codex login
+// and the crew-pool flag were required opens under this build, which widens the columns: each
+// stored row reads back as known, and unknown flags are then written.
 #[test]
-fn a_stored_required_free_space_flag_reads_as_known_and_widens_to_unknown() {
+fn stored_required_flags_read_as_known_and_widen_to_unknown() {
     use flotilla_schema::NewChange;
     let mut old =
-        Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", registry_with_a_required_flag()).expect("old store");
+        Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", registry_with_required_flags()).expect("old store");
     let mut ids = Vec::new();
+    let known = |below: bool| host_kinds::HostObservation {
+        below_free_space_floor: Some(below),
+        codex_central_login: Some(below),
+        facts: BTreeMap::from([(
+            "kind".to_owned(),
+            host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts { crew_pool_missing: Some(below), ..Default::default() }),
+        )]),
+        ..Default::default()
+    };
     for (name, below) in [("kiwi", true), ("feta", false)] {
-        let observation = host_kinds::HostObservation { below_free_space_floor: Some(below), ..Default::default() };
+        let observation = known(below);
         let mut write = old.write().expect("write");
         let change = write.open_change(&NewChange::new("probe", Timestamp(1))).expect("change");
         ids.push((write.insert(name, &observation, change).expect("insert").id, below));
@@ -366,19 +384,24 @@ fn a_stored_required_free_space_flag_reads_as_known_and_widens_to_unknown() {
     }
     let conn = old.into_connection();
     assert!(conn.execute("UPDATE host_observation SET below_free_space_floor = NULL", []).is_err(), "the old column is required");
+    assert!(conn.execute("UPDATE host_observation_facts SET crew_pool_missing = NULL", []).is_err(), "the old column is required");
 
     let mut store = Store::open(conn, "home", host_kinds::registry().expect("registry")).expect("opens widened");
     for (id, below) in &ids {
         let read = store.read().expect("read").load::<host_kinds::HostObservation>(*id).expect("load").expect("kept");
-        assert_eq!(read.value.below_free_space_floor, Some(*below));
+        assert_eq!(read.value, known(*below));
     }
     let mut write = store.write().expect("write");
     let current = write.load::<host_kinds::HostObservation>(ids[0].0).expect("load").expect("held");
     let change = write.open_change(&NewChange::new("probe", Timestamp(2))).expect("change");
-    write.update(&current, &host_kinds::HostObservation::default(), change).expect("an unknown flag is written");
+    let unknown = host_kinds::HostObservation {
+        facts: BTreeMap::from([("kind".to_owned(), host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts::default()))]),
+        ..Default::default()
+    };
+    write.update(&current, &unknown, change).expect("unknown flags are written");
     write.commit().expect("commit");
     let read = store.read().expect("read").load::<host_kinds::HostObservation>(ids[0].0).expect("load").expect("kept");
-    assert_eq!(read.value.below_free_space_floor, None);
+    assert_eq!(read.value, unknown);
     let conn = store.into_connection();
     let stored: String =
         conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'host_observation'", [], |row| row.get(0)).expect("table");

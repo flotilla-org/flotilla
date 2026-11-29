@@ -242,8 +242,10 @@ pub struct ProviderImages {
 /// What the probe found for one FulfilmentKind here. Its age and free slots are judgements.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Facts {
-    /// The kind's crew terminal pool is missing here, which keeps the kind full.
-    pub crew_pool_missing: bool,
+    /// The kind's crew terminal pool is missing here, which keeps the kind full; none when the
+    /// probe did not say. Stored rows from before it was optional hold 0 or 1 and read as known;
+    /// opening widens the column to nullable.
+    pub crew_pool_missing: Option<bool>,
     pub gui_session_logged_in: bool,
     /// Version by harness.
     #[store(child)]
@@ -254,10 +256,9 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// No free slots means a missing pool only where no vessel cap applies, so the caller says.
-    pub fn new(facts: &FulfilmentFacts, crew_pool_missing: bool) -> Self {
+    pub fn new(facts: &FulfilmentFacts) -> Self {
         Self {
-            crew_pool_missing,
+            crew_pool_missing: facts.crew_pool_missing,
             gui_session_logged_in: facts.gui_session_logged_in,
             harnesses: facts.harnesses.iter().map(|(harness, facts)| (harness.clone(), facts.version.clone())).collect(),
             toolchains: facts.toolchains.clone(),
@@ -278,8 +279,10 @@ pub struct HostObservation {
     /// and read as known; opening widens the column to nullable.
     /// Moves to an external observation (metrics) after the transition (owner, #3108).
     pub below_free_space_floor: Option<bool>,
-    /// An SSH host's owning daemon keeps a central Codex login.
-    pub codex_central_login: bool,
+    /// An SSH host's owning daemon keeps a central Codex login; none when the host does not say.
+    /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
+    /// column to nullable.
+    pub codex_central_login: Option<bool>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<String, Condition>,
