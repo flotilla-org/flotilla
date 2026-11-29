@@ -1433,7 +1433,6 @@ def write_launchd_tender_agent(destination, label, tender, path, stderr_path, st
 CHANNEL_SCHEMA = 1
 CHANNEL_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 CHANNEL_PLATFORMS = {"linux-x86_64-gnu2.36": "linux-x86_64", "darwin-aarch64": "darwin-aarch64"}
-MAX_CHANNEL_BYTES = 64 * 1024
 FOLLOW_DEFAULTS = {
     "ntfy_url": "https://ntfy.lab.flotilla.work",
     "ntfy_token_file": "~/.config/flotilla/fleet-ntfy-token",
@@ -1516,10 +1515,7 @@ def fetch_channel(url, token, destination, etag=""):
         headers["If-None-Match"] = etag
     try:
         with http_open(urllib.request.Request(url, headers=headers), 30) as response:
-            content = response.read(MAX_CHANNEL_BYTES + 1)
-            if len(content) > MAX_CHANNEL_BYTES:
-                raise ValidationError(f"channel file exceeds {MAX_CHANNEL_BYTES} bytes: {url}")
-            Path(destination).write_bytes(content)
+            Path(destination).write_bytes(response.read())
             return response.headers.get("ETag", "")
     except urllib.error.HTTPError as error:
         if error.code == 304 and etag:
