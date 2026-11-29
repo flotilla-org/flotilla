@@ -119,8 +119,9 @@ pub struct Table {
 pub enum Described {
     /// The column takes `role`, such as a card's `caption` or `badge`.
     Role { column: &'static str, role: &'static str },
-    /// The reference column names the row's parent.
-    Parent(&'static str),
+    /// The reference column names the row's parent: the `table` row whose `key` holds the
+    /// column's name, so the key reaches the table serving the parent's subject.
+    Parent { column: &'static str, table: &'static str, key: &'static str },
     /// The reference column names the row this row is a way to open.
     FacetOf(&'static str),
     /// A facet whose recipe reads each field from a column, reachable while `state` holds one of

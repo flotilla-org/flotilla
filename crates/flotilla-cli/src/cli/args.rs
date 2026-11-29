@@ -255,7 +255,7 @@ pub struct AttachArgs {
     /// Take control and demote the current controller to watcher
     #[arg(long, conflicts_with_all = ["watch", "strict"])]
     pub take: bool,
-    /// Convoy, vessel, role, terminal session, or unique prefix
+    /// Convoy, vessel, role, terminal session, unique prefix, or a convoy or session address
     pub reference: String,
     /// Internal attach mode used by temporary TUI excursions.
     #[arg(long, hide = true)]

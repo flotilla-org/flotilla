@@ -9,7 +9,7 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_protocol::{
     commands::{AttachMode, CommandValue, CrewSupervisionAction},
-    table::Row,
+    table::{Message, Row},
     AgentActivity, AgentSessionReading, CommandAction, QueryId, ResultSet,
 };
 use flotilla_resources::{
@@ -134,6 +134,47 @@ async fn a_lost_environment_withdraws_its_sessions_attach() {
     let CommandValue::Error { message } = &refused else { panic!("attach to {session} on a lost environment: {refused:?}") };
     assert!(message.contains(&lost), "{message}");
     daemon.wait_query(QueryId::Convoys { scope: None }, |set| vessel_row(set).is_some_and(|vessel| vessel.materialize.is_none())).await;
+}
+
+// A subject row's attach facet renders `flotilla attach {address}`. A session's address attaches
+// to the terminal launch declaring that session, and a convoy's to its crew, as their names do.
+// The dummy fleet's containers offer no terminal route, so each attach reaches its terminal and is
+// refused for that.
+#[tokio::test(start_paused = true)]
+async fn a_subject_rows_rendered_attach_command_attaches() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let session = daemon
+        .wait_row("the crew's addressed session", "agent_session", "", |row| {
+            text(row, "convoy") == convoy && !text(row, "address").is_empty()
+        })
+        .await;
+    let name = text(&session, "resource.name").to_owned();
+    let terminal = daemon
+        .wait_row("its running terminal", "terminal_session", "", |row| {
+            text(row, "agent_session") == name && text(row, "state") == "Realised"
+        })
+        .await;
+    let attach = |reference: &str| {
+        daemon.execute(CommandAction::Attach { reference: reference.to_owned(), host: None, mode: AttachMode::default() })
+    };
+    let by_name = attach(text(&terminal, "launch_of")).await;
+    assert!(matches!(&by_name, CommandValue::Error { message } if message.contains("selected terminal")), "{by_name:?}");
+    assert_eq!(attach(text(&session, "address")).await, by_name);
+    let mut convoys = daemon.watch_table("convoys").await;
+    let address = loop {
+        match convoys.next().await {
+            Message::Rows { rows, .. } => {
+                if let Some(row) = rows.iter().find(|row| text(row, "metadata.name") == convoy) {
+                    break text(row, "address").to_owned();
+                }
+            }
+            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
+            _ => {}
+        }
+    };
+    assert_eq!(attach(&address).await, by_name);
+    assert_eq!(attach(&convoy).await, by_name);
 }
 
 // A vessel whose backing the vendor deletes mid-exchange is relaunched, and its role passes to
@@ -509,7 +550,6 @@ async fn a_resource_watch_reconnecting_after_a_gap_converges_on_the_records() {
 // position, and streams a record created after it opened.
 #[tokio::test(start_paused = true)]
 async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
-    use flotilla_protocol::table::Message;
     use flotilla_resources::{FulfilmentKind, Resource};
 
     let daemon = TestDaemon::builder().start().await;
