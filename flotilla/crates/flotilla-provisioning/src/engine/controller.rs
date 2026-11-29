@@ -443,6 +443,9 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     stale_holdings: BTreeSet<String>,
     /// The resource a recheck carrying a person's release ruling is evaluating, for that pass only.
     ruled: Option<String>,
+    /// The resources whose ruling came while a try of theirs was under way, which that try does
+    /// not carry: each is rechecked with it once the try has ended.
+    ruled_after_flight: BTreeSet<String>,
     /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
     requeued: BTreeMap<String, Requeued>,
     /// Each resource's failed reads in a row, and its failed observations and releases in a row.
@@ -471,8 +474,9 @@ struct Requeued {
 }
 
 /// A recheck of one resource: by a host probe that saw its backing change, or by a person, whose
-/// recheck may carry a ruling on its release. The ruling is acted on in that recheck's pass and
-/// kept nowhere: one not acted on then is given again.
+/// recheck may carry a ruling on its release. The ruling is acted on in that recheck's pass, or,
+/// when a try of the resource is under way, in the recheck that try's end makes; it is kept
+/// nowhere else: one not acted on then is given again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recheck {
     pub name: String,
@@ -534,6 +538,7 @@ where
                 holding: BTreeSet::new(),
                 stale_holdings: BTreeSet::new(),
                 ruled: None,
+                ruled_after_flight: BTreeSet::new(),
                 requeued: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
@@ -625,6 +630,9 @@ where
             Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
             Landed::Waits => {}
         }
+        if self.ruled_after_flight.remove(&name) {
+            self.recheck(runner, name.clone(), true).await;
+        }
         if unseen {
             self.evaluate(runner, BTreeMap::from([(name, Trigger::Dependency)])).await;
         }
@@ -640,11 +648,7 @@ where
                 self.evaluate(runner, BTreeMap::from([(event.name, trigger)])).await;
             }
             LifecycleWake::BackingClosed => return ControlFlow::Break(()),
-            LifecycleWake::Recheck(Recheck { name, ruled_release }) => {
-                self.ruled = ruled_release.then(|| name.clone());
-                self.evaluate(runner, BTreeMap::from([(name, Trigger::Recheck)])).await;
-                self.ruled = None;
-            }
+            LifecycleWake::Recheck(Recheck { name, ruled_release }) => self.recheck(runner, name, ruled_release).await,
         }
         ControlFlow::Continue(())
     }
@@ -656,6 +660,16 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
+    /// Looks at `name` again, under a person's ruling on its release when `ruled_release`.
+    async fn recheck(&mut self, runner: &mut Runner<Done>, name: String, ruled_release: bool) {
+        if ruled_release && runner.flying(&name) {
+            self.ruled_after_flight.insert(name.clone());
+        }
+        self.ruled = ruled_release.then(|| name.clone());
+        self.evaluate(runner, BTreeMap::from([(name, Trigger::Recheck)])).await;
+        self.ruled = None;
+    }
+
     async fn evaluate_touched(&mut self, runner: &mut Runner<Done>, touched: BTreeMap<String, Trigger>) {
         let mut held = Vec::new();
         for (name, trigger) in touched {
@@ -1077,6 +1091,7 @@ where
         self.holdings.remove(name);
         self.stale_holdings.remove(name);
         self.release_failed.remove(name);
+        self.ruled_after_flight.remove(name);
         runner.forget(name);
     }
 }

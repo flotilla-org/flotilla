@@ -3,38 +3,62 @@
 //! session record's writer. A session not yet registered still writes its record there.
 
 use flotilla_engine_messages_testkit::agent_session_request;
-use std::time::Duration;
+use std::future::Future;
+use std::sync::Arc;
+use std::task::Poll;
 
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
+use flotilla_resources::Clock;
 use flotilla_schema::Timestamp;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 
 const NAMESPACE: &str = "flotilla";
+
+/// `work`'s output once the runtime's other tasks have all had their turns, with no time passing;
+/// none while it still waits. A busy blocking pool holds paused time still, so a wait on it could
+/// never time out.
+async fn without_the_clock<T>(work: impl Future<Output = T>) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    for _ in 0..64 {
+        if let Poll::Ready(output) = futures::poll!(&mut work) {
+            return Some(output);
+        }
+        tokio::task::yield_now().await;
+    }
+    None
+}
 
 #[test]
 fn a_registered_session_registers_again_without_the_blocking_pool() {
     // One blocking thread, so a test task holding it leaves none for a register.
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().expect("test runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .expect("test runtime");
     runtime.block_on(async {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         designate_fleet(&backend, NAMESPACE).await;
-        let home = EngineMessagesHome::open("home-a", NAMESPACE, &backend);
+        let clock = Arc::new(PausedClock::start());
+        let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
         let primitives = home.primitives();
-        let now = || Timestamp::from_datetime(&chrono::Utc::now());
+        let now = || Timestamp::from_datetime(&clock.now());
         let first = primitives.register("session-a", agent_session_request(), now()).await.expect("register");
 
         let (release, held) = std::sync::mpsc::channel::<()>();
         let occupant = tokio::task::spawn_blocking(move || held.recv());
 
-        let again = tokio::time::timeout(Duration::from_secs(10), primitives.register("session-a", agent_session_request(), now()))
+        let again = without_the_clock(primitives.register("session-a", agent_session_request(), now()))
             .await
             .expect("a registered session registers again while the blocking pool is busy")
             .expect("register again");
         assert_eq!(again, first, "the same consumer");
 
-        let new = tokio::time::timeout(Duration::from_millis(200), primitives.register("session-b", agent_session_request(), now())).await;
-        assert!(new.is_err(), "a new session waits for the blocking pool to write its record");
+        let new = without_the_clock(primitives.register("session-b", agent_session_request(), now())).await;
+        assert!(new.is_none(), "a new session waits for the blocking pool to write its record");
 
         release.send(()).expect("release the blocking thread");
         occupant.await.expect("occupant").expect("released");

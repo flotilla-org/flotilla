@@ -784,14 +784,27 @@ pub(super) fn engine_at(at: chrono::DateTime<Utc>) -> flotilla_schema::Timestamp
     flotilla_schema::Timestamp::from_datetime(&at)
 }
 
+/// Convoy `name`'s status once its judge has it stalled (`expected`) or not, as its writes reach
+/// the store's watch. It fails at a virtual-time bound.
 pub(super) async fn wait_for_stall(backend: &ResourceBackend, name: &str, expected: bool) -> ConvoyStatus {
-    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+    use futures::StreamExt;
+    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
+    let listed = convoys.list().await.expect("convoys");
+    let mut watch = convoys.watch(flotilla_resources::WatchStart::resuming_from(&listed)).await.expect("convoy watch");
+    let mut status = listed.items.into_iter().find(|convoy| convoy.metadata.name == name).and_then(|convoy| convoy.status);
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            let status = backend.clone().using::<ResourceConvoy>("flotilla").get(name).await.expect("convoy").status.expect("status");
-            if status.stalled.is_some() == expected {
+            if let Some(status) = status.take().filter(|status| status.stalled.is_some() == expected) {
                 return status;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            match watch.next().await.expect("convoy watch open").expect("convoy event") {
+                flotilla_resources::WatchEvent::Added(convoy) | flotilla_resources::WatchEvent::Modified(convoy)
+                    if convoy.metadata.name == name =>
+                {
+                    status = convoy.status;
+                }
+                _ => {}
+            }
         }
     })
     .await
