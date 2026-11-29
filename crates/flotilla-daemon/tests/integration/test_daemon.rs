@@ -448,14 +448,20 @@ async fn assert_unstalled(daemon: &TestDaemon, convoy: &str, when: &str) {
     assert!(status.stalls.is_empty() && status.stalled.is_none(), "{when}: stalled: {:?}", status.stalled);
 }
 
-// A vendor that refuses to provision fails the convoy before any crew launches;
-// once it accepts again, the next convoy lands.
+// A vendor that refuses to provision fails the convoy before any crew launches, and the convoy
+// says why; once it accepts again, the next convoy lands.
 #[tokio::test(start_paused = true)]
 async fn a_vendor_refusing_to_provision_fails_its_convoy() {
     let daemon = TestDaemon::builder().start().await;
     daemon.vendor().refuse_provisioning(true);
     let refused = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("Failed", in_phase(&refused, ConvoyPhase::Failed)).await;
+    let failed = daemon
+        .wait("ended Failed", |found: &ResourceObject<Convoy>| {
+            in_phase(&refused, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.finished_at.is_some())
+        })
+        .await;
+    let reason = failed.status.and_then(|status| status.message).unwrap_or_default();
+    assert!(reason.contains("dummy vendor refuses to provision"), "the convoy names why its work failed: {reason}");
     assert_eq!((daemon.counts().environments_provisioned, daemon.counts().sessions_launched), (0, 0));
     daemon.vendor().refuse_provisioning(false);
     let accepted = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;

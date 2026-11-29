@@ -520,6 +520,22 @@ impl CapacityWait {
     }
 }
 
+/// Why a convoy whose view derived Failed failed: the first failed work's reason, as its vessel
+/// or failed seat says it. The convoy's end keeps it after the vessel that said it is gone.
+fn failed_work_reason(status: &ConvoyStatus) -> String {
+    let failed = status.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
+    for (name, work) in failed {
+        let seat = status.crew_work.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);
+        let reason = seat
+            .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
+            .or_else(|| work.message.clone());
+        if let Some(reason) = reason.filter(|reason| !reason.trim().is_empty()) {
+            return format!("work {name} failed: {reason}");
+        }
+    }
+    format!("the convoy's work {:?}", status.phase)
+}
+
 /// The candidate each of `obj`'s placement decisions chose: the convoy's and each vessel pin's.
 fn chosen_candidates(obj: &ResourceObject<Convoy>) -> Vec<flotilla_protocol::FulfilmentAllocationCandidate> {
     flotilla_resources::convoy::placement_decisions(obj)
@@ -921,7 +937,7 @@ impl Reconciler for ConvoyReconciler {
             engine.memory().drop_evidence(&obj.metadata.name);
             if status.finished_at.is_none() {
                 // The view derived the failure from a failed work; the launch has not ended yet.
-                let reason = status.message.clone().unwrap_or_else(|| format!("the convoy's work {:?}", status.phase));
+                let reason = status.message.clone().unwrap_or_else(|| failed_work_reason(status));
                 engine.fail(obj, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }
