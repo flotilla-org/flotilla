@@ -144,8 +144,8 @@ pub trait EngineConvoys: Send + Sync {
 
     /// An operator's delete: `convoy` is abandoned if it is open, and retired in this call when
     /// nothing holds it, so a read after the delete does not list it. One still held retires as
-    /// its holds release.
-    async fn delete(&self, convoy: &ResourceObject<Convoy>, principal: &str) -> Result<(), String>;
+    /// its holds release; what still holds it is returned, empty once it retired.
+    async fn delete(&self, convoy: &ResourceObject<Convoy>, principal: &str) -> Result<BTreeSet<String>, String>;
 
     /// Ends `convoy` as failed, as `principal` judged its work, with a reason. An ended convoy is
     /// left as it is.
@@ -471,8 +471,8 @@ mod tests {
         async fn abandon(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        async fn delete(&self, _: &ResourceObject<Convoy>, _: &str) -> Result<(), String> {
-            Ok(())
+        async fn delete(&self, _: &ResourceObject<Convoy>, _: &str) -> Result<BTreeSet<String>, String> {
+            Ok(BTreeSet::new())
         }
         fn promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
             self.asked.lock().expect("asked").push(home.map(str::to_owned));

@@ -4,11 +4,11 @@
 //! It never lists the kind and has no resync tick. A convoy is passed:
 //!
 //! - at the start, and at a rescan of this home's log or a wake asking for every convoy: each
-//!   open launch homed here, read from the Convoy home's memory;
+//!   launch homed here that has not retired, read from the Convoy home's memory;
 //! - at a commit of its own record here;
 //! - at a commit, followed in the same log, of one of its vessels' launches or of a session
-//!   launch held for one of its crews ([`Policy::touches`]); every open launch here when another
-//!   home's records are read afresh;
+//!   launch held for one of its crews ([`Policy::touches`]); every unretired launch here when
+//!   another home's records are read afresh;
 //! - when a wake names it: its checkouts' changes, the evidence its promises are observed from,
 //!   the capacity it waits on, an operator's reconcile-now;
 //! - at the time its last pass asked to look again, and after a failed pass at a backoff that
@@ -212,7 +212,7 @@ impl Policy for ConvoyPolicy {
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        Ok(self.home.open_launches())
+        Ok(self.home.unretired_launches())
     }
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
@@ -226,14 +226,14 @@ impl Policy for ConvoyPolicy {
                     Ok(convoy) => convoy.into_iter().collect(),
                     Err(error) => {
                         warn!(launch = %identity.name, %error, "a changed launch's convoy could not be read; every convoy is passed");
-                        self.home.open_launches()
+                        self.home.unretired_launches()
                     }
                 }
             }
             Followed::Changed(_) => Vec::new(),
             // Another home's sessions and vessels were read afresh, unseen one by one; this
-            // home's rescan already passes every open launch.
-            Followed::Rescan(home) if home != self.home.home() => self.home.open_launches(),
+            // home's rescan already passes every unretired launch.
+            Followed::Rescan(home) if home != self.home.home() => self.home.unretired_launches(),
             Followed::Rescan(_) => Vec::new(),
         }
     }
@@ -279,7 +279,7 @@ impl Policy for ConvoyPolicy {
     async fn woken(&mut self, runner: &mut Runner<Pass>, wake: ConvoyWake) -> ControlFlow<()> {
         let (touched, cause) = match wake {
             ConvoyWake::Named(name, watch) => (vec![name], watch),
-            ConvoyWake::Every(watch) => (self.home.open_launches(), watch),
+            ConvoyWake::Every(watch) => (self.home.unretired_launches(), watch),
         };
         for name in &touched {
             self.causes.entry(name.clone()).or_insert(cause);

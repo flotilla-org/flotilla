@@ -367,8 +367,10 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     assert_eq!(pass.released, vec![launch], "a reaped convoy's vessel is released");
     assert_eq!(*gate.asked.lock().expect("asked"), vec![convoy_ref.clone()], "an ended convoy's reclaim is sanctioned first");
 
-    // Deleting it again has nothing left to end.
-    daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect("a second teardown is a no-op");
+    // Deleting it again has nothing left to end, and is refused naming what still holds it: its
+    // standing role has not counted its end.
+    let held = daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect_err("a held, ended convoy's delete is refused");
+    assert!(held.contains("standing-role:quartermaster"), "the refusal names the hold: {held}");
     assert_eq!(
         backend.using::<ResourceConvoy>("flotilla").get(&convoy_ref).await.expect("convoy").status.expect("status").phase,
         ConvoyPhase::Abandoned

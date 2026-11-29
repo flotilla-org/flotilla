@@ -63,7 +63,7 @@ pub struct ConvoyExplainArgs {
 pub struct ConvoyDeleteArgs {
     /// Convoy role or role@project address
     pub name: String,
-    /// Skip integration safety checks
+    /// End an open convoy without its integration safety checks; an ended convoy is still checked
     #[arg(long, default_value_t = false)]
     pub force: bool,
 }

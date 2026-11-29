@@ -129,10 +129,15 @@ impl Convoys {
         locked(&self.home).newest_launch(of, None).cloned()
     }
 
-    /// The names of the launches homed here that are open, from the home's memory: a controller's
-    /// start set.
-    pub fn open_launches(&self) -> Vec<String> {
-        locked(&self.home).resources().filter(|convoy| convoy.label() == ConvoyLabel::Open).map(|convoy| convoy.name().to_owned()).collect()
+    /// The names of the launches homed here that have not retired, from the home's memory: a
+    /// controller's start set. An ended launch is among them, as its submitted change requests
+    /// still resolve, and nothing else wakes it once a restart has lost what it reads.
+    pub fn unretired_launches(&self) -> Vec<String> {
+        locked(&self.home)
+            .resources()
+            .filter(|convoy| convoy.label() != ConvoyLabel::Retired)
+            .map(|convoy| convoy.name().to_owned())
+            .collect()
     }
 
     /// The launch named `name` (`<of>#<n>`) homed here, whether or not it is the newest.
