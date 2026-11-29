@@ -217,7 +217,7 @@ fn provider_lifecycle_contract(tc: hegel::TestCase) {
                 } else if !live.contains_key(id.as_str()) {
                     let handle = provider.provision(id.clone(), &prepared, Default::default()).await.unwrap();
                     assert_eq!(handle.id(), &id);
-                    assert_eq!(handle.capabilities(), provider.capabilities());
+                    assert_eq!(Some(handle.capabilities()), provider.capabilities());
                     assert_eq!(handle.observe().await.state, ObservationState::Running);
                     live.insert(id.to_string(), handle);
                 }
@@ -248,7 +248,7 @@ async fn provider_instances_and_declarations() {
     for ((provider, spec), (other, _)) in providers().into_iter().zip(providers()) {
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
         assert!(other.provision(EnvironmentId::new("wrong-owner"), &prepared, Default::default()).await.is_err());
-        let declaration = provider.capabilities();
+        let declaration = provider.capabilities().unwrap();
         assert!(!declaration.workspace_root.as_os_str().is_empty());
     }
     assert!(providers().iter().any(|(provider, _)| provider.kind() == ProviderKind::new(EnvironmentClass::Dummy, "dummy")));
@@ -266,7 +266,7 @@ async fn cloud_backings_describe_their_provider() {
         assert_eq!(handle.provider_descriptor().is_some(), cloud, "{:?}", provider.kind());
         if let Some(descriptor) = handle.provider_descriptor() {
             assert_eq!(descriptor.kind, provider.kind());
-            assert_eq!(descriptor.capabilities, provider.capabilities());
+            assert_eq!(Some(descriptor.capabilities), provider.capabilities());
         }
         handle.destroy().await.unwrap();
     }
@@ -308,7 +308,7 @@ fn advertisement_fields_default_when_omitted(tc: hegel::TestCase) {
     let advertisement = ProviderAdvertisement {
         instance: "configured".into(),
         kind: Some(provider.kind()),
-        capabilities: provider.capabilities(),
+        capabilities: provider.capabilities().unwrap(),
         readiness: ProviderReadiness::Ready,
     };
     let mut value = serde_json::to_value(&advertisement).unwrap();

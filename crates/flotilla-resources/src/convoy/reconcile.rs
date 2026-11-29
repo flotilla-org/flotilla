@@ -5,8 +5,8 @@ use flotilla_protocol::{Leaf, LeafAddress};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    expected_change_request_leaves, expected_checkout_refs, instantiate_exit, Convoy, ConvoyPhase, CrewCompletionRefusalCause,
-    InstantiatedExit, VesselRequirement, WorkflowSnapshot,
+    expected_change_request_leaves, expected_checkout_refs, instantiate_exit, unaddressed_change_requests, Convoy, ConvoyPhase,
+    CrewCompletionRefusalCause, InstantiatedExit, VesselRequirement, WorkflowSnapshot,
 };
 use crate::{
     address::leaf_record_name,
@@ -299,6 +299,26 @@ fn evaluate_exit_with_disposition(
                     error: convoy.status.as_ref().and_then(|status| status.branch_subject_scan_error.clone()),
                 }])
                 .build(),
+            disposition: None,
+        };
+    }
+    // A change request that cannot be observed cannot be judged landed, so it holds settlement.
+    let unmet = match unaddressed_change_requests(convoy, forges) {
+        Ok(unaddressed) => unaddressed
+            .into_iter()
+            .map(|unresolved| UnmetSettlementExpectation::InvalidCondition {
+                subject: format!(
+                    "change_request/{}/{}#{}",
+                    unresolved.subject.source.service, unresolved.subject.source.scope, unresolved.subject.id
+                ),
+                message: format!("the change request has no address: {}", unresolved.error),
+            })
+            .collect::<Vec<_>>(),
+        Err(message) => vec![UnmetSettlementExpectation::InvalidCondition { subject: convoy.metadata.name.clone(), message }],
+    };
+    if !unmet.is_empty() {
+        return LandingSettlement {
+            evaluation: SettlementEvaluation::builder().mode(SettlementMode::WorldTerminal).satisfied(false).unmet(unmet).build(),
             disposition: None,
         };
     }

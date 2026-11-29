@@ -344,14 +344,13 @@ impl ChangeRequestRefresher {
     }
 
     /// The launches held for convoy `convoy` (by launch) that have not ended, read by holder; none
-    /// where the engine's checkouts are not read.
+    /// where no engine is installed, and an error where its checkouts do not read.
     async fn unreleased_launches(&self, convoy: &str) -> Result<BTreeSet<String>, String> {
         let Some(reads) = self.inner.lifecycle.get().cloned() else { return Ok(BTreeSet::new()) };
         let holder = CheckoutHolder::Convoy(convoy.to_owned());
         tokio::task::spawn_blocking(carry(move || {
-            // A port that serves no checkouts holds none for the convoy.
-            let Ok(checkouts) = reads.checkouts() else { return Ok(BTreeSet::new()) };
-            Ok(checkouts
+            Ok(reads
+                .checkouts()?
                 .launches(Launches::Held(&holder))?
                 .into_iter()
                 .filter(|launch| !launch.ended())
@@ -1885,7 +1884,7 @@ mod tests {
     /// An observer of `ops` whose convoy `work`, in `phase`, produces change request 42, its
     /// checkouts read from `checkouts`.
     async fn producing_convoy_observer(
-        checkouts: Arc<CheckoutReads>,
+        checkouts: Arc<dyn LifecycleReads>,
         phase: ConvoyPhase,
     ) -> (ChangeRequestRefresher, TypedResolver<Convoy>) {
         use flotilla_resources::{ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, SubjectDiscoverySource};
@@ -1941,7 +1940,7 @@ mod tests {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
         reads.0.set("co#1", "work", LifecycleReading::Ready { identity: "/work".into() });
-        let (refresher, convoys) = producing_convoy_observer(Arc::clone(&reads), ConvoyPhase::Active).await;
+        let (refresher, convoys) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, ConvoyPhase::Active).await;
         let mut demands = ConvoyDemands::default();
         refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
         let wanted = [cr_name("github.com", "org/repo", 42)];
@@ -1972,6 +1971,18 @@ mod tests {
         stop_refreshes(&refresher).await;
     }
 
+    // Checkouts that cannot be read are not checkouts released: a landed convoy's change request
+    // stays demanded while its checkouts do not read.
+    #[tokio::test]
+    async fn a_landed_convoys_change_request_stays_demanded_while_its_checkouts_do_not_read() {
+        let reads: Arc<dyn LifecycleReads> = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
+        let (refresher, _convoys) = producing_convoy_observer(reads, ConvoyPhase::Landed).await;
+        let mut demands = ConvoyDemands::default();
+        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        assert_eq!(demanded(&demands), [cr_name("github.com", "org/repo", 42)]);
+        stop_refreshes(&refresher).await;
+    }
+
     // An observer that starts after the convoy ended, its checkout not yet released (a daemon
     // restart), demands the change request again: the hold is read from the checkouts, not
     // remembered.
@@ -1980,7 +1991,7 @@ mod tests {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
         reads.0.set("co#1", "work", LifecycleReading::Ready { identity: "/work".into() });
-        let (refresher, _convoys) = producing_convoy_observer(Arc::clone(&reads), ConvoyPhase::Landed).await;
+        let (refresher, _convoys) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, ConvoyPhase::Landed).await;
         let mut demands = ConvoyDemands::default();
         refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
         let demanded = demanded(&demands);

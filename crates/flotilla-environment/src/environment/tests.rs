@@ -1353,7 +1353,7 @@ async fn docker_cleat_launch_does_not_forward_outer_terminal_identity() {
     use flotilla_replay_testkit::testing::MockRunner;
     use flotilla_terminal::factories::cleat::CleatTerminalPoolFactory;
 
-    let inner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok("--env-clear --env".into()), Ok("{}".into())]));
+    let inner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok("{}".into())]));
     let env_runner = Arc::new(DockerEnvironmentRunner::new("test-container".to_string(), inner.clone()));
     let bag = EnvironmentBag::new()
         .with(EnvironmentAssertion::binary("cleat", "/usr/local/bin/cleat"))
@@ -1369,7 +1369,7 @@ async fn docker_cleat_launch_does_not_forward_outer_terminal_identity() {
     pool.ensure_session("session", "codex", &repo_root, &vec![], &[]).await.expect("launch in Docker");
 
     assert_eq!(
-        inner.calls()[2].1,
+        inner.calls()[1].1,
         vec![
             "exec",
             "-w",

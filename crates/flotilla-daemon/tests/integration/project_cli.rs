@@ -884,7 +884,8 @@ async fn ops_entries_materialization_scenario() {
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("start ensured standing convoy");
     let ensured_convoy_ref = flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster")
         .await
-        .and_then(|role| role.convoy_ref)
+        .expect("the standing role reads")
+        .convoy_ref
         .expect("ensured convoy ref");
     let convoys = backend.using::<flotilla_resources::Convoy>("flotilla");
     convoys.get(&ensured_convoy_ref).await.expect("ensured standing convoy record");

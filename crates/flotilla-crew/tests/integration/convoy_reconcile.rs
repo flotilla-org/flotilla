@@ -600,6 +600,66 @@ fn landing_waits_for_a_branch_scan_before_treating_an_empty_subject_set_as_no_pr
     assert!(!evaluate(&scanned).unmet.iter().any(|unmet| matches!(unmet, UnmetSettlementExpectation::SubjectDiscoveryPending { .. })));
 }
 
+// Behaviour: a change request the convoy produced whose address does not resolve (its Forge is
+// undeclared) cannot be judged landed, so it holds settlement, and the settlement says which one
+// and why: under either exit, and whether or not another of its change requests resolves.
+#[test]
+fn a_change_request_without_an_address_holds_settlement_and_says_why() {
+    let addressed = ("github.com", "flotilla-org/flotilla", "42");
+    let unaddressed = ("forgejo.lab.example", "team/repo", "3");
+    for exit in
+        [flotilla_resources::ExitDeclaration::standard_table(), flotilla_resources::ExitDeclaration::Claim(flotilla_resources::ClaimExit)]
+    {
+        for subjects in [vec![addressed, unaddressed], vec![unaddressed]] {
+            let status = ConvoyStatus {
+                phase: ConvoyPhase::Landing,
+                workflow_snapshot: Some(WorkflowSnapshot {
+                    cascade: None,
+                    stall_nudges: Default::default(),
+                    supervision: None,
+                    exit: Some(exit.clone()),
+                    turn_delivery: Default::default(),
+                    vessels: Vec::new(),
+                }),
+                ..Default::default()
+            };
+            let mut convoy = convoy_object("unaddressed", valid_convoy_spec(), Some(status));
+            for (service, scope, id) in &subjects {
+                convoy.status.as_mut().expect("status").discover_subject(
+                    flotilla_protocol::Subject {
+                        kind: flotilla_protocol::SubjectKind::ChangeRequest,
+                        source: flotilla_protocol::provider_data::IssueSource { service: (*service).into(), scope: (*scope).into() },
+                        id: (*id).into(),
+                    },
+                    flotilla_protocol::Relationship::Produces,
+                    flotilla_resources::SubjectDiscoverySource::Claim,
+                    timestamp(40),
+                );
+            }
+            let settlement = evaluate_landing_settlement(
+                &convoy,
+                &BTreeMap::new(),
+                &[],
+                &BTreeMap::new(),
+                &[],
+                Duration::from_secs(180),
+                Duration::from_secs(180),
+                timestamp(40),
+            );
+            assert!(!settlement.satisfied, "{exit:?} {subjects:?}");
+            assert!(
+                matches!(
+                    settlement.unmet.as_slice(),
+                    [UnmetSettlementExpectation::InvalidCondition { subject, message }]
+                        if subject == "change_request/forgejo.lab.example/team/repo#3" && message.contains("no address")
+                ),
+                "{exit:?} {subjects:?}: {:?}",
+                settlement.unmet
+            );
+        }
+    }
+}
+
 // Every accepted produced PR discovery completes the scan lifecycle, including
 // repeated discoveries from all sources. Read persisted status through the backend.
 #[tokio::test]

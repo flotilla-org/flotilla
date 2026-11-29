@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -62,16 +62,7 @@ pub struct TransportRouter {
     connectors: BTreeMap<String, Arc<dyn RouteDeclarations>>,
     fallback: Arc<dyn RouteDeclarations>,
     config: RouterConfig,
-    /// Transports a session's running build refused, by session id. A new
-    /// session id (a relaunch, possibly a new build) starts clean. Bounded by
-    /// [`UNSUPPORTED_MEMORY`]: forgetting costs at most one more refused
-    /// attempt per session, which writes nothing.
-    unsupported: Mutex<BTreeSet<(String, TransportId)>>,
 }
-
-/// How many refused `(session, transport)` pairs the router remembers before
-/// starting over, so churning session ids cannot grow it without bound.
-const UNSUPPORTED_MEMORY: usize = 4096;
 
 impl Default for TransportRouter {
     fn default() -> Self {
@@ -88,7 +79,6 @@ impl TransportRouter {
             connectors: BTreeMap::new(),
             fallback: Arc::new(KeystrokeDeclarations),
             config: RouterConfig::default(),
-            unsupported: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -134,18 +124,15 @@ impl TransportRouter {
     }
 
     /// Eligible transports in the order the router tries them: offered for a
-    /// live shape, registered on this host, allowed by configuration and not
-    /// refused by the session's running build.
+    /// live shape, registered on this host and allowed by configuration.
     pub fn candidates(&self, operation: Operation, target: &DeliveryTarget) -> Vec<TransportId> {
         let policy = self.config.operations.get(&operation);
-        let refused = self.refused();
         let mut offered: Vec<TransportId> = Vec::new();
         for offer in self.declaration(operation, target).transports {
             let live = target.live_shapes.as_ref().is_none_or(|shapes| shapes.contains(&offer.shape));
             let registered = self.transport(&offer.transport).is_some();
             let denied = policy.is_some_and(|policy| policy.deny.contains(&offer.transport));
-            let unsupported = session_key(target, None).is_some_and(|session| refused.contains(&(session, offer.transport.clone())));
-            if live && registered && !denied && !unsupported && !offered.contains(&offer.transport) {
+            if live && registered && !denied && !offered.contains(&offer.transport) {
                 offered.push(offer.transport);
             }
         }
@@ -172,8 +159,8 @@ impl TransportRouter {
 
     /// Submits through one transport. It moves to the next eligible transport
     /// only when the current one definitely did not deliver, or when
-    /// configuration accepts a repeat after a possible delivery; every move
-    /// is reported as a [`Failover`].
+    /// configuration accepts a repeat after a possible delivery; every move,
+    /// a running build's refusal included, is reported as a [`Failover`].
     pub async fn submit(&self, delivery: &Delivery) -> Routed {
         let accept_repeat = self.config.operations.get(&delivery.operation).is_some_and(|policy| policy.accept_repeat);
         let mut failovers: Vec<Failover> = Vec::new();
@@ -184,17 +171,7 @@ impl TransportRouter {
             let mut attempt = delivery.clone();
             attempt.submission.transport = Some(id.clone());
             let reason = match transport.submit(&attempt).await {
-                TransportOutcome::Unsupported { reason } => {
-                    let mut refused = self.refused();
-                    if refused.len() >= UNSUPPORTED_MEMORY {
-                        refused.clear();
-                    }
-                    if let Some(session) = session_key(&delivery.target, Some(&delivery.submission)) {
-                        refused.insert((session, id.clone()));
-                    }
-                    reason
-                }
-                TransportOutcome::NotSubmitted { reason } => reason,
+                TransportOutcome::Unsupported { reason } | TransportOutcome::NotSubmitted { reason } => reason,
                 TransportOutcome::Unconfirmed { reason } if accept_repeat => {
                     possibly_delivered = Some(id.clone());
                     reason
@@ -246,12 +223,6 @@ impl TransportRouter {
         }
     }
 
-    /// The refused set survives a poisoning panic: its entries are plain
-    /// values, and losing delivery over them would be worse than reading them.
-    fn refused(&self) -> MutexGuard<'_, BTreeSet<(String, TransportId)>> {
-        self.unsupported.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn transport(&self, id: &TransportId) -> Option<&Arc<dyn AgentTransport>> {
         self.transports.iter().find(|transport| transport.id() == *id)
     }
@@ -266,10 +237,4 @@ impl TransportRouter {
             None => self.primary(delivery.operation, &delivery.target),
         }
     }
-}
-
-/// The session a refusal is remembered under: the target's live session, the
-/// one `candidates` filters on, else the recorded submission's.
-fn session_key(target: &DeliveryTarget, submission: Option<&SubmissionRef>) -> Option<String> {
-    target.session.clone().or_else(|| submission.map(|submission| submission.session.clone()))
 }

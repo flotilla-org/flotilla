@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_protocol::provider::ProviderAdvertisement;
 use flotilla_resources::{
-    image_architecture::canonical_image_architecture, CredentialExpiry, FulfilmentFacts, HostConnection, HostSpec, HostStatus,
-    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
-    ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
-    PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    image_architecture::canonical_image_architecture, CredentialExpiry, HostConnection, HostSpec, HostStatus, LocalImageInventories,
+    AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
+    HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
+    TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::Timestamp;
 
@@ -87,9 +87,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let images: LocalImageInventories = capability(status, IMAGE_DIGESTS_CAPABILITY)?;
     let codex_central_login: Option<bool> = capability(status, CODEX_CENTRAL_LOGIN_CAPABILITY)?;
     let description = status.description.as_ref();
-    // Without a vessel cap only a missing pool gives no free slots; under a cap a full host does too,
-    // so there the first probe says whether the pool is missing.
-    let pool_missing = |facts: &FulfilmentFacts| spec.max_vessels.is_none() && facts.free_vessel_slots == Some(0);
     Ok(HostObservation {
         daemon_generation: status.daemon_generation.clone(),
         protocol_fingerprint: status.protocol_fingerprint.clone(),
@@ -104,7 +101,7 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
             // Either figure unknown: unknown.
             _ => None,
         },
-        codex_central_login: codex_central_login.unwrap_or_default(),
+        codex_central_login,
         conditions,
         providers,
         // A previous generation without a baseline compared against its adapters.
@@ -122,6 +119,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
             })
             .collect(),
         image_digests: images.0.into_iter().map(|(instance, images)| (instance, ProviderImages { images })).collect(),
-        facts: status.fulfilment_facts.iter().map(|(kind, facts)| (kind.clone(), Facts::new(facts, pool_missing(facts)))).collect(),
+        facts: status.fulfilment_facts.iter().map(|(kind, facts)| (kind.clone(), Facts::new(facts))).collect(),
     })
 }

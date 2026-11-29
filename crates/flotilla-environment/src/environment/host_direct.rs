@@ -38,8 +38,8 @@ impl EnvironmentProvider for HostDirectEnvironmentProvider {
     fn kind(&self) -> super::ProviderKind {
         super::ProviderKind::new(super::EnvironmentClass::HostDirect, "host-direct")
     }
-    fn capabilities(&self) -> super::ProviderCapabilities {
-        Self::capability_declaration()
+    fn capabilities(&self) -> Option<super::ProviderCapabilities> {
+        Some(Self::capability_declaration())
     }
 
     fn legacy_input(&self) -> Option<EnvironmentInput> {

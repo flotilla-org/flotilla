@@ -90,7 +90,7 @@ impl EnvironmentAssertion {
 // EnvironmentBag — typed query over collected assertions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnvironmentBag {
     assertions: Vec<EnvironmentAssertion>,
     // Only provisioned discovery supplies this baseline. Keep its provenance

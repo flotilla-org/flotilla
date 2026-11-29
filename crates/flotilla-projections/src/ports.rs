@@ -77,9 +77,9 @@ pub struct StandingRoleReading {
 /// Reads standing roles for the rows that show them.
 #[async_trait]
 pub trait StandingRoles: Send + Sync {
-    /// The role `role` of `project` in `namespace`; `None` when it cannot be read now, which is
+    /// The role `role` of `project` in `namespace`; why not when it cannot be read now, which is
     /// unknown, never "not held".
-    async fn reading(&self, namespace: &str, project: &str, role: &str) -> Option<StandingRoleReading>;
+    async fn reading(&self, namespace: &str, project: &str, role: &str) -> Result<StandingRoleReading, String>;
 }
 
 /// No standing role controller is composed: every role reads as unknown.
@@ -87,8 +87,8 @@ pub struct NoStandingRoles;
 
 #[async_trait]
 impl StandingRoles for NoStandingRoles {
-    async fn reading(&self, _: &str, _: &str, _: &str) -> Option<StandingRoleReading> {
-        None
+    async fn reading(&self, _: &str, _: &str, _: &str) -> Result<StandingRoleReading, String> {
+        Err("no standing role controller is composed".into())
     }
 }
 

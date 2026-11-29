@@ -121,7 +121,7 @@ CREATE TABLE "host_observation" (
   "protocol_fingerprint" TEXT,
   "architecture" TEXT,
   "below_free_space_floor" INTEGER CHECK ("below_free_space_floor" IN (0, 1)),
-  "codex_central_login" INTEGER NOT NULL CHECK ("codex_central_login" IN (0, 1))
+  "codex_central_login" INTEGER CHECK ("codex_central_login" IN (0, 1))
 ) STRICT;
 CREATE TABLE "host_observation_conditions" (
   "host_observation" INTEGER NOT NULL,
@@ -200,7 +200,7 @@ CREATE TABLE "host_observation_image_digests_images" (
 CREATE TABLE "host_observation_facts" (
   "host_observation" INTEGER NOT NULL,
   "key" TEXT NOT NULL,
-  "crew_pool_missing" INTEGER NOT NULL CHECK ("crew_pool_missing" IN (0, 1)),
+  "crew_pool_missing" INTEGER CHECK ("crew_pool_missing" IN (0, 1)),
   "gui_session_logged_in" INTEGER NOT NULL CHECK ("gui_session_logged_in" IN (0, 1)),
   PRIMARY KEY ("host_observation", "key"),
   FOREIGN KEY ("host_observation") REFERENCES "host_observation" ("id") ON DELETE CASCADE

@@ -322,16 +322,17 @@ async fn announced(events: &mut ::drydock::api::ObservationStream, window: Durat
 async fn reference_readiness_tracks_credential_delivery() {
     let host = HostFixture::start().await;
     let provider = host.provider();
-    assert!(provider.capabilities().material_modes.is_empty(), "unknown declarations cannot claim Shared");
+    assert_eq!(provider.capabilities(), None, "nothing is declared before drydock is asked");
     assert!(matches!(provider.detect_readiness().await, ProviderReadiness::MissingCredential { .. }));
     let refusal = provider.prepare(&spec(), &Default::default()).await.err().expect("drydock refuses");
     assert!(refusal.contains("missing credential: credential not delivered"), "drydock's own reason: {refusal}");
     host.ready().await;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
-    assert!(provider.capabilities().material_modes.contains(&MaterialMode::Pushed));
-    assert!(!provider.capabilities().material_modes.contains(&MaterialMode::Shared));
-    assert_eq!(provider.capabilities().egress_enforcement, EgressEnforcement::Advisory);
-    assert_eq!(provider.capabilities().checkout_strategies, vec![CheckoutStrategy::CloneInVessel]);
+    let capabilities = provider.capabilities().expect("drydock declared the instance");
+    assert!(capabilities.material_modes.contains(&MaterialMode::Pushed));
+    assert!(!capabilities.material_modes.contains(&MaterialMode::Shared));
+    assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
+    assert_eq!(capabilities.checkout_strategies, vec![CheckoutStrategy::CloneInVessel]);
 }
 // #3620 / ADR 0070: preparation is instance-owned, provision is idempotent by
 // label, recovery preserves opaque backing IDs, and repeated destroy is safe.
@@ -347,7 +348,7 @@ async fn reference_lifecycle_through_environment_provider() {
     assert_eq!(first.backing_id(), second.backing_id());
     let descriptor = first.provider_descriptor().unwrap();
     assert_eq!(descriptor.kind.implementation, "reference");
-    assert!(!descriptor.host_version.is_empty() && !descriptor.module_version.is_empty());
+    assert!(!descriptor.host_version.is_empty() && descriptor.module_version.is_some_and(|version| !version.is_empty()));
     assert_eq!(descriptor.image_digest, spec().cloud_sandbox.unwrap().image);
     assert_eq!(first.local_image_id(), Some(format!("sha256:{}", "a".repeat(64)).as_str()));
     assert_eq!(
