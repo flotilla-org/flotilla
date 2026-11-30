@@ -1,8 +1,8 @@
 //! The contract a harness connector implements (#2951 ruling 2, ADR 0060).
 //!
 //! A harness connector (one crate per harness, such as Codex or Claude Code)
-//! implements [`Connector`]: the session shapes it supports and how each is
-//! launched, how its hooks parse, a stream of state readings marked native or
+//! implements [`Connector`]: the segments a choice of it carries, the session
+//! shapes it supports and how each is launched ([`Launcher`]), how its hooks parse, a stream of state readings marked native or
 //! inferred, and, per [`Operation`] and running harness version, which agent
 //! transports it offers and which state signals it trusts.
 //!
@@ -16,13 +16,15 @@
 //! This crate holds traits and value types only. It has no resource types and
 //! no store; `ci/build-graph/check.py` refuses any edge to them.
 
+mod choice;
 mod connector;
 mod declaration;
 mod router;
 mod state;
 mod transport;
 
-pub use connector::{Connector, HookReading, LaunchPlan, LaunchRequest, Lifecycle, LiveSession, SessionShape, ShapeId};
+pub use choice::{valid_token, ChosenSegments, SegmentDeclaration, SegmentKind, SegmentValues, Segments};
+pub use connector::{Connector, HookReading, LaunchPlan, LaunchRequest, Launcher, Lifecycle, LiveSession, SessionShape, ShapeId};
 pub use declaration::{
     HarnessRef, KeystrokeDeclarations, Operation, OperationDeclaration, RouteDeclarations, TransportId, TransportOffer, KEYSTROKE,
     TUI_SHAPE,
