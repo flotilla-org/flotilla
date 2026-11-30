@@ -1454,7 +1454,6 @@ mod tests {
         sync::Arc,
     };
 
-    use chrono::Utc;
     use flotilla_protocol::{IssueRef, IssueSource, IssueState};
     use flotilla_resources::{
         single_agent_workflow_spec, ClaimExit, Convoy, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource,
