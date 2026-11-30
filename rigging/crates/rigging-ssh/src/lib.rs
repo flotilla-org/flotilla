@@ -1,5 +1,7 @@
 //! An SSH session port. PTY attach remains native `ssh -tt`, outside this port.
-//! OpenSSH socket forwarding is Unix-only; the port and byte types are portable.
+//! OpenSSH socket forwarding is Unix-only; on Windows, which has no
+//! ControlMaster, each operation runs its own `ssh`. The port and byte types
+//! are portable.
 use async_trait::async_trait;
 use rigging_stream::ByteStream;
 use std::{
@@ -17,6 +19,10 @@ mod openssh;
 mod process;
 #[cfg(unix)]
 pub use openssh::OpenSsh;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::OpenSsh;
 
 /// Authentication and destination policy, independent of any project identity.
 #[derive(Clone, Debug)]
@@ -71,3 +77,12 @@ pub trait SshSession: Send + Sync {
 
 /// Budget for connection/authentication and each forward setup operation.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(any(unix, windows))]
+fn validate_destination(value: &str) -> io::Result<()> {
+    if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_whitespace) || value.contains('\0') {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid SSH destination"))
+    } else {
+        Ok(())
+    }
+}

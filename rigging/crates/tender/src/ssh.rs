@@ -7,10 +7,11 @@
 //! through a [`Dial`], so an OpenSSH forward is one route among others, and
 //! authenticated relays carry a caller onward to hosts it cannot dial.
 
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::{
     collections::BTreeMap,
     io,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -22,23 +23,26 @@ use std::{
 use async_trait::async_trait;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::{OsRng, RngCore};
-use rigging_ssh::{OpenSsh, SshSession, Target, UnixForward};
+#[cfg(unix)]
+use rigging_ssh::UnixForward;
+use rigging_ssh::{OpenSsh, SshSession, Target};
+use rigging_stream::local::{self, LocalListener};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
 
+#[cfg(unix)]
+use crate::paths::MAX_SOCKET_PATH;
 use crate::{
     Binding, BindingState, ByteStream, Dial, Error, Fingerprint, Lease, PublicKey, Publication, PublicationId, PublishRequest, Published,
     Router, Session, Tender, UnavailableReason, Watch,
     links::Links,
     memory::MemoryTender,
-    paths::MAX_SOCKET_PATH,
     runtime::{Clock, FileStore},
     until,
 };
@@ -49,6 +53,7 @@ const MAX_CHANNELS: usize = 256;
 /// Bounds a relay chain, so a routing loop between relays fails promptly.
 pub(crate) const MAX_RELAY_HOPS: u8 = 8;
 /// A Binding listener's name, its number in hex.
+#[cfg(unix)]
 const MAX_BINDING_NAME: usize = 16;
 /// A lost watch, or a publisher whose host refused an accept, first retries
 /// after this, doubling to [`RETRY_LONGEST`].
@@ -76,7 +81,11 @@ impl Identity {
             Ok(()) => Ok(identity),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let metadata = std::fs::symlink_metadata(path)?;
-                if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+                if !metadata.is_file() {
+                    return Err(io::Error::other("Tender key must be a regular file"));
+                }
+                #[cfg(unix)]
+                if metadata.permissions().mode() & 0o077 != 0 {
                     return Err(io::Error::other("Tender key must be a user-only regular file"));
                 }
                 let bytes: [u8; 32] = std::fs::read(path)?.try_into().map_err(|_| io::Error::other("invalid Tender instance key"))?;
@@ -93,6 +102,8 @@ impl Identity {
         write(temporary.as_file_mut())?;
         temporary.as_file().sync_all()?;
         temporary.persist_noclobber(path).map_err(|error| error.error)?;
+        // Windows cannot open a directory to sync it.
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
@@ -226,6 +237,8 @@ pub struct Server {
     pub policy: MemoryTender,
     identity: Identity,
     task: JoinHandle<()>,
+    /// The socket this server removes when it stops; a pipe goes by itself.
+    #[cfg(unix)]
     path: Option<PathBuf>,
     router: Relays,
     links: Links,
@@ -251,9 +264,9 @@ impl Dial for InProcess {
 }
 
 /// The listener's next connection, or none ever without a listener.
-async fn accept(listener: Option<&UnixListener>) -> io::Result<UnixStream> {
+async fn accept(listener: Option<&mut LocalListener>) -> io::Result<ByteStream> {
     match listener {
-        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
+        Some(listener) => listener.accept().await,
         None => std::future::pending().await,
     }
 }
@@ -266,19 +279,23 @@ impl Server {
         let store = Arc::new(FileStore::new(directory.join("authority.json"))?);
         let policy = MemoryTender::hosted(identity.fingerprint(), clock, store)?;
         // The exclusive policy-store lock is held before stale socket recovery.
-        // A live listener or any non-socket path is never removed.
-        let parent = path.parent().ok_or_else(|| io::Error::other("listener needs a private parent directory"))?;
-        if std::fs::metadata(parent)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other("Tender listener parent directory must be user-only"));
-        }
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(&path) {
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => std::fs::remove_file(&path)?,
-                _ => return Err(io::Error::other("Tender control socket is already in use")),
-            },
-            Ok(_) => return Err(io::Error::other("Tender control path is not a socket")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        // A live listener or any non-socket path is never removed. A pipe goes
+        // with its process, so on Windows nothing is left to recover.
+        #[cfg(unix)]
+        {
+            let parent = path.parent().ok_or_else(|| io::Error::other("listener needs a private parent directory"))?;
+            if std::fs::metadata(parent)?.permissions().mode() & 0o077 != 0 {
+                return Err(io::Error::other("Tender listener parent directory must be user-only"));
+            }
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(&path) {
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => std::fs::remove_file(&path)?,
+                    _ => return Err(io::Error::other("Tender control socket is already in use")),
+                },
+                Ok(_) => return Err(io::Error::other("Tender control path is not a socket")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         Self::bind(path, identity, policy)
     }
@@ -289,12 +306,14 @@ impl Server {
         if identity.fingerprint() != policy.host() {
             return Err(io::Error::other("policy host does not match instance key"));
         }
-        let parent = path.parent().ok_or_else(|| io::Error::other("listener needs a private parent directory"))?;
-        if std::fs::metadata(parent)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other("Tender listener parent directory must be user-only"));
+        #[cfg(unix)]
+        {
+            let parent = path.parent().ok_or_else(|| io::Error::other("listener needs a private parent directory"))?;
+            if std::fs::metadata(parent)?.permissions().mode() & 0o077 != 0 {
+                return Err(io::Error::other("Tender listener parent directory must be user-only"));
+            }
         }
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let listener = LocalListener::bind(&path)?;
         Ok(Self::start(identity, policy, Some(listener), Some(path)))
     }
 
@@ -307,7 +326,7 @@ impl Server {
         Ok(Self::start(identity, policy, None, None))
     }
 
-    fn start(identity: Identity, policy: MemoryTender, listener: Option<UnixListener>, path: Option<PathBuf>) -> Self {
+    fn start(identity: Identity, policy: MemoryTender, mut listener: Option<LocalListener>, path: Option<PathBuf>) -> Self {
         let registrations: Registrations = Arc::new(Mutex::new(BTreeMap::new()));
         let authority = policy.clone();
         let own = identity.clone();
@@ -326,9 +345,9 @@ impl Server {
             loop {
                 let expiry = authority.until_expiry(None);
                 let stream: ByteStream = tokio::select! {
-                    accepted = accept(listener.as_ref()) => {
+                    accepted = accept(listener.as_mut()) => {
                         let Ok(stream) = accepted else { break };
-                        Box::new(stream)
+                        stream
                     }
                     // In-process streams, and those this instance opened back
                     // over a link for the end that accepted it.
@@ -361,7 +380,18 @@ impl Server {
                 });
             }
         });
-        Self { policy, identity: own, task, path, router, links, incoming }
+        #[cfg(not(unix))]
+        let _ = path;
+        Self {
+            policy,
+            identity: own,
+            task,
+            #[cfg(unix)]
+            path,
+            router,
+            links,
+            incoming,
+        }
     }
 
     pub fn identity(&self) -> &Identity {
@@ -387,7 +417,7 @@ impl Server {
         *self.router.lock().expect("router lock") = Some(router);
     }
 
-    /// Publish an already-running ordinary Unix endpoint. Neither publication
+    /// Publish an already-running ordinary Local Endpoint. Neither publication
     /// nor forwarding starts, cleans, or otherwise manages that service.
     pub async fn publish_endpoint(&self, session: &Session, request: PublishRequest, endpoint: PathBuf) -> Result<Lease, Error> {
         let mut published = self.policy.publish(session, request).await?;
@@ -401,7 +431,7 @@ impl Server {
                 let session = session.clone();
                 let lease = published.lease.clone();
                 tokio::spawn(async move {
-                    if let Ok(Ok(mut service)) = timeout(OPEN_TIMEOUT, UnixStream::connect(endpoint)).await {
+                    if let Ok(Ok(mut service)) = timeout(OPEN_TIMEOUT, local::connect(&endpoint)).await {
                         let _ = tokio::io::copy_bidirectional(&mut stream, &mut service).await;
                     } else {
                         // A forward listener alone is not endpoint health. Keep
@@ -420,6 +450,7 @@ impl Drop for Server {
         self.task.abort();
         self.links.retain(|_| false);
         let _ = self.policy.restart();
+        #[cfg(unix)]
         if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
         }
@@ -657,12 +688,14 @@ async fn forward(
 /// Tender listener. The forward's socket is private and separate from every
 /// Binding's Local Endpoint, so an SSH outage cannot point a Binding at a
 /// different service.
+#[cfg(unix)]
 pub struct Forward {
     // Fields drop in order: cancel the forward before its session closes.
     route: Option<(Box<dyn UnixForward>, OpenSsh)>,
     socket: PathBuf,
 }
 
+#[cfg(unix)]
 impl Forward {
     /// The target is trusted operator configuration, not publisher input.
     /// rigging-ssh refuses host-key prompts and never runs a remote command here.
@@ -684,19 +717,53 @@ impl Forward {
     }
 }
 
+/// Dials the Tender listener on an SSH destination's machine, at `remote`
+/// there. On Unix it holds a [`Forward`] and dials its socket; on Windows,
+/// whose OpenSSH holds no master to forward through, each stream is its own
+/// `ssh -W`. Either way, losing SSH ends the streams it carries, which is how
+/// a link over it learns of the loss.
+pub struct SshDial {
+    #[cfg(unix)]
+    forward: Forward,
+    #[cfg(windows)]
+    session: OpenSsh,
+    #[cfg(windows)]
+    remote: PathBuf,
+}
+
+impl SshDial {
+    /// The target is trusted operator configuration, not publisher input.
+    pub async fn start(target: Target, remote: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Ok(Self { forward: Forward::start(target, remote).await? });
+        #[cfg(windows)]
+        return Ok(Self { session: OpenSsh::connect(target, OPEN_TIMEOUT).await?, remote: remote.to_owned() });
+    }
+}
+
+#[async_trait]
+impl Dial for SshDial {
+    async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
+        #[cfg(unix)]
+        return local::connect(self.forward.socket()).await;
+        #[cfg(windows)]
+        return self.session.open_unix(&self.remote).await;
+    }
+}
+
 type BindingMap = BTreeMap<(Fingerprint, PublicationId), Arc<LocalBinding>>;
 type Bindings = Arc<Mutex<BindingMap>>;
 
-/// Dials one Unix socket path whichever instance is named, such as an OpenSSH
+/// Dials one Local Endpoint whichever instance is named, such as an OpenSSH
 /// stream-local forward or a host's own Tender listener. A single path cannot
 /// reach a distinct relay: a session naming one in `via` fails as
 /// `IdentityMismatch` when the host answers instead.
-pub struct UnixDial(pub PathBuf);
+pub struct LocalDial(pub PathBuf);
 
 #[async_trait]
-impl Dial for UnixDial {
+impl Dial for LocalDial {
     async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
-        Ok(Box::new(UnixStream::connect(&self.0).await?))
+        local::connect(&self.0).await
     }
 }
 
@@ -710,8 +777,7 @@ pub struct SshTender {
     credentials: Arc<BTreeMap<Fingerprint, Identity>>,
     pin: Fingerprint,
     bindings: Bindings,
-    directory: Arc<tempfile::TempDir>,
-    named: Arc<AtomicU64>,
+    names: Arc<BindingNames>,
     snapshots: Arc<Mutex<BTreeMap<Fingerprint, Vec<Publication>>>>,
 }
 
@@ -728,12 +794,49 @@ struct LocalBinding {
 impl Drop for LocalBinding {
     fn drop(&mut self) {
         self.task.abort();
+        // A pipe ends with the listener's handles; a socket's file stays.
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Names this adapter's Binding listeners, one number after another: in a
+/// private directory on Unix, and below a random pipe-name prefix of its own
+/// on Windows.
+struct BindingNames {
+    #[cfg(unix)]
+    directory: tempfile::TempDir,
+    #[cfg(windows)]
+    prefix: String,
+    next: AtomicU64,
+}
+
+impl BindingNames {
+    fn new() -> io::Result<Self> {
+        #[cfg(unix)]
+        let names = Self { directory: binding_directory(&std::env::temp_dir())?, next: AtomicU64::new(0) };
+        #[cfg(windows)]
+        let names = {
+            let mut random = [0; 8];
+            OsRng.fill_bytes(&mut random);
+            let random: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+            Self { prefix: format!(r"\\.\pipe\tender-bind-{random}"), next: AtomicU64::new(0) }
+        };
+        Ok(names)
+    }
+
+    fn next(&self) -> PathBuf {
+        let name = format!("{:x}", self.next.fetch_add(1, Ordering::Relaxed));
+        #[cfg(unix)]
+        return self.directory.path().join(name);
+        #[cfg(windows)]
+        return PathBuf::from(format!(r"{}\{name}", self.prefix));
     }
 }
 
 /// A private directory whose Binding listeners all fit in a socket path. A
 /// temporary directory too deep for that, as macOS's can be, gives way to `/tmp`.
+#[cfg(unix)]
 fn binding_directory(temporary: &Path) -> io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("tender-").permissions(std::fs::Permissions::from_mode(0o700));
@@ -743,10 +846,10 @@ fn binding_directory(temporary: &Path) -> io::Result<tempfile::TempDir> {
 }
 
 impl SshTender {
-    /// Dial one socket path. It reaches only the pinned host, never a relay a
-    /// session names in `via`; use [`Self::with_dial`] for relayed sessions.
+    /// Dial one Local Endpoint. It reaches only the pinned host, never a relay
+    /// a session names in `via`; use [`Self::with_dial`] for relayed sessions.
     pub fn new(route: PathBuf, pin: Fingerprint, identities: Vec<Identity>) -> io::Result<Self> {
-        Self::with_dial(Arc::new(UnixDial(route)), pin, identities)
+        Self::with_dial(Arc::new(LocalDial(route)), pin, identities)
     }
 
     /// Each operation dials a fresh stream to its first instance: the pinned
@@ -759,15 +862,14 @@ impl SshTender {
             credentials: Arc::new(identities.into_iter().map(|identity| (identity.fingerprint(), identity)).collect()),
             pin,
             bindings: Arc::new(Mutex::new(BTreeMap::new())),
-            directory: Arc::new(binding_directory(&std::env::temp_dir())?),
-            named: Arc::new(AtomicU64::new(0)),
+            names: Arc::new(BindingNames::new()?),
         })
     }
 
     /// Recovery affects only fresh connections. Existing sockets are never
     /// transferred to this route and no buffered application bytes are replayed.
     pub fn replace_route(&self, route: PathBuf) {
-        self.replace_dial(Arc::new(UnixDial(route)));
+        self.replace_dial(Arc::new(LocalDial(route)));
     }
 
     /// As [`Self::replace_route`], for any dialer.
@@ -1028,9 +1130,8 @@ impl Tender for SshTender {
         let path = match existing {
             Some(path) => path,
             None => {
-                let path = self.directory.path().join(format!("{:x}", self.named.fetch_add(1, Ordering::Relaxed)));
-                let listener = UnixListener::bind(&path).map_err(|_| Error::Unavailable)?;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|_| Error::Unavailable)?;
+                let path = self.names.next();
+                let mut listener = LocalListener::bind(&path).map_err(|_| Error::Unavailable)?;
                 // Avoid a reference cycle between the adapter and its owned task.
                 let adapter = Self { bindings: Arc::new(Mutex::new(BTreeMap::new())), ..self.clone() };
                 let session = session.clone();
@@ -1040,7 +1141,7 @@ impl Tender for SshTender {
                     loop {
                         tokio::select! {
                             accepted = listener.accept() => {
-                                let Ok((mut local, _)) = accepted else { break };
+                                let Ok(mut local) = accepted else { break };
                                 let adapter = adapter.clone();
                                 let session = session.clone();
                                 let id = bound.clone();
@@ -1084,16 +1185,35 @@ impl Tender for SshTender {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, fs, io::Write};
+    #[cfg(unix)]
+    use std::fs;
+    use std::{collections::BTreeSet, io::Write};
 
     use tempfile::{TempDir, tempdir};
-    use tokio::{spawn, time::Instant};
+    use tokio::{io::duplex, spawn, time::Instant};
 
     use super::*;
     use crate::{Availability, Grant, Label, Scope};
 
+    /// A test's own Local Endpoint: a socket in a private directory, or a pipe
+    /// named after the directory, which no other test shares.
+    fn endpoint(directory: &TempDir, name: &str) -> PathBuf {
+        #[cfg(unix)]
+        return directory.path().join(name);
+        #[cfg(windows)]
+        return PathBuf::from(format!(r"\\.\pipe\tender-test-{}-{name}", directory.path().file_name().expect("name").to_string_lossy()));
+    }
+
+    fn private_directory() -> TempDir {
+        #[cfg(unix)]
+        return tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().expect("directory");
+        #[cfg(windows)]
+        return tempdir().expect("directory");
+    }
+
     // Every Binding listener fits in a socket path, however deep the
     // temporary directory: a macOS-length one stays, a deeper one gives way.
+    #[cfg(unix)]
     #[test]
     fn binding_listeners_fit_a_socket_path() {
         let longest = |directory: &TempDir| directory.path().join("f".repeat(MAX_BINDING_NAME)).as_os_str().len();
@@ -1157,7 +1277,7 @@ mod tests {
         let registration = Arc::new(Registration { lease: lease.clone(), incoming: AsyncMutex::new(published.incoming) });
         let incumbent = registration.incoming.lock().await;
         let registrations = Arc::new(Mutex::new(BTreeMap::from([((lease.id.clone(), lease.generation), registration.clone())])));
-        let (mut client, server) = UnixStream::pair().expect("transport pair");
+        let (mut client, server) = duplex(64 * 1024);
         let authority = policy.clone();
         let server_identity = host.clone();
         let links = Links::new(server_identity.clone(), mpsc::unbounded_channel().0);
@@ -1184,7 +1304,7 @@ mod tests {
         let trusted = Identity::generate();
         policy.trust_intermediary(trusted.fingerprint()).expect("host policy");
         for (relay, admitted) in [(trusted, true), (Identity::generate(), false)] {
-            let (mut client, server) = UnixStream::pair().expect("transport pair");
+            let (mut client, server) = duplex(64 * 1024);
             let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
             let pending = spawn(serve(Box::new(server), host.clone(), policy.clone(), Arc::new(Mutex::new(BTreeMap::new())), None, links));
             client_handshake(&mut client, &relay, &host.fingerprint()).await.expect("authenticate relay");
@@ -1203,13 +1323,13 @@ mod tests {
     // route is replaced, without waiting out the longest backoff.
     #[tokio::test(start_paused = true)]
     async fn lost_watch_retries_at_once_on_a_replaced_route() {
-        let directory = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().expect("directory");
+        let directory = private_directory();
         let host = Identity::from_secret([1; 32]);
         let caller = Identity::from_secret([2; 32]);
         let session = Session { caller: caller.fingerprint(), pinned_host: host.fingerprint(), via: None };
         let policy = MemoryTender::new(host.fingerprint());
         policy.allow_browse(caller.fingerprint()).expect("host policy");
-        let first = directory.path().join("first");
+        let first = endpoint(&directory, "first");
         let server = Server::bind(first.clone(), host.clone(), policy.clone()).expect("first listener");
         let client = SshTender::new(first, host.fingerprint(), vec![caller]).expect("client");
         let mut watch = client.watch(&session).await.expect("watch");
@@ -1219,7 +1339,7 @@ mod tests {
         assert!(watch.recv().await.expect("route lost").is_empty());
         // Failed retries back the watch off to its longest delay.
         sleep(RETRY_LONGEST * 4).await;
-        let second = directory.path().join("second");
+        let second = endpoint(&directory, "second");
         let _server = Server::bind(second.clone(), host, policy).expect("second listener");
         client.replace_route(second);
         let replaced = Instant::now();
@@ -1228,12 +1348,12 @@ mod tests {
     }
 
     // Both cancellation sources interrupt even the maximum outage backoff;
-    // the real Unix pair models the registration channel, not application data.
+    // an in-memory pair models the registration channel, not application data.
     #[tokio::test]
     async fn maximum_publisher_backoff_remains_cancellable() {
         for cause in ["owner", "registration"] {
             let (sender, receiver) = mpsc::unbounded_channel();
-            let (mut registration, remote) = UnixStream::pair().expect("registration pair");
+            let (mut registration, remote) = duplex(64 * 1024);
             let paused = spawn(async move { pause_publisher_retry(&sender, &mut registration, Duration::from_secs(8)).await });
             match cause {
                 "owner" => drop(receiver),

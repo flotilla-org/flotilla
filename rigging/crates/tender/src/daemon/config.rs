@@ -1,9 +1,13 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File, Permissions},
+    fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    fs::{File, Permissions},
+    os::unix::fs::PermissionsExt,
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -84,10 +88,14 @@ impl TrustedFile {
         let text = to_string(self).map_err(io::Error::other)?;
         let parent = path.parent().ok_or_else(|| io::Error::other("trusted group file needs a parent directory"))?;
         let mut temporary = NamedTempFile::new_in(parent)?;
+        #[cfg(unix)]
         temporary.as_file().set_permissions(Permissions::from_mode(0o600))?;
         temporary.write_all(text.as_bytes())?;
         temporary.as_file().sync_all()?;
         temporary.persist(path).map_err(|error| error.error)?;
-        File::open(parent)?.sync_all()
+        // Windows cannot open a directory to sync it.
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
     }
 }

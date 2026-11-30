@@ -1,5 +1,7 @@
-//! Where an account's Tender sockets live, so a client finds its daemon and
-//! computes a Binding's Local Endpoint without asking for it.
+//! Where an account's Tender Local Endpoints live, so a client finds its
+//! daemon and computes a Binding's Local Endpoint without asking for it. On
+//! Unix they are sockets in a directory; on Windows, named pipes whose names
+//! share a prefix.
 
 use std::{
     fmt::Write,
@@ -8,9 +10,11 @@ use std::{
 
 #[cfg(unix)]
 use libc::geteuid;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use rigging_paths::runtime_dir as user_runtime_dir;
-#[cfg(unix)]
+#[cfg(windows)]
+use rigging_process::current_user_sid;
+#[cfg(any(unix, windows))]
 use rigging_process::{EnvVars, ProcessEnvVars};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +23,15 @@ use crate::PublicationId;
 /// The longest Unix socket path this rule produces, in bytes: `sun_path` holds
 /// 104 bytes with its terminating NUL on macOS, and 108 on Linux.
 pub const MAX_SOCKET_PATH: usize = 103;
+
+/// The longest pipe name this rule produces on Windows, in characters.
+pub const MAX_PIPE_NAME: usize = 256;
+
+/// The longest Local Endpoint on this platform.
+#[cfg(not(windows))]
+pub const MAX_ENDPOINT: usize = MAX_SOCKET_PATH;
+#[cfg(windows)]
+pub const MAX_ENDPOINT: usize = MAX_PIPE_NAME;
 
 /// The account's runtime directory: `rigging-paths`' per-user one for
 /// `tender`, keyed on this process's effective uid, so the daemon, a cron job
@@ -29,8 +42,17 @@ pub fn runtime_dir(env: &dyn EnvVars) -> Result<PathBuf, String> {
     user_runtime_dir("tender", unsafe { geteuid() }, env)
 }
 
+/// The account's pipe-name prefix: `rigging-paths`' one for `tender`, keyed
+/// on this process's user SID, so every process of the account finds the
+/// same one.
+#[cfg(windows)]
+pub fn runtime_dir(env: &dyn EnvVars) -> Result<PathBuf, String> {
+    let sid = current_user_sid().map_err(|error| format!("this process's account: {error}"))?;
+    user_runtime_dir("tender", &sid, env)
+}
+
 /// [`runtime_dir`] from this process's environment.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn runtime_dir_from_env() -> Result<PathBuf, String> {
     runtime_dir(&ProcessEnvVars)
 }
@@ -49,13 +71,15 @@ pub fn bindings_dir(runtime: &Path) -> PathBuf {
     runtime.join("b")
 }
 
-/// A Binding's Local Endpoint: one file in [`bindings_dir`], named
+/// A Binding's Local Endpoint: one name below [`bindings_dir`], which is
 /// `<scope>,<name>` with every byte outside `[a-z0-9._-]` written as `%XX`, so
-/// distinct identities never share a name, even on a filesystem that folds
-/// case. When that path would exceed
-/// [`MAX_SOCKET_PATH`], the name is `~` and the first 32 hex digits of the
-/// SHA-256 of the scope's length (8 bytes, big-endian), the scope and the name.
-/// A runtime directory longer than 66 bytes cannot hold every Binding.
+/// distinct identities never share a name, even where names fold case, as
+/// pipe names and some filesystems do. When that would exceed
+/// [`MAX_ENDPOINT`], a socket path on Unix and a pipe name on Windows, the
+/// name is `~` and the first 32 hex digits of the SHA-256 of the scope's
+/// length (8 bytes, big-endian), the scope and the name. A runtime directory
+/// longer than 66 bytes on Unix, or 220 characters on Windows, cannot hold
+/// every Binding.
 pub fn binding_path(runtime: &Path, id: &PublicationId) -> PathBuf {
     let directory = bindings_dir(runtime);
     let mut readable = String::new();
@@ -63,7 +87,7 @@ pub fn binding_path(runtime: &Path, id: &PublicationId) -> PathBuf {
     readable.push(',');
     encode(&id.name, &mut readable);
     let path = directory.join(readable);
-    if path.as_os_str().len() <= MAX_SOCKET_PATH {
+    if path.as_os_str().len() <= MAX_ENDPOINT {
         return path;
     }
     let mut hash = Sha256::new();
@@ -128,7 +152,7 @@ mod tests {
         let id = PublicationId::new(scope.clone(), name.clone());
         let path = binding_path(&runtime, &id);
         assert_eq!(path.parent(), Some(bindings_dir(&runtime).as_path()));
-        assert!(path.as_os_str().len() <= MAX_SOCKET_PATH, "{path:?}");
+        assert!(path.as_os_str().len() <= MAX_ENDPOINT, "{path:?}");
         assert_eq!(binding_path(&runtime, &id), path);
         let component = path.file_name().and_then(|name| name.to_str()).expect("UTF-8 component");
         assert!(component != "." && component != ".." && !component.contains('/'));
@@ -157,6 +181,7 @@ mod tests {
     }
 
     // A short identity reads as itself; one past the limit is hashed.
+    #[cfg(unix)]
     #[test]
     fn readable_until_the_limit() {
         let runtime = Path::new("/run/user/1000/tender");
@@ -170,5 +195,21 @@ mod tests {
         assert_eq!(tilde.file_name().unwrap(), "%7E,%7E");
         let upper = binding_path(runtime, &PublicationId::new("scope", "Build"));
         assert_eq!(upper.file_name().unwrap(), "scope,%42uild");
+    }
+
+    // The pipe-name form: below the account's prefix, readable while within a
+    // pipe name's length, and hashed past it.
+    #[cfg(windows)]
+    #[test]
+    fn pipe_names_readable_until_the_limit() {
+        let runtime = Path::new(r"\\.\pipe\tender-S-1-5-21-1-2-3-1001");
+        let path = binding_path(runtime, &PublicationId::new("vessel/abc", "cleat/default"));
+        assert_eq!(path, Path::new(r"\\.\pipe\tender-S-1-5-21-1-2-3-1001\b\vessel%2Fabc,cleat%2Fdefault"));
+        assert_eq!(control_socket(runtime), Path::new(r"\\.\pipe\tender-S-1-5-21-1-2-3-1001\control"));
+        let long = binding_path(runtime, &PublicationId::new("vessel/abc", "x".repeat(220)));
+        assert!(long.file_name().unwrap().to_str().unwrap().starts_with('~'));
+        assert!(long.as_os_str().len() <= MAX_PIPE_NAME);
+        let readable = binding_path(runtime, &PublicationId::new("vessel/abc", "x".repeat(80)));
+        assert!(!readable.file_name().unwrap().to_str().unwrap().starts_with('~'));
     }
 }

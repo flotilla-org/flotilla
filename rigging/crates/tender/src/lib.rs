@@ -20,20 +20,15 @@ pub use tender_types::{
 };
 use tokio::sync::mpsc;
 
-#[cfg(unix)]
 pub mod cli;
-#[cfg(unix)]
 pub mod daemon;
-#[cfg(unix)]
 pub mod links;
 pub mod memory;
 pub mod runtime;
-#[cfg(unix)]
 pub mod ssh;
 
 /// Sleeps until `deadline`, or forever without one: the one timer a loop
 /// that wakes on events also waits on.
-#[cfg(unix)]
 pub(crate) async fn until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,

@@ -1,25 +1,31 @@
-#![cfg(unix)]
-
 // Shared with tests/daemon.rs, which uses the rest of it.
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[allow(dead_code)]
+#[path = "common/local.rs"]
+mod local;
 #[path = "common/node.rs"]
 mod node;
+#[cfg(unix)]
 #[path = "common/ssh.rs"]
 mod ssh_fixture;
 
+#[cfg(windows)]
+use std::env;
+#[cfg(unix)]
 use std::{
     fs,
     os::unix::fs::{FileTypeExt, MetadataExt},
-    path::Path,
-    time::Duration,
 };
 #[cfg(target_os = "linux")]
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
+use std::path::Path;
+
+use local::{echo, present, refused_promptly, round_trip};
 use node::{Node, eventually};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use serde_json::from_slice;
 use tender::{
     BindingState, Label, PublicationId, PublishRequest, Route, Scope, Session, Tender, UnavailableReason,
@@ -28,47 +34,10 @@ use tender::{
     ssh::{Identity, SshTender},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy, split},
-    net::{UnixListener, UnixStream},
+    io::{copy, split},
     process::Command,
     spawn,
-    task::JoinHandle,
-    time::timeout,
 };
-
-fn echo(path: &Path) -> JoinHandle<()> {
-    let listener = UnixListener::bind(path).expect("echo listener");
-    spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else { break };
-            spawn(async move {
-                let (mut reader, mut writer) = stream.split();
-                let _ = copy(&mut reader, &mut writer).await;
-            });
-        }
-    })
-}
-
-async fn round_trip(path: &Path, message: &[u8]) -> bool {
-    let Ok(mut stream) = UnixStream::connect(path).await else { return false };
-    if stream.write_all(message).await.is_err() {
-        return false;
-    }
-    let mut reply = vec![0; message.len()];
-    matches!(timeout(Duration::from_secs(5), stream.read_exact(&mut reply)).await, Ok(Ok(_))) && reply == message
-}
-
-/// A connection the Binding, which must be there, refuses: no connection at
-/// all, or one closed at once without a byte.
-async fn refused_promptly(path: &Path) -> bool {
-    if fs::symlink_metadata(path).is_err() {
-        return false;
-    }
-    let Ok(mut stream) = UnixStream::connect(path).await else { return true };
-    let _ = stream.write_all(b"x").await;
-    let mut bytes = Vec::new();
-    matches!(timeout(Duration::from_secs(2), stream.read_to_end(&mut bytes)).await, Ok(Ok(0)) | Ok(Err(_)))
-}
 
 // Two daemons on one machine with paired keys: a publication on one is bound
 // on the other at the computed path, reaches an ordinary Unix-socket service,
@@ -82,7 +51,7 @@ async fn bindings_follow_publications_between_paired_daemons() {
     a.trust(&b).await;
     b.trust(&a).await;
 
-    let service = a.root.path().join("echo.sock");
+    let service = a.endpoint("echo.sock");
     let _echo = echo(&service);
     let id = PublicationId::new("vessel/7", "echo/main");
     a.cli(&["publish", "vessel/7", "echo/main", "--label", "echo", "--display", "Echo", "--endpoint", service.to_str().expect("path")])
@@ -101,9 +70,14 @@ async fn bindings_follow_publications_between_paired_daemons() {
     assert_eq!(binding.state, BindingState::Available { route: Route { instance: a.instance.fingerprint.clone(), via: None } });
     assert!(round_trip(&path, b"through the binding").await, "the echo service answers through B's Binding");
 
-    // On its own machine the Binding is a link to the socket itself.
+    // On its own machine the Binding is a link to the socket itself, or on
+    // Windows a pipe that goes straight to it.
     let own = paths::binding_path(&a.runtime(), &id);
+    #[cfg(unix)]
     eventually("A binds its own publication", || async { fs::read_link(&own).ok() == Some(service.clone()) }).await;
+    #[cfg(windows)]
+    eventually("A binds its own publication", || async { round_trip(&own, b"on its own machine").await }).await;
+    #[cfg(unix)]
     let inode = fs::symlink_metadata(&path).expect("binding socket").ino();
 
     // Withdrawal turns the Binding unavailable, and connects fail promptly.
@@ -115,10 +89,13 @@ async fn bindings_follow_publications_between_paired_daemons() {
     })
     .await;
     assert!(refused_promptly(&path).await, "an unavailable Binding refuses or closes at once");
+    #[cfg(unix)]
     eventually("A's own link gives way to a refusing listener", || async {
         fs::symlink_metadata(&own).is_ok_and(|metadata| metadata.file_type().is_socket())
     })
     .await;
+    #[cfg(windows)]
+    eventually("A's own Binding refuses", || async { refused_promptly(&own).await }).await;
     assert!(refused_promptly(&own).await, "the withdrawn service is not reachable through its old link");
 
     // A helper granted the scope takes over; B's Binding follows in place.
@@ -140,6 +117,7 @@ async fn bindings_follow_publications_between_paired_daemons() {
             .is_some_and(|binding| matches!(binding.state, BindingState::Available { .. }) && binding.display == "Echo, taken over")
     })
     .await;
+    #[cfg(unix)]
     assert_eq!(fs::symlink_metadata(&path).expect("binding socket").ino(), inode, "the Binding is not recreated");
     assert!(round_trip(&path, b"to the new publisher").await);
     serving.abort();
@@ -153,7 +131,7 @@ async fn bindings_follow_publications_between_paired_daemons() {
     })
     .await;
     assert!(outsider.binding(&id).await.is_none());
-    assert!(!paths::binding_path(&outsider.runtime(), &id).exists());
+    assert!(!present(&paths::binding_path(&outsider.runtime(), &id)));
 }
 
 // A Binding follows its identity from one instance to another, as a vessel
@@ -178,8 +156,8 @@ async fn binding_moves_between_instances_publishing_one_identity() {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         }
     };
-    let old = first.root.path().join("old.sock");
-    let new = second.root.path().join("new.sock");
+    let old = first.endpoint("old.sock");
+    let new = second.endpoint("new.sock");
     let _old = echo(&old);
     let _new = echo(&new);
     publish(&first, &old).await;
@@ -191,10 +169,12 @@ async fn binding_moves_between_instances_publishing_one_identity() {
         }
     };
     eventually("viewer binds the first host's copy", || async { carried_by(&first)(viewer.binding(&id).await) }).await;
+    #[cfg(unix)]
     let inode = fs::symlink_metadata(&path).expect("binding").ino();
     publish(&second, &new).await;
     first.cli(&["withdraw", "vessel/9", "http/5173"]).await;
     eventually("viewer follows the identity to the second host", || async { carried_by(&second)(viewer.binding(&id).await) }).await;
+    #[cfg(unix)]
     assert_eq!(fs::symlink_metadata(&path).expect("binding").ino(), inode);
     assert!(round_trip(&path, b"moved").await);
 }
@@ -281,6 +261,42 @@ async fn pairing_over_ssh_binds_through_a_forward() {
     assert!(round_trip(&path, b"after the outage").await);
 }
 
+// A Windows instance pairs over OpenSSH for Windows: each instance trusts the
+// other, and the far one has no route back. The link the near one then holds
+// over SSH needs the far sshd to carry a stream to a pipe, which OpenSSH for
+// Windows' sshd cannot, so this machine can only be the near end. `TENDER_TEST_SSH`
+// names an ssh_config destination that reaches this account on this machine,
+// whose shell is a POSIX one, as CI provisions with Git Bash.
+#[cfg(windows)]
+#[tokio::test]
+async fn pairing_over_ssh_trusts_both_ways() {
+    let destination =
+        env::var("TENDER_TEST_SSH").expect("TENDER_TEST_SSH: an SSH destination reaching this account here, with a POSIX shell");
+    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let far = Node::start("").await;
+    let near = Node::start("").await;
+    let remote = format!(
+        "env TENDER_ROOT={} {}",
+        quote(&far.root.path().to_string_lossy()),
+        quote(&env!("CARGO_BIN_EXE_tender").replace('\\', "/"))
+    );
+    let pair = ["trust", "pair", &destination, "--name", "far", "--as-name", "near", "--remote-tender", &remote];
+    near.cli(&[&pair[..], &["--expect-fingerprint", &far.instance.fingerprint.0]].concat()).await;
+    let far_members: Vec<api::TrustedMember> = from_slice(&far.cli(&["--json", "trust", "list"]).await.stdout).expect("far's group");
+    let near_members: Vec<api::TrustedMember> = from_slice(&near.cli(&["--json", "trust", "list"]).await.stdout).expect("near's group");
+    assert_eq!(
+        (far_members.len(), &far_members[0].fingerprint, far_members[0].instance.route.as_ref()),
+        (1, &near.instance.fingerprint, None),
+        "far trusts near, with no route back"
+    );
+    let route = near_members[0].instance.route.as_ref().expect("near's route to far");
+    assert_eq!(
+        (near_members.len(), &near_members[0].fingerprint, route.ssh.as_deref(), &route.socket),
+        (1, &far.instance.fingerprint, Some(destination.as_str()), &far.instance.peer_socket),
+        "near trusts far, over SSH to its peer pipe"
+    );
+}
+
 // Instances with no link between them follow and connect to each other
 // through one both link to, which nothing configures as a hub: A and C each
 // trust B with a route, B trusts both with none, and A and C trust each
@@ -295,7 +311,7 @@ async fn bindings_reach_through_an_instance_both_link_to() {
         b.cli(&["trust", "add", &spoke.instance.key.0, "--name", "spoke"]).await;
         spoke.trust(&b).await;
     }
-    let service = c.root.path().join("echo.sock");
+    let service = c.endpoint("echo.sock");
     let _echo = echo(&service);
     let id = PublicationId::new("vessel/8", "echo");
     c.cli(&["publish", "vessel/8", "echo", "--label", "echo", "--endpoint", service.to_str().expect("path")]).await;
@@ -305,7 +321,7 @@ async fn bindings_reach_through_an_instance_both_link_to() {
     })
     .await;
     assert!(round_trip(&binding_path(&a.runtime(), &id), b"through the hub").await);
-    let back = a.root.path().join("echo.sock");
+    let back = a.endpoint("echo.sock");
     let _back = echo(&back);
     let reply = PublicationId::new("vessel/8", "reply");
     a.cli(&["publish", "vessel/8", "reply", "--label", "echo", "--endpoint", back.to_str().expect("path")]).await;
@@ -338,15 +354,17 @@ async fn accepting_a_member_keeps_its_route() {
 async fn corrected_route_restarts_following() {
     let host = Node::start("").await;
     let viewer = Node::start("").await;
-    host.trust(&viewer).await;
-    let wrong = viewer.root.path().join("nowhere");
+    // With no route of the host's own, no link of the host's gives the viewer
+    // a way there: only the viewer's configured route does.
+    host.cli(&["trust", "add", &viewer.instance.key.0, "--name", "viewer"]).await;
+    let wrong = viewer.endpoint("nowhere");
     viewer.cli(&["trust", "add", &host.instance.key.0, "--socket", wrong.to_str().expect("path")]).await;
     eventually("the wrong route is unreachable", || async {
         let diagnostics: Diagnostics = viewer.control.get(api::DIAGNOSTICS).await.expect("diagnostics");
         diagnostics.peers.iter().any(|peer| matches!(peer.state, PeerState::Unreachable { .. }))
     })
     .await;
-    let service = host.root.path().join("echo.sock");
+    let service = host.endpoint("echo.sock");
     let _echo = echo(&service);
     host.cli(&["publish", "vessel/5", "echo", "--label", "echo", "--endpoint", service.to_str().expect("path")]).await;
     viewer.trust(&host).await;
@@ -367,7 +385,7 @@ async fn withdrawn_bindings_end_after_their_grace() {
     let b = Node::start("binding_grace_seconds = 1\n").await;
     a.trust(&b).await;
     b.trust(&a).await;
-    let service = a.root.path().join("echo.sock");
+    let service = a.endpoint("echo.sock");
     let _echo = echo(&service);
     let endpoint = service.to_str().expect("path");
     let id = PublicationId::new("vessel/4", "echo");
@@ -383,7 +401,7 @@ async fn withdrawn_bindings_end_after_their_grace() {
     .await;
     assert!(refused_promptly(&path).await, "during its grace the Binding refuses");
     eventually("the grace ends the Bindings", || async {
-        b.binding(&id).await.is_none() && a.binding(&id).await.is_none() && !path.exists() && fs::symlink_metadata(&own).is_err()
+        b.binding(&id).await.is_none() && a.binding(&id).await.is_none() && !present(&path) && !present(&own)
     })
     .await;
     a.cli(&["publish", "vessel/4", "echo", "--label", "echo", "--endpoint", endpoint]).await;
@@ -406,7 +424,7 @@ async fn instance_scopes_are_followed_from_their_instance_only() {
     let helpers = PublicationId::new(helper_scope, "terminal");
     let request = PublishRequest { id: helpers.clone(), label: Label("echo".into()), display: String::new(), audience: None };
     let _published = client.publish(&session, request).await.expect("the helper publishes its own instance scope");
-    let service = a.root.path().join("echo.sock");
+    let service = a.endpoint("echo.sock");
     let _echo = echo(&service);
     let own_scope = Scope::instance(&a.instance.fingerprint).0;
     a.cli(&["publish", &own_scope, "terminal", "--label", "echo", "--endpoint", service.to_str().expect("path")]).await;
@@ -414,7 +432,7 @@ async fn instance_scopes_are_followed_from_their_instance_only() {
     eventually("B binds A's own instance scope", || async { b.binding(&own).await.is_some() }).await;
     eventually("A binds its own", || async { a.binding(&own).await.is_some() }).await;
     assert!(a.binding(&helpers).await.is_none() && b.binding(&helpers).await.is_none(), "not from the instance it names");
-    assert!(!binding_path(&b.runtime(), &helpers).exists());
+    assert!(!present(&binding_path(&b.runtime(), &helpers)));
 }
 
 // A viewer that publishes an identity itself carries it on its own copy,
@@ -425,22 +443,32 @@ async fn own_copy_is_chosen_first() {
     let viewer = Node::start("").await;
     host.trust(&viewer).await;
     viewer.trust(&host).await;
-    let (remote, local) = (host.root.path().join("remote.sock"), viewer.root.path().join("local.sock"));
-    let (_remote, _local) = (echo(&remote), echo(&local));
+    let (remote, own) = (host.endpoint("remote.sock"), viewer.endpoint("local.sock"));
+    let (_remote, _own) = (echo(&remote), echo(&own));
     let id = PublicationId::new("vessel/5", "http");
     host.cli(&["publish", "vessel/5", "http", "--label", "http", "--endpoint", remote.to_str().expect("path")]).await;
     let path = binding_path(&viewer.runtime(), &id);
     eventually("the viewer binds the host's copy", || async { round_trip(&path, b"remote").await }).await;
-    viewer.cli(&["publish", "vessel/5", "http", "--label", "http", "--endpoint", local.to_str().expect("path")]).await;
-    eventually("the viewer's own copy carries it", || async { fs::read_link(&path).ok() == Some(local.clone()) }).await;
+    viewer.cli(&["publish", "vessel/5", "http", "--label", "http", "--endpoint", own.to_str().expect("path")]).await;
+    #[cfg(unix)]
+    eventually("the viewer's own copy carries it", || async { fs::read_link(&path).ok() == Some(own.clone()) }).await;
+    #[cfg(windows)]
+    eventually("the viewer's own copy carries it", || async {
+        viewer.binding(&id).await.is_some_and(|binding| {
+            binding.state == BindingState::Available { route: Route { instance: viewer.instance.fingerprint.clone(), via: None } }
+        })
+    })
+    .await;
 }
 
 // A relative --endpoint is the caller's: the CLI makes it absolute, so the
-// own Binding's link reaches the socket rather than dangling.
+// own Binding's link reaches the socket rather than dangling. A pipe name is
+// never relative.
+#[cfg(unix)]
 #[tokio::test]
 async fn relative_endpoint_is_the_callers() {
     let node = Node::start("").await;
-    let service = node.root.path().join("echo.sock");
+    let service = node.endpoint("echo.sock");
     let _echo = echo(&service);
     let published = Command::new(env!("CARGO_BIN_EXE_tender"))
         .args(["publish", "vessel/6", "echo", "--label", "echo", "--endpoint", "echo.sock"])
@@ -455,7 +483,9 @@ async fn relative_endpoint_is_the_callers() {
     assert!(round_trip(&path, b"relative").await);
 }
 
-// `tender path` warns when the computed path cannot be a Unix socket path.
+// `tender path` warns when the computed path cannot be a Unix socket path. A
+// Windows prefix is never too long: its root is hashed.
+#[cfg(unix)]
 #[tokio::test]
 async fn path_warns_when_too_long_for_a_socket() {
     let path = |root: String| async move {

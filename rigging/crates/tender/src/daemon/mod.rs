@@ -4,27 +4,36 @@ mod control;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, DirBuilder, Permissions},
     io, mem,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Weak},
     time::Duration,
 };
+#[cfg(unix)]
+use std::{
+    fs::{self, DirBuilder, Permissions},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+};
 
+#[cfg(unix)]
 use libc::geteuid;
 use rand_core::{OsRng, RngCore};
-use rigging_http_serve::{Caller, UnixServer};
+use rigging_http_serve::Caller;
+#[cfg(windows)]
+use rigging_http_serve::PipeServer;
+#[cfg(unix)]
+use rigging_http_serve::UnixServer;
 use rigging_paths::PathPolicy;
 use rigging_process::EnvVars;
+use rigging_stream::local;
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{ctrl_close, ctrl_shutdown};
 use tokio::{
     io::copy_bidirectional,
-    net::UnixStream,
     select,
-    signal::{
-        ctrl_c,
-        unix::{SignalKind, signal},
-    },
+    signal::ctrl_c,
     spawn,
     sync::{Mutex, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -61,7 +70,8 @@ const OPEN_ATTEMPTS: u32 = 3;
 const OPEN_RETRY: Duration = Duration::from_millis(200);
 
 /// The account's directories. Configuration and state follow `rigging-paths`
-/// (`TENDER_ROOT`, then XDG); sockets live in the runtime directory.
+/// (`TENDER_ROOT`, then XDG); Local Endpoints live in the runtime directory,
+/// which on Windows is a prefix of pipe names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     pub config: PathBuf,
@@ -99,6 +109,7 @@ impl Paths {
 }
 
 /// Create a directory owned by this user with mode 0700, or check an existing one.
+#[cfg(unix)]
 fn private_directory(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let metadata = fs::symlink_metadata(path)?;
@@ -110,6 +121,13 @@ fn private_directory(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// Create a directory, which inherits its access from its parent, as one in
+/// the user's profile is the user's own.
+#[cfg(windows)]
+fn private_directory(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
 }
 
 pub struct Daemon {
@@ -159,9 +177,12 @@ impl Drop for Local {
 
 impl Daemon {
     pub async fn start(paths: Paths) -> io::Result<Self> {
-        for directory in [&paths.config, &paths.state, &paths.runtime] {
+        for directory in [&paths.config, &paths.state] {
             private_directory(directory)?;
         }
+        // Pipes have no directory to make.
+        #[cfg(unix)]
+        private_directory(&paths.runtime)?;
         let config = Config::load(&paths.config_file())?;
         let trusted = TrustedFile::load(&paths.trusted_file())?;
         for member in &trusted.instances {
@@ -171,7 +192,10 @@ impl Daemon {
         let identity = server.identity().clone();
         let fingerprint = identity.fingerprint();
         let session = Session { caller: fingerprint.clone(), pinned_host: fingerprint.clone(), via: None };
+        #[cfg(unix)]
         let control = UnixServer::bind(paths.control_socket(), 0o600).await?;
+        #[cfg(windows)]
+        let control = PipeServer::bind(paths.control_socket())?;
         let state = State { trusted: trusted.instances, grants: config.grants, local: BTreeMap::new() };
         apply_trust(&server.policy, &fingerprint, &state).map_err(io::Error::other)?;
         let endpoints = Endpoints::default();
@@ -220,9 +244,13 @@ impl Daemon {
         }
         let (stop_control, stopped) = oneshot::channel();
         let router = control::router(inner.clone());
-        let control = spawn(control.serve(router, Caller::<()>::Unix, async {
+        let stopped = async {
             let _ = stopped.await;
-        }));
+        };
+        #[cfg(unix)]
+        let control = spawn(control.serve(router, Caller::<()>::Unix, stopped));
+        #[cfg(windows)]
+        let control = spawn(control.serve(router, Caller::<()>::Custom(()), stopped));
         let maintenance = spawn(maintain(Arc::downgrade(&inner), leases, reserved));
         Ok(Self { inner, stop_control: Some(stop_control), control, maintenance })
     }
@@ -558,7 +586,7 @@ async fn maintain(maintained: Weak<Inner>, mut leases: watch::Receiver<()>, mut 
 }
 
 async fn reachable(endpoint: &Path) -> bool {
-    matches!(timeout(ENDPOINT_TIMEOUT, UnixStream::connect(endpoint)).await, Ok(Ok(_)))
+    matches!(timeout(ENDPOINT_TIMEOUT, local::connect(endpoint)).await, Ok(Ok(_)))
 }
 
 /// Carry each accepted stream to the local endpoint. A failed open marks the
@@ -582,26 +610,40 @@ async fn pump(mut incoming: mpsc::UnboundedReceiver<ByteStream>, endpoint: PathB
     }
 }
 
-async fn open(endpoint: &Path) -> Option<UnixStream> {
+async fn open(endpoint: &Path) -> Option<ByteStream> {
     for attempt in 0..OPEN_ATTEMPTS {
         if attempt > 0 {
             sleep(OPEN_RETRY * attempt).await;
         }
-        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, UnixStream::connect(endpoint)).await {
+        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, local::connect(endpoint)).await {
             return Some(service);
         }
     }
     None
 }
 
+/// Serve until SIGINT or SIGTERM, or on Windows until Ctrl+C, the console
+/// closes or the system shuts down.
 pub async fn serve(paths: Paths) -> io::Result<()> {
     let daemon = Daemon::start(paths).await?;
     let instance = daemon.instance();
     tracing::info!(fingerprint = %instance.fingerprint.0, peer = %instance.peer_socket.display(), "tender serving");
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        _ = ctrl_c() => {}
-        _ = terminate.recv() => {}
+    #[cfg(unix)]
+    {
+        let mut terminate = signal(SignalKind::terminate())?;
+        select! {
+            _ = ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        let (mut close, mut shutdown) = (ctrl_close()?, ctrl_shutdown()?);
+        select! {
+            _ = ctrl_c() => {}
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+        }
     }
     daemon.shutdown().await;
     Ok(())
@@ -609,21 +651,44 @@ pub async fn serve(paths: Paths) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::Builder;
-    use tokio::net::UnixListener;
+    use rigging_stream::local::LocalListener;
+    use tempfile::{Builder, TempDir};
 
     use super::*;
     use crate::Label;
+
+    struct Root(PathBuf);
+
+    impl EnvVars for Root {
+        fn get(&self, key: &str) -> Option<String> {
+            (key == "TENDER_ROOT").then(|| self.0.to_string_lossy().into_owned())
+        }
+    }
+
+    /// A daemon's directories under a root of its own, as `TENDER_ROOT` gives.
+    fn root() -> (TempDir, Paths) {
+        let mut builder = Builder::new();
+        builder.prefix("td-");
+        #[cfg(unix)]
+        builder.permissions(Permissions::from_mode(0o700));
+        let root = builder.tempdir().expect("root");
+        let paths = Paths::from_env(&Root(root.path().to_owned())).expect("paths");
+        (root, paths)
+    }
+
+    /// A Local Endpoint for a service of the test's own, below the root's runtime.
+    fn endpoint(paths: &Paths) -> PathBuf {
+        paths.runtime.join("service")
+    }
 
     // A publish that lands while maintenance waits for the state lock survives
     // it: maintenance compares against the authority as of holding the lock.
     #[tokio::test]
     async fn maintenance_keeps_a_concurrent_publish() {
-        let root = Builder::new().prefix("td-").permissions(Permissions::from_mode(0o700)).tempdir().expect("root");
-        let paths = Paths { config: root.path().join("config"), state: root.path().join("state"), runtime: root.path().join("runtime") };
+        let (_root, paths) = root();
+        let endpoint = endpoint(&paths);
         let daemon = Daemon::start(paths).await.expect("start");
-        let endpoint = root.path().join("service");
-        let _listener = UnixListener::bind(&endpoint).expect("service");
+        let _listener = LocalListener::bind(&endpoint).expect("service");
         let id = PublicationId::new("vessel/scope", "service");
         let request = PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: String::new(), endpoint, audience: None };
         let inner = daemon.inner.clone();
@@ -645,10 +710,9 @@ mod tests {
     // longest probe backoff.
     #[tokio::test(start_paused = true)]
     async fn reserved_publication_goes_live_once_its_endpoint_answers() {
-        let root = Builder::new().prefix("td-").permissions(Permissions::from_mode(0o700)).tempdir().expect("root");
-        let paths = Paths { config: root.path().join("config"), state: root.path().join("state"), runtime: root.path().join("runtime") };
+        let (_root, paths) = root();
+        let endpoint = endpoint(&paths);
         let daemon = Daemon::start(paths).await.expect("start");
-        let endpoint = root.path().join("service");
         let id = PublicationId::new("vessel/scope", "service");
         let request = PublishEndpoint {
             id: id.clone(),
@@ -663,7 +727,7 @@ mod tests {
 
         // Probes that find nothing back off to the longest delay.
         sleep(RECOVERY_LONGEST * 4).await;
-        let _listener = UnixListener::bind(&endpoint).expect("service");
+        let _listener = LocalListener::bind(&endpoint).expect("service");
         let answered = Instant::now();
         let live = |snapshot: &[Publication]| {
             snapshot.iter().any(|publication| publication.id == id && publication.availability == Availability::Available)

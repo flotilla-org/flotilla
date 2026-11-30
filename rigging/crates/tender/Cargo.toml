@@ -21,7 +21,6 @@ sha2 = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
 rigging-ssh = { path = "../rigging-ssh" }
 rigging-http-serve = { path = "../rigging-http-serve" }
 rigging-http-wire = { path = "../rigging-http-wire" }
@@ -30,9 +29,11 @@ rigging-process = { path = "../rigging-process" }
 clap = { workspace = true }
 axum = { workspace = true }
 toml = { workspace = true }
-libc = { workspace = true }
 rigging-http-client = { path = "../rigging-http-client", default-features = false }
 reqwest = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

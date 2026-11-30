@@ -1,22 +1,23 @@
-#![cfg(unix)]
-
 #[path = "common/control.rs"]
 mod control;
+#[allow(dead_code)]
+#[path = "common/local.rs"]
+mod local;
 
-use std::{
-    collections::BTreeSet,
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    time::Duration,
-};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use control::{Control, Format};
 use http::StatusCode;
+#[cfg(unix)]
 use libc::{SIGTERM, kill};
+use local::{echo, endpoint};
 use reqwest::Method;
 use rigging_process::EnvVars;
-use tempfile::{Builder, TempDir};
+#[cfg(unix)]
+use rigging_stream::local::connect;
+use tempfile::TempDir;
 use tender::{
     Availability, Error, Fingerprint, Label, PublicKey, Publication, PublicationId, PublishRequest, Scope, Session, Tender,
     api::{self, Instance, PublicationList, PublishEndpoint, TrustedInstance, TrustedMember, Untrust},
@@ -24,35 +25,29 @@ use tender::{
     paths::binding_path,
     ssh::{Identity, SshTender},
 };
+#[cfg(unix)]
+use tokio::process::Command;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy, split},
-    net::{UnixListener, UnixStream},
-    process::Command,
     spawn,
-    task::JoinHandle,
     time::{sleep, timeout},
 };
 
 fn root() -> TempDir {
-    Builder::new().prefix("td-").permissions(Permissions::from_mode(0o700)).tempdir().expect("root")
+    local::private_root("td-")
 }
 
+struct Root<'a>(&'a Path);
+
+impl EnvVars for Root<'_> {
+    fn get(&self, key: &str) -> Option<String> {
+        (key == "TENDER_ROOT").then(|| self.0.to_string_lossy().into_owned())
+    }
+}
+
+/// The directories a daemon under `TENDER_ROOT=root` uses.
 fn paths(root: &Path) -> Paths {
-    Paths { config: root.join("config"), state: root.join("state"), runtime: root.join("runtime") }
-}
-
-/// An ordinary Unix-socket service that echoes each connection's bytes.
-fn echo(path: &Path) -> JoinHandle<()> {
-    let listener = UnixListener::bind(path).expect("echo listener");
-    spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else { break };
-            spawn(async move {
-                let (mut reader, mut writer) = stream.split();
-                let _ = copy(&mut reader, &mut writer).await;
-            });
-        }
-    })
+    Paths::from_env(&Root(root)).expect("paths")
 }
 
 async fn echoes(mut stream: impl AsyncRead + AsyncWrite + Unpin) {
@@ -95,7 +90,8 @@ async fn restart(root: &Path) -> Daemon {
         loop {
             match Daemon::start(paths(root)).await {
                 Ok(daemon) => return daemon,
-                Err(error) if error.to_string().contains("would block") || error.to_string().contains("WouldBlock") => {
+                // A pipe goes as the task holding it unwinds, too.
+                Err(error) if ["would block", "WouldBlock", "in use"].iter().any(|text| error.to_string().contains(text)) => {
                     sleep(Duration::from_millis(20)).await
                 }
                 Err(error) => panic!("restart: {error}"),
@@ -141,21 +137,31 @@ async fn published_endpoint_follows_its_service() {
     let host = daemon.instance().fingerprint;
     let peer = Identity::generate();
     let _: TrustedMember = control.post(api::TRUSTED, &trusted(&peer)).await.expect("trust");
-    let service = root.path().join("echo");
+    let service = endpoint(root.path(), "echo");
     let echo_task = echo(&service);
     let id = PublicationId::new("vessel/test", "echo");
     let published: Publication = control.post(api::PUBLISH, &publish_request(&id, &service)).await.expect("publish");
     let group = BTreeSet::from([peer.fingerprint(), host.clone()]);
     assert_eq!((published.availability, published.audience.clone()), (Availability::Available, group));
-    let refused: Result<Publication, _> = control.post(api::PUBLISH, &publish_request(&id, &root.path().join("other"))).await;
+    let refused: Result<Publication, _> = control.post(api::PUBLISH, &publish_request(&id, &endpoint(root.path(), "other"))).await;
     assert_eq!(refused.expect_err("live incumbent").1.code, "live_publisher");
     // A later publication makes the Binder reconcile; the refused socket
     // must not have reached it.
     let unrelated = PublicationId::new("vessel/test", "unrelated");
     let _: Publication = control.post(api::PUBLISH, &publish_request(&unrelated, &service)).await.expect("publish");
-    let binding = |id| fs::read_link(binding_path(&paths.runtime, id)).ok();
-    eventually("the later publication is bound", || async { binding(&unrelated) == Some(service.clone()) }).await;
-    assert_eq!(binding(&id), Some(service.clone()), "the incumbent's Binding still reaches its socket");
+    #[cfg(unix)]
+    {
+        let binding = |id| fs::read_link(binding_path(&paths.runtime, id)).ok();
+        eventually("the later publication is bound", || async { binding(&unrelated) == Some(service.clone()) }).await;
+        assert_eq!(binding(&id), Some(service.clone()), "the incumbent's Binding still reaches its socket");
+    }
+    // Nothing answers at the refused endpoint, so an answer is the incumbent's.
+    #[cfg(windows)]
+    {
+        let binding = |id| binding_path(&paths.runtime, id);
+        eventually("the later publication is bound", || async { local::round_trip(&binding(&unrelated), b"later").await }).await;
+        assert!(local::round_trip(&binding(&id), b"incumbent").await, "the incumbent's Binding still reaches its socket");
+    }
     let list: PublicationList = control.get(api::PUBLICATIONS).await.expect("publications");
     let entry = list.publications.iter().find(|entry| entry.publication.id == id).expect("listed");
     assert_eq!(entry.endpoint.as_deref(), Some(service.as_path()));
@@ -166,6 +172,7 @@ async fn published_endpoint_follows_its_service() {
 
     echo_task.abort();
     let _ = echo_task.await;
+    #[cfg(unix)]
     fs::remove_file(&service).expect("service gone");
     eventually("dead endpoint becomes unavailable", || async {
         let _ = client.connect(&session, &id).await;
@@ -227,7 +234,7 @@ async fn trusted_group_admits_members_only() {
 async fn configuration_publishes_endpoints_and_grants_scopes() {
     let root = root();
     let paths = paths(root.path());
-    let service = root.path().join("echo");
+    let service = endpoint(root.path(), "echo");
     let _echo = echo(&service);
     let helper = Identity::generate();
     let member = Identity::generate();
@@ -235,7 +242,7 @@ async fn configuration_publishes_endpoints_and_grants_scopes() {
     fs::write(
         paths.config_file(),
         format!(
-            "[[publication]]\nname = \"echo\"\nlabel = \"echo\"\ndisplay = \"Hand-run echo\"\nendpoint = \"{}\"\n\n[[grant]]\ngrantee = \"{}\"\nscope = \"vessel/7\"\n",
+            "[[publication]]\nname = \"echo\"\nlabel = \"echo\"\ndisplay = \"Hand-run echo\"\nendpoint = '{}'\n\n[[grant]]\ngrantee = \"{}\"\nscope = \"vessel/7\"\n",
             service.display(),
             helper.fingerprint().0
         ),
@@ -274,7 +281,7 @@ async fn configuration_publishes_endpoints_and_grants_scopes() {
     // An own publication taken over by the helper is reported, not withdrawn
     // on the helper's behalf, however often it is asked.
     let taken = PublicationId::new("vessel/7", "taken");
-    let dead = publish_request(&taken, &root.path().join("absent"));
+    let dead = publish_request(&taken, &endpoint(root.path(), "absent"));
     let own: Publication = control.post(api::PUBLISH, &dead).await.expect("publish a dead endpoint");
     assert_eq!(own.availability, Availability::Unavailable);
     let request = PublishRequest { id: taken.clone(), ..request("vessel/7") };
@@ -290,6 +297,7 @@ async fn configuration_publishes_endpoints_and_grants_scopes() {
 
 // A Trusted Group that cannot be saved is not applied either: the member
 // stays refused, the file keeps its last content, and the answer is 503.
+#[cfg(unix)]
 #[tokio::test]
 async fn unsaved_trust_change_is_rolled_back() {
     let root = root();
@@ -324,11 +332,26 @@ fn relative_root_is_refused() {
         }
     }
     assert!(Paths::from_env(&Env("relative/root")).is_err());
-    let paths = Paths::from_env(&Env("/absolute")).expect("absolute root");
-    assert_eq!(paths, Paths { config: "/absolute/config".into(), state: "/absolute/state".into(), runtime: "/absolute/runtime".into() });
+    #[cfg(unix)]
+    {
+        let paths = Paths::from_env(&Env("/absolute")).expect("absolute root");
+        assert_eq!(
+            paths,
+            Paths { config: "/absolute/config".into(), state: "/absolute/state".into(), runtime: "/absolute/runtime".into() }
+        );
+    }
+    // Pipes have one namespace per machine: each root has its own prefix.
+    #[cfg(windows)]
+    {
+        let paths = Paths::from_env(&Env(r"C:\absolute")).expect("absolute root");
+        assert_eq!((paths.config.as_path(), paths.state.as_path()), (Path::new(r"C:\absolute\config"), Path::new(r"C:\absolute\state")));
+        assert!(paths.runtime.to_string_lossy().starts_with(r"\\.\pipe\tender-S-"), "{}", paths.runtime.display());
+        assert_ne!(paths.runtime, Paths::from_env(&Env(r"C:\other")).expect("another root").runtime);
+    }
 }
 
 // The binary serves until SIGTERM, from TENDER_ROOT alone.
+#[cfg(unix)]
 #[tokio::test]
 async fn binary_serves_until_terminated() {
     let root = root();
@@ -340,7 +363,7 @@ async fn binary_serves_until_terminated() {
         .spawn()
         .expect("tender serve");
     let socket = root.path().join("runtime/control");
-    eventually("control socket", || async { UnixStream::connect(&socket).await.is_ok() }).await;
+    eventually("control socket", || async { connect(&socket).await.is_ok() }).await;
     let instance: Instance = Control::new(&socket).get(api::IDENTITY).await.expect("identity");
     assert_eq!(instance.peer_socket, root.path().join("runtime/peer"));
     // SAFETY: the child is still running, so its pid has not been reused.
@@ -357,9 +380,9 @@ async fn binary_serves_until_terminated() {
 async fn restart_resumes_configuration_and_withdraws_the_rest() {
     let root = root();
     let paths = paths(root.path());
-    let service = root.path().join("echo");
+    let service = endpoint(root.path(), "echo");
     let _echo = echo(&service);
-    let entry = |name: &str| format!("[[publication]]\nname = \"{name}\"\nlabel = \"echo\"\nendpoint = \"{}\"\n", service.display());
+    let entry = |name: &str| format!("[[publication]]\nname = \"{name}\"\nlabel = \"echo\"\nendpoint = '{}'\n", service.display());
     fs::create_dir_all(&paths.config).expect("config directory");
     fs::write(paths.config_file(), format!("{}\n{}", entry("kept"), entry("dropped"))).expect("config");
     let daemon = Daemon::start(paths.clone()).await.expect("daemon");
@@ -407,7 +430,7 @@ async fn dead_endpoint_is_never_announced_available() {
     let _: TrustedMember = control.post(api::TRUSTED, &trusted(&peer)).await.expect("trust");
     let client = SshTender::new(paths.peer_socket(), host.clone(), vec![peer.clone()]).expect("peer client");
     let mut watch = client.watch(&Session { caller: peer.fingerprint(), pinned_host: host, via: None }).await.expect("watch");
-    let service = root.path().join("late");
+    let service = endpoint(root.path(), "late");
     let id = PublicationId::new("vessel/1", "late");
     let published: Publication = control.post(api::PUBLISH, &publish_request(&id, &service)).await.expect("publish");
     assert_eq!(published.availability, Availability::Unavailable);
@@ -434,12 +457,13 @@ async fn brief_endpoint_outage_keeps_the_publication() {
     let control = Control::new(&paths.control_socket());
     let peer = Identity::generate();
     let _: TrustedMember = control.post(api::TRUSTED, &trusted(&peer)).await.expect("trust");
-    let service = root.path().join("echo");
+    let service = endpoint(root.path(), "echo");
     let first = echo(&service);
     let id = PublicationId::new("vessel/1", "echo");
     let published: Publication = control.post(api::PUBLISH, &publish_request(&id, &service)).await.expect("publish");
     first.abort();
     let _ = first.await;
+    #[cfg(unix)]
     fs::remove_file(&service).expect("service away");
     let returning = spawn({
         let service = service.clone();

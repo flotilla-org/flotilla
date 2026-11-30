@@ -32,16 +32,16 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 
 | Crate | What it is |
 |---|---|
-| `rigging-stream` | Shared Tokio `RawStream` and `ByteStream` types |
-| `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec |
+| `rigging-stream` | Shared Tokio `RawStream` and `ByteStream` types, and Local Endpoints for this account alone: Unix sockets, or named pipes on Windows |
+| `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec; on Windows, ambient exec and `ssh -W` streams without a master |
 | `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
 | `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
-| `rigging-http-serve` | Local axum serving on Unix sockets and loopback TCP with typed callers and authentication |
+| `rigging-http-serve` | Local axum serving on Unix sockets, loopback TCP and Windows named pipes with typed callers and authentication |
 | `rigging-http-wire` | HTTP wire rules for axum routes: `Accept` negotiation, JSON and CBOR bodies, limits, 406/413/415 |
 | `flotilla-cbor` | The stack's CBOR profile: deterministic writers, safe readers, limits and framing |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
-| `rigging-paths` | Application-named XDG config, data, state and cache directories |
-| `rigging-process` | Command execution, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, scan cache and binary/version probes |
+| `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
+| `rigging-process` | Command execution, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, scan cache, binary/version probes and, on Windows, this process's account SID |
 | `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
 | `rigging-condition` | One condition language, a strict CEL subset: parser, canonical printer, checker, three-valued evaluator, SQLite translation and conformance corpus; builds for wasm32 |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |

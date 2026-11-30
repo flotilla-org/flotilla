@@ -4,6 +4,9 @@
 #[path = "common/control.rs"]
 mod control;
 #[allow(dead_code)]
+#[path = "common/local.rs"]
+mod local;
+#[allow(dead_code)]
 #[path = "common/node.rs"]
 mod node;
 #[path = "common/ssh.rs"]

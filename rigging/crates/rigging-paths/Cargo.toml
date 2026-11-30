@@ -9,6 +9,9 @@ publish = false
 [dependencies]
 rigging-process = { path = "../rigging-process" }
 
+[target.'cfg(windows)'.dependencies]
+sha2 = { workspace = true }
+
 [dev-dependencies]
 hegeltest.workspace = true
 

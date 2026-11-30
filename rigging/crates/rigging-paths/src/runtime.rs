@@ -1,15 +1,16 @@
-//! An application's per-user runtime directory, for its sockets. Unlike
-//! [`PathPolicy`](crate::PathPolicy), this looks at the filesystem: which
-//! candidate exists and who owns it decides the place, so every process
-//! acting for one user, however it was started, finds the same one.
+//! An application's per-user runtime directory, for its Local Endpoints. On
+//! Unix, unlike [`PathPolicy`](crate::PathPolicy), this looks at the
+//! filesystem: which candidate exists and who owns it decides the place, so
+//! every process acting for one user, however it was started, finds the same
+//! one. On Windows it is a prefix of named pipes, keyed on the account.
 
-use std::{
-    fs,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
 use rigging_process::EnvVars;
+#[cfg(windows)]
+use sha2::{Digest, Sha256};
 
 use crate::{check_app, root_variable};
 
@@ -22,11 +23,13 @@ use crate::{check_app, root_variable};
 ///    job or `sudo -u` shell reaches without the variable.
 /// 4. `<tmp>/<app>-<uid>`, the temporary directory being `$TMPDIR` when it is
 ///    absolute, else `/tmp`.
+#[cfg(unix)]
 pub fn runtime_dir(app: &str, uid: u32, env: &dyn EnvVars) -> Result<PathBuf, String> {
     resolve(app, uid, env, |path| fs::metadata(path).ok().filter(|metadata| metadata.is_dir()).map(|metadata| metadata.uid()))
 }
 
 /// `owner` reports who owns a directory, if it is one.
+#[cfg(unix)]
 fn resolve(app: &str, uid: u32, env: &dyn EnvVars, owner: impl Fn(&Path) -> Option<u32>) -> Result<PathBuf, String> {
     check_app(app)?;
     if let Some(root) = env.get_os(&root_variable(app)) {
@@ -48,7 +51,71 @@ fn resolve(app: &str, uid: u32, env: &dyn EnvVars, owner: impl Fn(&Path) -> Opti
     Ok(temporary.join(format!("{app}-{uid}")))
 }
 
-#[cfg(test)]
+/// Where `app`'s Local Endpoints live for the Windows account `sid`, such as
+/// `S-1-5-21-…-1001`. Named pipes have no directories and one namespace per
+/// machine, so this is a prefix of pipe names that the account's SID keeps
+/// apart from every other account's; each endpoint's name follows it after a
+/// backslash:
+///
+/// 1. `\\.\pipe\<app>-<sid>-<root>`, when the root override is set; it must
+///    be absolute. `<root>` is the first 16 hex digits of the SHA-256 of the
+///    override's UTF-16LE, so each root has its own endpoints.
+/// 2. `\\.\pipe\<app>-<sid>`.
+#[cfg(windows)]
+pub fn runtime_dir(app: &str, sid: &str, env: &dyn EnvVars) -> Result<PathBuf, String> {
+    use std::{fmt::Write, os::windows::ffi::OsStrExt};
+
+    check_app(app)?;
+    let mut prefix = format!(r"\\.\pipe\{app}-{sid}");
+    if let Some(root) = env.get_os(&root_variable(app)) {
+        if !PathBuf::from(&root).is_absolute() {
+            return Err("application root override must be an absolute path".into());
+        }
+        let bytes: Vec<u8> = root.encode_wide().flat_map(u16::to_le_bytes).collect();
+        prefix.push('-');
+        for byte in &Sha256::digest(bytes)[..8] {
+            let _ = write!(prefix, "{byte:02x}");
+        }
+    }
+    Ok(prefix.into())
+}
+
+#[cfg(all(test, windows))]
+mod pipe_tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    struct Env(HashMap<String, String>);
+    impl EnvVars for Env {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn host_os(&self) -> &str {
+            "windows"
+        }
+    }
+
+    // The account names the prefix; each absolute root has its own, and a
+    // relative one is refused.
+    #[test]
+    fn pipe_prefix_per_account_and_root() {
+        let env = |pairs: &[(&str, &str)]| Env(pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect());
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(runtime_dir("tender", sid, &env(&[])), Ok(r"\\.\pipe\tender-S-1-5-21-1-2-3-1001".into()));
+        let first = runtime_dir("tender", sid, &env(&[("TENDER_ROOT", r"C:\roots\a")])).expect("first root");
+        let second = runtime_dir("tender", sid, &env(&[("TENDER_ROOT", r"C:\roots\b")])).expect("second root");
+        let name = first.to_str().expect("UTF-8");
+        assert!(
+            name.starts_with(r"\\.\pipe\tender-S-1-5-21-1-2-3-1001-") && name.len() == r"\\.\pipe\tender-S-1-5-21-1-2-3-1001-".len() + 16
+        );
+        assert_ne!(first, second);
+        assert!(runtime_dir("tender", sid, &env(&[("TENDER_ROOT", "relative")])).is_err());
+        assert!(runtime_dir("../x", sid, &env(&[])).is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
 

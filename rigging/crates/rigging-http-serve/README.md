@@ -6,8 +6,10 @@ before any route or fallback executes. `C` is a consumer-owned identity type.
 
 ```rust,no_run
 use axum::{Extension, Router, routing::get};
+# #[cfg(unix)]
 use rigging_http_serve::{Caller, TcpServer, UnixServer};
 
+# #[cfg(unix)]
 # async fn example() -> std::io::Result<()> {
 let app = Router::new().route("/", get(|Extension(caller): Extension<Caller>| async move {
     format!("{caller:?}")
@@ -76,10 +78,20 @@ Shutdown futures stop new accepts and drain HTTP requests; applications manage
 upgraded sessions and any shutdown deadline themselves.
 
 Linux uses tokio's SO_PEERCRED implementation. macOS uses its getpeereid
-implementation; PID is optional and must never be assumed available. This crate
-currently exposes its serving interface on Unix only. Windows named pipes,
-blocking runtimes, HTTP clients, and project-specific authorization remain
-outside this crate.
+implementation; PID is optional and must never be assumed available. Blocking
+runtimes, HTTP clients, and project-specific authorization remain outside this
+crate.
+
+On Windows, `PipeServer::bind(name)` creates a named pipe, such as
+`\\.\pipe\my-service`, through `rigging_stream::local`: its access control
+admits only the current account, and never a client on another machine. A
+pipe name that already exists, whoever holds it, fails with `AddrInUse`; no
+name is reclaimed, since a pipe ends with its process. `serve(router, caller,
+shutdown)` gives every request the one `caller` supplied, because the pipe
+admits nobody else. That holds for the server; a client that opens the name
+without checking who owns the pipe, as reqwest's named-pipe connector does,
+reaches whoever created the name first. `rigging_stream::local::connect`
+checks. The Unix and TCP servers are Unix-only.
 
 Connection timeouts and configurable HTTP header limits are not exposed by this
 crate; it uses axum/hyper defaults. Consumers can add request/body limits in router
@@ -99,7 +111,9 @@ stream. For example, `tokio::io::BufStream` retains inspected bytes when using
 TCP policies are independent of listener ownership:
 
 ```rust,no_run
+# #[cfg(unix)]
 # use rigging_http_serve::TcpServer;
+# #[cfg(unix)]
 # async fn example(tcp: TcpServer, app: axum::Router) -> std::io::Result<()> {
 let policy = tcp.bearer_only_policy::<()>().with_authorities([
     tcp.local_addr()?.to_string(),

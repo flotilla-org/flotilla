@@ -6,19 +6,24 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, Permissions},
     io,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process,
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(unix)]
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::{PermissionsExt, symlink},
+    process,
+};
 
 use rigging_ssh::Target as SshTarget;
+#[cfg(windows)]
+use rigging_stream::local;
+use rigging_stream::local::LocalListener;
 use tokio::{
     io::copy_bidirectional,
-    net::UnixListener,
     select, spawn,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     task::JoinHandle,
@@ -31,7 +36,7 @@ use crate::{
     links::Links,
     memory::MemoryTender,
     paths,
-    ssh::{Forward, Identity, SshTender, UnixDial},
+    ssh::{Identity, LocalDial, SshDial, SshTender},
     until,
 };
 
@@ -104,16 +109,20 @@ impl Bindings {
         local: Watch,
         grace: Duration,
     ) -> io::Result<Self> {
-        let directory = paths::bindings_dir(runtime);
         // Bindings belong to a running daemon; a previous run's are stale.
         // The daemon has already checked that the runtime directory is this
         // user's own and private, so nobody else can plant what is removed.
-        match fs::remove_dir_all(&directory) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        // Pipes end with the process that made them, leaving nothing to clear.
+        #[cfg(unix)]
+        {
+            let directory = paths::bindings_dir(runtime);
+            match fs::remove_dir_all(&directory) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            fs::create_dir(&directory)?;
+            fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         }
-        fs::create_dir(&directory)?;
-        fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         // Unbounded: senders are the followers and the local watch, each one
         // snapshot per change, and the Binder drains every pending event
         // before each rebind, so the backlog stays at a few snapshots.
@@ -248,13 +257,24 @@ fn choose(current: Option<&Carrier>, candidates: &[Candidate<'_>]) -> Option<usi
 #[derive(Clone)]
 enum Target {
     Refuse,
-    Peer { adapter: SshTender, session: Session },
-    Authority { policy: MemoryTender, session: Session },
+    Peer {
+        adapter: SshTender,
+        session: Session,
+    },
+    Authority {
+        policy: MemoryTender,
+        session: Session,
+    },
+    /// This instance's own publication, straight to its Local Endpoint: on
+    /// Windows, where a pipe cannot be linked to another.
+    #[cfg(windows)]
+    Own(PathBuf),
 }
 
 enum Endpoint {
     /// The publication is this instance's own: the path is a symbolic link
     /// to its socket, with nothing in between.
+    #[cfg(unix)]
     Link(PathBuf),
     Listener {
         target: Arc<Mutex<Target>>,
@@ -276,6 +296,7 @@ impl Drop for Bound {
         if let Some(Endpoint::Listener { task, .. }) = &self.endpoint {
             task.abort();
         }
+        #[cfg(unix)]
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -486,6 +507,7 @@ impl Binder {
 
 /// Make the Binding's path a link to `link`, or a listener serving `target`.
 /// A listener already in place keeps serving, now toward `target`.
+#[cfg(unix)]
 fn place(bound: &mut Bound, id: &PublicationId, link: Option<PathBuf>, target: Target) -> io::Result<()> {
     match (&bound.endpoint, link) {
         (Some(Endpoint::Link(current)), Some(link)) if current == &link => Ok(()),
@@ -510,8 +532,7 @@ fn place(bound: &mut Bound, id: &PublicationId, link: Option<PathBuf>, target: T
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            let listener = UnixListener::bind(&bound.path)?;
-            fs::set_permissions(&bound.path, Permissions::from_mode(0o600))?;
+            let listener = LocalListener::bind(&bound.path)?;
             let shared = Arc::new(Mutex::new(target));
             let task = spawn(serve(listener, id.clone(), shared.clone()));
             if let Some(Endpoint::Listener { task, .. }) = bound.endpoint.replace(Endpoint::Listener { target: shared, task }) {
@@ -522,11 +543,29 @@ fn place(bound: &mut Bound, id: &PublicationId, link: Option<PathBuf>, target: T
     }
 }
 
+/// Make the Binding's pipe a listener serving `target`, or straight to `link`,
+/// this instance's own Local Endpoint, which no pipe can be linked to. A
+/// listener already in place keeps serving, now toward its new target.
+#[cfg(windows)]
+fn place(bound: &mut Bound, id: &PublicationId, link: Option<PathBuf>, target: Target) -> io::Result<()> {
+    let target = link.map_or(target, Target::Own);
+    match &bound.endpoint {
+        Some(Endpoint::Listener { target: current, .. }) => *current.lock().expect("target lock") = target,
+        None => {
+            let listener = LocalListener::bind(&bound.path)?;
+            let shared = Arc::new(Mutex::new(target));
+            let task = spawn(serve(listener, id.clone(), shared.clone()));
+            bound.endpoint = Some(Endpoint::Listener { target: shared, task });
+        }
+    }
+    Ok(())
+}
+
 /// Each connection opens its stream into the publisher as it arrives; while
 /// the Binding has no live carrier it is closed at once, with no bytes.
-async fn serve(listener: UnixListener, id: PublicationId, target: Arc<Mutex<Target>>) {
+async fn serve(mut listener: LocalListener, id: PublicationId, target: Arc<Mutex<Target>>) {
     loop {
-        let Ok((mut local, _)) = listener.accept().await else { break };
+        let Ok(mut local) = listener.accept().await else { break };
         let target = target.lock().expect("target lock").clone();
         let id = id.clone();
         spawn(async move {
@@ -534,6 +573,8 @@ async fn serve(listener: UnixListener, id: PublicationId, target: Arc<Mutex<Targ
                 Target::Refuse => return,
                 Target::Peer { adapter, session } => adapter.connect(&session, &id).await,
                 Target::Authority { policy, session } => policy.connect(&session, &id).await,
+                #[cfg(windows)]
+                Target::Own(endpoint) => local::connect(&endpoint).await.map_err(|_| crate::Error::Unavailable),
             };
             if let Ok(mut remote) = remote {
                 let _ = copy_bidirectional(&mut local, &mut remote).await;
@@ -543,7 +584,7 @@ async fn serve(listener: UnixListener, id: PublicationId, target: Arc<Mutex<Targ
 }
 
 /// Hold a link to one member over its configured route, restoring it with
-/// backoff, through a fresh SSH forward where it has one, whenever it fails.
+/// backoff, through a fresh SSH route where it has one, whenever it fails.
 async fn link(fingerprint: Fingerprint, route: PeerRoute, links: Links, events: UnboundedSender<Event>) {
     let send = |state| events.send(Event::Peer(fingerprint.clone(), PeerUpdate::Link(state))).is_ok();
     let mut delay = RETRY_FIRST;
@@ -552,22 +593,19 @@ async fn link(fingerprint: Fingerprint, route: PeerRoute, links: Links, events: 
             return;
         }
         let attempt = async {
-            let (socket, forward) = match &route.ssh {
-                None => (route.socket.clone(), None),
-                Some(destination) => {
-                    let forward = Forward::start(SshTarget::Ambient { destination: destination.clone() }, &route.socket)
+            let dial: Arc<dyn Dial> = match &route.ssh {
+                None => Arc::new(LocalDial(route.socket.clone())),
+                Some(destination) => Arc::new(
+                    SshDial::start(SshTarget::Ambient { destination: destination.clone() }, &route.socket)
                         .await
-                        .map_err(|error| format!("ssh {destination}: {error}"))?;
-                    (forward.socket().to_owned(), Some(forward))
-                }
+                        .map_err(|error| format!("ssh {destination}: {error}"))?,
+                ),
             };
-            let dial: Arc<dyn Dial> = Arc::new(UnixDial(socket));
-            let link = links.connect(dial, &fingerprint).await.map_err(|error| format!("{error:?}"))?;
-            Ok::<_, String>((link, forward))
+            links.connect(dial, &fingerprint).await.map_err(|error| format!("{error:?}"))
         }
         .await;
         match attempt {
-            Ok((mut link, _forward)) => {
+            Ok(mut link) => {
                 let connected = Instant::now();
                 if !send(LinkState::Up) {
                     return;
@@ -683,14 +721,22 @@ mod tests {
     // grace runs out, with nothing else happening.
     #[tokio::test(start_paused = true)]
     async fn an_ending_binding_goes_when_its_grace_runs_out() {
-        let runtime = tempfile::Builder::new().prefix("tb-").permissions(Permissions::from_mode(0o700)).tempdir().expect("runtime");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("tb-");
+        #[cfg(unix)]
+        builder.permissions(Permissions::from_mode(0o700));
+        let directory = builder.tempdir().expect("runtime");
+        #[cfg(unix)]
+        let runtime = directory.path().to_owned();
+        #[cfg(windows)]
+        let runtime = PathBuf::from(format!(r"\\.\pipe\tender-test-{}", directory.path().file_name().expect("name").to_string_lossy()));
         let identity = Identity::from_secret([1; 32]);
         let policy = MemoryTender::new(identity.fingerprint());
         let (local, own) = unbounded_channel();
         let grace = Duration::from_secs(60);
         let server = crate::ssh::Server::in_process(identity.clone(), policy.clone()).expect("server");
         let bindings =
-            Bindings::start(runtime.path(), identity, policy, server.links().clone(), Endpoints::default(), own, grace).expect("bindings");
+            Bindings::start(&runtime, identity, policy, server.links().clone(), Endpoints::default(), own, grace).expect("bindings");
         local.send(vec![publication(Availability::Available)]).expect("binder follows");
         settled("the publication is bound", || bindings.bindings().len() == 1).await;
         local.send(vec![publication(Availability::Withdrawn)]).expect("binder follows");

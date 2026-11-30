@@ -51,16 +51,26 @@ contract suite in `tests/contracts.rs` states each rule against both adapters.
 
 ## The daemon
 
-`tender serve` runs one instance per OS account (`daemon::serve`, Unix only).
-Directories come from `daemon::Paths::from_env`: configuration and state
-follow `rigging-paths` (`TENDER_ROOT`, then XDG), and sockets live in the
-runtime directory, `tender_types::paths::runtime_dir`, which is
-`rigging_paths::runtime_dir("tender", uid, env)`: `$TENDER_ROOT/runtime`, else
-`$XDG_RUNTIME_DIR/tender` when this user owns it, else
+`tender serve` runs one instance per OS account (`daemon::serve`), on Unix
+and on Windows. Directories come from `daemon::Paths::from_env`: configuration
+and state follow `rigging-paths` (`TENDER_ROOT`, then XDG), and Local Endpoints
+live in the runtime directory, `tender_types::paths::runtime_dir`. On Unix that
+is `rigging_paths::runtime_dir("tender", uid, env)`: `$TENDER_ROOT/runtime`,
+else `$XDG_RUNTIME_DIR/tender` when this user owns it, else
 `/run/user/<uid>/tender` when this user owns `/run/user/<uid>`, else
 `tender-<uid>` in the temporary directory. Clients use the same function, so
 a cron job or a `sudo -u` shell finds the same daemon. All three are created
 0700.
+
+On Windows the runtime directory is a prefix of named pipes, keyed on the
+account's SID, as pipes share one namespace per machine:
+`\\.\pipe\tender-<sid>`, or `\\.\pipe\tender-<sid>-<hash>` with `TENDER_ROOT`
+set, the hash being the first 16 hex digits of the root's SHA-256. Each pipe
+admits this account alone, never from another machine; a pipe name another
+account holds first is refused as in use rather than shared. Configuration
+and state directories take their access from their parent, as they do in the
+account's own profile. `tender serve` runs until Ctrl+C, or until its console
+closes or the system shuts down.
 
 - **State:** the instance key (`identity`) and the authority store, as for
   `ssh::Server::open`. The key is the instance's identity for as long as the
@@ -131,13 +141,18 @@ asks for a Binding, and binding never starts anything on either side.
 - **Where.** A Binding's Local Endpoint is
   `tender_types::paths::binding_path(runtime, id)`: `runtime/b/<scope>,<name>`
   with every byte outside `[a-z0-9._-]` written `%XX`, or `~` and a hash
-  when that would pass the 103-byte socket-path limit. Clients compute it;
-  `tender path` prints it and `GET /v1/bindings` lists it.
+  when that would pass the 103-byte socket-path limit. On Windows it is the
+  pipe `<runtime>\b\<scope>,<name>`, hashed past a pipe name's 256
+  characters. Clients compute it; `tender path` prints it and
+  `GET /v1/bindings` lists it.
 - **Own publications.** When this instance publishes the identity from a
   local socket, the Binding is a symbolic link to that socket, with nothing
   in between, so it has exactly the socket's own access control; the
   publisher is this account. When the publication is withdrawn or taken over,
-  the link gives way to a listener. Other publications hosted here, such as a granted helper's, are
+  the link gives way to a listener. A pipe cannot be linked to another, so on
+  Windows the Binding's own pipe carries each connection straight to the
+  published endpoint, without the authority, and admits this account alone.
+  Other publications hosted here, such as a granted helper's, are
   served through this instance's authority.
 - **Others.** A listener at the path opens each connection's stream into the
   publisher as it arrives. While the publication is unavailable, withdrawn or
@@ -146,9 +161,12 @@ asks for a Binding, and binding never starts anything on either side.
 - **Links and routes.** A member's configured `route` is what this instance
   dials: with `route.socket` alone it is on this machine; with `route.ssh` the
   daemon holds an SSH forward (`rigging-ssh`, the operator's ssh_config) to
-  that socket on the member's machine. Either way the daemon holds a link
+  that socket on the member's machine. OpenSSH for Windows has no
+  ControlMaster, so there each stream is its own `ssh -W` to that socket
+  instead (`ssh::SshDial`). The member at the far end must run on Unix:
+  OpenSSH for Windows' sshd cannot carry a stream to a named pipe. Either way the daemon holds a link
   there (see [Links and routes](#links-and-routes)), restored with backoff
-  through a fresh forward. A member is followed over whatever route the
+  through a fresh SSH route. A member is followed over whatever route the
   links have learned to it: a link either end dialed, or a next hop that
   relays, so a member with no configured route, such as a laptop that only
   dials out, is followed over its own link. While no route leads to a member
@@ -167,7 +185,8 @@ asks for a Binding, and binding never starts anything on either side.
   `binding_grace_seconds` in `config.toml` (a minute by default, which covers
   a move), and is then removed. Publishing the identity again brings it back
   at the same computed path.
-- Bindings belong to a running daemon: it clears `runtime/b` at start.
+- Bindings belong to a running daemon: it clears `runtime/b` at start. A
+  pipe ends with the daemon that made it.
 
 ### The `tender` command
 
@@ -178,7 +197,8 @@ API, found through the runtime directory exactly as the daemon finds it.
 ```text
 tender identity | publications | bindings | diagnostics
 tender publish <scope> <name> --label L --endpoint SOCKET [--display D] [--audience FP]...
-                                               # SOCKET relative to this shell's directory
+                                               # SOCKET relative to this shell's directory,
+                                               # or on Windows a pipe name
 tender withdraw <scope> <name>
 tender path <scope> <name>                     # computed, no daemon needed; warns if too long
 tender trust list | add <key> [--socket S [--ssh DEST]] | remove <fingerprint>
@@ -194,13 +214,17 @@ there and trusts the far key, dialing it at the destination it paired with.
 The destination need only be reachable one way: both follow each other over
 the link this side holds. `--return DEST` also gives the far side a route
 to dial back. SSH carries the exchange; each side's trust is the other's key.
+The far side runs `tender` through a POSIX shell, as a Unix host's login
+shell is. From Windows each exchange is its own `ssh`, since OpenSSH for
+Windows keeps no master.
 
 Cleat needs no layout from Tender: `cleat attach --socket "$(tender path vessel/<id> cleat/default)"`.
 
 ## SSH adapter
 
 `ssh::Server` hosts the slice-1 publication authority behind a private Unix
-listener inside a required mode-0700 parent directory. `Server::publish_endpoint` publishes an existing Unix socket and pumps
+listener inside a required mode-0700 parent directory, or on Windows a pipe
+only this account opens. `Server::publish_endpoint` publishes an existing Local Endpoint and pumps
 ordinary application bytes; it never starts or cleans the application's daemon.
 `Server::open(socket, private_state_directory, clock)` owns a durable authority:
 it loads or creates `identity`, locks `authority.lock`, and loads the versioned
@@ -217,16 +241,18 @@ keys with fresh challenges. Every channel authenticates before processing a
 control request; callers cannot send a Session identity assertion to the host.
 
 `ssh::Forward::start(target, remote_socket)` holds a `rigging-ssh` session and
-its stream-local forward (`SshSession::forward_unix`). The `rigging_ssh::Target`
+its stream-local forward (`SshSession::forward_unix`), on Unix. The `rigging_ssh::Target`
 uses ordinary SSH account and ProxyJump configuration, or a pinned host key and
 identity. rigging-ssh runs batch authentication, keeps the forward in a private
 directory and never runs a remote command for it. `Forward::stop` closes only
-that SSH session.
+that SSH session. `ssh::SshDial::start(target, remote_socket)` is a dialer over
+SSH on either platform: through a held `Forward` on Unix, and on Windows a
+fresh `ssh -W` for each stream.
 
 `ssh::SshTender` implements `Tender` over that forward, or over any `Dial`
 (`SshTender::with_dial`). A dialer opens one fresh byte stream toward a named
 instance; it only carries bytes, so the handshake still authenticates whatever
-answers. `UnixDial` dials one socket path, such as a forward. Supply only the
+answers. `LocalDial` dials one Local Endpoint, such as a forward. Supply only the
 caller identities this client may use, and the pinned host fingerprint. Control records
 are capped at 64 KiB and the server admits at most 256 live channels; after an authorized Open response each connection becomes
 a raw bidirectional stream. Each accepted Binding connection authenticates and
@@ -234,7 +260,7 @@ checks host authority anew. Stream-local SSH channels provide multiplexing and
 flow control; local byte pumps use bounded buffers and preserve directional EOF.
 No control/error bytes enter an ordinary bound application connection.
 
-`bind` creates one private, user-only Unix socket per caller and publication
+`bind` creates one private, user-only Unix socket, or pipe, per caller and publication
 identity. It stays bound for the adapter's lifetime,
 including while the publication is unavailable, withdrawn or revoked, and then
 closes fresh connections promptly. Expiry permits established streams to
@@ -264,7 +290,7 @@ The relay admits callers holding connect authority in its own policy, then
 authenticates to the next instance as itself. A server relays along the routes
 its links learn; `Server::route_relays` may supply the hosting application's
 own `Router` instead, which names each next hop and dials it. Routes are never
-stored. A single-path `UnixDial` cannot reach a distinct relay, so relayed
+stored. A single-path `LocalDial` cannot reach a distinct relay, so relayed
 sessions need a dialer that resolves instances, such as `links::Links`.
 
 The host accepts only a relay it trusts (`trust_intermediary`), records it as
@@ -278,8 +304,8 @@ holds a channel permit until either side closes; idle policy belongs to the
 hosting application. Relays see plaintext: each link's transport, such as SSH,
 provides confidentiality.
 
-Container outward publication is slice 3. Windows local adapters and Flotilla
-resource consumption are later slices. Cleat reaches a Tender Binding only
+Container outward publication is slice 3. Flotilla resource consumption is a
+later slice. Cleat reaches a Tender Binding only
 through its connect-only `packets --socket` and `attach --socket` clients
 ([flotilla-org/cleat#303](https://github.com/flotilla-org/cleat/pull/303)). Its
 other commands select a daemon by runtime layout and may start one, so they

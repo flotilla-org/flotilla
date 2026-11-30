@@ -9,12 +9,16 @@ pub const COMMAND_TERMINATION_GRACE: Duration = Duration::from_secs(5);
 /// Maximum time to drain inherited pipes after the command leader has exited.
 pub const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(windows)]
+mod account;
 pub mod available_space;
 pub mod busy;
 pub mod lines;
 pub mod probe;
 pub mod scan_cache;
 pub mod sibling;
+#[cfg(windows)]
+pub use account::{current_user_sid, owner_sid};
 pub use lines::CommandLines;
 pub use sibling::resolve_sibling_binary;
 

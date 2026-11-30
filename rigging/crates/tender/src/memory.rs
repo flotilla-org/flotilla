@@ -1,14 +1,13 @@
 //! In-memory host and byte transport. Policy mutation models host authority;
 //! none of these controls is available to a publisher through [`Tender`].
 
-#[cfg(unix)]
-use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io as std_io,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
-#[cfg(unix)]
+
 use tokio::time::Instant;
 
 use async_trait::async_trait;
@@ -209,7 +208,6 @@ impl MemoryTender {
 
     /// Admission to be forwarded through this instance: the authenticated
     /// caller needs connect authority, as for any stream it opens here.
-    #[cfg(unix)]
     pub(crate) fn check_forward(&self, session: &Session) -> Result<(), Error> {
         let state = self.state()?;
         state.authenticate(session)?;
@@ -221,7 +219,6 @@ impl MemoryTender {
 
     /// Admission for an instance that delivers a relayed caller here. Only a
     /// directly authenticated, trusted intermediary may stand in the path.
-    #[cfg(unix)]
     pub(crate) fn check_intermediary(&self, session: &Session) -> Result<(), Error> {
         let state = self.state()?;
         state.authenticate(session)?;
@@ -233,7 +230,6 @@ impl MemoryTender {
 
     /// Changes whenever a lease ends or begins, but not as time passes; pair it with
     /// [`Self::until_expiry`] for the expiry deadline.
-    #[cfg(unix)]
     pub(crate) fn lease_changes(&self) -> watch::Receiver<()> {
         self.inner.lock().expect("state lock").lease_changes.subscribe()
     }
@@ -250,7 +246,6 @@ impl MemoryTender {
     /// spin: the state read here has already retired or forgotten everything
     /// due by now. A caller re-reads it after each wake, so one that lands a
     /// little late only acts a little late.
-    #[cfg(unix)]
     pub(crate) fn until_expiry(&self, lease: Option<&Lease>) -> Option<Instant> {
         let state = self.state().ok()?;
         state.runtime.as_ref()?;
@@ -270,7 +265,6 @@ impl MemoryTender {
             .and_then(|deadline| Instant::now().checked_add(Duration::from_millis(deadline.saturating_sub(state.now))))
     }
 
-    #[cfg(unix)]
     pub(crate) fn lease_active(&self, lease: &Lease) -> bool {
         self.state().ok().is_some_and(|state| {
             state.records.get(&lease.id).is_some_and(|record| {

@@ -71,6 +71,8 @@ impl FileStore {
                 return Err(io::Error::other("Tender store directory must be user-only"));
             }
         }
+        #[cfg(not(unix))]
+        let _ = parent;
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -115,7 +117,10 @@ impl Store for FileStore {
         // Rename is already visible here. If directory sync fails, durability is
         // uncertain even though the new record may survive; the authority treats
         // that uncertainty as a failed save and conservatively refuses work.
-        std::fs::File::open(parent)?.sync_all()
+        // Windows cannot open a directory to sync it.
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
     }
 }
 

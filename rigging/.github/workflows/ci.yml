@@ -45,3 +45,6 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Compile Windows implementations and tests
         run: cargo check --workspace --all-targets --locked
+      - name: Tender on named pipes, with pairing over SSH
+        shell: pwsh
+        run: ci/tender/windows.ps1

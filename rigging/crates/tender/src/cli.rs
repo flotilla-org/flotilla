@@ -8,9 +8,12 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
+#[cfg(unix)]
 use libc::gethostname;
 use reqwest::{Method, Request, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
+#[cfg(windows)]
+use rigging_process::EnvVars;
 use rigging_process::ProcessEnvVars;
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
@@ -38,11 +41,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run this account's daemon until SIGINT or SIGTERM.
+    /// Run this account's daemon until SIGINT or SIGTERM, or on Windows
+    /// until Ctrl+C or the console closes.
     Serve,
     /// This instance's key, fingerprint and peer socket.
     Identity,
-    /// Publish an existing Unix socket. Tender never starts it.
+    /// Publish an existing Unix socket, or on Windows a named pipe. Tender
+    /// never starts it.
     Publish(Publish),
     /// Withdraw a publication this instance made.
     Withdraw(Identity),
@@ -195,12 +200,12 @@ pub async fn main() -> Result<(), String> {
         }
         Command::Path(identity) => {
             let path = paths::binding_path(&runtime, &PublicationId::new(identity.scope, identity.name));
-            if path.as_os_str().len() > paths::MAX_SOCKET_PATH {
-                eprintln!(
-                    "warning: {} is longer than a Unix socket path may be ({} bytes); the runtime directory is too deep",
-                    path.display(),
-                    paths::MAX_SOCKET_PATH
-                );
+            if path.as_os_str().len() > paths::MAX_ENDPOINT {
+                #[cfg(unix)]
+                let what = "a Unix socket path may be";
+                #[cfg(windows)]
+                let what = "a pipe name may be";
+                eprintln!("warning: {} is longer than {what} ({}); the runtime directory is too deep", path.display(), paths::MAX_ENDPOINT);
             }
             show(json, &path, || path.display().to_string())
         }
@@ -365,6 +370,12 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+#[cfg(windows)]
+fn hostname() -> String {
+    ProcessEnvVars.get("COMPUTERNAME").unwrap_or_default()
+}
+
+#[cfg(unix)]
 fn hostname() -> String {
     let mut buffer = [0u8; 256];
     // SAFETY: the buffer is writable for its whole length.
@@ -417,15 +428,14 @@ impl Control {
 
 #[cfg(test)]
 mod tests {
-    use std::process;
-
     use super::*;
 
     // Whatever a name holds, the far shell sees it as one literal word.
+    #[cfg(unix)]
     #[test]
     fn quoted_values_stay_one_shell_word() {
         for value in ["plain", "with space", "it's", "$(touch /tmp/x)", "'; rm -rf ~; '", ""] {
-            let output = process::Command::new("sh").args(["-c", &format!("printf %s {}", quote(value))]).output().expect("sh");
+            let output = std::process::Command::new("sh").args(["-c", &format!("printf %s {}", quote(value))]).output().expect("sh");
             assert_eq!(String::from_utf8(output.stdout).expect("UTF-8"), value);
         }
     }

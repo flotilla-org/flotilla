@@ -24,7 +24,7 @@ use tender::{
     api::RouteStatus,
     links::{Link, Links},
     memory::MemoryTender,
-    ssh::{Identity, Server, SshTender, UnixDial},
+    ssh::{Identity, LocalDial, Server, SshTender},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -131,7 +131,7 @@ impl Net {
             Transport::Socket => {
                 let path = self.directory.path().join(name);
                 let server = Server::bind(path.clone(), identity.clone(), policy).expect("listener");
-                Instance { identity, server, dial: Arc::new(UnixDial(path)) }
+                Instance { identity, server, dial: Arc::new(LocalDial(path)) }
             }
         }
     }

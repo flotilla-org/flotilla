@@ -2,6 +2,8 @@
 //! Framing, routing, and ownership policy belong to the consumer.
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub mod local;
+
 /// A full-duplex byte stream. Write shutdown preserves the readable half.
 pub trait RawStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> RawStream for T {}

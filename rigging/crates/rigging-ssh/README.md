@@ -13,6 +13,16 @@ master, and `ControlPersist=no` so it cannot survive session ownership. On
 Linux the master also dies with its owning process, even one killed by SIGKILL;
 elsewhere a killed owner leaves the master running.
 
+On Windows, OpenSSH has no ControlMaster, so its `OpenSsh` holds no master:
+`connect` only checks an ambient destination (a pinned target is
+`Unsupported`), and each operation runs its own `ssh`, which authenticates
+afresh. `exec` and `exec_with_input` behave as on Unix. `open_unix` carries one
+stream over `ssh -W <path>`, ending when the stream drops, with ssh's errors on
+this process's stderr; a Windows pipe name
+is written with forward slashes there, since OpenSSH reads a `-W` target as a
+path only when it holds one. `forward_unix` and `listen_unix` are
+`Unsupported`, and `closed` never completes.
+
 The backend is seeded from drydock-transport at
 `b076dbea24883af99356410c14cff40f44b9fd8a` (drydock#12). It retains its private
 socket directory, bounded 8 KiB diagnostic tail, authenticated forward

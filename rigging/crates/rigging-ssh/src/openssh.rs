@@ -2,6 +2,7 @@
 use crate::{
     SshListener, SshSession, Target, UnixForward, args,
     process::{SetupGuard, StderrTail, validate_host_key},
+    validate_destination,
 };
 use async_trait::async_trait;
 use rigging_stream::ByteStream;
@@ -370,13 +371,6 @@ fn mux_command(control: &Path) -> std::process::Command {
         .stderr(Stdio::piped())
         .stdout(Stdio::piped());
     command
-}
-fn validate_destination(value: &str) -> io::Result<()> {
-    if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_whitespace) || value.contains('\0') {
-        Err(invalid("invalid SSH destination"))
-    } else {
-        Ok(())
-    }
 }
 fn forward_spec(local: &Path, remote: &Path) -> io::Result<String> {
     socket_path(local)?;

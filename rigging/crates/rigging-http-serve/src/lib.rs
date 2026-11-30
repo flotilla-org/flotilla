@@ -5,25 +5,35 @@
 //! replacing paths concurrently. Clone one router for both listeners; routes
 //! extract `Extension<Caller<MyIdentity>>`. Authentication is installed outside
 //! the router, including fallback routes. Shutdown stops accepting and drains
-//! in-flight HTTP requests using axum's graceful shutdown.
-#![cfg(unix)]
+//! in-flight HTTP requests using axum's graceful shutdown. On Windows the
+//! listener is a named pipe that only the current account may open.
 #![doc = include_str!("../README.md")]
+
+#[cfg(windows)]
+mod pipe;
+
+#[cfg(windows)]
+pub use self::pipe::PipeServer;
 
 use axum::{
     Router,
-    extract::{ConnectInfo, Request, connect_info::Connected},
+    extract::Request,
     http::{StatusCode, header},
     middleware::{self, Next},
     response::Response,
+};
+#[cfg(unix)]
+use axum::{
+    extract::{ConnectInfo, connect_info::Connected},
     serve::{IncomingStream, Listener},
 };
 use hyper::server::conn::http1;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    future::Future,
-    io::{self, Write},
+    io::Write,
     net::SocketAddr,
     os::{
         fd::AsRawFd,
@@ -32,7 +42,9 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use std::{future::Future, io};
 use subtle::ConstantTimeEq;
+#[cfg(unix)]
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 
 /// Kernel credentials, never inferred from HTTP headers. PID is unavailable on
@@ -54,6 +66,7 @@ pub enum Caller<C = ()> {
     Custom(C),
 }
 
+#[cfg(unix)]
 fn private_parent(path: &Path) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("path needs a private parent"))?;
     let meta = fs::symlink_metadata(parent)?;
@@ -65,6 +78,7 @@ fn private_parent(path: &Path) -> io::Result<()> {
 }
 
 /// Exclusive ownership of `<path>.lock`, released when the descriptor closes.
+#[cfg(unix)]
 fn lock_owner(path: &Path) -> io::Result<File> {
     let mut lock_path = OsString::from(path);
     lock_path.push(".lock");
@@ -89,17 +103,20 @@ fn lock_owner(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(unix)]
 struct SocketGuard {
     path: PathBuf,
     dev: u64,
     ino: u64,
     _lock: File,
 }
+#[cfg(unix)]
 impl SocketGuard {
     fn matches(&self) -> bool {
         fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_socket() && m.dev() == self.dev && m.ino() == self.ino)
     }
 }
+#[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         if self.matches() {
@@ -109,10 +126,12 @@ impl Drop for SocketGuard {
 }
 
 /// A bound Unix endpoint. Dropping it removes only the socket it created.
+#[cfg(unix)]
 pub struct UnixServer {
     listener: UnixListener,
     guard: SocketGuard,
 }
+#[cfg(unix)]
 impl UnixServer {
     /// Takes an exclusive `flock` on `<path>.lock` (0600, same parent) for the
     /// server's lifetime; if another server holds it, bind fails with `AddrInUse`.
@@ -179,7 +198,9 @@ impl UnixServer {
     }
 }
 
+#[cfg(unix)]
 struct PeerListener(UnixListener);
+#[cfg(unix)]
 impl Listener for PeerListener {
     type Io = UnixStream;
     type Addr = PeerCredentials;
@@ -201,6 +222,7 @@ impl Listener for PeerListener {
         Err(io::Error::new(io::ErrorKind::Unsupported, "listener has no peer credentials"))
     }
 }
+#[cfg(unix)]
 impl Connected<IncomingStream<'_, PeerListener>> for PeerCredentials {
     fn connect_info(stream: IncomingStream<'_, PeerListener>) -> Self {
         *stream.remote_addr()
@@ -210,11 +232,13 @@ impl Connected<IncomingStream<'_, PeerListener>> for PeerCredentials {
 /// Bound loopback endpoint. Each bind creates and atomically replaces a random
 /// 256-bit token file (0600). The token remains on disk after shutdown; the next
 /// start rotates it. No secret is exposed through Debug or caller identities.
+#[cfg(unix)]
 pub struct TcpServer {
     listener: TcpListener,
     token_hash: [u8; 32],
     authority: String,
 }
+#[cfg(unix)]
 impl TcpServer {
     /// If token replacement fails, the listener is dropped and the previous
     /// token file remains; it is replaced on the next successful bind.
@@ -403,6 +427,7 @@ fn refusal(status: StatusCode) -> Response {
 
 /// Serve an accepted Unix stream with the listener API's kernel identity mapping.
 /// Obtain credentials before wrapping or consuming the stream for protocol sniffing.
+#[cfg(unix)]
 pub async fn serve_unix_connection<C, M, F>(stream: UnixStream, router: Router, identity: M, shutdown: F) -> io::Result<()>
 where
     C: Clone + Send + Sync + 'static,
@@ -415,10 +440,12 @@ where
 
 /// Capture a Unix peer's kernel identity before wrapping its stream to replay
 /// bytes consumed by a protocol multiplexer. Use only with that same connection.
+#[cfg(unix)]
 pub struct UnixConnectionPolicy<C = ()> {
     caller: Caller<C>,
 }
 
+#[cfg(unix)]
 impl<C: Clone + Send + Sync + 'static> UnixConnectionPolicy<C> {
     pub fn new(stream: &UnixStream, identity: impl FnOnce(PeerCredentials) -> Caller<C>) -> io::Result<Self> {
         let cred = stream.peer_cred()?;

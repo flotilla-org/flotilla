@@ -1,37 +1,42 @@
-//! `tender serve` processes for end-to-end tests, and an SSH destination
-//! name for a test sshd.
+//! `tender serve` processes for end-to-end tests, and on Unix an SSH
+//! destination name for a test sshd.
 
+#[cfg(unix)]
 use std::{
     env,
-    fs::{self, Permissions},
+    fs::Permissions,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    process::{self, Output},
+    process::{self},
     thread,
-    time::Duration,
 };
+use std::{fs, path::PathBuf, process::Output, time::Duration};
 
+#[cfg(unix)]
 use libc::{SIGTERM, kill};
+#[cfg(unix)]
 use rigging_ssh::Target;
-use tempfile::{Builder, TempDir};
-
+use rigging_stream::local::connect;
+use tempfile::TempDir;
 use tender::{
     PublicationId,
     api::{self, BindingEntry, Instance},
     paths,
 };
 use tokio::{
-    net::UnixStream,
     process::{Child, Command},
     time::{self, timeout},
 };
 
-use super::{control::Control, ssh_fixture::Sshd};
+#[cfg(unix)]
+use super::ssh_fixture::Sshd;
+use super::{control::Control, local};
 
 /// A `tender serve` process under its own TENDER_ROOT.
 pub struct Node {
     pub root: TempDir,
     env: Vec<(String, String)>,
+    // Killed as it drops, on Windows.
+    #[cfg_attr(windows, allow(dead_code))]
     child: Child,
     pub instance: Instance,
     pub control: Control,
@@ -43,7 +48,7 @@ impl Node {
     }
 
     pub async fn start_with(config: &str, env: Vec<(String, String)>) -> Self {
-        let root = Builder::new().prefix("tb-").permissions(Permissions::from_mode(0o700)).tempdir().expect("root");
+        let root = local::private_root("tb-");
         fs::create_dir(root.path().join("config")).expect("config directory");
         fs::write(root.path().join("config/config.toml"), config).expect("config");
         let child = Command::new(env!("CARGO_BIN_EXE_tender"))
@@ -53,15 +58,20 @@ impl Node {
             .kill_on_drop(true)
             .spawn()
             .expect("tender serve");
-        let socket = paths::control_socket(&root.path().join("runtime"));
-        eventually("daemon serves", || async { UnixStream::connect(&socket).await.is_ok() }).await;
+        let socket = paths::control_socket(&local::runtime(root.path()));
+        eventually("daemon serves", || async { connect(&socket).await.is_ok() }).await;
         let control = Control::new(&socket);
         let instance = control.get(api::IDENTITY).await.expect("identity");
         Self { root, env, child, instance, control }
     }
 
     pub fn runtime(&self) -> PathBuf {
-        self.root.path().join("runtime")
+        local::runtime(self.root.path())
+    }
+
+    /// A Local Endpoint for a service of this node's own.
+    pub fn endpoint(&self, name: &str) -> PathBuf {
+        local::endpoint(self.root.path(), name)
     }
 
     /// Run the `tender` CLI against this node; it must succeed.
@@ -95,7 +105,9 @@ impl Node {
 }
 
 /// SIGTERM lets the daemon close its SSH sessions; a killed daemon would leave
-/// their masters holding the test's output open.
+/// their masters holding the test's output open. On Windows no master is held,
+/// and the child is killed as it drops.
+#[cfg(unix)]
 impl Drop for Node {
     fn drop(&mut self) {
         let Some(pid) = self.child.id() else { return };
@@ -123,12 +135,14 @@ pub async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl Fn
 /// `tender-peer` names the sshd for `ssh` run with [`SshAlias::env`], as an
 /// operator's ssh_config would. [`SshAlias::sever`] stands in for losing the
 /// network until [`SshAlias::restore`].
+#[cfg(unix)]
 pub struct SshAlias {
     pub env: Vec<(String, String)>,
     block: PathBuf,
     config: PathBuf,
 }
 
+#[cfg(unix)]
 impl SshAlias {
     pub fn new(sshd: &Sshd) -> Self {
         let Target::Pinned { port, user, host_key, identity_file, .. } = &sshd.target else { panic!("pinned fixture") };

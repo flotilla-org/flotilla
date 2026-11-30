@@ -1579,6 +1579,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "rigging-stream",
  "sha2",
  "subtle",
  "tempfile",
@@ -1605,6 +1606,7 @@ version = "0.1.0"
 dependencies = [
  "hegeltest",
  "rigging-process",
+ "sha2",
 ]
 
 [[package]]
@@ -1619,6 +1621,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1668,7 +1671,10 @@ dependencies = [
 name = "rigging-stream"
 version = "0.1.0"
 dependencies = [
+ "rigging-process",
+ "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
