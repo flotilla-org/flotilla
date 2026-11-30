@@ -7,8 +7,9 @@
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open;
 //! `spawn`, which declares a subagent's thread; `flood`, which writes
-//! thousands of events; and `exit`, which exits mid-run. An answer of `slow` is refused after a
-//! second, and task `cut`'s output fails after its first part.
+//! thousands of events; and `exit`, which exits mid-run. An answer of `slow`
+//! is refused after a second, and task `cut`'s output fails after its first
+//! part.
 use std::collections::HashSet;
 use std::env::{args, var};
 use std::io::{stdin, stdout, BufRead, Write};
@@ -17,6 +18,8 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use fearnought::feeder::{Control, ControlKind, RefusalKind, Reply};
+#[cfg(unix)]
+use libc::{signal, SIGTERM, SIG_IGN};
 use serde::Serialize;
 use serde_json::{json, to_writer, Value};
 
@@ -208,7 +211,7 @@ fn main() {
         #[cfg(unix)]
         // SAFETY: signal takes integers and SIG_IGN, and installs no handler code.
         unsafe {
-            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+            signal(SIGTERM, SIG_IGN);
         }
     }
     if threads.is_empty() {
