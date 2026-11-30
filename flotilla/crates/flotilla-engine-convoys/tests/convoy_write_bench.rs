@@ -1,7 +1,7 @@
 //! The engine Convoy write path under load (#3587 layer 6): ignored by default.
 //!
 //! ```text
-//! FLOTILLA_CONVOY_BENCH_N=1000 cargo test -p flotilla-core --release --locked --test convoy_write_bench -- --ignored --nocapture
+//! FLOTILLA_CONVOY_BENCH_N=1000 cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
 //! ```
 //!
 //! `FLOTILLA_CONVOY_BENCH_N` old convoys (default 10,000) in an in-memory old store, one in ten

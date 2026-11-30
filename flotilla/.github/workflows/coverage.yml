@@ -87,6 +87,56 @@ jobs:
             find target -type d -name incremental -prune -exec rm -rf {} +
           fi
 
+  benchmarks:
+    name: Load benchmarks
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up pinned Rust
+        id: rust-pin
+        uses: ./ci/toolchain/action
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-
+      # Reduced loads; docs/development.md#load-benchmarks has the full-load invocations.
+      - name: Store and engine benchmarks
+        env:
+          CONVOY_BENCH_CONVOYS: "500"
+          PROVISIONING_BENCH_CONVOYS: "500"
+          MESSAGE_BENCH_MESSAGES: "1000"
+          FLOTILLA_AWAITING_BENCH_N: "500"
+          CREW_BENCH_CONVOYS: "500"
+          FLOTILLA_CONVOY_BENCH_N: "500"
+        run: |
+          cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
+          cargo test -p flotilla-provisioning --release --locked --test provisioning_bench -- --ignored --nocapture
+          cargo test -p flotilla-schema-sqlite --release --locked --test integration bench_message_events -- --ignored --nocapture
+          cargo test -p flotilla-schema-sqlite --release --locked --test integration workload_ceiling_resource_frames -- --ignored --nocapture
+          cargo test -p flotilla-core --release --locked --test awaiting_bench --test crew_bench -- --ignored --nocapture
+          cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
+      - name: Dummy fleet load
+        env:
+          FLOTILLA_LOAD_RUNNING: "10"
+          FLOTILLA_LOAD_WINDOW_SECS: "30"
+          FLOTILLA_LOAD_DRAIN_SECS: "60"
+          FLOTILLA_LOAD_MAX_RAMP_SECS: "120"
+        run: cargo test -p flotilla-daemon --release --locked --test dummy_fleet_load -- --ignored --nocapture --test-threads=1
+      - name: Remove incremental state before caching
+        if: always()
+        run: |
+          if [ -d target ]; then
+            find target -type d -name incremental -prune -exec rm -rf {} +
+          fi
+
   deploy:
     name: Deploy to Pages
     needs: coverage

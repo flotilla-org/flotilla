@@ -280,8 +280,12 @@ fn provisioning_load() {
         let events = remote.lock().expect("remote").read().expect("read").changes_since("remote", after, 1_000).expect("changes");
         let Some(last) = events.last() else { break };
         after = last.home_seq;
+        let changes = remote.lock().expect("remote").read().expect("read").changes_of(&events).expect("changes");
         let mut store = local.lock().expect("local");
         let mut write = store.write().expect("write");
+        for change in &changes {
+            write.record_change(change).expect("recorded");
+        }
         for event in &events {
             write.apply(event).expect("replicated");
         }
@@ -355,11 +359,15 @@ fn provisioning_load() {
         started.elapsed().as_secs_f64() * 1e6 / convoys.div_ceil(7) as f64
     );
     let started = Instant::now();
-    for n in &locals {
-        let view = reads.checkout(&format!("checkout-{n}-d"), "local").expect("read").expect("held");
-        assert_eq!(view.judgement, Judgement::Lost { reason: None }, "told from its last log entry");
+    for name in &names {
+        let view = reads.checkout(name, "local").expect("read").expect("held");
+        assert_eq!(view.judgement, Judgement::Released, "told from its last log entry");
     }
-    eprintln!("{:>40}: {:>8.1} µs/query", "port: one Gone checkout, judged", started.elapsed().as_secs_f64() * 1e6 / locals.len() as f64);
+    eprintln!(
+        "{:>40}: {:>8.1} µs/query",
+        "port: one released checkout, judged",
+        started.elapsed().as_secs_f64() * 1e6 / locals.len() as f64
+    );
     let started = Instant::now();
     for n in (0..convoys).step_by(7) {
         let home = if n % LOCAL_ONE_IN == 0 { "local" } else { "remote" };
@@ -418,9 +426,9 @@ fn provisioning_load() {
     };
     let environments = keys("ev", &|n| format!("env-{n}"));
     let by_environment = measure(&read, &format!("SELECT c.id FROM checkout c WHERE c.environment = {IDENTITY}"), &environments);
-    // Two checkouts each, and a local convoy's released third and vanished fourth: their rows stay, Gone.
+    // Two checkouts each, and a local convoy's released third: its row stays, Gone.
     let sampled = (0..convoys).step_by(7);
-    let expected = sampled.clone().map(|n| if n % LOCAL_ONE_IN == 0 { 4 } else { 2 }).sum::<usize>() as f64 / sampled.count() as f64;
+    let expected = sampled.clone().map(|n| if n % LOCAL_ONE_IN == 0 { 3 } else { 2 }).sum::<usize>() as f64 / sampled.count() as f64;
     assert_eq!(by_environment.rows, expected);
     assert_eq!(by_environment.fullscan_steps, 0.0, "the lookup scans no table");
     report("an environment's checkouts", &by_environment);
