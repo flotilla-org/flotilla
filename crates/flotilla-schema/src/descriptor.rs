@@ -124,8 +124,18 @@ pub enum Described {
     Parent { column: &'static str, table: &'static str, key: &'static str },
     /// The reference column names the row this row is a way to open.
     FacetOf(&'static str),
-    /// A facet whose recipe reads each field from a column, reachable while `state` holds one of
-    /// `reachable`, else unreachable for the reason `reason` holds.
+    /// A way to open the row: `recipe`, read by a surface from the table alone.
+    ///
+    /// `endpoint` maps each field the recipe takes to the column holding it; a column that is
+    /// absent leaves its field out rather than defaulting it. The facet is reachable while the
+    /// column `state` holds one of `reachable`; otherwise the column `reason` says why not.
+    ///
+    /// A recipe that opens something through a Tender publication takes that publication and the
+    /// address inside it as separate fields. For `cleat-session` they are the names Wheelhouse's
+    /// publication recipe reads: `scope`, `name` and `label` for the publication, and `session` for
+    /// the session in it. `host`, `runtime_root` and `daemon` are an optional fallback for a viewer
+    /// on the session's own machine. Other recipes that open an address inside a publication, such
+    /// as an agent's session, use the same split.
     Facet {
         recipe: &'static str,
         label: &'static str,
@@ -156,6 +166,11 @@ pub enum Part {
     },
     /// Nothing, but absent while `field` is.
     Present(&'static str),
+    /// `field`'s text, else `text` while `field` is absent.
+    Otherwise {
+        field: &'static str,
+        text: &'static str,
+    },
 }
 
 /// The subject of a table's rows (#4182 ruling 1): the ADR 0066 address kind of each row's

@@ -177,6 +177,7 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
                     pieces.push(match *part {
                         Part::Text(text) => text_literal(text),
                         Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
+                        Part::Otherwise { field: from, text } => format!("coalesce({},{})", field(from)?, text_literal(text)),
                         Part::Field { field: from, after, until } => {
                             let value = field(from)?;
                             let mut text = match after.chars().count() {
