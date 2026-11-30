@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use binnacle_described::{decode_json_line, DescribedSource, Listing, Opening, Relation, Scope, Wire};
+use binnacle_described::{decode_json_line, DescribedSource, Endpoint, Listing, Opening, Relation, Scope, Wire};
 use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
@@ -1270,6 +1270,52 @@ async fn described(router: &Router, table: &str) -> DescribedSource {
         while source.poll_request().is_some() {}
     }
     source
+}
+
+// Behaviour: a session whose Cleat daemon's endpoint is not observed has no publication to open,
+// so its facet is unreachable and says so.
+#[tokio::test(start_paused = true)]
+async fn a_session_without_an_endpoint_has_an_unreachable_cleat_facet_with_a_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let terminals = TerminalsFixture::over_service(&service);
+    let unobserved = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    terminals.ready(&unobserved, "cleat-7", &TerminalLaunchFacts::default());
+    let router = HttpRouter::builder()
+        .backend(engine_home_backend())
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
+
+    let launches = described(&router, "terminal_session").await;
+    let row = launches.row_key(&[Wire::Text("home".into()), Wire::Text(unobserved)]).expect("the session's row");
+    let facet = launches.row_facets(row).into_iter().find(|facet| facet.facet.recipe == "cleat-session").expect("cleat facet");
+    assert!(!facet.reachable);
+    assert_eq!(facet.reason, Some("no observed Cleat daemon endpoint for this session"));
+}
+
+// Wheelhouse's publication recipe (`LocalRecipe::CleatBinding`, flotilla-org/wheelhouse
+// crates/wheelhouse-core/src/suggested_layout.rs) reads `scope`, `name`, `label` and `session`
+// from a facet by these names.
+#[tokio::test(start_paused = true)]
+async fn the_cleat_facet_names_the_fields_wheelhouses_publication_recipe_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let router = HttpRouter::builder()
+        .backend(engine_home_backend())
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
+
+    let launches = described(&router, "terminal_session").await;
+    let facet = launches.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "cleat-session").expect("cleat facet");
+    let Endpoint::Fields(endpoint) = &facet.endpoint else { panic!("a cleat facet takes fields") };
+    let fields: BTreeSet<&str> = endpoint.keys().map(String::as_str).collect();
+    assert!(["scope", "name", "label", "session"].iter().all(|field| fields.contains(field)), "{fields:?}");
 }
 
 // Behaviour (#4438 acceptance): a binnacle-described client finds what a surface opens from the
