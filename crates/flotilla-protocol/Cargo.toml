@@ -13,6 +13,9 @@ default = []
 
 [dependencies]
 flotilla-address = { path = "../flotilla-address" }
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+flotilla-connector-claude-code = { path = "../flotilla-connector-claude-code" }
+flotilla-connector-codex = { path = "../flotilla-connector-codex" }
 flotilla-schema = { path = "../flotilla-schema" }
 base64 = "0.22"
 bon = { workspace = true }

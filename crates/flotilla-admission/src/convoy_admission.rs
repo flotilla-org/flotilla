@@ -12,6 +12,7 @@ use flotilla_agent::adapter::{
     minimum_harness_version, required_agent_adapters, CapabilityTable, CrewAssignment, CrewBriefTemplateResolver,
 };
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
+use flotilla_agent_connector::ChosenSegments;
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
 use flotilla_change_request::ChangeRequestTracker;
@@ -23,6 +24,7 @@ use flotilla_observation::sources::{ChangeRequestQueryPort, IssueQueryPort, Prov
 #[cfg(test)]
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
+use flotilla_protocol::agent_choice::{fed_to_fearnought, resolved_shape, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::{
     CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, HostName,
@@ -2401,39 +2403,7 @@ impl AdmissionReadContext<'_> {
         if workflow.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).is_some_and(|owner| !cascade.project_chain.contains(owner)) {
             return Err(format!("workflow template {workflow_ref} is materialized by another project"));
         }
-        for crew in workflow.spec.roles.iter_mut().chain(workflow.spec.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
-            if let CrewSource::Agent { selector, brief_template, .. } = &mut crew.source {
-                let definition = cascade.roles.get(&crew.role).cloned().unwrap_or_default();
-                for (field, target, default) in
-                    [("agent", &mut selector.adapter, &definition.agent), ("model", &mut selector.model, &definition.model)]
-                {
-                    if let Some(value) = target.as_ref() {
-                        cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
-                    } else {
-                        *target = default.clone();
-                    }
-                }
-                if let Some(template) = brief_template {
-                    cascade.set(&format!("roles.{}.brief_template", crew.role), template, "convoy:workflow");
-                    cascade.roles.entry(crew.role.clone()).or_default().brief_template = None;
-                }
-            }
-        }
-        apply_agent_overrides(&mut workflow.spec, &intent.agent_overrides)?;
-        for crew in workflow.spec.roles.iter().chain(workflow.spec.vessels.iter().flat_map(|vessel| &vessel.crew)) {
-            if let CrewSource::Agent { selector, .. } = &crew.source {
-                if intent.agent_overrides.iter().any(|choice| choice.capability == selector.capability) {
-                    if let Some(agent) = &selector.adapter {
-                        cascade.set(&format!("roles.{}.agent", crew.role), agent, override_layer);
-                    }
-                    if let Some(model) = &selector.model {
-                        cascade.set(&format!("roles.{}.model", crew.role), model, override_layer);
-                    } else {
-                        cascade.settings.remove(&format!("roles.{}.model", crew.role));
-                    }
-                }
-            }
-        }
+        choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer)?;
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
             validate_fork_workflow_admission(&self.backend, namespace, repositories, &workflow_ref, &workflow.spec).await?;
@@ -2486,6 +2456,11 @@ impl AdmissionReadContext<'_> {
                     if let Some(minimum) = minimum_harness_version(&requirement.adapter) {
                         crew.needs
                             .insert(CapabilityNeed::Harness { adapter: requirement.adapter.clone(), minimum_version: minimum.to_string() });
+                    }
+                    if resolved_shape(&requirement.adapter, selector.shape.as_deref())
+                        .is_some_and(|shape| fed_to_fearnought(&requirement.adapter, &shape))
+                    {
+                        crew.needs.insert(CapabilityNeed::Capability(FEARNOUGHT_NEED.to_owned()));
                     }
                     // Account/model entitlement is unknown. Host login probes,
                     // including persisted results, cannot authorize or refuse
@@ -4512,6 +4487,7 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
                 if selector.capability == choice.capability {
                     selector.adapter = Some(choice.adapter.clone());
                     selector.model = choice.model.clone();
+                    selector.shape = choice.shape.clone();
                     matched = true;
                 }
             }
@@ -4537,6 +4513,68 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
                 choice.capability,
                 available.into_iter().collect::<Vec<_>>().join(", ")
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Each agent role's choice, by precedence: a convoy-start override replaces the whole choice of
+/// its capability; otherwise the workflow's selector, each field it leaves out taken from the
+/// role's definition. A field left out of both stays empty for the connector's default at
+/// launch. Records where each setting came from in `cascade`.
+pub fn choose_agents(
+    workflow: &mut WorkflowTemplateSpec,
+    cascade: &mut flotilla_resources::ResolvedCascade,
+    overrides: &[flotilla_protocol::AgentOverride],
+    override_layer: &str,
+) -> Result<(), String> {
+    for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
+        if let CrewSource::Agent { selector, brief_template, .. } = &mut crew.source {
+            let definition = cascade.roles.get(&crew.role).cloned().unwrap_or_default();
+            for (field, target, default) in [
+                ("agent", &mut selector.adapter, &definition.agent),
+                ("model", &mut selector.model, &definition.model),
+                ("shape", &mut selector.shape, &definition.shape),
+            ] {
+                if let Some(value) = target.as_ref() {
+                    cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
+                } else {
+                    *target = default.clone();
+                }
+            }
+            if let Some(template) = brief_template {
+                cascade.set(&format!("roles.{}.brief_template", crew.role), template, "convoy:workflow");
+                cascade.roles.entry(crew.role.clone()).or_default().brief_template = None;
+            }
+        }
+    }
+    apply_agent_overrides(workflow, overrides)?;
+    for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
+        if let CrewSource::Agent { selector, .. } = &crew.source {
+            if overrides.iter().any(|choice| choice.capability == selector.capability) {
+                if let Some(agent) = &selector.adapter {
+                    cascade.set(&format!("roles.{}.agent", crew.role), agent, override_layer);
+                }
+                for (field, value) in [("model", &selector.model), ("shape", &selector.shape)] {
+                    match value {
+                        Some(value) => cascade.set(&format!("roles.{}.{field}", crew.role), value, override_layer),
+                        None => drop(cascade.settings.remove(&format!("roles.{}.{field}", crew.role))),
+                    }
+                }
+            }
+        }
+    }
+    validate_agent_choices(workflow)
+}
+
+/// Refuses a role whose choice names a model or shape its harness's connector does not declare,
+/// such as `codex:sdk`, which a role's harness and shape from different layers can make.
+pub fn validate_agent_choices(workflow: &WorkflowTemplateSpec) -> Result<(), String> {
+    for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
+        if let CrewSource::Agent { selector, .. } = &crew.source {
+            let adapter = CapabilityTable::seeded().resolve_selector(selector)?.adapter;
+            let chosen = ChosenSegments { model: selector.model.clone(), shape: selector.shape.clone() };
+            chosen.check(&segments_of(&adapter)).map_err(|reason| format!("role `{}` chooses {adapter}: {reason}", crew.role))?;
         }
     }
     Ok(())
