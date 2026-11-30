@@ -4,7 +4,7 @@ Kind tables only; the shared tables are in `crew.sql`.
 
 | Table | Role | Columns | From enum expansion | Child tables | Indexes |
 |---|---|--:|---|---|---|
-| `process` | root | 24 | 2: `ending` 2 | – | `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
+| `process` | root | 26 | 2: `ending` 2 | – | `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
 | `terminal_launch_facts` | root | 8 | – | – | – |
 | `terminal_session` | root | 28 | 8: `source` 6, `ending` 2 | `terminal_session_env` (child) | `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
 | `terminal_session_env` | child | 3 | – | – | – |

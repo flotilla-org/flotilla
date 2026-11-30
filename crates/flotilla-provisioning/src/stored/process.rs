@@ -4,7 +4,8 @@
 //! Declared beside TerminalSession for the same reason: a process refers to
 //! its Environment by `Ref`, which only a crate holding that kind can name.
 
-use flotilla_schema::{IndexQuery, Ref, Stored};
+use flotilla_resources::TerminalBrief;
+use flotilla_schema::{Frozen, IndexQuery, Ref, Stored};
 use flotilla_state_machines::{
     launch_name,
     machines::{
@@ -67,14 +68,21 @@ pub struct ProcessRequest {
     pub environment: Ref<Resource<Environment>>,
     /// The vessel it is held for (`vessel:<name>`).
     pub holder: Holder,
+    /// The vessel's workspace, where the feeder runs.
+    pub cwd: String,
     /// Set by `numbered`, so present on every stored launch.
     pub agent_session: Option<Ref<Resource<AgentSession>>>,
     #[store(intern = "ad")]
     pub harness: String,
-    pub model: String,
+    /// Absent where neither the choice nor the connector names one: the harness's own default.
+    pub model: Option<String>,
     pub shape: String,
     /// Absent until a connector declares effort levels.
     pub effort: Option<String>,
+    /// The brief, the conversation's first run: its path, body and copies, stored once by
+    /// content hash, as a terminal launch's is.
+    #[store(frozen)]
+    pub brief: Frozen<TerminalBrief>,
 }
 
 /// Which kind of process. Terminal sessions join as a second kind later.

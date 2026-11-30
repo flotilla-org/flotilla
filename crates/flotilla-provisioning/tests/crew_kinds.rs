@@ -107,7 +107,7 @@ fn a_terminal_session_survives_the_codec() {
 }
 
 // Behaviour (ADR 0064 D5): a feeder process survives the schema codec in every lifecycle label,
-// with its effort observed and absent.
+// with its model and effort named and absent.
 #[test]
 fn a_feeder_process_survives_the_codec() {
     for effort in [None, Some("high".to_owned())] {
@@ -124,11 +124,19 @@ fn a_feeder_process_survives_the_codec() {
                 kind: ProcessKindTag::Feeder,
                 environment: Ref::<Resource<Environment>>::new("env", "feta"),
                 holder: Holder::vessel("convoy-work"),
+                cwd: "/workspace".into(),
                 agent_session: Some(Ref::new("feeder-work-coder#4", "feta")),
                 harness: "claude-code".into(),
-                model: "opus".into(),
+                model: effort.as_ref().map(|_| "opus".to_owned()),
                 shape: "sdk".into(),
                 effort: effort.clone(),
+                brief: Frozen::new(TerminalBrief {
+                    path: "CLAUDE.md".into(),
+                    content: "the brief".into(),
+                    artifact_digest: None,
+                    copies: Vec::new(),
+                })
+                .expect("freeze"),
             };
             let resource = Resource::<Process>::stored("p", spec, State::new(state, Timestamp::from_micros(1)), Version(2));
             let decoded: Resource<Process> = Decoder::decode(Encoder::encode(&resource).expect("encodes")).expect("decodes");
