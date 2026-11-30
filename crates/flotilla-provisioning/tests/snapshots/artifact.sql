@@ -69,7 +69,8 @@ CREATE TABLE "artifact" (
   "media_type" TEXT NOT NULL,
   "recorded_at" INTEGER,
   "expires_at" INTEGER NOT NULL,
-  "pinned" INTEGER NOT NULL CHECK ("pinned" IN (0, 1))
+  "pinned" INTEGER NOT NULL CHECK ("pinned" IN (0, 1)),
+  "uploaded" INTEGER
 ) STRICT;
 CREATE INDEX "artifact_by_convoy" ON "artifact" ("convoy");
 CREATE VIEW "artifact_view" AS SELECT
@@ -85,7 +86,8 @@ CREATE VIEW "artifact_view" AS SELECT
   "artifact"."media_type",
   "artifact"."recorded_at",
   "artifact"."expires_at",
-  "artifact"."pinned"
+  "artifact"."pinned",
+  "artifact"."uploaded"
 FROM "artifact";
 CREATE VIEW "log_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "l"."home") AS "home",

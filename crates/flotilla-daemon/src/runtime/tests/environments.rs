@@ -606,6 +606,53 @@ async fn failed_environment_readoption_does_not_block_a_live_sibling() {
     assert!(daemon.environment_registry_for_environment(&good_id).is_some(), "live sibling should still be adopted");
 }
 
+// An agent its provider's supervision restores is reconciled at once: its environment is taken up
+// on the signal, long before the liveness poll's next pass.
+#[tokio::test(start_paused = true)]
+async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"agent-readiness-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let daemon = InProcessDaemon::new(
+        Vec::new(),
+        Arc::clone(&config),
+        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
+        flotilla_protocol::HostName::new("udder"),
+        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
+    )
+    .await;
+    let env_id = EnvironmentId::new("env-restored");
+    create_ready_docker_environment(&daemon, env_id.as_str(), "test-interior", BTreeSet::new()).await;
+    let handle = Arc::new(TestInteriorEnvironment {
+        id: env_id.clone(),
+        image: ImageId::new("contained-image"),
+        runner: Arc::new(DiscoveryMockRunner::builder().build()),
+        env_vars: HashMap::new(),
+        destroyed: Arc::new(AtomicBool::new(false)),
+    }) as EnvironmentHandle;
+    let (readiness, _) = tokio::sync::broadcast::channel(4);
+    let state = Arc::new(ControllerRuntimeState::new(
+        Arc::clone(&daemon),
+        config,
+        supervising_registry(vec![handle], readiness.clone()),
+        None,
+        daemon.local_host_id().expect("local host identity").to_string(),
+        "host-direct-test".to_string(),
+    ));
+    let poll = Duration::from_secs(3600);
+    let mut registered = state.environment_registered.subscribe();
+    let task = super::super::tasks::spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), poll);
+    tokio::task::yield_now().await;
+    readiness.send(env_id.clone()).expect("the task listens");
+    let started = tokio::time::Instant::now();
+    registered.changed().await.expect("registered");
+    assert!(started.elapsed() < poll, "the environment waited for the poll");
+    assert!(daemon.environment_registry_for_environment(&env_id).is_some());
+    task.abort();
+}
+
 // #3765 S1/S6: cloud Unknown must not abort a sibling's loss detection.
 // The in-memory provider represents the remote API boundary; durable status
 // transitions run through the real runtime and resource backend.

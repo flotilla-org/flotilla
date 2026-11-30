@@ -550,6 +550,8 @@ pub struct TieredBlobStore {
     writing: [Mutex<()>; 16],
     /// The blobs put for artifacts whose write then failed, told to artifact retention.
     unwritten: broadcast::Sender<BlobDigest>,
+    /// The blobs each fleet target now holds, told to the artifacts that name them.
+    uploaded: broadcast::Sender<BlobDigest>,
 }
 
 /// How many unwritten blobs retention may fall behind by before it sweeps the stores instead.
@@ -609,6 +611,7 @@ impl TieredBlobStore {
             sync_lock: Mutex::new(()),
             writing: std::array::from_fn(|_| Mutex::new(())),
             unwritten: broadcast::channel(UNWRITTEN).0,
+            uploaded: broadcast::channel(UNWRITTEN).0,
         }
     }
     async fn writing(&self, digest: &BlobDigest) -> tokio::sync::MutexGuard<'_, ()> {
@@ -628,6 +631,15 @@ impl TieredBlobStore {
     /// The blobs put for artifacts whose write failed from now on.
     pub fn follow_unwritten(&self) -> broadcast::Receiver<BlobDigest> {
         self.unwritten.subscribe()
+    }
+    /// The blobs whose upload to every fleet target lands from now on.
+    pub fn follow_uploaded(&self) -> broadcast::Receiver<BlobDigest> {
+        self.uploaded.subscribe()
+    }
+    /// Whether `digest`, put here, is held by every fleet target: none is left to upload it to.
+    pub async fn uploaded(&self, digest: &BlobDigest) -> bool {
+        let inventory = self.inventory.lock().await;
+        inventory.known.contains(digest) && !inventory.pending.contains_key(digest)
     }
     pub fn from_config(state_dir: &Path, fleet: &[BlobStoreConfig]) -> Result<Self, String> {
         let stores = fleet
@@ -871,6 +883,8 @@ impl TieredBlobStore {
             missing.remove(target);
             if missing.is_empty() {
                 inventory.pending.remove(digest);
+                // No receiver is no one to tell.
+                drop(self.uploaded.send(digest.clone()));
             }
         }
     }

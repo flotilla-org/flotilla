@@ -114,6 +114,9 @@ pub struct DockerAgentSettings {
     pub runtime_root: PathBuf,
     pub executable: PathBuf,
 }
+/// Readiness signals a receiver has not taken yet; one that falls further behind is told it lagged.
+#[cfg(unix)]
+const AGENT_READINESS_CAPACITY: usize = 64;
 /// Repository of the tags naming local crew images for the drydock layer build.
 #[cfg(unix)]
 const AGENT_IMAGE_BASE_REPOSITORY: &str = "flotilla-agent-base";
@@ -196,6 +199,10 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
 
     fn image_build_service(&self, builder: super::OwnedBuilderSettings) -> Option<Arc<dyn super::ImageBuildService>> {
         Some(Arc::new(super::docker_image::OwnedBuildKitService::new(self.inner.runner.clone(), builder)))
+    }
+    #[cfg(unix)]
+    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
+        Some(self.inner.readiness.subscribe())
     }
     fn local_image_cache(&self) -> Option<&dyn super::LocalImageCache> {
         Some(self)
@@ -304,7 +311,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 )
                 .await?;
             let result = async {
-                let lease = self.inner.agent_for(handle.backing_id(), &directory).await?;
+                let lease = self.inner.agent_for(&id, handle.backing_id(), &directory).await?;
                 lease.runner.configure_environment(self.inner.env_vars(handle.backing_id()).await?.into_iter().collect()).await?;
                 lease.runner.push_tools(&opts.tools).await?;
                 let mut mounts = handle.provisioned_mounts();
@@ -397,17 +404,10 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                         if !matches!(provider_observation(inner.runner.as_ref(), &backing).await?.state, super::ObservationState::Running) {
                             return Ok(None);
                         }
-                        let lease = inner.agent_for(&backing, &directory).await?;
+                        let id = EnvironmentId::new(id);
+                        let lease = inner.agent_for(&id, &backing, &directory).await?;
                         lease.runner.configure_environment(inner.env_vars(&backing).await?.into_iter().collect()).await?;
-                        Ok::<_, String>(Some(inner.environment_with_agent(
-                            EnvironmentId::new(id),
-                            ImageId::new(base),
-                            None,
-                            backing,
-                            name,
-                            mounts,
-                            lease,
-                        )))
+                        Ok::<_, String>(Some(inner.environment_with_agent(id, ImageId::new(base), None, backing, name, mounts, lease)))
                     }
                     .await;
                     (index, result)
@@ -510,6 +510,9 @@ pub(super) struct DockerEnvironmentProviderInner {
     agent_bytes: Arc<tokio::sync::OnceCell<Vec<u8>>>,
     #[cfg(unix)]
     agents: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Arc<AgentLease>>>>>,
+    /// Each environment whose agent supervision restored its agent.
+    #[cfg(unix)]
+    readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
 }
 
 impl DockerEnvironmentProviderInner {
@@ -530,6 +533,8 @@ impl DockerEnvironmentProviderInner {
             agents: Default::default(),
             #[cfg(unix)]
             agent_bytes: Default::default(),
+            #[cfg(unix)]
+            readiness: tokio::sync::broadcast::channel(AGENT_READINESS_CAPACITY).0,
         }
     }
 
@@ -1508,7 +1513,12 @@ impl DockerEnvironmentProviderInner {
             .map(|_| ())
     }
 
-    async fn agent_for(self: &Arc<Self>, container: &str, directory: &Path) -> Result<Arc<AgentLease>, String> {
+    async fn agent_for(
+        self: &Arc<Self>,
+        environment: &EnvironmentId,
+        container: &str,
+        directory: &Path,
+    ) -> Result<Arc<AgentLease>, String> {
         let cell = self.agents.lock().await.entry(container.into()).or_default().clone();
         let lease = cell
             .get_or_try_init(|| async {
@@ -1540,7 +1550,8 @@ impl DockerEnvironmentProviderInner {
                 };
                 let agent = Arc::new(AgentRunner::new(connector, directory.join("host")));
                 super::VesselAgent::ready(&agent).await?;
-                let (inner, backing, watched) = (Arc::downgrade(self), container.to_string(), agent.clone());
+                let (inner, backing, watched, environment) =
+                    (Arc::downgrade(self), container.to_string(), agent.clone(), environment.clone());
                 let supervisor = tokio::spawn(async move {
                     let mut delay = Duration::from_secs(2);
                     loop {
@@ -1571,8 +1582,10 @@ impl DockerEnvironmentProviderInner {
                                     Ok(_) => super::VesselAgent::ready(&watched).await,
                                     Err(error) => Err(format!("restart the vessel agent: {error}")),
                                 };
-                                if let Err(error) = restored {
-                                    tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy and not restored");
+                                match restored {
+                                    // No receiver is no one to tell.
+                                    Ok(()) => drop(inner.readiness.send(environment.clone())),
+                                    Err(error) => tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy and not restored"),
                                 }
                             }
                             Err(error) => {
@@ -2142,6 +2155,32 @@ mod adoption_tests {
         .unwrap();
     }
 
+    // An agent that comes back is told once its supervision restores it: what waits on it (its
+    // environment's host tools and daemon forward) is delivered then.
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_agent_is_signalled_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Inventory::default());
+        let directory = root.path().join("vessel");
+        std::fs::create_dir_all(directory.join("guest")).unwrap();
+        std::fs::create_dir_all(directory.join("host")).unwrap();
+        engine.rows.lock().unwrap().push(("vessel".into(), directory.join("guest")));
+        let memory = MemoryAgent::new();
+        let shared = memory.clone();
+        let provider = DockerEnvironmentProvider::new(engine.clone())
+            .with_agent_settings(DockerAgentSettings { runtime_root: root.path().into(), executable: root.path().join("agent") })
+            .with_agent_connector(Arc::new(move |_| shared.clone()));
+        let mut readiness = provider.agent_readiness().expect("Docker supervises its agents");
+        let handles = provider.list().await.unwrap();
+        assert!(handles[0].agent().ready().await.is_ok());
+        memory.stop();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(readiness.try_recv().is_err(), "an agent down is not ready");
+        memory.restart();
+        let ready = tokio::time::timeout(Duration::from_secs(120), readiness.recv()).await.expect("signalled").unwrap();
+        assert_eq!(ready, EnvironmentId::new("vessel"));
+    }
+
     struct GatedConnector {
         entered: Arc<tokio::sync::Notify>,
     }
@@ -2171,12 +2210,15 @@ mod adoption_tests {
         }));
         let inner = provider.inner.clone();
         let slow_directory = root.path().join("slow");
-        let slow = tokio::spawn(async move { inner.agent_for("slow", &slow_directory).await });
+        let slow = tokio::spawn(async move { inner.agent_for(&EnvironmentId::new("slow"), "slow", &slow_directory).await });
         entered.notified().await;
-        let healthy = tokio::time::timeout(Duration::from_secs(1), provider.inner.agent_for("healthy", &root.path().join("healthy")))
-            .await
-            .unwrap()
-            .unwrap();
+        let healthy = tokio::time::timeout(
+            Duration::from_secs(1),
+            provider.inner.agent_for(&EnvironmentId::new("healthy"), "healthy", &root.path().join("healthy")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         healthy.runner.healthy().await.unwrap();
         slow.abort();
     }

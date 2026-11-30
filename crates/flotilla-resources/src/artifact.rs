@@ -105,6 +105,9 @@ pub struct ArtifactSpec {
     #[builder(default)]
     #[serde(default)]
     pub pinned: bool,
+    /// When the writer's upload of the body to its fleet tier landed; none until it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<DateTime<Utc>>,
 }
 
 #[cfg(test)]

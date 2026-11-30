@@ -4,7 +4,7 @@
 pub(super) const AGGREGATOR_CONTROLLER: &str = "aggregator";
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, PoisonError},
@@ -47,7 +47,7 @@ use super::discovery::{
     observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, LocalProvisioningProfile, ProbeListings, SshHostProfile,
 };
 use super::docker::DockerControllerRuntime;
-use super::environments::reconcile_provisioned_environments;
+use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
 use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
@@ -61,6 +61,106 @@ use crate::{
 };
 
 pub(super) const MANIFEST_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the heads of the charter sources this host reads are fetched: the provider edge
+/// charter reconciliation wakes on.
+pub(super) const CHARTER_HEAD_POLL: Duration = Duration::from_secs(5);
+
+/// Fetches the followed charter heads every [`CHARTER_HEAD_POLL`].
+pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
+    spawn_periodic_task("charter heads", CHARTER_HEAD_POLL, PeriodicTaskStart::AfterInterval, move || {
+        let daemon = Arc::clone(&daemon);
+        async move { daemon.observe_charter_heads().await }
+    })
+}
+
+/// Reconciles bound project charters, their image layers and cache retention at the start, then
+/// whenever a charter source's head moves, a Project's spec changes or a Repository changes. A
+/// watch that fails or ends is made again on [`LOCAL_RETRY_BACKOFF`], and the pass runs again then.
+pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("charter manifests"), async move {
+        let mut moved = daemon.charter_heads_moved();
+        let mut lost = 0;
+        loop {
+            if lost > 0 {
+                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
+            }
+            let backend = daemon.resource_backend();
+            let watches = async {
+                let projects = backend.including_replicas::<flotilla_resources::Project>(&namespace).watch().await?;
+                let repositories = backend.including_replicas::<flotilla_resources::Repository>(&namespace).watch().await?;
+                Ok::<_, ResourceError>((projects, repositories))
+            };
+            let (mut projects, mut repositories) = match watches.await {
+                Ok(watches) => watches,
+                Err(error) => {
+                    lost += 1;
+                    warn!(%error, lost, "watch charter inputs failed");
+                    continue;
+                }
+            };
+            // Each Project's spec as last seen: its status is the pass's own write.
+            let mut specs = BTreeMap::<String, String>::new();
+            loop {
+                if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
+                    warn!(%error, "bound project charter reconciliation failed");
+                }
+                let woken = loop {
+                    tokio::select! {
+                        _ = moved.recv() => break true,
+                        event = projects.next() => match event {
+                            Some(Ok(event)) => {
+                                if project_spec_changed(&mut specs, &event) {
+                                    break true;
+                                }
+                            }
+                            Some(Err(error)) => {
+                                warn!(%error, "project watch failed; resubscribing");
+                                break false;
+                            }
+                            None => break false,
+                        },
+                        event = repositories.next() => match event {
+                            Some(Ok(_)) => break true,
+                            Some(Err(error)) => {
+                                warn!(%error, "repository watch failed; resubscribing");
+                                break false;
+                            }
+                            None => break false,
+                        },
+                    }
+                };
+                if !woken {
+                    break;
+                }
+                lost = 0;
+            }
+            lost += 1;
+        }
+    }))
+}
+
+/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording it.
+fn project_spec_changed(
+    specs: &mut BTreeMap<String, String>,
+    event: &flotilla_resources::ReadWatchEvent<flotilla_resources::Project>,
+) -> bool {
+    use flotilla_resources::ReadWatchEvent;
+    match event {
+        ReadWatchEvent::Added(object) | ReadWatchEvent::Modified(object) => {
+            let spec = serde_json::to_string(&object.object.spec).unwrap_or_default();
+            specs.insert(object.object.metadata.name.clone(), spec.clone()) != Some(spec)
+        }
+        ReadWatchEvent::Deleted(object) => {
+            specs.remove(&object.object.metadata.name);
+            true
+        }
+        ReadWatchEvent::DeletedByName { tombstone, .. } => {
+            specs.remove(&tombstone.name);
+            true
+        }
+    }
+}
 
 pub(super) const CONVOY_ENSURE_CONDITION_TYPE: &str = "Controller/standing_convoy_ensure";
 
@@ -920,20 +1020,51 @@ where
     (task, ready_rx)
 }
 
+/// The provider-edge liveness poll of this home's provisioned environments, every `interval`, and
+/// one environment's reconcile each time its provider's supervision restores its agent. A
+/// readiness signal missed by lagging runs the whole pass.
 pub(super) fn spawn_provisioned_environment_reconciliation_task(
     state: Arc<ControllerRuntimeState>,
     namespace: String,
     interval: Duration,
 ) -> JoinHandle<()> {
-    spawn_periodic_task("provisioned environments", interval, PeriodicTaskStart::AfterInterval, move || {
-        let state = Arc::clone(&state);
-        let namespace = namespace.clone();
-        async move {
-            if let Err(error) = reconcile_provisioned_environments(&state, &namespace).await {
+    let readiness =
+        state.local_registry.environment_providers.iter().filter_map(|(_, provider)| provider.agent_readiness()).map(|receiver| {
+            futures::stream::unfold(receiver, |mut receiver| async move {
+                match receiver.recv().await {
+                    Ok(environment) => Some((Some(environment), receiver)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((None, receiver)),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                }
+            })
+            .boxed()
+        });
+    let mut readiness = futures::stream::select_all(readiness);
+    tokio::spawn(attributed(caller("provisioned environments"), async move {
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let ready = tokio::select! {
+                _ = ticker.tick() => None,
+                Some(ready) = readiness.next() => ready,
+            };
+            let reconciled = match &ready {
+                Some(environment) => {
+                    reconcile_agent_ready_environment(&state, &namespace, environment)
+                        .instrument(tracing::info_span!("agent_ready", environment = %environment))
+                        .await
+                }
+                None => {
+                    reconcile_provisioned_environments(&state, &namespace)
+                        .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
+                        .await
+                }
+            };
+            if let Err(error) = reconciled {
                 warn!(%error, "failed to reconcile provisioned environment registrations");
             }
         }
-    })
+    }))
 }
 
 pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
