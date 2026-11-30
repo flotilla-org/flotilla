@@ -10,9 +10,15 @@ use std::{
 };
 
 use flotilla_resources::{
-    artifact_records::ArtifactRecords, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
-    observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
-    vessel_records::VesselRecord, Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
+    artifact_records::ArtifactRecords,
+    forge_records::ForgeRecords,
+    lifecycle_reads::LifecycleReads,
+    observation_records::ObservationRecords,
+    project_records::ProjectRecords,
+    repository_records::RepositoryRecords,
+    terminal_records::{newest_launches, TerminalRecord},
+    vessel_records::VesselRecord,
+    Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::reads::carry;
 use flotilla_schema_sqlite::stream::Service;
@@ -128,28 +134,13 @@ impl KeyedReads {
         found(backend.definitions::<K>(namespace).get(name).await)
     }
 
-    /// The sessions holding `role` in work `work` of `convoy`: those of the work's newest vessel
-    /// launch at each home this store holds, since the vessel is homed where it was placed, one
-    /// index read per home.
+    /// The sessions holding `role` in work `work` of `convoy` ([`seat_launches`]).
     pub async fn work_sessions(&self, convoy: &str, convoy_home: &str, work: &str, role: &str) -> Result<Vec<String>, String> {
         let (convoy, convoy_home, work, role) = (convoy.to_owned(), convoy_home.to_owned(), work.to_owned(), role.to_owned());
-        let mut homes = self.homes();
-        homes.insert(convoy_home.clone());
+        let homes = self.homes();
         self.blocking(move |reads| {
-            let (vessels, terminals) = (reads.vessels()?, reads.terminals()?);
-            let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy), &work);
-            let mut sessions = Vec::new();
-            for home in &homes {
-                let Some(vessel) = vessels.newest(&convoy, &convoy_home, &launch_of, Some(home))? else { continue };
-                sessions.extend(
-                    terminals
-                        .of_vessel(&vessel.name)?
-                        .into_iter()
-                        .filter(|launch| launch.role == role)
-                        .map(|launch| launch.session_name().to_owned()),
-                );
-            }
-            Ok(sessions)
+            let launches = seat_launches(reads, &homes, &convoy, &convoy_home, &work, &role)?;
+            Ok(launches.iter().map(|launch| launch.session_name().to_owned()).collect())
         })
         .await
         .inspect_err(|error| tracing::debug!(%error, "a convoy role's sessions could not be read"))
@@ -180,23 +171,20 @@ impl KeyedReads {
     }
 
     /// Convoy launch `name` as framing reads it: this home's record, else the first another home
-    /// holds, and whether any home's has not ended. A launch whose record cannot be read keeps its
-    /// project and no workflow.
+    /// holds. A launch whose record cannot be read keeps its project and no workflow.
     pub async fn framed_convoy(&self, name: &str) -> Result<Option<crate::framing::FramedConvoy>, String> {
         let (name, here) = (name.to_owned(), self.home.clone());
         self.blocking(move |reads| {
             let listing = reads.convoys()?.named(&name, None)?;
-            let live = listing.records.iter().any(|record| record.ended.is_none()) || !listing.unreadable.is_empty();
             let held = listing.records.iter().find(|record| record.home == here).or(listing.records.first());
             Ok(match held {
                 Some(record) => Some(crate::framing::FramedConvoy {
                     home: record.home.clone(),
                     project: record.project.clone(),
                     snapshot: Some(record.admission.workflow_snapshot.clone()),
-                    live,
                 }),
                 None => listing.unreadable.iter().find(|launch| launch.home == here).or(listing.unreadable.first()).map(|launch| {
-                    crate::framing::FramedConvoy { home: launch.home.clone(), project: launch.project.clone(), snapshot: None, live }
+                    crate::framing::FramedConvoy { home: launch.home.clone(), project: launch.project.clone(), snapshot: None }
                 }),
             })
         })
@@ -234,14 +222,23 @@ fn found<T>(read: Result<T, ResourceError>) -> Result<Option<T>, ResourceError> 
     }
 }
 
-/// The work holding `role` in `convoy`'s workflow snapshot.
-pub fn snapshot_work(convoy: &ResourceObject<Convoy>, role: &str) -> Option<String> {
-    let status = convoy.status.as_ref()?;
-    status
-        .workflow_snapshot
-        .as_ref()?
-        .vessels
-        .iter()
-        .find(|vessel| vessel.crew.iter().any(|crew| crew.role == role))
-        .map(|vessel| vessel.name.clone())
+/// The newest launch of each agent session holding `role` in work `work` of convoy `convoy`
+/// homed at `convoy_home`: those of the work's newest vessel launch at each of `homes` and the
+/// convoy's home, since a vessel is homed where it was placed, one index read per home.
+pub(crate) fn seat_launches(
+    reads: &dyn LifecycleReads,
+    homes: &BTreeSet<String>,
+    convoy: &str,
+    convoy_home: &str,
+    work: &str,
+    role: &str,
+) -> Result<Vec<TerminalRecord>, String> {
+    let (vessels, terminals) = (reads.vessels()?, reads.terminals()?);
+    let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), work);
+    let mut launches = Vec::new();
+    for home in homes.iter().map(String::as_str).chain([convoy_home]).collect::<BTreeSet<_>>() {
+        let Some(vessel) = vessels.newest(convoy, convoy_home, &launch_of, Some(home))? else { continue };
+        launches.extend(terminals.of_vessel(&vessel.name)?.into_iter().filter(|launch| launch.role == role));
+    }
+    Ok(newest_launches(launches).into_values().collect())
 }

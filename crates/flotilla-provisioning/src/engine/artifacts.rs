@@ -29,8 +29,4 @@ impl flotilla_resources::artifact_records::ArtifactRecords for EngineArtifacts {
     async fn artifact(&self, name: &str) -> Result<Option<flotilla_resources::engine_records::Record<Artifact>>, String> {
         flotilla_resources::engine_records::KindRecords::<Artifact>::get(self, name).await
     }
-
-    async fn changes(&self) -> Result<futures::stream::BoxStream<'_, ()>, String> {
-        flotilla_resources::engine_records::KindRecords::<Artifact>::changes(self).await
-    }
 }

@@ -483,7 +483,6 @@ pub(super) async fn daemon_with_decided_store(
             let DecidedPorts {
                 records,
                 observations,
-                observation_records,
                 observation_failures,
                 change_request_branches,
                 source_observers,
@@ -502,7 +501,6 @@ pub(super) async fn daemon_with_decided_store(
                 service: store,
                 records,
                 observations,
-                observation_records,
                 observation_failures,
                 change_request_branches,
                 source_observers,

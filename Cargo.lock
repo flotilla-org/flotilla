@@ -2875,6 +2875,7 @@ dependencies = [
  "flotilla-engine-store",
  "flotilla-protocol",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-schema-sqlite",
  "flotilla-store",

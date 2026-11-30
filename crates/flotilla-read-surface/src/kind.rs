@@ -45,27 +45,6 @@ fn counted<R: Resource, T>(shape: ReadShape, read: Result<Vec<T>, String>) -> Re
     read.map_err(ResourceError::other)
 }
 
-/// An engine record as a resource in `namespace`: the labels and annotations its port rebuilds,
-/// its creation time, and no merge metadata, owner references or finalizers.
-pub fn record_object<R: Resource>(namespace: &str, record: Record<R>) -> ResourceObject<R> {
-    ResourceObject {
-        metadata: ObjectMeta {
-            name: record.name,
-            namespace: namespace.to_owned(),
-            resource_version: record.version.to_string(),
-            labels: record.labels,
-            annotations: record.annotations,
-            owner_references: Vec::new(),
-            finalizers: Vec::new(),
-            deletion_timestamp: None,
-            creation_timestamp: record.created_at,
-            merge: None,
-        },
-        spec: record.spec,
-        status: record.status,
-    }
-}
-
 /// The kind's built-ins in `namespace`, each as a local read.
 fn builtin_reads<R: Resource>(namespace: &str, name: Option<&str>) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
     let kind = R::API_PATHS.kind;
@@ -145,7 +124,7 @@ impl<R: Resource> KindReads<R> {
         } else {
             ResourceProvenance::Replica { origin_root: NodeId::new(record.home.clone()), last_synced_at: flotilla_resources::clock::now() }
         };
-        ReadResourceObject { object: record_object(namespace, record), provenance }
+        ReadResourceObject { object: record.into_object(namespace), provenance }
     }
 
     /// `records` as reads, followed by the built-ins (those named `name`, when given).
@@ -176,7 +155,7 @@ impl<R: Resource> KindReads<R> {
             .await?
             .into_iter()
             .filter(|record| record.home == home && !is_builtin::<R>(&record.name))
-            .map(|record| record_object(namespace, record))
+            .map(|record| record.into_object(namespace))
             .collect())
     }
 
@@ -484,7 +463,7 @@ impl<R: Resource> KindReads<R> {
             .apply(&meta.name, version, &meta.labels, &meta.annotations, spec)
             .await
             .map_err(|error| write_error(&meta.name, error))?;
-        Ok(record_object(namespace, record))
+        Ok(record.into_object(namespace))
     }
 
     /// Why `verb` on `name` fails when this home holds no copy: other homes' copies, named, since
@@ -511,7 +490,7 @@ impl<R: Resource> KindReads<R> {
                 Err(_) => return Err(ResourceError::conflict(name, "stale resourceVersion")),
             };
             match self.records.set_status(name, version, status).await {
-                Ok(record) => return Ok(record_object(namespace, record)),
+                Ok(record) => return Ok(record.into_object(namespace)),
                 Err(WriteError::Stale) => continue,
                 Err(WriteError::Failed(reason)) => return Err(ResourceError::other(reason)),
             }

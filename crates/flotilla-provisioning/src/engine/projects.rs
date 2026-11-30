@@ -612,10 +612,6 @@ impl flotilla_resources::project_records::ProjectRecords for EngineProjects {
     async fn project(&self, name: &str) -> Result<Option<Record<Project>>, String> {
         KindRecords::<Project>::get(self, name).await
     }
-
-    async fn changes(&self) -> Result<BoxStream<'_, ()>, String> {
-        KindRecords::<Project>::changes(self).await
-    }
 }
 
 #[cfg(test)]

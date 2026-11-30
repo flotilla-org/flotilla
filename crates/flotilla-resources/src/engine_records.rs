@@ -26,6 +26,29 @@ pub struct Record<R: crate::Resource> {
     pub status: Option<R::Status>,
 }
 
+impl<R: crate::Resource> Record<R> {
+    /// The record as a resource in `namespace`: the labels and annotations its port rebuilds, its
+    /// creation time, and no merge metadata, owner references or finalizers.
+    pub fn into_object(self, namespace: &str) -> crate::ResourceObject<R> {
+        crate::ResourceObject {
+            metadata: crate::ObjectMeta {
+                name: self.name,
+                namespace: namespace.to_owned(),
+                resource_version: self.version.to_string(),
+                labels: self.labels,
+                annotations: self.annotations,
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: self.created_at,
+                merge: None,
+            },
+            spec: self.spec,
+            status: self.status,
+        }
+    }
+}
+
 impl<R: crate::Resource> std::fmt::Debug for Record<R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

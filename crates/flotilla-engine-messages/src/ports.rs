@@ -17,19 +17,19 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Condition, Kind};
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
-    convoy_records::ConvoyRecord,
-    crew_role_address,
-    engine_records::Record,
-    evaluate_leaf,
-    lifecycle_reads::LifecycleReads,
-    terminal_records::{newest_launches, TerminalRecord},
+    convoy_records::ConvoyRecord, crew_role_address, evaluate_leaf, lifecycle_reads::LifecycleReads, terminal_records::TerminalRecord,
     ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ResourceObject,
     TerminalSession, ThreeValue, WorkLeafSubject,
 };
 use flotilla_store::{ResourceBackend, WeakResourceBackend};
 use tracing::{info_span, Instrument};
 
-use super::{framing::snapshot_work, keyed_reads::KeyedReads, roles::FleetRoles, view::condition_leaf};
+use super::{
+    framing::snapshot_work,
+    keyed_reads::{seat_launches, KeyedReads},
+    roles::FleetRoles,
+    view::condition_leaf,
+};
 
 /// The backend a port reads, while it is alive: the backend holds the Message path, which holds
 /// these ports, so they hold it weakly.
@@ -144,7 +144,7 @@ fn route_over(
         let Some(convoy) = reads.convoys()?.get(&holder.convoy, Some(&holder.convoy_home))? else { continue };
         let mut addresses = Vec::new();
         let work = holder.work();
-        if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy, work, &launch.role)?, &launch) {
+        if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy.name, &convoy.home, work, &launch.role)?, &launch) {
             // A standing generation's record name holds `/`; the address escapes it.
             addresses.push(crew_role_address(&convoy.project, &convoy.name, work, &launch.role));
         }
@@ -170,25 +170,6 @@ fn route_over(
 fn sole_live(launches: &[TerminalRecord], launch: &TerminalRecord) -> bool {
     let mut live = launches.iter().filter(|other| other.is_agent() && !other.ended());
     live.next().is_some_and(|only| only.name == launch.name && only.home == launch.home) && live.next().is_none()
-}
-
-/// The newest launch of each agent session holding `role` in `work` of `convoy`: those of the work's
-/// newest vessel launch at each home, since a vessel is homed where it was placed.
-fn seat_launches(
-    reads: &dyn LifecycleReads,
-    homes: &BTreeSet<String>,
-    convoy: &ConvoyRecord,
-    work: &str,
-    role: &str,
-) -> Result<Vec<TerminalRecord>, String> {
-    let (vessels, terminals) = (reads.vessels()?, reads.terminals()?);
-    let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), work);
-    let mut sessions = Vec::new();
-    for home in homes.iter().chain([&convoy.home]).collect::<BTreeSet<_>>() {
-        let Some(vessel) = vessels.newest(&convoy.name, &convoy.home, &launch_of, Some(home))? else { continue };
-        sessions.extend(terminals.of_vessel(&vessel.name)?.into_iter().filter(|session| session.role == role));
-    }
-    Ok(newest_launches(sessions).into_values().collect())
 }
 
 /// Whether `launch`, crew of `convoy`, holds its project's role named as its own: `convoy` is a
@@ -218,7 +199,7 @@ fn standing_holder(
     let mut crew = Vec::new();
     for vessel in &convoy.admission.workflow_snapshot.vessels {
         for member in &vessel.crew {
-            crew.extend(seat_launches(reads, homes, convoy, &vessel.name, &member.role)?);
+            crew.extend(seat_launches(reads, homes, &convoy.name, &convoy.home, &vessel.name, &member.role)?);
         }
     }
     Ok(sole_live(&crew, launch))
@@ -267,26 +248,6 @@ impl RecordConditions {
     }
 }
 
-/// `record` as a resource object in `namespace`, for the leaf subjects that read one.
-fn object<R: flotilla_resources::Resource>(namespace: &str, record: Record<R>) -> ResourceObject<R> {
-    ResourceObject {
-        metadata: flotilla_resources::ObjectMeta {
-            name: record.name,
-            namespace: namespace.to_owned(),
-            resource_version: record.version.to_string(),
-            labels: record.labels,
-            annotations: record.annotations,
-            owner_references: Vec::new(),
-            finalizers: Vec::new(),
-            deletion_timestamp: None,
-            creation_timestamp: record.created_at,
-            merge: None,
-        },
-        spec: record.spec,
-        status: record.status,
-    }
-}
-
 #[async_trait]
 impl ConditionReads for RecordConditions {
     async fn value(&self, namespace: &str, condition: &Condition) -> Result<ThreeValue, String> {
@@ -314,7 +275,7 @@ impl ConditionReads for RecordConditions {
                 evaluate(subject.as_ref().map(|subject| subject as &dyn LeafSubject))
             }
             LeafAddress::ChangeRequest { .. } => {
-                let record = ports.observations.change_request(&named()?).await?.map(|record| object(namespace, record));
+                let record = ports.observations.change_request(&named()?).await?.map(|record| record.into_object(namespace));
                 let now = self.clock.now();
                 let subject = record.as_ref().map(|change_request| ChangeRequestLeafSubject {
                     change_request,
@@ -324,13 +285,13 @@ impl ConditionReads for RecordConditions {
                 evaluate(subject.as_ref().map(|subject| subject as &dyn LeafSubject))
             }
             LeafAddress::Issue { .. } => {
-                let record = ports.observations.issue(&named()?).await?.map(|record| object(namespace, record));
+                let record = ports.observations.issue(&named()?).await?.map(|record| record.into_object(namespace));
                 let now = self.clock.now();
                 let subject = record.as_ref().map(|issue| IssueLeafSubject { issue, now, stale_after: issue_stale_after });
                 evaluate(subject.as_ref().map(|subject| subject as &dyn LeafSubject))
             }
             LeafAddress::Artifact { .. } => {
-                let record = ports.artifacts.artifact(&named()?).await?.map(|record| object(namespace, record));
+                let record = ports.artifacts.artifact(&named()?).await?.map(|record| record.into_object(namespace));
                 evaluate(record.as_ref().map(ArtifactLeafSubject).as_ref().map(|subject| subject as &dyn LeafSubject))
             }
             // Usage retired (#3824): a stored usage condition still decodes, and admission refuses it.

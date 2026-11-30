@@ -32,8 +32,6 @@ pub struct FramedConvoy {
     pub project: String,
     /// The workflow it was admitted with; none for a launch whose record cannot be read.
     pub snapshot: Option<WorkflowSnapshot>,
-    /// Whether any home's record of it has not ended.
-    pub live: bool,
 }
 
 /// A terminal session's newest launch as framing reads it, with the convoy its vessel serves.

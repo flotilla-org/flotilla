@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
-    ObjectMeta, ReadResourceObject, ReadWatchEvent,
+    ReadResourceObject, ReadWatchEvent,
 };
 use futures::{stream::BoxStream, FutureExt, StreamExt};
 use serde_json::{Map, Value};
@@ -1092,22 +1092,7 @@ pub fn record_index_keys<T: Resource>(record: &Record<T>) -> Result<Vec<(String,
 /// An engine record as a resource in `namespace`: the labels and annotations its port rebuilds,
 /// its creation time, and no merge metadata, owner references or finalizers.
 pub(crate) fn record_object<T: Resource>(namespace: &str, record: Record<T>) -> ResourceObject<T> {
-    ResourceObject {
-        metadata: ObjectMeta {
-            name: record.name,
-            namespace: namespace.to_owned(),
-            resource_version: record.version.to_string(),
-            labels: record.labels,
-            annotations: record.annotations,
-            owner_references: Vec::new(),
-            finalizers: Vec::new(),
-            deletion_timestamp: None,
-            creation_timestamp: record.created_at,
-            merge: None,
-        },
-        spec: record.spec,
-        status: record.status,
-    }
+    record.into_object(namespace)
 }
 
 /// What a watcher last read of each name, and the record it was read from; the built-ins have none.

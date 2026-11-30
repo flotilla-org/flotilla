@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-pub use kind::{record_object, ApplyMeta, KindReads, BUILTIN_VERSION};
+pub use kind::{ApplyMeta, KindReads, BUILTIN_VERSION};
 pub use value::{
     object_value, read_object_value, DynamicResourceDelete, DynamicResourceList, DynamicResourceObject, DynamicResourceWatch,
     DynamicWatchRequest,

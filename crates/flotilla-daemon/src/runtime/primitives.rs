@@ -1081,7 +1081,9 @@ fn awaited(awaiting: &std::sync::Mutex<BTreeSet<String>>, home: &str) -> bool {
 /// records that hold receipts, the senders' awaiting records, and convoys,
 /// whose ends withdraw the messages pending to their seats.
 fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> BTreeSet<flotilla_schema::KindCode> {
-    use flotilla_provisioning::stored::{artifact::ArtifactRecord, definition::FleetDesignationDefinition, forge_observation};
+    use flotilla_provisioning::stored::{
+        artifact::ArtifactRecord, definition::FleetDesignationDefinition, forge_observation, project::ProjectDefinition,
+    };
     use flotilla_schema::Kind;
     use flotilla_state_machines::{
         machines::{
@@ -1096,8 +1098,9 @@ fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRead
         Resource::<Person>::CODE,
         Resource::<Service>::CODE,
         Resource::<AwaitingReply>::CODE,
-        // The fleet roles and the records the conditions read.
+        // The fleet roles, the person roles projects declare, and the records the conditions read.
         FleetDesignationDefinition::CODE,
+        ProjectDefinition::CODE,
         forge_observation::ChangeRequestRecord::CODE,
         forge_observation::IssueRecord::CODE,
         ArtifactRecord::CODE,

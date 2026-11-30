@@ -11,9 +11,9 @@ use crate::{
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
     AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Checkout, Clone as CloneResource, Convoy, ConvoyEnsure,
     CredentialGrant, CredentialSpec, CrewDefaults, Environment, FleetDesignation, Forge, FulfilmentKind, Host, ImageBuild, ImageLayer,
-    InputMeta, Issue, ManifestRoot, Message, ObjectMeta, OwnerReference, Project, ReadResourceList, ReadWatchEvent, ReplicaCursor,
-    ReplicationClass, Repository, Resource, ResourceBackend, ResourceError, ResourceList, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, WatchEvent, WatchStart, WatchStream, WorkflowTemplate, WriterIdentity,
+    InputMeta, Issue, ManifestRoot, Message, ObjectMeta, OwnerReference, Project, ReadWatchEvent, ReplicaCursor, ReplicationClass,
+    Repository, Resource, ResourceBackend, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel, WatchEvent,
+    WatchStart, WatchStream, WorkflowTemplate, WriterIdentity,
 };
 
 pub const MANIFEST_WRITER_SOURCE: &str = "resource-manifest";
@@ -270,19 +270,6 @@ macro_rules! dispatch_manifest_apply_resource_kind {
     }};
 }
 
-/// Read the local stream position for a registered kind (including aliases).
-pub async fn current_resource_kind_position(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<crate::ResourcePosition, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, current_position_typed(backend, namespace).await)
-}
-
-async fn current_position_typed<T: Resource>(backend: &ResourceBackend, namespace: &str) -> Result<crate::ResourcePosition, ResourceError> {
-    backend.using::<T>(namespace).current_position().await
-}
-
 /// An action on one registered kind, by its resource type.
 pub trait RegisteredKindVisitor {
     fn visit<R: Resource>(&mut self);
@@ -333,25 +320,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
         .collect()
 }
 
-pub async fn query_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    query: &crate::StoreQuery,
-) -> Result<Value, ResourceError> {
-    let registered = lookup_resource_kind(requested_kind)?;
-    // Records are read through their views, as the kind's typed readers read them.
-    dispatch_resource_kind!(registered.resource, query_engine_typed(backend, namespace, query).await)
-}
-
-pub async fn list_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<DynamicResourceList, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, list_typed(backend, namespace).await)
-}
-
 pub async fn list_resource_kind_including_replicas(
     backend: &ResourceBackend,
     namespace: &str,
@@ -386,24 +354,6 @@ pub async fn get_resource_kind(
     dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, get_typed(backend, namespace, name).await)
 }
 
-pub async fn get_resource_kind_including_replicas(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-) -> Result<DynamicResourceObject, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, get_typed_including_replicas(backend, namespace, name).await)
-}
-
-pub async fn get_resource_kind_all_provenances(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-) -> Result<DynamicResourceList, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, get_all_typed(backend, namespace, name).await)
-}
-
 pub async fn delete_resource_kind(
     backend: &ResourceBackend,
     namespace: &str,
@@ -413,57 +363,9 @@ pub async fn delete_resource_kind(
     dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, delete_typed(backend, namespace, name).await)
 }
 
-/// Deliberately collect one cached replica while preserving its read-only
-/// authority boundary.
-///
-/// The stored delete is timestamped and relayed like an ordinary replica
-/// tombstone, so stale copies from other peers cannot immediately resurrect
-/// the object. A later update from the original authority remains newer and
-/// can recreate it. A kind the engine serves has no copy here to collect: its records are
-/// deleted at their home, and the request is refused naming it.
-pub async fn collect_resource_replica_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-    origin_root: &NodeId,
-) -> Result<DynamicResourceObject, ResourceError> {
-    dispatch_resource_kind!(
-        lookup_resource_kind(requested_kind)?.resource,
-        collect_replica_typed(backend, namespace, name, origin_root).await
-    )
-}
-
-pub async fn patch_resource_status(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-    status: Value,
-) -> Result<DynamicResourceObject, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, patch_status_typed(backend, namespace, name, status).await)
-}
-
-pub async fn watch_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    watch_resource_kind_with(backend, namespace, requested_kind, DynamicWatchRequest::default()).await
-}
-
-pub async fn watch_resource_kind_from(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    start: WatchStart,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    watch_resource_kind_with(backend, namespace, requested_kind, DynamicWatchRequest { start: Some(start), ..Default::default() }).await
-}
-
 /// What a dynamic watch is asked for.
 #[derive(Clone, Debug, Default)]
-pub struct DynamicWatchRequest {
+struct DynamicWatchRequest {
     /// Where to start; none lists the current members first.
     pub start: Option<WatchStart>,
     /// Every home's copies, with their provenance, rather than one per name.
@@ -475,7 +377,7 @@ pub struct DynamicWatchRequest {
 }
 
 /// A watch of `requested_kind` as `request` asks.
-pub async fn watch_resource_kind_with(
+async fn watch_resource_kind_with(
     backend: &ResourceBackend,
     namespace: &str,
     requested_kind: &str,
@@ -500,27 +402,6 @@ pub async fn watch_resource_kind_including_replicas(
     requested_kind: &str,
 ) -> Result<DynamicResourceWatch, ResourceError> {
     watch_resource_kind_with(backend, namespace, requested_kind, DynamicWatchRequest { include_replicas: true, ..Default::default() }).await
-}
-
-/// [`watch_resource_kind_including_replicas`] resumed from `start`'s cursor, which an engine-served
-/// kind's include-replicas list or watch handed out: no initial members, and first each change
-/// since. Refused for any other kind, whose overlay cursor cannot be resumed from.
-pub async fn watch_resource_kind_including_replicas_from(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    start: WatchStart,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    let request = DynamicWatchRequest { start: Some(start), include_replicas: true, bookmarks: false };
-    watch_resource_kind_with(backend, namespace, requested_kind, request).await
-}
-
-pub async fn list_resource_kind_replica_sources(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<DynamicResourceList, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, list_typed_replica_sources(backend, namespace).await)
 }
 
 pub async fn apply_resource_document(
@@ -774,75 +655,12 @@ fn unknown_kind(kind: &str) -> ResourceError {
     ResourceError::invalid(format!("unknown resource kind '{kind}' (supported: {supported})"))
 }
 
-/// [`query_resource_kind`]'s document for a kind the engine serves.
-async fn query_engine_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    query: &crate::StoreQuery,
-) -> Result<Value, ResourceError> {
-    let resource_version = replica_list_version::<T>(backend, namespace).await?;
-    let listed = backend.query_declared::<T>(namespace, query).await?;
-    let items = listed
-        .items
-        .iter()
-        .map(|item| {
-            let mut value = read_object_value(item)?;
-            value["apiVersion"] = json!(api_version(T::API_PATHS));
-            value["kind"] = json!(T::API_PATHS.kind);
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, ResourceError>>()?;
-    // The engine's position, taken before the query, is the version a watch resumes from; it has
-    // no generation. The local root is the authority a remote definitions query merges against.
-    Ok(json!({
-        "apiVersion": api_version(T::API_PATHS),
-        "kind": format!("{}List", T::API_PATHS.kind),
-        "metadata": {"resourceVersion": resource_version, "localRoot": backend.local_root()?},
-        "items": items,
-    }))
-}
-
-async fn list_typed<T: Resource>(backend: &ResourceBackend, namespace: &str) -> Result<DynamicResourceList, ResourceError> {
-    let listed = backend.using::<T>(namespace).list().await?;
-    Ok(DynamicResourceList {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: list_value::<T>(&listed)?,
-    })
-}
-
 async fn list_typed_including_replicas<T: Resource>(
     backend: &ResourceBackend,
     namespace: &str,
 ) -> Result<DynamicResourceList, ResourceError> {
     let resource_version = replica_list_version::<T>(backend, namespace).await?;
     let listed = backend.including_replicas::<T>(namespace).list().await?;
-    let items = listed.items.iter().map(read_object_value).collect::<Result<Vec<_>, _>>()?;
-    Ok(DynamicResourceList {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: json!({
-            "apiVersion": api_version(T::API_PATHS),
-            "kind": format!("{}List", T::API_PATHS.kind),
-            "metadata": {"resourceVersion": resource_version},
-            "items": items,
-        }),
-    })
-}
-
-async fn list_typed_replica_sources<T: Resource>(backend: &ResourceBackend, namespace: &str) -> Result<DynamicResourceList, ResourceError> {
-    let resource_version = replica_list_version::<T>(backend, namespace).await?;
-    let listed = backend.including_replicas::<T>(namespace).list_sources().await?;
-    dynamic_read_list::<T>(namespace, listed, resource_version)
-}
-
-fn dynamic_read_list<T: Resource>(
-    namespace: &str,
-    listed: ReadResourceList<T>,
-    resource_version: String,
-) -> Result<DynamicResourceList, ResourceError> {
     let items = listed.items.iter().map(read_object_value).collect::<Result<Vec<_>, _>>()?;
     Ok(DynamicResourceList {
         kind: T::API_PATHS.kind.to_string(),
@@ -869,27 +687,6 @@ async fn get_typed<T: Resource>(backend: &ResourceBackend, namespace: &str, name
         namespace: namespace.to_string(),
         value: object_value(&object)?,
     })
-}
-
-async fn get_typed_including_replicas<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    name: &str,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let object = backend.including_replicas::<T>(namespace).get(name).await?;
-    Ok(DynamicResourceObject {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: read_object_value(&object)?,
-    })
-}
-
-async fn get_all_typed<T: Resource>(backend: &ResourceBackend, namespace: &str, name: &str) -> Result<DynamicResourceList, ResourceError> {
-    // Positioned before the copies, as a listing is.
-    let resource_version = replica_list_version::<T>(backend, namespace).await?;
-    let listed = backend.including_replicas::<T>(namespace).get_all(name).await?;
-    dynamic_read_list::<T>(namespace, listed, resource_version)
 }
 
 async fn delete_typed<T: Resource>(backend: &ResourceBackend, namespace: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError> {
@@ -999,75 +796,6 @@ async fn retain_authoritative_name_tombstone<T: Resource>(
             .await?;
     }
     Ok(write)
-}
-
-async fn collect_replica_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    name: &str,
-    origin_root: &NodeId,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let replica = backend
-        .including_replicas::<T>(namespace)
-        .list_sources()
-        .await?
-        .items
-        .into_iter()
-        .find(|source| {
-            source.object.metadata.name == name
-                && matches!(&source.provenance, ResourceProvenance::Replica { origin_root: source_origin, .. } if source_origin == origin_root)
-        })
-        .ok_or_else(|| ResourceError::not_found(name))?;
-    if backend.engine_serves(T::API_PATHS.kind) {
-        // The engine holds one record at its home and follows it everywhere else: there is no
-        // copy here to collect, and a delete anywhere but the home would not stop the following.
-        return Err(ResourceError::invalid(format!(
-            "{} {name} is held by home {origin_root}; it is deleted at its home, not as a replica here",
-            T::API_PATHS.kind
-        )));
-    }
-    let value = read_object_value(&replica)?;
-    backend
-        .replica_writer::<T>(origin_root.clone(), namespace)
-        .apply(WatchEvent::Deleted(replica.object), flotilla_resources::clock::now())
-        .await?;
-    Ok(DynamicResourceObject {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value,
-    })
-}
-
-async fn patch_status_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    name: &str,
-    status: Value,
-) -> Result<DynamicResourceObject, ResourceError> {
-    validate_observation_decisions::<T>(&status)?;
-    let status = serde_json::from_value::<T::Status>(status)
-        .map_err(|error| ResourceError::decode(format!("decode {} status: {error}", T::API_PATHS.kind)))?;
-    let resolver = backend.using::<T>(namespace);
-    for _ in 0..3 {
-        let current = match resolver.get(name).await {
-            Err(ResourceError::NotFound { .. }) => return Err(resolver.not_held_here(name, "write").await?),
-            current => current?,
-        };
-        match resolver.update_status(name, &current.metadata.resource_version, &status).await {
-            Ok(object) => {
-                return Ok(DynamicResourceObject {
-                    kind: T::API_PATHS.kind.to_string(),
-                    plural: T::API_PATHS.plural.to_string(),
-                    namespace: namespace.to_string(),
-                    value: object_value(&object)?,
-                });
-            }
-            Err(ResourceError::Conflict { .. }) => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(ResourceError::conflict(name, "status patch retry budget exhausted"))
 }
 
 // Raw watch setup preserves the backend read deadline. Continuous consumers own
@@ -1257,20 +985,6 @@ async fn apply_typed<T: Resource>(
     })
 }
 
-fn list_value<T: Resource>(listed: &ResourceList<T>) -> Result<Value, ResourceError> {
-    let items = listed.items.iter().map(object_value).collect::<Result<Vec<_>, _>>()?;
-    let mut metadata = json!({"resourceVersion": listed.resource_version.clone()});
-    if let Some(generation) = &listed.generation {
-        metadata["generation"] = Value::String(generation.clone());
-    }
-    Ok(json!({
-        "apiVersion": api_version(T::API_PATHS),
-        "kind": format!("{}List", T::API_PATHS.kind),
-        "metadata": metadata,
-        "items": items,
-    }))
-}
-
 fn object_value<T: Resource>(object: &ResourceObject<T>) -> Result<Value, ResourceError> {
     let mut value =
         serde_json::to_value(object.to_k8s_object()).map_err(|error| ResourceError::decode(format!("encode resource object: {error}")))?;
@@ -1421,14 +1135,8 @@ mod tests {
 
     // Finite authoring contract: missing, null and string decisions are invalid;
     // both boolean choices work. Stored legacy records remain readable.
-    #[tokio::test]
-    async fn authored_host_conditions_require_observation_decisions() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        backend
-            .using::<Host>("flotilla")
-            .create(&InputMeta::builder().name("test".to_string()).build(), &HostSpec::default())
-            .await
-            .unwrap();
+    #[test]
+    fn authored_host_conditions_require_observation_decisions() {
         let condition = flotilla_resources::HostCondition::builder()
             .condition_type("Example")
             .value(flotilla_resources::ConditionValue::False)
@@ -1455,87 +1163,7 @@ mod tests {
             if !document["status"]["conditions"][0].as_object().unwrap().contains_key("blocks_forge_observation") {
                 assert!(decode_stored_resource_document(&document).is_ok(), "legacy stored conditions must decode");
             }
-            let result = patch_resource_status(&backend, "flotilla", "hosts", "test", value).await;
-            assert_eq!(result.is_ok(), valid);
         }
-    }
-
-    #[tokio::test]
-    async fn replica_source_wire_provenance_comes_from_the_store() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let local = backend.using::<Convoy>("flotilla");
-        let stale_annotations = BTreeMap::from([
-            (ORIGIN_ROOT_ANNOTATION.to_string(), "wrong-root".to_string()),
-            (LAST_SYNCED_AT_ANNOTATION.to_string(), "not-a-timestamp".to_string()),
-            ("example.com/note".to_string(), "retained".to_string()),
-        ]);
-        for annotations in [
-            BTreeMap::from([(ORIGIN_ROOT_ANNOTATION.to_string(), "wrong-root".to_string())]),
-            BTreeMap::from([(LAST_SYNCED_AT_ANNOTATION.to_string(), "not-a-timestamp".to_string())]),
-            stale_annotations.clone(),
-        ] {
-            local
-                .create(
-                    &InputMeta::builder().name("copied".to_string()).annotations(annotations.clone()).build(),
-                    &ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref("flotilla".to_string()).build(),
-                )
-                .await
-                .expect("author copied manifest");
-            let listed = list_resource_kind_replica_sources(&backend, "flotilla", "convoys").await.expect("list sources");
-            local.delete("copied").await.expect("delete copied manifest");
-            let wire = &listed.value["items"][0]["metadata"]["annotations"];
-            assert!(wire.get(ORIGIN_ROOT_ANNOTATION).is_none(), "local records must not masquerade as replicas");
-            assert!(wire.get(LAST_SYNCED_AT_ANNOTATION).is_none(), "partial provenance must not poison relay decoding");
-            assert_eq!(wire.get("example.com/note").and_then(Value::as_str), annotations.get("example.com/note").map(String::as_str));
-        }
-
-        let synced_at = Utc::now();
-        let mut tombstone = crate::ResourceTombstone {
-            name: "copied".to_string(),
-            namespace: "flotilla".to_string(),
-            resource_version: "1".to_string(),
-            annotations: stale_annotations,
-        };
-        for provenance in
-            [ResourceProvenance::Local, ResourceProvenance::Replica { origin_root: NodeId::new("actual-root"), last_synced_at: synced_at }]
-        {
-            let event = ReadWatchEvent::<Convoy>::DeletedByName { tombstone: tombstone.clone(), provenance: provenance.clone() };
-            let encoded = read_watch_event_value(&event).expect("encode name-only tombstone");
-            let annotations = &encoded["object"]["metadata"]["annotations"];
-            match provenance {
-                ResourceProvenance::Local => {
-                    assert!(annotations.get(ORIGIN_ROOT_ANNOTATION).is_none());
-                    assert!(annotations.get(LAST_SYNCED_AT_ANNOTATION).is_none());
-                }
-                ResourceProvenance::Replica { .. } => {
-                    assert_eq!(annotations[ORIGIN_ROOT_ANNOTATION], "actual-root");
-                    assert_eq!(annotations[LAST_SYNCED_AT_ANNOTATION], synced_at.to_rfc3339());
-                }
-            }
-            assert_eq!(annotations["example.com/note"], "retained");
-        }
-        // Projection must not mutate stored authored metadata.
-        assert_eq!(tombstone.annotations.remove(ORIGIN_ROOT_ANNOTATION).as_deref(), Some("wrong-root"));
-    }
-
-    #[tokio::test]
-    async fn list_resource_kind_returns_k8s_wire_list() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        backend
-            .using::<Convoy>("flotilla")
-            .create(
-                &InputMeta::builder().name("demo".to_string()).build(),
-                &ConvoySpec::builder().workflow_ref("wf".to_string()).project_ref("flotilla".to_string()).build(),
-            )
-            .await
-            .expect("create convoy");
-
-        let listed = list_resource_kind(&backend, "flotilla", "convoys").await.expect("list convoys");
-
-        assert_eq!(listed.kind, "Convoy");
-        assert_eq!(listed.value["items"][0]["apiVersion"], "flotilla.work/v1");
-        assert_eq!(listed.value["items"][0]["kind"], "Convoy");
-        assert_eq!(listed.value["items"][0]["metadata"]["name"], "demo");
     }
 
     #[tokio::test]
@@ -1568,32 +1196,6 @@ mod tests {
 
         let replicas = peer.including_replicas::<Convoy>("flotilla").list().await.expect("list peer replicas");
         assert!(replicas.items.is_empty(), "normal delete propagation must remove the peer replica");
-    }
-
-    #[tokio::test]
-    async fn host_resource_list_marks_stale_heartbeat_not_ready() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let hosts = backend.using::<Host>("flotilla");
-        let host = hosts.create(&InputMeta::builder().name("feta".to_string()).build(), &HostSpec::default()).await.expect("create host");
-        hosts
-            .update_status(
-                "feta",
-                &host.metadata.resource_version,
-                &HostStatus {
-                    capabilities: BTreeMap::new(),
-                    heartbeat_at: Some(Utc::now() - Duration::seconds(61)),
-                    ready: true,
-                    resource_store: None,
-                    ..HostStatus::default()
-                },
-            )
-            .await
-            .expect("write stale heartbeat");
-
-        let listed = list_resource_kind(&backend, "flotilla", "hosts").await.expect("list hosts");
-
-        assert_eq!(listed.value["items"][0]["status"]["ready"], false);
-        assert!(listed.value["items"][0]["status"]["heartbeat_at"].is_string());
     }
 
     #[tokio::test]
@@ -1635,7 +1237,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_kind_reports_registered_plural_names() {
         let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let error = list_resource_kind(&backend, "flotilla", "nope").await.expect_err("unknown kind should fail");
+        let error = get_resource_kind(&backend, "flotilla", "nope", "any").await.expect_err("unknown kind should fail");
         let message = error.to_string();
         assert!(message.contains("unknown resource kind 'nope'"));
         assert!(message.contains("convoys"));

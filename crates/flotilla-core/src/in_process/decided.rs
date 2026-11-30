@@ -78,7 +78,6 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     let DecidedPorts {
         records,
         observations,
-        observation_records,
         observation_failures,
         change_request_branches,
         source_observers,
@@ -95,7 +94,6 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
         service,
         records,
         observations,
-        observation_records,
         observation_failures,
         change_request_branches,
         source_observers,
