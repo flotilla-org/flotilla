@@ -81,9 +81,11 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
     assert_eq!(held.convoy(&backend).await.status.expect("status").crew_work["review"]["reviewer"].phase, receiver_phase);
     // A remote receiver home keeps its own Message store; it reads the same declarations.
     let messages = if remote {
-        EngineMessagesHome::open("remote", "flotilla", &backend)
+        EngineMessagesHome::open_reading("remote", "flotilla", &backend, Arc::clone(held.engine.convoys.reads()))
     } else {
-        EngineMessagesHome::over(Arc::clone(held.messages().service()), "flotilla", &backend)
+        let messages = EngineMessagesHome::over(Arc::clone(held.messages().service()), "flotilla", &backend);
+        messages.primitives().install_lifecycle_reads(Arc::clone(held.engine.convoys.reads())).expect("lifecycle reads");
+        messages
     };
     let home = Arc::new(ReceiverHome { messages, fail: publication_fails });
     let publisher: Arc<dyn ResourceIntentPublisher> = home.clone();

@@ -4,7 +4,6 @@ use flotilla_protocol::commands::RepositoryIdentityChange;
 use flotilla_protocol::ResourceJsonResponse;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{manifest_roots::ManifestRoots, DocumentKey, ResolutionAction};
-use flotilla_store::{get_resource_kind, ResourceBackend};
 use std::path::{Path, PathBuf};
 pub fn fallback_repo_identity(path: &Path) -> flotilla_protocol::RepoIdentity {
     flotilla_protocol::RepoIdentity { authority: "local".into(), path: path.to_string_lossy().into_owned() }
@@ -18,7 +17,7 @@ pub struct AddRepoOutcome {
 }
 
 pub(crate) async fn request_manifest_resolution(
-    backend: &ResourceBackend,
+    reads: &flotilla_read_surface::ResourceReads,
     roots: &dyn ManifestRoots,
     namespace: &str,
     kind: &str,
@@ -26,7 +25,7 @@ pub(crate) async fn request_manifest_resolution(
     action: flotilla_protocol::ManifestResolution,
     requested_by: &str,
 ) -> Result<ResourceJsonResponse, String> {
-    let object = get_resource_kind(backend, namespace, kind, name).await.map_err(|error| error.to_string())?;
+    let object = reads.get(namespace, kind, name).await.map_err(|error| error.to_string())?;
     let annotations = object
         .value
         .get("metadata")

@@ -4,6 +4,7 @@
 //! read with the `scope` and the `where` clauses that do not mention only that field. Generated
 //! clauses know which fields they mention, apart from the server's walk of the parsed condition.
 use super::{compare, Message, Row, DISTINCT};
+use crate::server::http::reads_over;
 use flotilla_protocol::table::ValueCount;
 use hegel::generators as gs;
 use serde_json::Value;
@@ -419,7 +420,7 @@ mod sources {
         let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_resources::SystemClock);
         backend.install_engine_records(Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), clock).unwrap()));
         let source = TableSource::Resource {
-            backend: backend.clone(),
+            reads: reads_over(&backend),
             kind: "AccessDelivery",
             name: "accessdeliveries".into(),
             service,

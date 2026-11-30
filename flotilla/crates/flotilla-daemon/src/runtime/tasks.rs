@@ -1342,6 +1342,7 @@ pub(super) fn spawn_aggregator_task(
                 flotilla_projections::run(
                     flotilla_projections::AggregatorContext {
                         durable: daemon.resource_backend(),
+                        reads: daemon.resource_reads(),
                         discovered: daemon.discovered_checkouts(),
                         host_name: daemon.host_name().clone(),
                         event_sink: daemon.event_sink(),

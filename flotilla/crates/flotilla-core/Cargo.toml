@@ -44,6 +44,7 @@ flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 flotilla-store-memory = { path = "../flotilla-store-memory" }
 rigging-tls = { workspace = true }
 flotilla-store = { path = "../flotilla-store" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-paths = { path = "../flotilla-paths" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-manifest = { path = "../flotilla-manifest" }

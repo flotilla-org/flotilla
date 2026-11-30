@@ -26,12 +26,12 @@ use flotilla_protocol::ProviderData;
 use flotilla_protocol::RepoIdentity;
 use flotilla_protocol::RepoSelector;
 use flotilla_protocol::ResourceJsonResponse;
+use flotilla_read_surface::DynamicResourceObject;
 use flotilla_resources::InputMeta;
 use flotilla_resources::Repository;
 use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
-use flotilla_store::DynamicResourceObject;
 use flotilla_store::ResourceBackend;
 use tokio::sync::Mutex;
 use tokio::sync::RwLock;
@@ -87,6 +87,8 @@ pub struct ExecutorActions<'a> {
     pub port: &'a dyn ExecutorActionPort,
     pub namespace: &'a std::sync::RwLock<String>,
     pub resource_backend: &'a ResourceBackend,
+    /// The generic resource read surface, through which the resource verbs write each kind.
+    pub resource_reads: &'a flotilla_read_surface::ResourceReads,
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
     pub config: &'a Arc<ConfigStore>,
     pub active_commands: &'a Arc<Mutex<HashMap<u64, CancellationToken>>>,
@@ -153,7 +155,7 @@ impl ExecutorActions<'_> {
         if let CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let result =
-                request_manifest_resolution(self.resource_backend, self.manifest_roots, namespace, kind, name, *resolution, requested_by)
+                request_manifest_resolution(self.resource_reads, self.manifest_roots, namespace, kind, name, *resolution, requested_by)
                     .await;
             self.events.finish(
                 id,
@@ -184,7 +186,7 @@ impl ExecutorActions<'_> {
     pub async fn execute_action_resource_status_patch(&self, id: u64, command: &Command) -> Result<u64, String> {
         if let CommandAction::ResourceStatusPatch { namespace, kind, name, status } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
-            let patched = flotilla_store::patch_resource_status(self.resource_backend, namespace, kind, name, status.clone()).await;
+            let patched = self.resource_reads.patch_status(namespace, kind, name, status.clone()).await;
             let result = match patched {
                 Ok(patched) => CommandValue::ResourceObject(Box::new(ResourceJsonResponse {
                     kind: patched.kind,
@@ -210,7 +212,7 @@ impl ExecutorActions<'_> {
                         "replica origin {origin_root} is connected; delete the authoritative resource instead"
                     )))
                 } else {
-                    flotilla_store::collect_resource_replica_kind(self.resource_backend, namespace, kind, name, origin_root).await
+                    self.resource_reads.collect_replica(namespace, kind, name, origin_root).await
                 };
                 match deleted {
                     Ok(deleted) => CommandValue::ResourceDeleted(Box::new(ResourceJsonResponse {
@@ -226,7 +228,7 @@ impl ExecutorActions<'_> {
                 // Serialize deletion and cleanup with adopted checkout writes.
                 let _reconciliation = self.observed_checkout_reconciliation.lock().await;
                 let deleted = async {
-                    let deleted = flotilla_store::delete_resource_kind(self.resource_backend, namespace, kind, name).await?;
+                    let deleted = self.resource_reads.delete(namespace, kind, name).await?;
                     Ok::<_, ResourceError>(deleted)
                 }
                 .await;

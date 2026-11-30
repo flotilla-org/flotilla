@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
-    ObjectMeta, ReadResourceObject, ReadWatchEvent,
+    ReadResourceObject, ReadWatchEvent,
 };
 use futures::{stream::BoxStream, FutureExt, StreamExt};
 use serde_json::{Map, Value};
@@ -82,7 +82,7 @@ impl<T: Resource> DefinitionResolver<T> {
 
     /// An engine record as a resource in this namespace.
     fn object(&self, record: Record<T>) -> ResourceObject<T> {
-        record_object(&self.namespace, record)
+        record.into_object(&self.namespace)
     }
 
     /// Every engine record of this kind read through this namespace, with the built-ins.
@@ -945,7 +945,7 @@ impl<T: Resource> DefinitionResolver<T> {
 
 /// Merge a cached set of definition sources using the same causal semantics as
 /// the store-backed resolver. No backing-store reads are needed.
-pub(crate) fn merge_cached_definitions<T: Resource>(
+pub fn merge_cached_definitions<T: Resource>(
     items: Vec<crate::ReadResourceObject<T>>,
     local_root: &NodeId,
 ) -> Result<Vec<ResourceObject<T>>, ResourceError> {
@@ -1086,28 +1086,7 @@ fn merge_reads<T: Resource>(reads: Vec<ReadResourceObject<T>>, local_root: &Node
 /// The index keys `record` is held under, as a reader's [`IndexCover`] names them.
 pub fn record_index_keys<T: Resource>(record: &Record<T>) -> Result<Vec<(String, String)>, ResourceError> {
     // The keys name no namespace.
-    crate::object_index_keys(&record_object("", record.clone()))
-}
-
-/// An engine record as a resource in `namespace`: the labels and annotations its port rebuilds,
-/// its creation time, and no merge metadata, owner references or finalizers.
-pub(crate) fn record_object<T: Resource>(namespace: &str, record: Record<T>) -> ResourceObject<T> {
-    ResourceObject {
-        metadata: ObjectMeta {
-            name: record.name,
-            namespace: namespace.to_owned(),
-            resource_version: record.version.to_string(),
-            labels: record.labels,
-            annotations: record.annotations,
-            owner_references: Vec::new(),
-            finalizers: Vec::new(),
-            deletion_timestamp: None,
-            creation_timestamp: record.created_at,
-            merge: None,
-        },
-        spec: record.spec,
-        status: record.status,
-    }
+    crate::object_index_keys(&record.clone().into_object(""))
 }
 
 /// What a watcher last read of each name, and the record it was read from; the built-ins have none.

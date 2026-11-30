@@ -51,7 +51,7 @@ pub fn run(
     issue_polling: IssuePollingHealth,
 ) -> BoxFuture<'_, Result<(), ResourceError>> {
     Box::pin(async move {
-        let durable = context.durable;
+        let (durable, reads) = (context.durable, context.reads);
         let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.convoy_engine, context.lifecycles)
             .with_discovered_checkouts(context.discovered, namespace)
             .with_agent_sessions(context.agent_sessions)
@@ -64,15 +64,15 @@ pub fn run(
         aggregator
             .run(
                 AggregatorResolvers::builder()
-                    .durable_convoys(durable.including_replicas::<Convoy>(namespace))
-                    .durable_convoy_ensures(durable.including_replicas::<flotilla_resources::ConvoyEnsure>(namespace))
-                    .durable_fulfilment_kinds(durable.including_replicas::<flotilla_resources::FulfilmentKind>(namespace))
-                    .durable_sessions(durable.including_replicas::<flotilla_resources::TerminalSession>(namespace))
-                    .durable_projects(durable.including_replicas::<Project>(namespace))
-                    .durable_fleet_designation(durable.including_replicas::<flotilla_resources::FleetDesignation>(namespace))
-                    .durable_repositories(durable.including_replicas::<Repository>(namespace))
-                    .durable_vessels(durable.including_replicas::<flotilla_resources::Vessel>(namespace))
-                    .durable_hosts(durable.including_replicas::<flotilla_resources::Host>(namespace))
+                    .durable_convoys(Box::new(reads.of::<Convoy>()?.view(namespace)))
+                    .durable_convoy_ensures(Box::new(reads.of::<flotilla_resources::ConvoyEnsure>()?.view(namespace)))
+                    .durable_fulfilment_kinds(Box::new(reads.of::<flotilla_resources::FulfilmentKind>()?.view(namespace)))
+                    .durable_sessions(Box::new(reads.of::<flotilla_resources::TerminalSession>()?.view(namespace)))
+                    .durable_projects(Box::new(reads.of::<Project>()?.view(namespace)))
+                    .durable_fleet_designation(Box::new(reads.of::<flotilla_resources::FleetDesignation>()?.view(namespace)))
+                    .durable_repositories(Box::new(reads.of::<Repository>()?.view(namespace)))
+                    .durable_vessels(Box::new(reads.of::<flotilla_resources::Vessel>()?.view(namespace)))
+                    .durable_hosts(Box::new(reads.of::<flotilla_resources::Host>()?.view(namespace)))
                     // Clone has no replication contract; remote failures arrive through Checkout status.
                     .build(),
             )
@@ -83,6 +83,8 @@ pub fn run(
 /// Runtime inputs for one supervised projection lifetime.
 pub struct AggregatorContext {
     pub durable: ResourceBackend,
+    /// The generic read surface the Aggregator keeps its resident copies from.
+    pub reads: flotilla_read_surface::ResourceReads,
     /// The checkouts this host's refresh discovered.
     pub discovered: flotilla_resources::discovered_checkouts::DiscoveredCheckouts,
     pub host_name: HostName,

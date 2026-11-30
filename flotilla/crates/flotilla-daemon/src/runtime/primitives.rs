@@ -34,7 +34,7 @@ use super::terminal::{TerminalDeliveryFailure, TerminalDeliveryOutcome};
 use chrono::Utc;
 use flotilla_address::Address;
 use flotilla_engine_messages::{
-    held_roles::{HeldRoles, RoutingChanges, RoutingInput, Touched},
+    held_roles::{touched, HeldRoles, RoutingChange, RoutingChanges},
     session_request,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
     view::turn_header,
@@ -42,7 +42,7 @@ use flotilla_engine_messages::{
 };
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
-use flotilla_resources::{terminal_records::agent_session_of, TerminalSession, VESSEL_REF_LABEL};
+use flotilla_resources::{lifecycle_reads::ChangeCursor, terminal_records::agent_session_of, TerminalSession, VESSEL_REF_LABEL};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
@@ -102,8 +102,9 @@ pub(super) struct MessageDelivery {
     holders: BTreeMap<String, Holder>,
     /// The holders of each inbox, by session name.
     inbox_holders: BTreeMap<Address, BTreeSet<String>>,
-    /// The watches that report the changes delivery reads; opened at the first pass.
-    watches: Option<tokio::task::JoinSet<()>>,
+    /// The engine's cursors over the records role routing reads; opened at the first pass.
+    /// Held in a lock only so the delivery loop is `Sync`: only the loop takes it.
+    followers: std::sync::Mutex<Option<RoutingFollowers>>,
     /// The person and service consumers' bindings the last rebind wanted.
     consumers: BTreeSet<(Address, Receiver)>,
     /// Whether the next pass rebinds though nothing it follows changed: a bind waited on an
@@ -181,7 +182,7 @@ impl MessageDelivery {
             routing,
             holders: BTreeMap::new(),
             inbox_holders: BTreeMap::new(),
-            watches: None,
+            followers: std::sync::Mutex::new(None),
             consumers: BTreeSet::new(),
             rebind_due: true,
             bound: BTreeSet::new(),
@@ -203,7 +204,7 @@ impl MessageDelivery {
         let wake = Arc::clone(&self.wake);
         let listener: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
             let (wake, awaiting) = (Arc::clone(&wake), Arc::clone(&self.awaiting_heard));
-            let kinds = delivery_kinds();
+            let kinds = delivery_kinds(self.state.daemon.lifecycle_reads().as_ref());
             Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
                 if committed.touches(&kinds) || committed.heard.iter().any(|home| awaited(&awaiting, home)) {
                     wake.notify_one();
@@ -233,7 +234,6 @@ impl MessageDelivery {
             })
         };
         self.state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
-        self.watch();
         let stops = Arc::clone(&self.state.delivery_stop);
         stops.running.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut stop = stops.requested.subscribe();
@@ -280,48 +280,51 @@ impl MessageDelivery {
         }
     }
 
-    /// Opens the watches of the old-store records delivery reads, once: role routing's records
-    /// report what each change touched to the holder view, and every change wakes a pass, as
-    /// the records the conditions read do.
-    fn watch(&mut self) {
-        if self.watches.is_some() {
-            return;
+    /// Reports to the holder view what each change role routing reads touched since the last
+    /// pass, read from the engine's cursors over those records, opened at the first pass. A kind
+    /// with no cursor, or a pass that fails, routes every session.
+    async fn follow_routing(&mut self) {
+        let reads = self.state.daemon.lifecycle_reads();
+        let changes = Arc::clone(self.routing.changes());
+        let held = self.followers.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let followers = match held {
+            Some(followers) => followers,
+            None => {
+                let followers = RoutingFollowers::open(reads.as_ref());
+                if !followers.complete() {
+                    changes.stopped();
+                }
+                followers
+            }
+        };
+        let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let mut followers = followers;
+            let touched: Result<Vec<_>, String> =
+                followers.pass().and_then(|passed| passed.iter().map(|change| touched(reads.as_ref(), change)).collect());
+            (followers, touched)
+        }))
+        .instrument(info_span!("message_delivery.follow_routing"))
+        .await;
+        match read {
+            Ok((followers, touched)) => {
+                *self.followers.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(followers);
+                match touched {
+                    Ok(touched) => touched.into_iter().for_each(|touched| changes.touched(touched)),
+                    Err(error) => {
+                        debug!(%error, "role routing's changes could not be read; every session is routed again");
+                        changes.reopened();
+                    }
+                }
+            }
+            Err(error) => {
+                warn!(%error, "role routing's followers were lost; they open again at the next pass");
+                changes.reopened();
+            }
         }
-        let backend = self.state.daemon.resource_backend();
-        let mut watches = tokio::task::JoinSet::new();
-        let changes = self.routing.changes();
-        macro_rules! watch {
-            ($kind:ty, $routing:expr) => {
-                watches.spawn(flotilla_schema::reads::inherit(watch_changes::<$kind>(
-                    backend.clone(),
-                    self.namespace.clone(),
-                    Arc::clone(&self.wake),
-                    $routing,
-                )));
-            };
-            (routing $kind:ty) => {
-                watch!($kind, Some((Arc::clone(changes), <$kind as RoutingInput>::touched as fn(&_) -> Touched)))
-            };
-        }
-        // Role routing's records (`MessageReceiverSnapshot`, the designation, the declarations
-        // validating adopted claims).
-        watch!(routing TerminalSession);
-        watch!(routing flotilla_resources::Convoy);
-        watch!(routing flotilla_resources::ConvoyEnsure);
-        watch!(routing flotilla_resources::FleetDesignation);
-        watch!(routing flotilla_resources::Project);
-        watch!(routing flotilla_resources::CrewDefaults);
-        watch!(routing flotilla_resources::Vessel);
-        // The records the conditions read, as the old store's Message controller followed them.
-        watch!(flotilla_resources::ChangeRequest, None);
-        watch!(flotilla_resources::Issue, None);
-        watch!(flotilla_resources::Artifact, None);
-        self.watches = Some(watches);
     }
 
     /// One pass; how long until the next deadline it found, if any.
     pub(super) async fn pass(&mut self) -> Result<Option<Duration>, String> {
-        self.watch();
         let wait = self.primitives.delivery_wait(&self.namespace).instrument(info_span!("message_delivery.delivery_wait")).await?;
         self.health.report_delivery_wait(wait.clone());
         if wait.is_some() {
@@ -403,6 +406,7 @@ impl MessageDelivery {
     /// whether any did.
     async fn holders(&mut self, now: Timestamp) -> Result<bool, String> {
         let roles = self.primitives.roles(&self.namespace).instrument(info_span!("message_delivery.roles")).await?;
+        self.follow_routing().await;
         let refreshed =
             self.routing.refresh(self.primitives.bindings().as_ref(), &roles).instrument(info_span!("message_delivery.bindings")).await?;
         let changed: Vec<_> = refreshed.changed.into_iter().collect();
@@ -763,17 +767,25 @@ impl MessageDelivery {
                 }
             };
             let took_up = agent.as_ref().is_some_and(|agent| agent.took_up_after(turn.submitted_at));
-            // The session's view, while it still shows the launch the turn was typed in.
+            // The session's newest launch, while it is still the launch the turn was typed in.
             let session = flotilla_resources::terminal_records::launched(&turn.consumer.id);
+            let read = self.state.daemon.lifecycle_reads().terminals().and_then(|terminals| {
+                let launch = terminals.get(session, None)?;
+                Ok(launch.map(|launch| {
+                    let observation = terminals.observations().get(&launch.name);
+                    (launch.agent_session.clone(), launch.read_view(&self.namespace, None, observation.as_ref(), None))
+                }))
+            });
             let completed = !took_up
-                && match self.state.daemon.resource_backend().using::<TerminalSession>(&self.namespace).get(session).await {
-                    Ok(terminal) => {
-                        agent_session_of(&terminal) == Some(turn.consumer.id.as_str())
+                && match read {
+                    Ok(Some((launched, terminal))) => {
+                        launched.as_deref() == Some(turn.consumer.id.as_str())
                             && terminal
                                 .status
                                 .as_ref()
                                 .is_some_and(|status| status.codex_completed_after(agent.as_ref(), turn.submitted_at))
                     }
+                    Ok(None) => false,
                     Err(error) => {
                         debug!(session = %turn.consumer.id, %error, "a held turn's session could not be read");
                         false
@@ -802,7 +814,7 @@ impl MessageDelivery {
         due: &[(String, TurnHeader)],
         held: Vec<String>,
         roles: &flotilla_engine_messages::roles::FleetRoles,
-        records: &mut flotilla_engine_messages::OldStoreRecords,
+        records: &mut flotilla_engine_messages::FramingRecords,
     ) -> Result<(), String> {
         if held.is_empty() || !due.iter().any(|(_, turn)| turn.is_operator_or_supervisor()) {
             return Ok(());
@@ -829,7 +841,7 @@ impl MessageDelivery {
         &self,
         messages: &[(String, Resource<Message>)],
         roles: &flotilla_engine_messages::roles::FleetRoles,
-        records: &mut flotilla_engine_messages::OldStoreRecords,
+        records: &mut flotilla_engine_messages::FramingRecords,
     ) -> Result<Vec<Result<TurnHeader, String>>, String> {
         self.primitives
             .spell(records, |records| messages.iter().map(|(_, resource)| turn_header(resource, roles, records)).collect())
@@ -883,7 +895,7 @@ impl MessageDelivery {
             return Ok(None);
         }
         // Framing reads the records the turns' headers name: only once a turn is due.
-        let mut records = flotilla_engine_messages::OldStoreRecords::empty(&self.namespace);
+        let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
         let (roles, loaded, headers) = async {
             let roles = self.primitives.roles(&self.namespace).await?;
             let mut loaded = Vec::new();
@@ -989,7 +1001,7 @@ struct PreparedTurn {
     /// The session's messages typed earlier and held.
     held: Vec<String>,
     roles: flotilla_engine_messages::roles::FleetRoles,
-    records: flotilla_engine_messages::OldStoreRecords,
+    records: flotilla_engine_messages::FramingRecords,
     pool: Arc<dyn flotilla_terminal::TerminalPool>,
     adapter: Option<Arc<dyn flotilla_agent::adapter::AgentAdapter>>,
 }
@@ -1068,7 +1080,10 @@ fn awaited(awaiting: &std::sync::Mutex<BTreeSet<String>>, home: &str) -> bool {
 /// The engine kinds whose commits delivery reads: messages, the consumer
 /// records that hold receipts, the senders' awaiting records, and convoys,
 /// whose ends withdraw the messages pending to their seats.
-fn delivery_kinds() -> BTreeSet<flotilla_schema::KindCode> {
+fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> BTreeSet<flotilla_schema::KindCode> {
+    use flotilla_provisioning::stored::{
+        artifact::ArtifactRecord, definition::FleetDesignationDefinition, forge_observation, project::ProjectDefinition,
+    };
     use flotilla_schema::Kind;
     use flotilla_state_machines::{
         machines::{
@@ -1076,64 +1091,59 @@ fn delivery_kinds() -> BTreeSet<flotilla_schema::KindCode> {
         },
         Resource,
     };
-    BTreeSet::from([
+    let mut kinds = BTreeSet::from([
         Resource::<Convoy>::CODE,
         Resource::<Message>::CODE,
         Resource::<AgentSession>::CODE,
         Resource::<Person>::CODE,
         Resource::<Service>::CODE,
         Resource::<AwaitingReply>::CODE,
-    ])
+        // The fleet roles, the person roles projects declare, and the records the conditions read.
+        FleetDesignationDefinition::CODE,
+        ProjectDefinition::CODE,
+        forge_observation::ChangeRequestRecord::CODE,
+        forge_observation::IssueRecord::CODE,
+        ArtifactRecord::CODE,
+    ]);
+    // The session and vessel launches role routing reads.
+    kinds.extend(reads.terminals().map(|terminals| terminals.codes()).unwrap_or_default());
+    kinds.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
+    kinds
 }
 
-/// What a change to a kind role routing reads touches, and where it is reported.
-type Routing<R> = (Arc<RoutingChanges>, fn(&flotilla_resources::ReadWatchEvent<R>) -> Touched);
+/// The engine's cursors over the records role routing reads, each read at a pass.
+struct RoutingFollowers {
+    terminals: Option<Box<dyn ChangeCursor<flotilla_resources::terminal_records::TerminalChange>>>,
+    convoys: Option<Box<dyn ChangeCursor<flotilla_resources::convoy_records::ConvoyChange>>>,
+    vessels: Option<Box<dyn ChangeCursor<flotilla_resources::vessel_records::VesselChange>>>,
+}
 
-/// Wakes delivery at each change to `R` in the old store, local or replicated, and reports what
-/// each touched to `routing`, for a kind role routing reads. A watch that fails is reopened at a
-/// backoff, a finite number of times in a row.
-async fn watch_changes<R: flotilla_resources::Resource>(
-    backend: flotilla_store::ResourceBackend,
-    namespace: String,
-    wake: Arc<tokio::sync::Notify>,
-    routing: Option<Routing<R>>,
-) {
-    use futures::StreamExt;
-    let mut failures = 0_u32;
-    loop {
-        match backend.including_replicas::<R>(&namespace).watch().await {
-            Ok(mut events) => {
-                // A reopened watch may have missed changes: read again.
-                if let Some((changes, _)) = &routing {
-                    changes.reopened();
-                }
-                wake.notify_one();
-                while let Some(event) = events.next().await {
-                    let event = match event {
-                        Ok(event) => event,
-                        Err(error) => {
-                            debug!(kind = R::API_PATHS.kind, %error, "delivery watch failed");
-                            break;
-                        }
-                    };
-                    failures = 0;
-                    if let Some((changes, touched)) = &routing {
-                        changes.touched(touched(&event));
-                    }
-                    wake.notify_one();
-                }
-            }
-            Err(error) => debug!(kind = R::API_PATHS.kind, %error, "delivery watch did not open"),
+impl RoutingFollowers {
+    fn open(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> Self {
+        Self {
+            terminals: reads.terminals().ok().and_then(|terminals| terminals.cursor()),
+            convoys: reads.convoys().ok().and_then(|convoys| convoys.cursor()),
+            vessels: reads.vessels().ok().and_then(|vessels| vessels.cursor()),
         }
-        failures = failures.saturating_add(1);
-        if failures > RETRY_LIMIT {
-            warn!(kind = R::API_PATHS.kind, failures, "delivery stops watching this kind; other events still wake it");
-            if let Some((changes, _)) = &routing {
-                // No change of this kind can be followed: every pass routes every session.
-                changes.stopped();
-            }
-            return;
+    }
+
+    /// Whether each kind has its cursor.
+    fn complete(&self) -> bool {
+        self.terminals.is_some() && self.convoys.is_some() && self.vessels.is_some()
+    }
+
+    /// The changes since the last pass.
+    fn pass(&mut self) -> Result<Vec<RoutingChange>, String> {
+        let mut changes = Vec::new();
+        if let Some(cursor) = &mut self.terminals {
+            changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Terminal));
         }
-        tokio::time::sleep(RETRY.delay(failures)).await;
+        if let Some(cursor) = &mut self.convoys {
+            changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Convoy));
+        }
+        if let Some(cursor) = &mut self.vessels {
+            changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Vessel));
+        }
+        Ok(changes)
     }
 }

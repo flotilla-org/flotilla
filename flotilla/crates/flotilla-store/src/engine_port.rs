@@ -11,6 +11,8 @@ use crate::{Resource, ResourceBackend};
 /// [`KindRecords`] port for each through [`ResourceBackend::install_engine_kind`].
 pub trait EnginePort: Send + Sync {
     fn install(self: Arc<Self>, backend: &ResourceBackend);
+    /// The port of each kind it serves, for the daemon's generic read surface.
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort>;
 }
 
 /// What any reader may ask of a kind's port, whatever the kind's type.

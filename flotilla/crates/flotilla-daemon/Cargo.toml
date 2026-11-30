@@ -49,6 +49,7 @@ rigging-http-wire = { workspace = true }
 tender-types = { workspace = true }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 flotilla-store = { path = "../flotilla-store" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-paths = { path = "../flotilla-paths" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 bon = { workspace = true }

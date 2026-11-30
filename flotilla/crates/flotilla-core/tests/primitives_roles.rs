@@ -15,7 +15,6 @@ use flotilla_resources::{
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
 use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 const CREW: &str = "flotilla/demo/work/coder";
@@ -200,38 +199,33 @@ async fn the_sweep_reconciles_receipts_and_settles_replies_from_open_messages_on
 #[tokio::test]
 async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condition() {
     use flotilla_engine_messages::sweep::OpenMessages;
-    use flotilla_resources::{Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus};
+    use flotilla_resources::ConvoySpec;
     use flotilla_state_machines::machines::message::DropReason;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = backend.using::<Convoy>(NAMESPACE);
-    let convoy = convoys
-        .create(
-            &InputMeta::builder().name("demo".to_string()).build(),
-            &ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".into()).build(),
-        )
-        .await
-        .expect("convoy");
-    convoys
-        .update_status("demo", &convoy.metadata.resource_version, &ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() })
-        .await
-        .expect("active convoy");
-    let primitives = primitives_over(&dir, backend.clone(), backend, Arc::new(SystemClock)).await;
+    // An open convoy, admitted on the engine; the crew's messages are under it.
+    let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", NAMESPACE);
+    flotilla_engine_messages_testkit::designate_fleet(home.backend(), NAMESPACE).await;
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".into()).build();
+    let launch = home.admit("demo", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
+    let phase = format!("{:?}", home.convoy(&launch).await.status.expect("a status").phase);
+    let crew = flotilla_resources::crew_role_address(NAMESPACE, &launch, "work", "coder");
+    let primitives = home.messages.primitives();
     // A condition as the crew's project reads it.
     let leaf = |text: &str| {
         let leaf = text.parse::<flotilla_protocol::Leaf>().expect("condition");
         flotilla_resources::address::leaf_condition(&leaf, Some("flotilla"), &[]).expect("an ADR 0066 condition")
     };
     let send = |key: &str, edit: &dyn Fn(&mut Intent)| {
-        let mut spec = intent("system:turn-rules", CREW);
+        let mut spec = intent("system:turn-rules", &crew);
         edit(&mut spec);
-        (flotilla_resources::message_record_name(CREW, "system:turn-rules", key), spec)
+        (flotilla_resources::message_record_name(&crew, "system:turn-rules", key), spec)
     };
-    let (met, met_spec) =
-        send("met", &|spec| spec.expectation = IntentExpectation::Outcome { condition: leaf("convoy/demo .status.phase == Active") });
-    let (unmet, unmet_spec) =
-        send("unmet", &|spec| spec.expectation = IntentExpectation::Outcome { condition: leaf("convoy/demo .status.phase == Completed") });
-    let (moot, moot_spec) = send("moot", &|spec| spec.delivery_condition = Some(leaf("convoy/demo .status.phase == Completed")));
+    let (met, met_spec) = send("met", &|spec| {
+        spec.expectation = IntentExpectation::Outcome { condition: leaf(&format!("convoy/{launch} .status.phase == {phase}")) }
+    });
+    let (unmet, unmet_spec) = send("unmet", &|spec| {
+        spec.expectation = IntentExpectation::Outcome { condition: leaf(&format!("convoy/{launch} .status.phase == Landed")) }
+    });
+    let (moot, moot_spec) = send("moot", &|spec| spec.delivery_condition = Some(leaf(&format!("convoy/{launch} .status.phase == Landed"))));
     for (name, spec) in [(&met, &met_spec), (&unmet, &unmet_spec), (&moot, &moot_spec)] {
         primitives.admit(name, spec).await.expect("admitted");
     }
@@ -239,9 +233,9 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
     let now = flotilla_schema::Timestamp::from_datetime(&chrono::Utc::now());
     let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
     assert_eq!((report.outcomes, report.withdrawn), (1, 1));
-    assert!(matches!(engine_message(&primitives, CREW, &met).await.state(), MessageState::Settled { .. }), "the outcome holds");
-    assert_eq!(*engine_message(&primitives, CREW, &unmet).await.state(), MessageState::Pending, "the outcome does not hold yet");
-    let moot = engine_message(&primitives, CREW, &moot).await;
+    assert!(matches!(engine_message(primitives, &crew, &met).await.state(), MessageState::Settled { .. }), "the outcome holds");
+    assert_eq!(*engine_message(primitives, &crew, &unmet).await.state(), MessageState::Pending, "the outcome does not hold yet");
+    let moot = engine_message(primitives, &crew, &moot).await;
     let Some(DropReason::Withdrawn { by, authority }) = moot.state().drop_reason() else { panic!("withdrawn: {:?}", moot.state()) };
     assert_eq!(by.as_str(), "fleet:lab/role:turn-rules");
     assert!(authority.as_str().contains("demo"), "the condition is the authority: {authority}");

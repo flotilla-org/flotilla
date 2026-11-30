@@ -22,6 +22,7 @@ flotilla-discovery = { path = "../flotilla-discovery" }
 flotilla-discovery-api = { path = "../flotilla-discovery-api" }
 flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 flotilla-store = { path = "../flotilla-store" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-paths = { path = "../flotilla-paths" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-protocol = { path = "../flotilla-protocol" }

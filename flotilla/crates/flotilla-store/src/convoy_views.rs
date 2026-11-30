@@ -461,6 +461,10 @@ impl crate::EnginePort for ConvoyViews {
     fn install(self: Arc<Self>, backend: &crate::ResourceBackend) {
         backend.install_engine_kind::<Convoy>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![flotilla_resources::engine_records::KindPort::of::<Convoy>(self.clone())]
+    }
 }
 
 #[async_trait::async_trait]

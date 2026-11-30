@@ -212,7 +212,7 @@ impl StoreQuery {
     /// What the query's own keys select, by index keys as [`QueryIndex`] names them: each
     /// equality on a label or field, each field's values, and each missing or present field, all
     /// of which a row must meet. Its alternatives and relations are the reader's to cover.
-    pub(crate) fn index_parts(&self) -> Vec<IndexCover> {
+    pub fn index_parts(&self) -> Vec<IndexCover> {
         let key = |key: String, value: String| IndexCover::AnyKey(BTreeSet::from([(key, value)]));
         let mut parts: Vec<IndexCover> = self.labels.iter().map(|(label, value)| key(format!("label:{label}"), value.clone())).collect();
         parts.extend(self.fields.iter().map(|(path, value)| key(format!("field:{path}"), value.clone())));

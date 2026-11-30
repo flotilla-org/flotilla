@@ -6,6 +6,7 @@ mod crew_skills;
 mod dummy_fleet;
 mod dummy_fleet_writes;
 mod engine_only;
+mod message_framing;
 mod operator_commands;
 mod overlay_replication;
 mod peer_connect_flow;

@@ -131,6 +131,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
         flotilla_projections::run(
             flotilla_projections::AggregatorContext {
                 durable: aggregate_daemon.resource_backend(),
+                reads: aggregate_daemon.resource_reads(),
                 discovered: aggregate_daemon.discovered_checkouts(),
                 host_name: aggregate_daemon.host_name().clone(),
                 event_sink: aggregate_daemon.event_sink(),

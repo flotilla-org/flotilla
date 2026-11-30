@@ -9,12 +9,10 @@ pub(crate) mod summary_tests;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use flotilla_address::Address;
 use flotilla_protocol::table::{Message, Row, ValueCount};
+use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
 use flotilla_resources::{ResourceError, WatchStart};
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
-use flotilla_store::{
-    get_resource_kind, query_resource_kind, replica::ORIGIN_ROOT_ANNOTATION, subject_record_name,
-    watch_resource_kind_including_replicas_from, ResourceBackend, StoreQuery, REGISTERED_RESOURCE_KINDS,
-};
+use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyIdentity, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
@@ -587,7 +585,7 @@ impl DerivedSet {
 /// named queries read through a feed.
 #[derive(Clone)]
 pub(crate) struct Catalog {
-    pub backend: ResourceBackend,
+    pub reads: ResourceReads,
     pub service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
     pub subjects: SubjectTables,
     pub derived: Vec<Arc<DerivedSet>>,
@@ -601,12 +599,12 @@ pub(crate) struct Catalog {
 impl Catalog {
     /// The stored tables alone: no derived table or named query serves a subject.
     pub(crate) fn stores(
-        backend: ResourceBackend,
+        reads: ResourceReads,
         service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
         subjects: SubjectTables,
         incarnation: String,
     ) -> Self {
-        Self { backend, service, subjects, derived: Vec::new(), queries: None, incarnation, positions: Arc::default() }
+        Self { reads, service, subjects, derived: Vec::new(), queries: None, incarnation, positions: Arc::default() }
     }
 
     /// The row of the subject at `address`, read from `table`, the table its kind's owner
@@ -620,15 +618,15 @@ impl Catalog {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
-            TableSource::Resource { backend, name, subject, .. } => {
-                let Some(record) = subject_record_name(&backend, namespace, address).await? else { return Ok(None) };
+            TableSource::Resource { reads, name, subject, .. } => {
+                let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(None) };
                 let query = StoreQuery::names([record.clone()], false);
-                let document = query_resource_kind(&backend, namespace, &name, &query).await.map_err(|error| error.to_string())?;
+                let document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
                 if let Some(row) = resource_rows(&document, table, subject.as_ref())?.into_iter().next() {
                     return Ok(Some(row));
                 }
                 // A record its listing leaves out, such as a retired convoy, still reads by name.
-                let read = match get_resource_kind(&backend, namespace, &name, &record).await {
+                let read = match reads.get(namespace, &name, &record).await {
                     Ok(read) => read.value,
                     Err(ResourceError::NotFound { .. }) => return Ok(None),
                     Err(error) => return Err(error.to_string()),
@@ -650,6 +648,32 @@ impl Catalog {
     }
 }
 
+/// A watch of every home's copies from now, with no members listed first.
+fn now_including_replicas() -> DynamicWatchRequest {
+    DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
+}
+
+/// The record a subject address names: a convoy address through the convoys that may answer
+/// for it, the live ones first; any other address by its record name.
+async fn subject_record_name(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Option<String>, String> {
+    if address.kind() != flotilla_address::Kind::Convoy {
+        return Ok(flotilla_address::record_name(address));
+    }
+    let convoys = reads.of::<flotilla_resources::Convoy>().map_err(|error| error.to_string())?;
+    let name = ConvoyName::of(address);
+    let live = convoys.query(namespace, &name.live_query()).await.map_err(|error| error.to_string())?;
+    let rows = if !name.may_name_role() || live.iter().any(|row| name.holds_live(&ConvoyIdentity::of(&row.object))) {
+        live
+    } else {
+        convoys.query(namespace, &name.query()).await.map_err(|error| error.to_string())?
+    };
+    if let Some(selected) = name.select(&rows)? {
+        return Ok(Some(selected.object.metadata.name.clone()));
+    }
+    let copies = convoys.get_all(namespace, name.name).await.map_err(|error| error.to_string())?;
+    Ok(name.select(&copies)?.map(|copy| copy.object.metadata.name.clone()))
+}
+
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resume {
@@ -662,7 +686,7 @@ pub(crate) enum TableSource {
     /// A resource kind's table, positioned in the decided store's log (`service`), plus the
     /// changes its port counts outside the log; those last only this daemon run (`run`).
     Resource {
-        backend: ResourceBackend,
+        reads: ResourceReads,
         kind: &'static str,
         name: String,
         service: Arc<flotilla_schema_sqlite::stream::Service>,
@@ -694,7 +718,7 @@ fn resource_tables(catalog: &Catalog) -> impl Iterator<Item = &'static flotilla_
     REGISTERED_RESOURCE_KINDS
         .iter()
         .filter(|kind| catalog.subjects.of_table(kind.plural).is_some())
-        .filter(|kind| catalog.service.is_some() && catalog.backend.engine_codes(kind.kind).is_some())
+        .filter(|kind| catalog.service.is_some() && catalog.reads.codes(kind.kind).is_some())
 }
 
 impl TableSource {
@@ -745,7 +769,7 @@ impl TableSource {
         if let Some(kind) = resource_tables(catalog).find(|kind| kind.plural == name) {
             let service = catalog.service.clone().expect("a served resource table's store");
             return Ok(Self::Resource {
-                backend: catalog.backend.clone(),
+                reads: catalog.reads.clone(),
                 kind: kind.kind,
                 name,
                 service,
@@ -906,11 +930,11 @@ impl TableSource {
     }
     async fn read(&self, table: &Table, query: &Query) -> Result<Snapshot, Failure> {
         match self {
-            Self::Resource { backend, kind, name, service, positions, run, subject } => {
-                let codes = backend.engine_codes(kind).ok_or_else(|| bad("unavailable", format!("{kind} is not served here")))?;
+            Self::Resource { reads, kind, name, service, positions, run, subject } => {
+                let codes = reads.codes(kind).ok_or_else(|| bad("unavailable", format!("{kind} is not served here")))?;
                 // The position before the rows: each port's read applies the log at least up to it,
                 // and sees at least the changes it has counted outside the log.
-                let unlogged = backend.engine_unlogged_changes(kind);
+                let unlogged = reads.unlogged_changes(kind);
                 let position = positions.read(service, kind, codes).await?;
                 // A table with state in memory starts again with each daemon run; one read wholly
                 // from the log resumes across them.
@@ -922,7 +946,7 @@ impl TableSource {
                 let queryable = declared.map_or(&[][..], |entry| entry.queryable_fields);
                 // Every home's records this daemon holds, as the kind's own readers read them.
                 let filter = filter::pushdown(query.filter.as_ref(), &query.fields, queryable).with_replicas();
-                let mut document = query_resource_kind(backend, &query.namespace, name, &filter).await.map_err(source_failure)?;
+                let mut document = reads.query(&query.namespace, name, &filter).await.map_err(source_failure)?;
                 one_per_name(&mut document);
                 Ok(Snapshot {
                     rows: resource_rows(&document, table, subject.as_ref())?.into_iter().filter(|row| query.keeps(row)).collect(),
@@ -973,10 +997,8 @@ impl TableSource {
     /// A snapshot and the events that follow it. A resource kind's events cannot resume from a
     /// snapshot, so they are opened before it: a change committed during the read wakes a read.
     async fn watched(&self, table: &Table, query: &Query) -> Result<(Snapshot, BoxStream<'static, Result<(), String>>), Failure> {
-        if let Self::Resource { backend, name, .. } = self {
-            let watch = watch_resource_kind_including_replicas_from(backend, &query.namespace, name, WatchStart::Now)
-                .await
-                .map_err(source_failure)?;
+        if let Self::Resource { reads, name, .. } = self {
+            let watch = reads.watch(&query.namespace, name, now_including_replicas()).await.map_err(source_failure)?;
             let snapshot = self.snapshot(table, query).await?;
             return Ok((snapshot, self.resource_events(query, watch.stream)));
         }
@@ -988,11 +1010,11 @@ impl TableSource {
         query: &Query,
         opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
     ) -> BoxStream<'static, Result<(), String>> {
-        let Self::Resource { backend, name, .. } = self else { unreachable!("a resource table's events") };
-        let (backend, name, namespace) = (backend.clone(), name.clone(), query.namespace.clone());
+        let Self::Resource { reads, name, .. } = self else { unreachable!("a resource table's events") };
+        let (reads, name, namespace) = (reads.clone(), name.clone(), query.namespace.clone());
         let opener: Opener = Box::new(move || {
-            let (backend, name, namespace) = (backend.clone(), name.clone(), namespace.clone());
-            Box::pin(async move { watch_resource_kind_including_replicas_from(&backend, &namespace, &name, WatchStart::Now).await })
+            let (reads, name, namespace) = (reads.clone(), name.clone(), namespace.clone());
+            Box::pin(async move { reads.watch(&namespace, &name, now_including_replicas()).await })
         });
         resource_events(opener, opened).boxed()
     }
@@ -1278,7 +1300,7 @@ fn diff(previous: &Snapshot, next: &Snapshot, query: &Query) -> Result<Vec<Messa
     }
     Ok(messages)
 }
-type WatchReply = Result<flotilla_store::DynamicResourceWatch, flotilla_resources::ResourceError>;
+type WatchReply = Result<flotilla_read_surface::DynamicResourceWatch, flotilla_resources::ResourceError>;
 type Opener = Box<dyn FnMut() -> futures::future::BoxFuture<'static, WatchReply> + Send>;
 /// A resource kind's change events, from the already `opened` watch. A failed watch reopens from
 /// now and wakes a read, which covers whatever the gap held.
@@ -1357,15 +1379,18 @@ mod properties {
         }
     }
 
-    fn watch_of(stream: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>) -> flotilla_store::DynamicResourceWatch {
-        flotilla_store::DynamicResourceWatch::builder()
-            .kind("Convoy".into())
-            .plural("convoys".into())
-            .namespace("test".into())
-            .resource_version("0".into())
-            .initial(vec![])
-            .stream(stream)
-            .build()
+    fn watch_of(
+        stream: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
+    ) -> flotilla_read_surface::DynamicResourceWatch {
+        flotilla_read_surface::DynamicResourceWatch {
+            kind: "Convoy".into(),
+            plural: "convoys".into(),
+            namespace: "test".into(),
+            resource_version: "0".into(),
+            generation: None,
+            initial: vec![],
+            stream,
+        }
     }
 
     // A lost feed cannot resume, so the reopened watch's first item is a wake: the read it
@@ -1553,6 +1578,7 @@ pub(crate) fn resource_rows(document: &Value, table: &Table, subject: Option<&Su
 #[cfg(test)]
 mod source_contract_tests {
     use super::*;
+    use crate::server::http::reads_over;
     #[derive(flotilla_schema::Stored)]
     #[store(kind = "FeedSample", code = "fs")]
     struct FeedSample {
@@ -1570,7 +1596,7 @@ mod source_contract_tests {
         let decided = Arc::clone(home.service());
         for source in [
             TableSource::Resource {
-                backend: backend.clone(),
+                reads: reads_over(&backend),
                 kind: "Convoy",
                 name: "convoys".into(),
                 service: decided.clone(),

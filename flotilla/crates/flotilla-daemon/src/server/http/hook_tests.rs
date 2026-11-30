@@ -76,6 +76,7 @@ impl Daemon {
         let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
         let hooks = HookEndpoint::with_key(HookKey::generate().expect("hook key"));
         let router = HttpRouter::builder()
+            .reads(super::reads_over(&backend))
             .backend(backend.clone())
             .daemon(Arc::clone(&daemon))
             .agent_state_store(Arc::clone(&agents))

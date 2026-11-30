@@ -201,7 +201,7 @@ async fn remote_suppression_restores_workflow_before_replication() {
     let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
     probe.fail.store(false, Ordering::SeqCst);
     // The receiver home keeps its own Message store; it reads the same declarations.
-    let inbox = EngineMessagesHome::open("remote", "flotilla", &backend);
+    let inbox = EngineMessagesHome::open_reading("remote", "flotilla", &backend, Arc::clone(held.engine.convoys.reads()));
     let mut existing = Intent::new(
         flotilla_engine_messages_testkit::party("system:turn-rules"),
         flotilla_resources::convoy::engine::role_inbox(&held.receiver("work", "coder")).expect("the coder's inbox"),

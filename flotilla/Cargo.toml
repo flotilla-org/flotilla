@@ -15,6 +15,7 @@ members = [
     "crates/flotilla-agent",
     "crates/flotilla-agent-connector",
     "crates/flotilla-projections",
+    "crates/flotilla-read-surface",
     "crates/flotilla-provisioning",
     "crates/flotilla-provisioning-testkit",
     "crates/flotilla-build-features",

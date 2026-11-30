@@ -106,6 +106,13 @@ DRYDOCK_IMPLEMENTATION = "flotilla-drydock"
 DRYDOCK_COMPOSITION = frozenset({"flotilla-daemon", DRYDOCK_IMPLEMENTATION})
 
 
+# #4412 E: the generic read surface lists kinds whole, so only the surfaces answering generic
+# reads depend on it in production: the resource verbs' handlers and the Aggregator, and the
+# composition root. A controller takes only its kinds' typed ports.
+READ_SURFACE = "flotilla-read-surface"
+READ_SURFACE_DEPENDENTS = frozenset({"flotilla-projections", "flotilla-executor", "flotilla-core", "flotilla-daemon"})
+
+
 # ADR 0069: the vessel CLI must not select dashboard/renderer packages.
 VESSEL_UI_PACKAGES = frozenset({"flotilla-tui", "ratatui", "ratatui-core", "ratatui-widgets", "tui-input", "catppuccin", "crokey"})
 
@@ -185,6 +192,9 @@ def violations(metadata):
                               f"({', '.join(sorted(DRYDOCK_COMPOSITION))}) depends on drydock")
         if name != "flotilla-daemon" and DRYDOCK_IMPLEMENTATION in direct:
             errors.append(f"{name}: production dependency on {DRYDOCK_IMPLEMENTATION}; only flotilla-daemon composes drydock")
+        if READ_SURFACE in direct and name not in READ_SURFACE_DEPENDENTS:
+            errors.append(f"{name}: production dependency on {READ_SURFACE}; only the generic read surfaces "
+                          f"({', '.join(sorted(READ_SURFACE_DEPENDENTS))}) read through it")
     if "flotilla-client" in packages and "flotilla-core" in packages and reaches("flotilla-client", "flotilla-core"):
         errors.append("flotilla-client: must not depend on flotilla-core, directly or transitively")
     for component in ("flotilla-config", "flotilla-provider-runtime", "flotilla-discovery-api", "flotilla-vcs", "flotilla-environment", "flotilla-terminal", "flotilla-cloud-agent", "flotilla-ai-utility", "flotilla-forge-github", "flotilla-forge-forgejo", "flotilla-change-request", "flotilla-issue-tracker", "flotilla-agent", "flotilla-dummy-fleet", "flotilla-charter"):

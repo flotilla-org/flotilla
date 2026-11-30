@@ -67,6 +67,10 @@ impl flotilla_store::EnginePort for MessageRecords {
     fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
         backend.install_engine_kind::<OldMessage>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![flotilla_resources::engine_records::KindPort::of::<OldMessage>(self.clone())]
+    }
 }
 
 #[async_trait::async_trait]

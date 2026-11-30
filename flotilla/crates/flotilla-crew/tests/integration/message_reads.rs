@@ -261,7 +261,7 @@ async fn holders_read(others: usize) -> (BTreeMap<String, BTreeSet<String>>, Cos
 async fn role_holders_are_read_from_this_homes_running_sessions() {
     let (_, cost) = assert_flat_reads([0, 32], holders_read).await;
     no_listing(&cost);
-    assert_eq!(cost.convoys_converted, 1, "the crew's convoy is read by its name, once: {cost:#?}");
+    assert_eq!(cost.convoys_converted, 0, "the crew's convoy is read as the engine's record, never as an old view: {cost:#?}");
 }
 
 /// What finding the role holders read with `ended` ended agent launches retained at this home
@@ -290,9 +290,8 @@ async fn holders_read_beside_ended(ended: usize) -> Cost {
 #[tokio::test]
 async fn role_holders_read_only_this_homes_live_launches() {
     let cost = assert_flat_reads([0, 32], holders_read_beside_ended).await;
-    // The running launch; then its vessel's sessions, once when its seat is read and once when
-    // its convoy is composed on the read by name (no held view composes it ahead).
-    assert_eq!(cost.terminal_launches, 3, "only the running launch and its vessel's sessions are read: {cost:#?}");
+    // The running launch, then its vessel's sessions when its seat is read.
+    assert_eq!(cost.terminal_launches, 2, "only the running launch and its vessel's sessions are read: {cost:#?}");
 }
 
 /// What raising a credential refresh about the crew's vessel read, with `others` other convoys'

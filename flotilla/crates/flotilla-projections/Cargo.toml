@@ -21,6 +21,7 @@ flotilla-issue-tracker = { path = "../flotilla-issue-tracker" }
 flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 rigging-tls = { workspace = true }
 flotilla-store = { path = "../flotilla-store" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-charter = { path = "../flotilla-charter" }
 flotilla-protocol = { path = "../flotilla-protocol" }

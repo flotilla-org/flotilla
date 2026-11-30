@@ -26,6 +26,29 @@ pub struct Record<R: crate::Resource> {
     pub status: Option<R::Status>,
 }
 
+impl<R: crate::Resource> Record<R> {
+    /// The record as a resource in `namespace`: the labels and annotations its port rebuilds, its
+    /// creation time, and no merge metadata, owner references or finalizers.
+    pub fn into_object(self, namespace: &str) -> crate::ResourceObject<R> {
+        crate::ResourceObject {
+            metadata: crate::ObjectMeta {
+                name: self.name,
+                namespace: namespace.to_owned(),
+                resource_version: self.version.to_string(),
+                labels: self.labels,
+                annotations: self.annotations,
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: self.created_at,
+                merge: None,
+            },
+            spec: self.spec,
+            status: self.status,
+        }
+    }
+}
+
 impl<R: crate::Resource> std::fmt::Debug for Record<R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -412,6 +435,36 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     /// A tick for each pass that found any home's records changed since the pass before, from
     /// the moment it is called; watchers read the records again on each.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String>;
+}
+
+/// One kind's port with its type erased: a reader serving every kind takes each back as its own
+/// kind's ([`KindPort::typed`]).
+#[derive(Clone)]
+pub struct KindPort {
+    kind: &'static str,
+    port: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl KindPort {
+    pub fn of<R: crate::Resource>(port: std::sync::Arc<dyn KindRecords<R>>) -> Self {
+        Self { kind: R::API_PATHS.kind, port: std::sync::Arc::new(port) }
+    }
+
+    /// The kind it serves.
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// The port as `R`'s, when it serves `R`.
+    pub fn typed<R: crate::Resource>(&self) -> Option<std::sync::Arc<dyn KindRecords<R>>> {
+        self.port.downcast_ref::<std::sync::Arc<dyn KindRecords<R>>>().cloned()
+    }
+}
+
+impl std::fmt::Debug for KindPort {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("KindPort").field("kind", &self.kind).finish_non_exhaustive()
+    }
 }
 
 /// Forge observations served by the engine: each written only by its source's observer, at its

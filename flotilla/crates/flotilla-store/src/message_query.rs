@@ -20,7 +20,7 @@ impl MessageQuery {
     }
 
     /// The receiver whose open messages the query selects, which an inbox index answers.
-    pub(crate) fn open_receiver(&self) -> Option<&str> {
+    pub fn open_receiver(&self) -> Option<&str> {
         match self {
             Self::Active { receiver } => receiver.as_deref(),
             _ => None,
@@ -29,7 +29,7 @@ impl MessageQuery {
 
     /// Whether `message` is one the query selects: the stores' message indexes, as a predicate
     /// over one message, reading only the paths the queries test.
-    pub(crate) fn selects<T: crate::Resource>(&self, message: &ResourceObject<T>) -> Result<bool, ResourceError> {
+    pub fn selects<T: crate::Resource>(&self, message: &ResourceObject<T>) -> Result<bool, ResourceError> {
         let texts = crate::object_index::path_texts(
             message,
             &["spec.receiver", "spec.in_reply_to", "status.phase", "spec.body_digest", "status.since"],

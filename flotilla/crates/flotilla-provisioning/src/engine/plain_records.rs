@@ -229,6 +229,10 @@ impl<K: PlainKind> flotilla_store::EnginePort for PlainRecords<K> {
     fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
         backend.install_engine_kind::<K::Resource>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![flotilla_resources::engine_records::KindPort::of::<K::Resource>(self.clone())]
+    }
 }
 
 #[async_trait::async_trait]

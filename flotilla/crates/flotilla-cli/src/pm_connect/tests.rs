@@ -1188,6 +1188,9 @@ async fn connector_real_daemon_stays_subscribed() {
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    // The engine's lifecycle reads, as the daemon's runtime installs them at its start.
+    let engine = flotilla_provisioning_testkit::EngineFixture::default();
+    daemon.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
     let baseline = daemon.aggregator_projection_state().await.subscribed_queries();
     let sink = Arc::new(RecordingSink::new());
     let mut connector = tokio::spawn(run_connector(daemon.clone(), sink.clone(), Arc::new(mint()), Duration::from_secs(60)));
@@ -1452,6 +1455,9 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    // The engine's lifecycle reads, as the daemon's runtime installs them at its start.
+    let engine = flotilla_provisioning_testkit::EngineFixture::default();
+    daemon.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
     // ChangeRequest is served by the engine, whose records are all in its one namespace.
     let observations = daemon.resource_backend().using::<ChangeRequest>("flotilla");
     let daemon: Arc<dyn DaemonHandle> = daemon;

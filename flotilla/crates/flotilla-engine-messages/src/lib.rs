@@ -6,14 +6,14 @@
 //! Message gates read. Producers keep building their intents; the receiver
 //! home's admission ([`MessagePrimitives::admit`]) maps an intent onto the
 //! engine spec and enqueues it, so routing stays where the receiver-home
-//! router already puts it. Reads of old-store state go through the named
-//! ports here ([`OldStoreRecords`]), so each kind that moves later swaps
-//! one implementation.
+//! router already puts it. A turn's framing reads the records it names
+//! through the engine's ports for their kinds ([`FramingRecords`]).
 
 pub mod admission;
 pub mod attention;
 pub mod attentions;
 pub mod awaiting;
+pub mod framing;
 pub mod held_roles;
 pub mod keyed_reads;
 pub mod ports;
@@ -28,9 +28,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub use self::framing::FramingRecords;
 use self::{
     roles::{designated_fleet_roles, FleetRoles, FLEET_STORE, OPERATOR, TURN_RULES},
-    view::{old_view, record_name, ViewLookups},
+    view::{old_view, record_name},
 };
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::StoreLog;
@@ -38,10 +39,8 @@ use flotilla_inbox::{sqlite::SqliteInbox, ConsumerLog, ConsumerPort, InboxBacken
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
-    address::{artifact_address, record_name as address_record_name, repository_address},
-    vessel_records::VesselRecords,
-    Artifact, Convoy, ForgeSpec, Message as OldMessage, MessageReference as OldReference, Project, ReadResourceObject, Repository,
-    ResourceError, ResourceObject, ResourceProvenance, TerminalSession, TerminalSessionSource,
+    vessel_records::VesselRecords, Convoy, Message as OldMessage, Project, ReadResourceObject, ResourceError, ResourceObject,
+    ResourceProvenance,
 };
 use flotilla_schema::{
     reads::{self, carry},
@@ -728,6 +727,11 @@ impl MessagePrimitives {
         self.keyed.install_lifecycle(reads)
     }
 
+    /// Installs the engine's record ports, once, during composition.
+    pub fn install_record_ports(&self, ports: keyed_reads::RecordPorts) -> Result<(), String> {
+        self.keyed.install_records(ports)
+    }
+
     /// Installs the change-request and issue observers' freshness windows the conditions judge
     /// by, once, during composition.
     pub fn install_observation_staleness(&self, change_request: std::time::Duration, issue: std::time::Duration) -> Result<(), String> {
@@ -745,18 +749,18 @@ impl MessagePrimitives {
         &self.keyed
     }
 
-    /// Runs `spell` on the old-store records it names, each read by its key: a lookup
+    /// Runs `spell` on the records it names, each read by its key: a lookup
     /// `records` does not hold asks for its record, the asked records are read, and `spell`
     /// runs again, until it asks for nothing it has not had. `records` keeps what was read, so
     /// a later spelling over the same records reads only what is new to it.
-    pub async fn spell<T>(&self, records: &mut OldStoreRecords, mut spell: impl FnMut(&OldStoreRecords) -> T) -> Result<T, ResourceError> {
+    pub async fn spell<T>(&self, records: &mut FramingRecords, mut spell: impl FnMut(&FramingRecords) -> T) -> Result<T, ResourceError> {
         loop {
             let spelled = spell(records);
             let asked = records.take_asked();
             if asked.is_empty() {
                 return Ok(spelled);
             }
-            self.read_asked(records, asked).await?;
+            records.read(&self.keyed, asked).await.map_err(ResourceError::other)?;
         }
     }
 
@@ -768,7 +772,7 @@ impl MessagePrimitives {
         roles: &FleetRoles,
         resources: &[(CreatedAt, Resource<Message>)],
     ) -> Result<Vec<Result<ResourceObject<OldMessage>, String>>, ResourceError> {
-        let mut records = OldStoreRecords::empty(namespace);
+        let mut records = FramingRecords::empty(namespace);
         let views = self
             .spell(&mut records, |records| {
                 resources.iter().map(|(created, resource)| old_view(resource, *created, namespace, roles, records)).collect()
@@ -797,67 +801,6 @@ impl MessagePrimitives {
     /// The message `id` held here: the inbox reads the store only for one it does not hold.
     pub async fn message(&self, id: &str) -> Result<Option<Resource<Message>>, ResourceError> {
         self.inbox.get_async(id).await.map_err(|error| ResourceError::other(error.to_string()))
-    }
-
-    /// Reads what `asked` names into `records`, each record by its key. A convoy role's session
-    /// is read through its convoy's snapshot, the vessel launched for that work and the
-    /// sessions of that vessel.
-    async fn read_asked(&self, records: &mut OldStoreRecords, mut asked: Wanted) -> Result<(), ResourceError> {
-        let keyed = &self.keyed;
-        let namespace = records.namespace.clone();
-        // A seat is read through its convoy, so the convoy is read first.
-        asked.convoys.extend(asked.seats.iter().map(|(convoy, _)| convoy.clone()).filter(|convoy| !records.read.convoys.contains(convoy)));
-        if asked.forges {
-            records.forges = keyed.forges(&namespace).await?;
-        }
-        for name in &asked.convoys {
-            if let Some(held) = keyed.convoy(&namespace, name).await? {
-                if held.live {
-                    records.live_convoys.insert(name.clone());
-                }
-                records.convoy_homes.insert(name.clone(), held.home);
-                records.convoys.insert(name.clone(), held.object);
-            }
-        }
-        for name in &asked.terminals {
-            if let Some(terminal) = keyed.record::<TerminalSession>(&namespace, name).await? {
-                records.terminals.insert(name.clone(), terminal);
-            }
-        }
-        for name in &asked.artifacts {
-            if let Some(artifact) = keyed.record::<Artifact>(&namespace, name).await? {
-                records.artifacts.insert(name.clone(), artifact);
-            }
-        }
-        for name in &asked.repositories {
-            if let Some(repository) = keyed.record::<Repository>(&namespace, name).await? {
-                records.repositories.insert(name.clone(), repository);
-            }
-        }
-        // Left as a whole-kind read (#4414): a spelling asks it (`repository_at`, an address with no
-        // key to it), which is address resolution, not a delivery read. It belongs on the generic
-        // read surface (#4412 E), a query by address, and moves there rather than getting a port.
-        if asked.every_repository {
-            let backend = self.backend().map_err(ResourceError::other)?;
-            for repository in backend.including_replicas::<Repository>(&namespace).list().await?.items {
-                records.repositories.insert(repository.object.metadata.name.clone(), repository.object);
-            }
-        }
-        for name in &asked.projects {
-            if let Some(project) = keyed.declared::<Project>(&namespace, name).await? {
-                records.projects.insert(name.clone(), project);
-            }
-        }
-        for (convoy, role) in &asked.seats {
-            let (Some(held), Some(home)) = (records.convoys.get(convoy), records.convoy_homes.get(convoy)) else { continue };
-            for session in keyed.seat_sessions(held, home, role).await? {
-                if let Some(terminal) = keyed.record::<TerminalSession>(&namespace, &session).await? {
-                    records.terminals.insert(session, terminal);
-                }
-            }
-        }
-        records.read.absorb(asked);
-        Ok(())
     }
 
     /// The consumer identity of a crew session's record at this home.
@@ -2350,38 +2293,6 @@ impl flotilla_messaging::CharterNotices for EngineCharterNotices {
     }
 }
 
-/// What spelling asked of the old-store records: each record by its key, a convoy role's
-/// sessions through its vessel, and the one lookup no key reaches, a repository by its address.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Wanted {
-    forges: bool,
-    every_repository: bool,
-    convoys: BTreeSet<String>,
-    terminals: BTreeSet<String>,
-    artifacts: BTreeSet<String>,
-    repositories: BTreeSet<String>,
-    projects: BTreeSet<String>,
-    /// (convoy, role): the sessions holding a convoy role, read through its vessel.
-    seats: BTreeSet<(String, String)>,
-}
-
-impl Wanted {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    fn absorb(&mut self, other: Wanted) {
-        self.forges |= other.forges;
-        self.every_repository |= other.every_repository;
-        self.convoys.extend(other.convoys);
-        self.terminals.extend(other.terminals);
-        self.artifacts.extend(other.artifacts);
-        self.repositories.extend(other.repositories);
-        self.projects.extend(other.projects);
-        self.seats.extend(other.seats);
-    }
-}
-
 /// The inboxes one pass's followed Messages were written to; every inbox once a home must be
 /// read again, or a name is no message address.
 fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Option<flotilla_messaging::InboxChange> {
@@ -2441,342 +2352,6 @@ fn named_inboxes<'a>(roles: &FleetRoles, named: &'a [(String, String)]) -> Vec<(
             }
         })
         .collect()
-}
-
-/// The old-store facts the new path reads, through one named port (#3317
-/// ruling 5): convoys (a role's vessel), crew sessions (a receipt's
-/// session), and the records a reference names. When Convoy and the
-/// session kinds move, this is the one implementation that changes.
-///
-/// Spelling reads them by key ([`MessagePrimitives::spell`]): a lookup that misses a record not
-/// yet read asks for it, and the spelling runs again once it is read.
-pub struct OldStoreRecords {
-    pub namespace: String,
-    /// The Forge catalog as read; [`Self::forges`] asks for it when it has not been.
-    pub forges: Vec<ForgeSpec>,
-    convoys: BTreeMap<String, ResourceObject<Convoy>>,
-    /// Each held convoy's home: this home, or the home its copy was replicated from.
-    convoy_homes: BTreeMap<String, String>,
-    /// Convoys any read copy of which has not ended; `convoys` keeps one copy per name.
-    live_convoys: BTreeSet<String>,
-    terminals: BTreeMap<String, ResourceObject<TerminalSession>>,
-    artifacts: BTreeMap<String, ResourceObject<Artifact>>,
-    repositories: BTreeMap<String, ResourceObject<Repository>>,
-    projects: BTreeMap<String, ResourceObject<Project>>,
-    /// The project of each convoy the old store lost that the import makes a tombstone of
-    /// (#3108 import ruling (a)), by record name: what references to it are spelled under.
-    lost_convoys: BTreeMap<String, String>,
-    /// What has been read, found or not: a lookup asks only for what is beyond it.
-    read: Wanted,
-    /// What lookups asked for since the last read.
-    asked: Mutex<Wanted>,
-}
-
-impl OldStoreRecords {
-    /// No records read yet: spelling reads what it asks for.
-    pub fn empty(namespace: &str) -> Self {
-        Self::from_records(namespace, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
-    }
-
-    /// What lookups asked for since the last read, beyond what was read.
-    fn take_asked(&self) -> Wanted {
-        std::mem::take(&mut *self.asked.lock().expect("asked records"))
-    }
-
-    fn ask(&self, edit: impl FnOnce(&mut Wanted)) {
-        edit(&mut self.asked.lock().expect("asked records"));
-    }
-
-    /// The Forge catalog, asked for when it has not been read.
-    pub fn forges(&self) -> &[ForgeSpec] {
-        if !self.read.forges {
-            self.ask(|asked| asked.forges = true);
-        }
-        &self.forges
-    }
-
-    pub(crate) fn convoy(&self, name: &str) -> Option<&ResourceObject<Convoy>> {
-        let held = self.convoys.get(name);
-        if held.is_none() && !self.read.convoys.contains(name) {
-            self.ask(|asked| {
-                asked.convoys.insert(name.to_owned());
-            });
-        }
-        held
-    }
-
-    fn terminal(&self, name: &str) -> Option<&ResourceObject<TerminalSession>> {
-        let held = self.terminals.get(name);
-        if held.is_none() && !self.read.terminals.contains(name) {
-            self.ask(|asked| {
-                asked.terminals.insert(name.to_owned());
-            });
-        }
-        held
-    }
-
-    fn artifact(&self, name: &str) -> Option<&ResourceObject<Artifact>> {
-        let held = self.artifacts.get(name);
-        if held.is_none() && !self.read.artifacts.contains(name) {
-            self.ask(|asked| {
-                asked.artifacts.insert(name.to_owned());
-            });
-        }
-        held
-    }
-
-    fn repository_named(&self, name: &str) -> Option<&ResourceObject<Repository>> {
-        let held = self.repositories.get(name);
-        if held.is_none() && !self.read.repositories.contains(name) && !self.read.every_repository {
-            self.ask(|asked| {
-                asked.repositories.insert(name.to_owned());
-            });
-        }
-        held
-    }
-
-    fn project(&self, name: &str) -> Option<&ResourceObject<Project>> {
-        let held = self.projects.get(name);
-        if held.is_none() && !self.read.projects.contains(name) {
-            self.ask(|asked| {
-                asked.projects.insert(name.to_owned());
-            });
-        }
-        held
-    }
-    /// The port over records already read, as a validation rehearsal holds them.
-    pub fn from_records(
-        namespace: &str,
-        forges: Vec<ForgeSpec>,
-        convoys: Vec<ResourceObject<Convoy>>,
-        terminals: Vec<ResourceObject<TerminalSession>>,
-        artifacts: Vec<ResourceObject<Artifact>>,
-        repositories: Vec<ResourceObject<Repository>>,
-        projects: Vec<ResourceObject<Project>>,
-    ) -> Self {
-        fn by_name<R: flotilla_resources::Resource>(items: Vec<ResourceObject<R>>) -> BTreeMap<String, ResourceObject<R>> {
-            items.into_iter().map(|item| (item.metadata.name.clone(), item)).collect()
-        }
-        Self {
-            namespace: namespace.to_owned(),
-            forges,
-            live_convoys: live(&convoys),
-            convoys: by_name(convoys),
-            convoy_homes: BTreeMap::new(),
-            terminals: by_name(terminals),
-            artifacts: by_name(artifacts),
-            repositories: by_name(repositories),
-            projects: by_name(projects),
-            lost_convoys: BTreeMap::new(),
-            read: Wanted::default(),
-            asked: Mutex::default(),
-        }
-    }
-
-    /// The roles `project`'s own charter declares a principal holds, with
-    /// that principal. Declarations stay local: an inherited role shape
-    /// names no holder in a child project.
-    pub fn principal_backed(&self, project: &str) -> impl Iterator<Item = (&str, &str)> {
-        self.project(project).into_iter().flat_map(|project| {
-            project.spec.role_definitions.iter().filter_map(|(role, definition)| Some((role.as_str(), definition.principal.as_deref()?)))
-        })
-    }
-
-    /// These records, with the convoys the old store lost that the import makes tombstones of,
-    /// each under its tombstone's project (#3108 import ruling (a)).
-    pub fn with_lost_convoys(mut self, lost: impl IntoIterator<Item = (String, String)>) -> Self {
-        self.lost_convoys.extend(lost);
-        self
-    }
-
-    /// The project a convoy belongs to, or its tombstone's when the old store lost it; `None`
-    /// when it is neither held nor a tombstone.
-    pub fn convoy_project(&self, name: &str) -> Option<String> {
-        match self.convoy(name) {
-            Some(convoy) => Some(convoy.spec.project_ref.clone()),
-            None => self.lost_convoys.get(name).cloned(),
-        }
-    }
-
-    /// [`Self::convoy_project`], or a refusal naming the convoy as one this host does not hold.
-    fn held_convoy_project(&self, name: &str) -> Result<String, String> {
-        self.convoy_project(name).ok_or_else(|| format!("`convoy:{name}` names a convoy not in this host's replica (`{name}`)"))
-    }
-
-    fn convoy_address(&self, name: &str) -> Result<Address, String> {
-        convoy_reference_address(name, &self.held_convoy_project(name)?)
-    }
-
-    /// A crew session's seat, the address its convoy role's messages are received at (the crew's
-    /// receiver spelling, under the convoy's project): a capability card is about the session's seat.
-    fn seat(&self, session: &str) -> Result<Address, String> {
-        let terminal = self.terminal(session).ok_or_else(|| format!("session `{session}` was not read"))?;
-        let TerminalSessionSource::Agent { context, .. } = &terminal.spec.source else {
-            return Err(format!("session `{session}` is no crew session"));
-        };
-        let project = self.held_convoy_project(&context.convoy)?;
-        // A launch's convoy is addressed as `launch_address` names it: a standing launch's record
-        // name is its address, not a segment.
-        Address::project(&project)
-            .map_err(|error| error.to_string())
-            .and_then(|project| flotilla_resources::convoy::engine::seat_address(&project, &context.convoy, &terminal.spec.role))
-            .map_err(|error| format!("session `{session}`'s seat: {error}"))
-    }
-
-    fn repository(&self, name: &str) -> Result<Address, String> {
-        let forges = self.forges();
-        let repository = self.repository_named(name).ok_or_else(|| format!("repository `{name}` is not declared"))?;
-        let remote = repository.spec.remotes().first().ok_or_else(|| format!("repository `{name}` has no remote"))?;
-        repository_address(remote, forges)
-    }
-
-    /// The repository whose first remote is at `address`: no key reaches it, so every
-    /// repository is read once a spelling asks.
-    fn repository_at(&self, address: &Address) -> Option<&ResourceObject<Repository>> {
-        if !self.read.every_repository {
-            self.ask(|asked| asked.every_repository = true);
-        }
-        let forges = self.forges();
-        self.repositories.values().find(|repository| {
-            repository.spec.remotes().first().is_some_and(|remote| repository_address(remote, forges).as_ref() == Ok(address))
-        })
-    }
-
-    /// The session holding convoy role `seat`, among the sessions read; asked for through the
-    /// vessel of each convoy record the seat may name when not read.
-    fn seat_session(&self, seat: &Address) -> Option<&str> {
-        let held = self.terminals.keys().find(|session| self.seat(session).as_ref() == Ok(seat)).map(String::as_str);
-        if held.is_none() {
-            let unread: Vec<_> = flotilla_resources::convoy::engine::convoy_records(seat)
-                .into_iter()
-                .map(|convoy| (convoy, seat.name().to_owned()))
-                .filter(|key| !self.read.seats.contains(key))
-                .collect();
-            if !unread.is_empty() {
-                self.ask(|asked| asked.seats.extend(unread));
-            }
-        }
-        held
-    }
-}
-
-/// A convoy with no status has not been seen to end.
-fn live(convoys: &[ResourceObject<Convoy>]) -> BTreeSet<String> {
-    convoys
-        .iter()
-        .filter(|convoy| !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()))
-        .map(|convoy| convoy.metadata.name.clone())
-        .collect()
-}
-
-/// What the old store's import reads of the records an old message names (#3108).
-impl OldStoreRecords {
-    /// Why `reference` cannot be addressed when the record it names is not held or its kind has
-    /// no address; `None` when only its value is at fault.
-    pub fn reference_missing(&self, reference: &OldReference) -> Option<&'static str> {
-        match reference {
-            OldReference::ControlRecord { resource, .. } if matches!(resource.kind.as_str(), "Convoy" | "Project") => None,
-            OldReference::ControlRecord { resource, .. } if resource.kind == "TerminalSession" => {
-                self.terminal(&resource.name).is_none().then_some("a referenced session is gone")
-            }
-            OldReference::ControlRecord { .. } => Some("it references a kind with no address"),
-            OldReference::Artifact { resource, .. } => self.artifact(&resource.name).is_none().then_some("a referenced artifact is gone"),
-            OldReference::Commit { repository, .. } | OldReference::Ref { repository, .. } => {
-                self.repository_named(&repository.name).is_none().then_some("a referenced repository is gone")
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether `convoy` has ended: Landed, Abandoned or Failed, or no longer held.
-    pub fn convoy_ended(&self, convoy: &str) -> bool {
-        self.convoy(convoy);
-        !self.live_convoys.contains(convoy)
-    }
-
-    /// The roles `project`'s own charter declares `principal` holds, by name.
-    pub fn principal_roles(&self, project: &str, principal: &str) -> Vec<String> {
-        self.principal_backed(project).filter(|(_, holder)| *holder == principal).map(|(role, _)| role.to_owned()).collect()
-    }
-
-    /// The ADR 0066 address of the record `reference` names.
-    pub fn reference_address(&self, reference: &OldReference) -> Result<Address, String> {
-        match reference {
-            OldReference::ControlRecord { resource, .. } if resource.kind == "Convoy" => self.convoy_address(&resource.name),
-            OldReference::ControlRecord { resource, .. } if resource.kind == "Project" => {
-                Address::project(&resource.name).map_err(|error| format!("project `{}`: {error}", resource.name))
-            }
-            OldReference::ControlRecord { resource, .. } if resource.kind == "TerminalSession" => self.seat(&resource.name),
-            OldReference::Artifact { resource, .. } => {
-                let artifact = self.artifact(&resource.name).ok_or_else(|| format!("artifact `{}` was not read", resource.name))?;
-                artifact_address(&artifact.spec.convoy, &artifact.spec.producer, &artifact.spec.kind, &artifact.spec.subject)
-            }
-            OldReference::Commit { repository, revision } => {
-                self.repository(&repository.name)?.child(AddressKind::Commit, revision).map_err(|error| error.to_string())
-            }
-            OldReference::Ref { repository, name, .. } => {
-                self.repository(&repository.name)?.child(AddressKind::Ref, name).map_err(|error| error.to_string())
-            }
-            other => Err(format!("reference {other:?} names a record with no address")),
-        }
-    }
-}
-
-impl ViewLookups for OldStoreRecords {
-    fn principal_of(&self, project: &str, role: &str) -> Option<String> {
-        self.principal_backed(project).find(|(declared, _)| *declared == role).map(|(_, principal)| principal.to_owned())
-    }
-    /// From the convoy's snapshot, which every engine convoy freezes at admission.
-    fn vessel(&self, convoy: &str, role: &str) -> Option<String> {
-        self.convoy(convoy).and_then(|held| keyed_reads::snapshot_work(held, role))
-    }
-    /// A receiver is the AgentSession a launch declares, read from the session's view only while it
-    /// shows that launch.
-    fn session(&self, receiver: &Receiver) -> Option<(String, String)> {
-        let terminal = self.terminal(flotilla_resources::terminal_records::launched(&receiver.id))?;
-        if flotilla_resources::terminal_records::agent_session_of(terminal) != Some(receiver.id.as_str()) {
-            return None;
-        }
-        let status = terminal.status.as_ref()?;
-        Some((status.crew.as_ref()?.id.clone(), status.session_id.clone()?))
-    }
-    fn record(&self, address: &Address, revision: &str) -> Option<OldReference> {
-        let reference =
-            |kind: &str, name: &str, namespace: &str| flotilla_protocol::ResourceRef::new("flotilla.work/v1", kind, namespace, name);
-        let namespace = self.namespace.as_str();
-        match address.kind() {
-            AddressKind::Convoy => Some(OldReference::ControlRecord {
-                resource: reference("Convoy", address.name(), namespace),
-                revision: revision.to_owned(),
-            }),
-            AddressKind::Project => Some(OldReference::ControlRecord {
-                resource: reference("Project", address.name(), namespace),
-                revision: revision.to_owned(),
-            }),
-            AddressKind::Artifact => {
-                let name = address_record_name(address)?;
-                Some(OldReference::Artifact { resource: reference("Artifact", &name, namespace), revision: revision.to_owned() })
-            }
-            AddressKind::Commit | AddressKind::Ref => {
-                let repository = self.repository_at(&address.parent()?)?;
-                let repository = reference("Repository", &repository.metadata.name, namespace);
-                Some(match address.kind() {
-                    AddressKind::Commit => OldReference::Commit { repository, revision: revision.to_owned() },
-                    _ => OldReference::Ref { repository, name: address.name().to_owned(), revision: revision.to_owned() },
-                })
-            }
-            // A crew session's seat: the session holding it, the old spelling's subject. It goes
-            // when crew compares engine addresses (#3108 gate task).
-            AddressKind::Role if address.get(AddressKind::Convoy).is_some() => {
-                let session = self.seat_session(address)?;
-                Some(OldReference::ControlRecord {
-                    resource: reference("TerminalSession", session, namespace),
-                    revision: revision.to_owned(),
-                })
-            }
-            _ => None,
-        }
-    }
 }
 
 /// Whether `state` is a message delivered to `receiver`: awaiting or settled with it as receiver.

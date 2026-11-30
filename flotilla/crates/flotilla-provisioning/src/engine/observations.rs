@@ -623,6 +623,13 @@ impl flotilla_store::EnginePort for EngineObservations {
         backend.install_engine_kind::<ChangeRequest>(self.clone());
         backend.install_engine_kind::<Issue>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![
+            flotilla_resources::engine_records::KindPort::of::<ChangeRequest>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<Issue>(self.clone()),
+        ]
+    }
 }
 
 #[async_trait::async_trait]
@@ -695,6 +702,18 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
         self.changes.subscribe().map_err(|error| error.to_string())
+    }
+}
+
+/// The observation port, over the resident records.
+#[async_trait::async_trait]
+impl flotilla_resources::observation_records::ObservationRecords for EngineObservations {
+    async fn change_request(&self, name: &str) -> Result<Option<Record<ChangeRequest>>, String> {
+        KindRecords::<ChangeRequest>::get(self, name).await
+    }
+
+    async fn issue(&self, name: &str) -> Result<Option<Record<Issue>>, String> {
+        KindRecords::<Issue>::get(self, name).await
     }
 }
 

@@ -291,9 +291,6 @@ pub async fn assert_get_all_provenances_contract(backend: ResourceBackend) {
     assert_eq!(copies.items.len(), 3);
     assert_eq!(copies.items.iter().map(|item| item.object.spec.workflow_ref.as_str()).collect::<Vec<_>>(), ["local", "first", "second"]);
     assert!(copies.items.iter().all(|item| item.object.metadata.name == "shared"));
-    let wire =
-        flotilla_store::get_resource_kind_all_provenances(&backend, namespace, "convoys", "shared").await.expect("point read wire view");
-    assert_eq!(wire.value["items"].as_array().expect("wire items").len(), 3);
 
     local.delete("shared").await.expect("delete local copy");
     let copies = read.get_all("shared").await.expect("read replicas after local deletion");

@@ -514,6 +514,19 @@ impl flotilla_store::EnginePort for EngineDefinitions {
         backend.install_engine_kind::<WorkflowTemplate>(self.clone());
         backend.install_engine_kind::<ConvoyEnsure>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![
+            flotilla_resources::engine_records::KindPort::of::<Forge>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<FleetDesignation>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<CredentialSpec>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<CredentialGrant>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<CrewDefaults>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<ImageLayer>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<WorkflowTemplate>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<ConvoyEnsure>(self.clone()),
+        ]
+    }
 }
 
 #[async_trait::async_trait]

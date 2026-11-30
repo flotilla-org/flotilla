@@ -43,7 +43,6 @@ use flotilla_resources::{
 use flotilla_resources::{ReadResourceList, ResourceList, WatchEvent, WatchStart, WatchStream};
 #[cfg(test)]
 use flotilla_store::LocalViewSource as AggregatorWatchSource;
-use flotilla_store::ReplicaReadResolver;
 use flotilla_store::{recover_view, ViewSource as AggregatorReplicaWatchSource};
 use futures::{stream::BoxStream, StreamExt};
 use tokio::{
@@ -71,15 +70,15 @@ const CONVOY_PROJECTION_COALESCE_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(bon::Builder)]
 pub struct AggregatorResolvers {
-    durable_convoys: ReplicaReadResolver<Convoy>,
-    durable_convoy_ensures: ReplicaReadResolver<ConvoyEnsure>,
-    durable_fulfilment_kinds: Option<ReplicaReadResolver<FulfilmentKind>>,
-    durable_sessions: ReplicaReadResolver<TerminalSession>,
-    durable_projects: ReplicaReadResolver<Project>,
-    durable_fleet_designation: Option<ReplicaReadResolver<flotilla_resources::FleetDesignation>>,
-    durable_repositories: ReplicaReadResolver<Repository>,
-    durable_vessels: ReplicaReadResolver<Vessel>,
-    durable_hosts: ReplicaReadResolver<flotilla_resources::Host>,
+    durable_convoys: Box<dyn AggregatorReplicaWatchSource<Convoy>>,
+    durable_convoy_ensures: Box<dyn AggregatorReplicaWatchSource<ConvoyEnsure>>,
+    durable_fulfilment_kinds: Option<Box<dyn AggregatorReplicaWatchSource<FulfilmentKind>>>,
+    durable_sessions: Box<dyn AggregatorReplicaWatchSource<TerminalSession>>,
+    durable_projects: Box<dyn AggregatorReplicaWatchSource<Project>>,
+    durable_fleet_designation: Option<Box<dyn AggregatorReplicaWatchSource<flotilla_resources::FleetDesignation>>>,
+    durable_repositories: Box<dyn AggregatorReplicaWatchSource<Repository>>,
+    durable_vessels: Box<dyn AggregatorReplicaWatchSource<Vessel>>,
+    durable_hosts: Box<dyn AggregatorReplicaWatchSource<flotilla_resources::Host>>,
 }
 
 #[derive(bon::Builder)]
@@ -381,21 +380,15 @@ impl Aggregator {
             durable_hosts,
         } = resolvers;
         let sources = AggregatorSourceRefs::builder()
-            .durable_convoys(&durable_convoys)
-            .durable_convoy_ensures(&durable_convoy_ensures)
-            .maybe_durable_fulfilment_kinds(
-                durable_fulfilment_kinds.as_ref().map(|source| source as &dyn AggregatorReplicaWatchSource<FulfilmentKind>),
-            )
-            .durable_sessions(&durable_sessions)
-            .durable_projects(&durable_projects)
-            .maybe_durable_fleet_designation(
-                durable_fleet_designation
-                    .as_ref()
-                    .map(|resolver| resolver as &dyn AggregatorReplicaWatchSource<flotilla_resources::FleetDesignation>),
-            )
-            .durable_repositories(&durable_repositories)
-            .durable_vessels(&durable_vessels)
-            .durable_hosts(&durable_hosts)
+            .durable_convoys(&*durable_convoys)
+            .durable_convoy_ensures(&*durable_convoy_ensures)
+            .maybe_durable_fulfilment_kinds(durable_fulfilment_kinds.as_deref())
+            .durable_sessions(&*durable_sessions)
+            .durable_projects(&*durable_projects)
+            .maybe_durable_fleet_designation(durable_fleet_designation.as_deref())
+            .durable_repositories(&*durable_repositories)
+            .durable_vessels(&*durable_vessels)
+            .durable_hosts(&*durable_hosts)
             .build();
         self.run_with_sources(sources).await
     }
@@ -3877,13 +3870,13 @@ mod tests {
 
     fn namespace_resolvers(durable: &ResourceBackend) -> AggregatorResolvers {
         AggregatorResolvers::builder()
-            .durable_convoys(durable.including_replicas::<Convoy>("flotilla"))
-            .durable_convoy_ensures(durable.including_replicas::<ConvoyEnsure>("flotilla"))
-            .durable_sessions(durable.including_replicas::<TerminalSession>("flotilla"))
-            .durable_projects(durable.including_replicas::<Project>("flotilla"))
-            .durable_repositories(durable.including_replicas::<Repository>("flotilla"))
-            .durable_vessels(durable.including_replicas::<Vessel>("flotilla"))
-            .durable_hosts(durable.including_replicas::<flotilla_resources::Host>("flotilla"))
+            .durable_convoys(Box::new(durable.including_replicas::<Convoy>("flotilla")))
+            .durable_convoy_ensures(Box::new(durable.including_replicas::<ConvoyEnsure>("flotilla")))
+            .durable_sessions(Box::new(durable.including_replicas::<TerminalSession>("flotilla")))
+            .durable_projects(Box::new(durable.including_replicas::<Project>("flotilla")))
+            .durable_repositories(Box::new(durable.including_replicas::<Repository>("flotilla")))
+            .durable_vessels(Box::new(durable.including_replicas::<Vessel>("flotilla")))
+            .durable_hosts(Box::new(durable.including_replicas::<flotilla_resources::Host>("flotilla")))
             .build()
     }
 
@@ -6556,13 +6549,13 @@ mod tests {
         let task = tokio::spawn(
             Aggregator::new(state.clone(), HostName::new("local"), event_tx).run(
                 AggregatorResolvers::builder()
-                    .durable_convoys(durable.including_replicas::<Convoy>("flotilla"))
-                    .durable_convoy_ensures(durable.including_replicas::<ConvoyEnsure>("flotilla"))
-                    .durable_sessions(durable.including_replicas::<TerminalSession>("flotilla"))
-                    .durable_projects(durable.including_replicas::<Project>("flotilla"))
-                    .durable_repositories(durable.including_replicas::<Repository>("flotilla"))
-                    .durable_vessels(durable.including_replicas::<Vessel>("flotilla"))
-                    .durable_hosts(durable.including_replicas::<flotilla_resources::Host>("flotilla"))
+                    .durable_convoys(Box::new(durable.including_replicas::<Convoy>("flotilla")))
+                    .durable_convoy_ensures(Box::new(durable.including_replicas::<ConvoyEnsure>("flotilla")))
+                    .durable_sessions(Box::new(durable.including_replicas::<TerminalSession>("flotilla")))
+                    .durable_projects(Box::new(durable.including_replicas::<Project>("flotilla")))
+                    .durable_repositories(Box::new(durable.including_replicas::<Repository>("flotilla")))
+                    .durable_vessels(Box::new(durable.including_replicas::<Vessel>("flotilla")))
+                    .durable_hosts(Box::new(durable.including_replicas::<flotilla_resources::Host>("flotilla")))
                     .build(),
             ),
         );
@@ -6759,13 +6752,13 @@ mod tests {
 
     fn resource_resolvers(d: &ResourceBackend) -> AggregatorResolvers {
         AggregatorResolvers::builder()
-            .durable_convoys(d.including_replicas::<Convoy>("flotilla"))
-            .durable_convoy_ensures(d.including_replicas::<ConvoyEnsure>("flotilla"))
-            .durable_sessions(d.including_replicas::<TerminalSession>("flotilla"))
-            .durable_projects(d.including_replicas::<Project>("flotilla"))
-            .durable_repositories(d.including_replicas::<Repository>("flotilla"))
-            .durable_vessels(d.including_replicas::<Vessel>("flotilla"))
-            .durable_hosts(d.including_replicas::<flotilla_resources::Host>("flotilla"))
+            .durable_convoys(Box::new(d.including_replicas::<Convoy>("flotilla")))
+            .durable_convoy_ensures(Box::new(d.including_replicas::<ConvoyEnsure>("flotilla")))
+            .durable_sessions(Box::new(d.including_replicas::<TerminalSession>("flotilla")))
+            .durable_projects(Box::new(d.including_replicas::<Project>("flotilla")))
+            .durable_repositories(Box::new(d.including_replicas::<Repository>("flotilla")))
+            .durable_vessels(Box::new(d.including_replicas::<Vessel>("flotilla")))
+            .durable_hosts(Box::new(d.including_replicas::<flotilla_resources::Host>("flotilla")))
             .build()
     }
 }

@@ -41,6 +41,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 fn router(backend: ResourceBackend, store: &EngineStore) -> Router {
     HttpRouter::builder()
+        .reads(super::reads_over(&backend))
         .backend(backend)
         .table_store(Arc::clone(&store.service))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
