@@ -2473,6 +2473,7 @@ dependencies = [
  "chrono",
  "flotilla-address",
  "flotilla-agent",
+ "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",

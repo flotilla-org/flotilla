@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use flotilla_agent::adapter::{
     append_convoy_work_context, build_convoy_crew_brief_with_options, CapabilityTable, CrewAssignment, CrewBriefMember,
 };
+use flotilla_agent_connector::ChosenSegments;
 use flotilla_protocol::{
-    agent_choice::{fed_to_fearnought, resolved_shape},
+    agent_choice::{fed_to_fearnought, segments_of},
     LifecycleReading,
 };
 use flotilla_resources::{
@@ -392,7 +393,8 @@ struct FeederChoice {
 fn feeder_choice(process: &flotilla_resources::CrewSpec) -> Result<Option<FeederChoice>, String> {
     let CrewSource::Agent { selector, .. } = &process.source else { return Ok(None) };
     let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
-    let Some(shape) = resolved_shape(&requirement.adapter, selector.shape.as_deref()) else { return Ok(None) };
+    let chosen = ChosenSegments { model: None, shape: selector.shape.clone() };
+    let Some(shape) = chosen.filled(&segments_of(&requirement.adapter)).shape else { return Ok(None) };
     if !fed_to_fearnought(&requirement.adapter, &shape) {
         return Ok(None);
     }

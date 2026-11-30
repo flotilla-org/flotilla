@@ -16,6 +16,7 @@ flotilla-environment = { path = "../flotilla-environment" }
 flotilla-messaging = { path = "../flotilla-messaging" }
 flotilla-observation = { path = "../flotilla-observation" }
 flotilla-paths = { path = "../flotilla-paths" }
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 flotilla-resources = { path = "../flotilla-resources" }
