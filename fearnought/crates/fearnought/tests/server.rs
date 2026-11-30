@@ -81,6 +81,22 @@ fn a_feeder_added_to_a_running_server_is_served() {
 }
 
 #[test]
+fn a_feeder_sees_the_env_it_was_added_with_and_another_does_not() {
+    let served = Served::start(&[], &[]);
+    let feeder = |thread: &str, env: Value| {
+        let argv = [test_feeder_path(), "--thread".into(), thread.into(), "--title-env".into(), "FN_TEST_AGENT_HOME".into()];
+        let (status, added) = served.post("/feeders", json!({"argv": argv, "env": env}));
+        assert_eq!(status, 201, "{added}");
+    };
+    feeder("a", json!({"FN_TEST_AGENT_HOME": "/homes/a"}));
+    feeder("b", json!({}));
+    let threads = served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let title = |id: &str| threads.as_array().unwrap().iter().find(|t| t["threadId"] == id).unwrap()["title"].clone();
+    assert_eq!(title("a"), "/homes/a");
+    assert_eq!(title("b"), "FN_TEST_AGENT_HOME unset");
+}
+
+#[test]
 fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
     let served = Served::start(&[test_feeder("--thread t1")], &["--page", "1"]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));

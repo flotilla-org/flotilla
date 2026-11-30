@@ -58,11 +58,12 @@ pub struct FeederEntry {
 }
 
 impl Feeder {
-    /// Starts `argv` and serves what it writes. Its stderr is the server's.
-    pub fn spawn(server: &Arc<Server>, argv: Vec<String>, cwd: Option<PathBuf>) -> io::Result<Arc<Feeder>> {
+    /// Starts `argv` and serves what it writes. Its stderr is the server's, and
+    /// its environment is the server's with `env` added.
+    pub fn spawn(server: &Arc<Server>, argv: Vec<String>, cwd: Option<PathBuf>, env: HashMap<String, String>) -> io::Result<Arc<Feeder>> {
         let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
         let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true).envs(env);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }

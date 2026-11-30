@@ -13,8 +13,9 @@ fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
 
 The server starts only the feeders it is given, with `--feeder` or
 `POST /feeders` (`{"argv": [...]}` or `{"command": "<line>"}`, and an optional
-`cwd`). `GET /feeders` lists them and their state. A feeder inherits the
-server's environment, and is killed when the server goes.
+`cwd`, and an optional `env`). `GET /feeders` lists them and their state. A
+feeder inherits the server's environment, with `env`, a map of variables,
+added for that feeder only; it is killed when the server goes.
 
 ## stdout
 

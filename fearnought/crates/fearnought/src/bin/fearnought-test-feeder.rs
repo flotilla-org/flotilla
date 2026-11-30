@@ -1,7 +1,7 @@
 //! A scripted feeder for the server's tests, and the smallest example of the
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
-//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
+//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only] [--title-env VAR]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `flood`, which writes thousands of events;
@@ -165,14 +165,23 @@ impl Feeder {
     }
 }
 
+fn title(thread: &str, env: Option<&str>) -> String {
+    match env {
+        Some(name) => std::env::var(name).unwrap_or_else(|_| format!("{name} unset")),
+        None => format!("Thread {thread}"),
+    }
+}
+
 fn main() {
-    let (mut threads, mut history, mut watch_only) = (vec![], 0, false);
+    let (mut threads, mut history, mut watch_only, mut title_env) = (vec![], 0, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--thread" => threads.extend(args.next()),
             "--history" => history = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--watch-only" => watch_only = true,
+            // Titles the threads with this variable's value, to show what the feeder inherited.
+            "--title-env" => title_env = args.next(),
             _ => {
                 eprintln!("test feeder: unknown argument {arg}");
                 exit(2);
@@ -192,7 +201,7 @@ fn main() {
         );
     }
     for thread in &threads {
-        emit(thread, "Hello", json!({"contract": 2, "title": format!("Thread {thread}"), "cwd": "/w"}));
+        emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
         for turn in 1..=history {
             emit(thread, "RunStarted", json!({"runId": format!("h{turn}")}));
             message(thread, &format!("h{turn}-u"), "user", &format!("question {turn}"));
