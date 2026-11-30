@@ -34,6 +34,8 @@ pub struct Feeder {
     pending: Mutex<HashMap<String, mpsc::UnboundedSender<Reply>>>,
     next_control: AtomicU64,
     state: Mutex<FeederState>,
+    /// The threads it has declared, in the order it first did.
+    threads: Mutex<Vec<DeclaredThread>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,10 +51,19 @@ pub enum FeederState {
     },
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeclaredThread {
+    thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Value>,
+}
+
 #[derive(Serialize)]
 pub struct FeederEntry {
     id: u64,
     argv: Vec<String>,
+    threads: Vec<DeclaredThread>,
     #[serde(flatten)]
     state: FeederState,
 }
@@ -79,6 +90,7 @@ impl Feeder {
             pending: Mutex::default(),
             next_control: AtomicU64::new(1),
             state: Mutex::new(FeederState::Starting),
+            threads: Mutex::default(),
         });
         server.add_feeder(feeder.clone());
         if let Some(mut stdin) = stdin {
@@ -215,8 +227,23 @@ impl Feeder {
         }
     }
 
+    /// Records a thread's `Hello`; declaring it again keeps its place and
+    /// takes the parent the later `Hello` names.
+    pub fn declare(&self, thread_id: &str, parent: Option<&Value>) {
+        let mut threads = self.threads.lock().unwrap();
+        match threads.iter_mut().find(|t| t.thread_id == thread_id) {
+            Some(thread) => thread.parent = parent.cloned().or(thread.parent.take()),
+            None => threads.push(DeclaredThread { thread_id: thread_id.to_owned(), parent: parent.cloned() }),
+        }
+    }
+
     pub fn entry(&self) -> FeederEntry {
-        FeederEntry { id: self.id, argv: self.argv.clone(), state: self.state.lock().unwrap().clone() }
+        FeederEntry {
+            id: self.id,
+            argv: self.argv.clone(),
+            threads: self.threads.lock().unwrap().clone(),
+            state: self.state.lock().unwrap().clone(),
+        }
     }
 
     /// Writes `kind` to the feeder's stdin under a new id; its replies come

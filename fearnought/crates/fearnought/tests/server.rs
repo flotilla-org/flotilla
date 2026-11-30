@@ -97,6 +97,18 @@ fn a_feeder_sees_the_env_it_was_added_with_and_another_does_not() {
 }
 
 #[test]
+fn a_feeders_threads_are_listed_as_they_are_declared() {
+    let served = Served::start(&[test_feeder("--thread a --thread b")], &[]);
+    let threads = |feeders: &Value| feeders[0]["threads"].clone();
+    let listed = served.until("/feeders", "both threads", |v| threads(v).as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(threads(&listed), json!([{"threadId": "a"}, {"threadId": "b"}]));
+    let endpoint = served.endpoint();
+    assert_eq!(prompt(&endpoint, "b", "spawn"), PostStatus::Accepted);
+    let listed = served.until("/feeders", "the subagent", |v| threads(v).as_array().is_some_and(|t| t.len() == 3));
+    assert_eq!(threads(&listed)[2], json!({"threadId": "b-sub", "parent": {"threadId": "b", "toolCallId": "c1"}}));
+}
+
+#[test]
 fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
     let served = Served::start(&[test_feeder("--thread t1")], &["--page", "1"]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));

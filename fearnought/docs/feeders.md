@@ -17,6 +17,14 @@ The server starts only the feeders it is given, with `--feeder` or
 feeder inherits the server's environment, with `env`, a map of variables,
 added for that feeder only; it is killed when the server goes.
 
+Each entry of `GET /feeders` (and the reply to `POST`) lists `threads`: the
+threads the feeder has declared with a `Hello`, each `{"threadId", "parent"}`
+(`parent` only when the `Hello` named one), in the order first declared. A
+thread declared again keeps its place. The reply to `POST` comes as the
+feeder starts, so it lists what is declared by then, which may be nothing;
+`GET` has the rest. This is how a caller learns a thread id only the harness
+knows.
+
 ## stdout
 
 Every line is one JSON object: a contract event, or a reply.

@@ -10,7 +10,7 @@ It holds:
 
 ## The server
 
-`fearnought serve --socket PATH` starts nothing on its own. Feeders are added with `--feeder 'COMMAND LINE'` or `POST /feeders`, which takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials. See [docs/feeders.md](docs/feeders.md).
+`fearnought serve --socket PATH` starts nothing on its own. Feeders are added with `--feeder 'COMMAND LINE'` or `POST /feeders`, which takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials. `GET /feeders` lists each feeder's state and the threads it has declared. See [docs/feeders.md](docs/feeders.md).
 
 No harness is reached in only one way. Several routes (SDK, TUI, app-server, followed logs) can serve the same conversation, together or one after another.
 
