@@ -1468,6 +1468,74 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(cell, Some(&binnacle_described::typed(summary, &text("superseded by convoy-b"))));
 }
 
+// Behaviour (#4524 acceptance): a convoy's linked issues and change requests are subjects under it.
+// The listing names `convoy_subjects` among Convoy's subjects; a convoy linking an issue and a
+// change request has two rows, of kinds issue and change request, each parented by the convoy; an
+// issue two convoys link is one row under each; an unlinked link is not served.
+#[tokio::test(start_paused = true)]
+async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("subjects.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
+    let backend = engine_home_backend();
+    backend.serve_engine_in("default");
+    let definitions =
+        flotilla_provisioning::engine::definitions::EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap();
+    backend.install_engine_records(Arc::new(definitions));
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, clock, engine.reads());
+    let mut launched = vec![];
+    for (name, role) in [("convoy-a", "first"), ("convoy-b", "second")] {
+        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role(role.into()).build();
+        let name = convoys
+            .launch(flotilla_engine_convoys_testkit::convoy("default", name, spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+            .await;
+        launched.push(backend.using::<flotilla_resources::Convoy>("default").get(&name).await.unwrap());
+    }
+    let subject = |kind, id: &str| flotilla_protocol::Subject {
+        kind,
+        source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
+        id: id.into(),
+    };
+    let (issue, change_request, dropped) = (
+        subject(flotilla_protocol::SubjectKind::Issue, "7"),
+        subject(flotilla_protocol::SubjectKind::ChangeRequest, "5"),
+        subject(flotilla_protocol::SubjectKind::Issue, "8"),
+    );
+    let operator = flotilla_resources::SubjectDiscoverySource::Operator;
+    for (convoy, linked) in [(&launched[0], &issue), (&launched[0], &change_request), (&launched[0], &dropped), (&launched[1], &issue)] {
+        convoys.path().link(convoy, linked, operator, "alice").await.unwrap();
+    }
+    convoys.path().unlink(&launched[0], &dropped, "alice").await.unwrap();
+    let router =
+        HttpRouter::builder().backend(backend).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+
+    let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
+    let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
+    assert_eq!(convoy.subjects, ["convoys", "convoy_subjects"]);
+
+    let links = described(&router, "convoy_subjects").await;
+    let mut rows: Vec<(String, String, String)> = links
+        .row_keys()
+        .iter()
+        .map(|row| {
+            let parent = links.row_parent(*row).expect("a subject link's parent");
+            assert_eq!(parent.resource(), Some("convoys"));
+            let [Wire::Text(convoy)] = parent.values[..] else { panic!("{:?}", parent.values) };
+            let kind = links.row_subject_kind(*row).expect("a subject link's kind");
+            (convoy.clone(), kind.to_owned(), links.row_subject(*row).expect("a subject link's address").to_owned())
+        })
+        .collect();
+    rows.sort();
+    let (issue, change_request) = ("forge:github/repo:org%2Frepo/issue:7", "forge:github/repo:org%2Frepo/cr:5");
+    let (a, b) = (&launched[0].metadata.name, &launched[1].metadata.name);
+    let row = |convoy: &str, kind: &str, address: &str| (convoy.to_owned(), kind.to_owned(), address.to_owned());
+    let mut expected = vec![row(a, "cr", change_request), row(a, "issue", issue), row(b, "issue", issue)];
+    expected.sort();
+    assert_eq!(rows, expected, "the unlinked issue is absent");
+}
+
 // Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table
 // and as its engine tables lists every one of them, rooted at the resource table its subject
 // registration names; a kind no subject registration reads is listed by its engine tables alone.
@@ -1493,7 +1561,7 @@ async fn the_listing_names_each_kind_once() {
     let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
     assert_eq!(convoy.root.as_deref(), Some("convoys"));
     assert!(convoy.tables.iter().any(|table| table == "convoys") && convoy.tables.iter().any(|table| table == "convoy"), "{convoy:?}");
-    assert_eq!(convoy.subjects, ["convoys"]);
+    assert_eq!(convoy.subjects, ["convoys", "convoy_subjects"]);
     let delivery = listing.kinds.iter().find(|kind| kind.kind == "AccessDelivery").expect("AccessDelivery is listed");
     assert_eq!(delivery.root.as_deref(), Some("access_delivery"));
     assert!(!delivery.tables.iter().any(|table| table == "accessdeliveries"), "{delivery:?}");

@@ -26,9 +26,14 @@ pub(super) async fn list(service: &Arc<Service>) -> Result<Vec<Value>, String> {
                     .filter(|table| table.described.iter().any(|mark| matches!(mark, Described::Facet { .. })))
                     .map(|table| &table.name)
                     .collect();
+                // A table the machine declares a subject table, such as a convoy's subject links.
+                let subjects: Vec<_> = set.tables.iter().filter(|table| table.subject.is_some()).map(|table| &table.name).collect();
                 let mut kind = json!({"kind":set.kind,"root":set.tables[0].name,"tables":names});
                 if !facets.is_empty() {
                     kind["facets"] = json!(facets);
+                }
+                if !subjects.is_empty() {
+                    kind["subjects"] = json!(subjects);
                 }
                 kind
             })

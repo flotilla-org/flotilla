@@ -138,6 +138,10 @@ where
             let table = tables.tables.iter_mut().find(|table| table.field == *field).expect("a described child names a table");
             table.described.extend_from_slice(described);
         }
+        for (field, column) in M::SUBJECT_CHILDREN {
+            let table = tables.tables.iter_mut().find(|table| table.field == *field).expect("a subject child names a table");
+            table.declare_subject(None, column);
+        }
         tables
     }
 
