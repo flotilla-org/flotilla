@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fakeAppServer } from './fake-app-server.mjs';
 
 const FEEDER = fileURLToPath(new URL('./codex-feeder.mjs', import.meta.url));
+const FAKE_CODEX = fileURLToPath(new URL('./fake-codex.mjs', import.meta.url));
 const MAIN = 'th-main';
 const CHILD = 'th-child';
 
@@ -60,7 +61,7 @@ function startFeeder(args) {
 let feeder;
 const documents = (events, key) => events.filter((e) => e.type === 'StateSnapshot' && e.key === key).map((e) => e.snapshot);
 const latest = (thread, key, predicate = () => true, what = key) => until(() => documents(feeder.thread(thread), key).findLast(predicate), what);
-const prompt = (thread, text) => feeder.ask({ control: 'run', threadId: thread, input: { messages: [{ id: `m-${text}`, role: 'user', content: text }] } });
+const prompt = (thread, text, to = feeder) => to.ask({ control: 'run', threadId: thread, input: { messages: [{ id: `m-${text}`, role: 'user', content: text }] } });
 
 before(async () => {
   const port = await app.listen();
@@ -152,8 +153,9 @@ test('a question is an interrupt whose every answer must be given', async () => 
   assert.deepEqual(await until(() => answered.find((r) => r.id === asked), 'the answer'), { id: asked, result: { answers: { colour: { answers: ['Teal'] } } } });
 });
 
-test('a feeder without --url, or with a bad flag, exits at once', async () => {
-  for (const args of [[], ['--url', 'ws://127.0.0.1:1', '--approval', 'sometimes'], ['--url']]) {
+test('a feeder without an app-server to reach, or with a bad flag, exits at once', async () => {
+  const url = ['--url', 'ws://127.0.0.1:1'];
+  for (const args of [[], [...url, '--approval', 'sometimes'], ['--url'], [...url, '--spawn'], [...url, '--codex', 'codex']]) {
     const child = spawn(process.execPath, [FEEDER, ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
     const code = await new Promise((resolve) => child.on('exit', resolve));
     assert.equal(code, 2, args.join(' '));
@@ -261,5 +263,23 @@ test('a resumed thread reads its subagents\' history as their own threads', asyn
   } finally {
     resumed.child.kill();
     old.close();
+  }
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('--spawn starts the app-server on a loopback port and ends it with the feeder', async () => {
+  const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, '--new', '--cwd', '/w']);
+  try {
+    await until(() => spawned.stderr.includes(`thread ${MAIN}:`), 'the spawned feeder to take controls');
+    const [, pid, url] = spawned.stderr.match(/fake-codex (\d+) listening on (ws:\/\/127\.0\.0\.1:\d+)/);
+    assert.notEqual(new URL(url).port, '0');
+    assert.deepEqual((await prompt(MAIN, 'hello', spawned)).result, { accepted: true });
+    await until(() => spawned.thread(MAIN).some((e) => e.type === 'TextMessageContent' && e.delta === 'echo: hello'), 'the echo');
+    assert.ok(alive(Number(pid)));
+    spawned.child.kill('SIGTERM');
+    await until(() => !alive(Number(pid)), 'the app-server to end with its feeder');
+  } finally {
+    spawned.child.kill();
   }
 });
