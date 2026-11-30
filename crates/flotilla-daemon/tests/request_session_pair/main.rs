@@ -74,9 +74,9 @@ use flotilla_resources::{
     CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewCompletionExpectation, CrewSource, CrewSpec,
     CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus, InputMeta, Message, RepositoryKey,
-    Resource, ResourceError, ResourceProvenance, Selector, SystemClock, TerminalBrief, TerminalCrewContext, TerminalSession,
-    TerminalSessionSource, TerminalSessionSpec, Vessel, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot,
-    WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, ROLE_LABEL,
+    Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief, TerminalCrewContext, TerminalSession, TerminalSessionSource,
+    TerminalSessionSpec, Vessel, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot, WorkflowTemplate,
+    WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, ROLE_LABEL,
 };
 use flotilla_store::off_frame;
 use flotilla_store::ResourceBackend;
@@ -190,7 +190,7 @@ async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Opti
             EnsureReconciler::builder()
                 .teardown(daemon.convoy_teardown())
                 .resource_backend(daemon.resource_backend())
-                .clock(Arc::new(SystemClock))
+                .clock(Arc::new(flotilla_store_testkit::PausedClock::start()))
                 .manifest_roots(daemon.manifest_roots())
                 .standing_roles(daemon.standing_roles())
                 .build(),
@@ -231,10 +231,10 @@ async fn seed_host_capacity(daemon: &Arc<InProcessDaemon>, free_bytes: u64, floo
                 .into_iter()
                 .collect(),
                 fulfilment_facts: BTreeMap::from([(format!("host-direct-{host_id}"), compatible_codex_facts())]),
-                heartbeat_at: Some(Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 ready: true,
                 daemon_generation: Some("test-generation".to_string()),
-                daemon_started_at: Some(Utc::now()),
+                daemon_started_at: Some(flotilla_resources::clock::now()),
                 disk_free_bytes: Some(free_bytes),
                 admission_free_space_floor_bytes: Some(floor_bytes),
                 ..HostStatus::default()
@@ -2774,7 +2774,7 @@ async fn hostless_convoy_command_explains_missing_home_route() {
         feta.service(),
         namespace,
         &flotilla_store_memory::engine_home_backend(),
-        Arc::new(SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         topology.leader.lifecycle_reads(),
     )
     .launch(engine_convoy(
@@ -2960,7 +2960,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
         requests(topology.leader.lifecycle_reads(), &topology.leader.local_host_id().expect("kiwi host identity").to_string());
     let feta_vessels = &engine(&topology.follower).vessels;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "feta launches its vessel", || async {
-        feta_requests.sync_once(Utc::now()).await.expect("feta vessel requests");
+        feta_requests.sync_once(flotilla_resources::clock::now()).await.expect("feta vessel requests");
         let launches = VesselRecords::every(feta_vessels.vessels.as_ref()).expect("feta launches");
         if !launches.is_empty() {
             assert_eq!(launches.len(), 1, "one vessel is launched at its actuation host");
@@ -2971,7 +2971,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     })
     .await;
     controller_task.abort();
-    assert!(kiwi_requests.sync_once(Utc::now()).await.expect("kiwi vessel requests").requested.is_empty());
+    assert!(kiwi_requests.sync_once(flotilla_resources::clock::now()).await.expect("kiwi vessel requests").requested.is_empty());
     // Kiwi follows feta's log, so feta's launch may already read here: only kiwi's own count.
     let kiwi_home = topology.leader.decided_store().home().to_owned();
     let kiwi_launches = VesselRecords::every(engine(&topology.leader).vessels.vessels.as_ref()).expect("kiwi launches");
@@ -3105,9 +3105,9 @@ async fn lagging_start_placement_scenario(explicit: bool, destination_holds_cred
             serde_json::json!(if destination_holds_credential { vec!["claude-max"] } else { vec![] }),
         ),
     ]);
-    remote_status.heartbeat_at = Some(Utc::now());
+    remote_status.heartbeat_at = Some(flotilla_resources::clock::now());
     remote_status.daemon_generation = Some("feta-fresh-generation".to_string());
-    remote_status.daemon_started_at = Some(Utc::now() - chrono::Duration::minutes(1));
+    remote_status.daemon_started_at = Some(flotilla_resources::clock::now() - chrono::Duration::minutes(1));
     follower_hosts
         .update_status(&remote_host_id, &remote_host.metadata.resource_version, &remote_status)
         .await
@@ -3200,7 +3200,7 @@ async fn lagging_start_placement_scenario(explicit: bool, destination_holds_cred
     status.disk_free_bytes = Some(0);
     status.admission_free_space_floor_bytes = None;
     status.ready = false;
-    status.heartbeat_at = Some(Utc::now() - chrono::Duration::hours(1));
+    status.heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::hours(1));
     status.capabilities.insert(AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!([]));
     status.capabilities.insert(
         HELD_CREDENTIALS_CAPABILITY.to_string(),
@@ -3455,7 +3455,7 @@ async fn remote_docker_admission_refusal_scenario(provider_case: Option<usize>, 
         .into_iter()
         .collect(),
         fulfilment_facts: BTreeMap::from([("remote-docker".into(), compatible_codex_facts())]),
-        heartbeat_at: Some(Utc::now()),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
         ready: true,
         // The figures the host reports, if any; the engine keeps only whether free disk is below
         // the floor, unknown without both.
@@ -3701,7 +3701,7 @@ async fn stall_source_crew(a: &InProcessDaemon, unavailable: bool) {
             source.clone(),
             "work".into(),
             "coder".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             flotilla_resources::StallReason::Infra,
             None,
             "needs decision".into(),
@@ -3854,7 +3854,7 @@ async fn seed_supervision_crew_in(daemon: &InProcessDaemon, namespace: &str, nam
     terminals.ready(&launch, &format!("{name}-session"), &crew_facts("codex", role));
     let attention = flotilla_resources::TerminalAttention {
         state: flotilla_resources::TerminalAttentionState::Working,
-        as_of: Utc::now(),
+        as_of: flotilla_resources::clock::now(),
         source: flotilla_resources::TerminalAttentionSource::Hook,
     };
     TerminalRecords::observations(terminals.terminals.as_ref()).update(&launch, |observation| {
@@ -4360,7 +4360,7 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
             launch.clone(),
             "work".into(),
             "coder".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             flotilla_protocol::StallReason::Infra,
             Some(flotilla_protocol::StallProposedDisposition::Resume),
             "GitHub rate limit".into(),

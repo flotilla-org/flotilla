@@ -665,7 +665,7 @@ mod tests {
     // A peer pauses after Begin. Its incomplete download must not lock out gates, another
     // home's apply transaction, or this host's own serving. The old implementation held
     // with_store across this pause; the timeout would fail until the peer was released.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_download_leaves_store_and_watermark_available() {
         let dir = TestSocketDir::new();
         let socket = dir.socket_path("stall.sock");

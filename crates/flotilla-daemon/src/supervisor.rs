@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(exhausted.error, ResourceError::other("permanent"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn supervise_resets_budget_after_long_run() {
         // Budget of 2 gives up on the 2nd consecutive failure. Scenario: 1 quick fail (cf=1),
         // 1 long fail that exceeds `success_reset_after` so cf resets to 0 then increments to 1,

@@ -76,7 +76,7 @@ fn local_summary_count(messages: &[PeerWireMessage], node_id: &NodeId) -> usize 
     messages.iter().filter(|message| matches!(message, PeerWireMessage::HostIdentity(summary) if summary.node.node_id == *node_id)).count()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn peer_connect_triggers_local_state_send() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_path = tmp.path().join("repo");
@@ -121,7 +121,7 @@ async fn peer_connect_triggers_local_state_send() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn peer_reconnect_resends_local_state() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_path = tmp.path().join("repo");

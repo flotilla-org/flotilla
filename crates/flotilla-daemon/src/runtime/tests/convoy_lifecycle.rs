@@ -292,7 +292,7 @@ async fn checkout_archive_catalog_keeps_custom_roots_after_checkout_resources_ar
     let recent = custom_root.join("recent");
     std::fs::create_dir_all(&expired).expect("expired archive");
     std::fs::create_dir(&recent).expect("recent archive");
-    let past = (chrono::Utc::now() - chrono::Duration::days(20)).format("%Y%m%d%H%M.%S").to_string();
+    let past = (flotilla_resources::clock::now() - chrono::Duration::days(20)).format("%Y%m%d%H%M.%S").to_string();
     assert!(std::process::Command::new("touch").args(["-t", &past]).arg(&expired).status().expect("age archive").success());
     state
         .register_checkout_archive_roots(

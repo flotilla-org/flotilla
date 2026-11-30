@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
-use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, NewPull, RepoRef, SystemClock};
+use flotilla_fake_forge::{FakeForge, FixedClock, ForgeSettings, InProcessClient, NewPull, RepoRef};
 use flotilla_protocol::{commands::CommandValue, CommandAction, IssueSource};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
 use flotilla_resources::{
@@ -123,7 +123,7 @@ impl CommandRunner for ForgeCommands {
 /// Forgejo repository on the strict fake forge, with the real providers for
 /// both installed behind recording transports.
 async fn copied_store_daemon(token: &Path) -> (TestDaemon, Arc<Outbound>, Vec<RepositoryKey>) {
-    let fake = Arc::new(FakeForge::new("https://lab.example", Arc::new(SystemClock)));
+    let fake = Arc::new(FakeForge::new("https://lab.example", Arc::new(FixedClock(flotilla_resources::clock::now()))));
     fake.add_forge("lab", ForgeSettings { token: LAB_TOKEN.into(), login: "daemon".into() }).expect("lab forge");
     let lab_repo = RepoRef::new("lab", "acme", "app");
     fake.seed_repository(&lab_repo, "main").expect("lab repository");
@@ -214,7 +214,7 @@ async fn declaring_a_forges_daemon_identity_wakes_the_repository_on_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let token = dir.path().join("daemon-token");
     std::fs::write(&token, format!("{LAB_TOKEN}\n")).expect("token");
-    let fake = Arc::new(FakeForge::new("https://lab.example", Arc::new(SystemClock)));
+    let fake = Arc::new(FakeForge::new("https://lab.example", Arc::new(FixedClock(flotilla_resources::clock::now()))));
     fake.add_forge("lab", ForgeSettings { token: LAB_TOKEN.into(), login: "daemon".into() }).expect("forge");
     fake.seed_repository(&RepoRef::new("lab", "acme", "app"), "main").expect("repository");
     let outbound = Arc::new(Outbound::default());

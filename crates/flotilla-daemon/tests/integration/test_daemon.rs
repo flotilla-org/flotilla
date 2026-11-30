@@ -57,6 +57,7 @@ async fn a_timer_due_during_blocking_work_fires_only_once_the_work_ends() {
     let work = tokio::task::spawn_blocking({
         let ended = Arc::clone(&ended);
         move || {
+            // Real work on a thread: what the blocking pool lets the runtime see.
             std::thread::sleep(std::time::Duration::from_millis(300));
             ended.store(true, Ordering::SeqCst);
         }

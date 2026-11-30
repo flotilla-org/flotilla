@@ -73,7 +73,7 @@ impl Daemon {
         }
         let backend = daemon.resource_backend();
         let agents = flotilla_agent::shared_in_memory_agent_state_store();
-        let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
+        let logins = Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start())));
         let hooks = HookEndpoint::with_key(HookKey::generate().expect("hook key"));
         let router = HttpRouter::builder()
             .reads(super::reads_over(&backend))
@@ -525,7 +525,7 @@ async fn no_listener_means_no_host_direct_hook_endpoint() {
 async fn only_a_fixed_listen_port_serves_hooks() {
     let daemon = Daemon::new().await;
     let state = tempfile::tempdir().expect("state directory");
-    let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
+    let logins = Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start())));
     let ephemeral = ListenAddress::resolve_with("127.0.0.1:0", |_, _| async { Ok(Vec::new()) }).await.expect("listen address");
     let hooks = HookEndpoint::load(state.path()).expect("hook key");
     let key = hooks.key().cloned().expect("loaded key");

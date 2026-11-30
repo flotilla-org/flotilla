@@ -160,6 +160,10 @@ mod tests {
 
     use super::*;
 
+    fn epoch() -> chrono::DateTime<Utc> {
+        chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a timestamp")
+    }
+
     fn artifact(name: &str, digest: &str, provenance: ResourceProvenance) -> ReadResourceObject<Artifact> {
         let spec = ArtifactSpec::builder()
             .convoy("demo".into())
@@ -169,7 +173,7 @@ mod tests {
             .digest(digest.into())
             .size(4)
             .media_type("text/plain".into())
-            .expires_at(Utc::now() + chrono::Duration::days(1))
+            .expires_at(epoch() + chrono::Duration::days(1))
             .build();
         let metadata = ObjectMeta {
             name: name.into(),
@@ -180,7 +184,7 @@ mod tests {
             owner_references: Vec::new(),
             finalizers: Vec::new(),
             deletion_timestamp: None,
-            creation_timestamp: Utc::now(),
+            creation_timestamp: epoch(),
             merge: None,
         };
         ReadResourceObject { object: ResourceObject { metadata, spec, status: None }, provenance }
@@ -191,9 +195,9 @@ mod tests {
     #[test]
     fn a_blob_is_collectable_a_grace_after_its_last_reference_goes() {
         let digest = BlobDigest::parse(&flotilla_resources::artifact::blob_digest_of(b"body")).expect("digest");
-        let elsewhere = ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("there"), last_synced_at: Utc::now() };
+        let elsewhere = ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("there"), last_synced_at: epoch() };
         let grace = chrono::Duration::hours(1);
-        let now = Utc::now();
+        let now = epoch();
         let mut retention = Retention::new(grace.to_std().expect("grace"));
         retention.apply(ReadWatchEvent::Added(artifact("here", digest.as_str(), ResourceProvenance::Local)), now);
         retention.apply(ReadWatchEvent::Added(artifact("there", digest.as_str(), elsewhere.clone())), now);

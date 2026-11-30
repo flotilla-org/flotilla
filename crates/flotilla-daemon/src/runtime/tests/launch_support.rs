@@ -61,7 +61,7 @@ pub(super) async fn bind_account_from_home(
     let other = flotilla_provisioning_testkit::other_home_for(&target, home);
     let accounts = flotilla_provisioning::engine::account::EngineAccounts::open(
         Arc::clone(other.service()),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .expect("other home accounts");
     let opened_at = flotilla_schema::Timestamp::from_datetime(&(flotilla_resources::clock::now() + ahead));

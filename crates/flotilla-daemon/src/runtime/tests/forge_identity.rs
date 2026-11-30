@@ -3,7 +3,7 @@
 // identity `[credentials.forgejo]` maps it to, against a forge that refuses
 // anonymous Git as a private Forgejo repository does.
 use super::*;
-use flotilla_fake_forge::{serve, Config as FakeForgeConfig, ForgeSettings, SystemClock};
+use flotilla_fake_forge::{serve, Config as FakeForgeConfig, FixedClock, ForgeSettings};
 use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
 
 const LAB_TOKEN: &str = "lab-daemon-token";
@@ -179,7 +179,7 @@ async fn lab_forge() -> LabForge {
         ]
         .into(),
     };
-    let fake = serve::build_forge(&config, Arc::new(SystemClock)).expect("fake forge");
+    let fake = serve::build_forge(&config, Arc::new(FixedClock(flotilla_resources::clock::now()))).expect("fake forge");
     let running = serve::start(&config, fake).await.expect("serve the fake forge");
     let origin = format!("https://localhost:{}", running.api_addr().port());
 

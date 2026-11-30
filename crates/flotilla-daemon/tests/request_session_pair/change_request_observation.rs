@@ -17,15 +17,17 @@ struct ForgeObservation(tokio::sync::Mutex<ObservedChangeRequestState>);
 impl ChangeRequestObservationSource for ForgeObservation {
     async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
         Ok(ChangeRequestStatus {
-            state: Observation::known(*self.0.lock().await, Utc::now()),
-            checks: Observation::known(ObservedChecks::Pass, Utc::now()),
-            head_sha: Observation::known("head".into(), Utc::now()),
+            state: Observation::known(*self.0.lock().await, flotilla_resources::clock::now()),
+            checks: Observation::known(ObservedChecks::Pass, flotilla_resources::clock::now()),
+            head_sha: Observation::known("head".into(), flotilla_resources::clock::now()),
             title: Observation::default(),
             author: Observation::default(),
             review_decision: Observation::default(),
             review_requested_from_owner: Observation::default(),
-            review: flotilla_resources::ChangeRequestReviewObservation { actionable_at_head: Observation::known(false, Utc::now()) },
-            mergeable: Observation::known(flotilla_resources::ObservedMergeability::Mergeable, Utc::now()),
+            review: flotilla_resources::ChangeRequestReviewObservation {
+                actionable_at_head: Observation::known(false, flotilla_resources::clock::now()),
+            },
+            mergeable: Observation::known(flotilla_resources::ObservedMergeability::Mergeable, flotilla_resources::clock::now()),
         })
     }
 }
@@ -101,7 +103,7 @@ async fn produce(requester: &InProcessDaemon, name: &str) -> String {
         submission: Submission {
             reference: "cr/github.com/org/shared/330".into(),
             metadata: BTreeMap::new(),
-            submitted_at: Some(Utc::now()),
+            submitted_at: Some(flotilla_resources::clock::now()),
             verdict: None,
         },
     };
@@ -149,7 +151,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         .update_status(
             &owner_host,
             &host.metadata.resource_version,
-            &HostStatus { ready: true, heartbeat_at: Some(Utc::now()), ..HostStatus::default() },
+            &HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..HostStatus::default() },
         )
         .await
         .expect("owner heartbeat");
@@ -181,7 +183,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         );
         let records = flotilla_provisioning::engine::observations::EngineObservations::open(
             daemon.decided_store(),
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
         )
         .expect("engine observations");
         refresher.engine().install(Arc::new(records)).expect("observer on the engine");
@@ -244,7 +246,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     let held =
         requester.resource_backend().including_replicas::<ChangeRequest>("flotilla").get(&name).await.expect("the observer's record");
     let mut forged = held.object.status.clone().expect("the observer's status");
-    forged.state = Observation::known(ObservedChangeRequestState::Closed, Utc::now());
+    forged.state = Observation::known(ObservedChangeRequestState::Closed, flotilla_resources::clock::now());
     let refused = requester_records.update_status(&name, &held.object.metadata.resource_version, &forged).await;
     assert!(refused.is_err(), "a requester's status write is refused: {refused:?}");
     assert_eq!(change_request_homes(&requester, &name).await, vec![owner.node_id().to_string()]);
@@ -262,7 +264,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         "the observer's facts win"
     );
     assert_eq!(
-        ChangeRequestLeafSubject { change_request: &record, now: Utc::now(), stale_after: Duration::from_secs(180) }
+        ChangeRequestLeafSubject { change_request: &record, now: flotilla_resources::clock::now(), stale_after: Duration::from_secs(180) }
             .value(".ready")
             .unwrap()
             .to_string(),

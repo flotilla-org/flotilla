@@ -6,7 +6,6 @@
 use flotilla_engine_messages_testkit::agent_session_request;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_engine_messages::MessagePrimitives;
@@ -65,12 +64,13 @@ impl flotilla_engine_messages::ports::HomeReads for StoreReads {
         name: &str,
     ) -> Result<Option<flotilla_schema_sqlite::stream::ReadResult>, String> {
         self.served.lock().expect("served").push(name.to_owned());
-        let bytes = self.home.query(kind, name, Timestamp::from_datetime(&Utc::now())).map_err(|error| error.to_string())?;
+        let bytes =
+            self.home.query(kind, name, Timestamp::from_datetime(&flotilla_resources::clock::now())).map_err(|error| error.to_string())?;
         match flotilla_schema_sqlite::stream::Frame::decode(&bytes).map_err(|error| error.to_string())? {
             flotilla_schema_sqlite::stream::Frame::Read { value, served_at, .. } => Ok(Some(flotilla_schema_sqlite::stream::ReadResult {
                 value,
                 remote: true,
-                age_micros: Timestamp::from_datetime(&Utc::now()).since(served_at).max(0),
+                age_micros: Timestamp::from_datetime(&flotilla_resources::clock::now()).since(served_at).max(0),
             })),
             _ => Err("not a read frame".into()),
         }
@@ -81,7 +81,7 @@ impl flotilla_engine_messages::ports::HomeReads for StoreReads {
 fn pump(from: &Service, from_home: &str, to: &Service, cursor: &mut Option<u64>) {
     let mut frames = Vec::new();
     let next = from
-        .serve(*cursor, Timestamp::from_datetime(&Utc::now()), |frame| {
+        .serve(*cursor, Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
             frames.push(frame.to_vec());
             Ok(())
         })
@@ -263,7 +263,7 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
     for (step, DropStep { action, late_record, restart }) in operations.iter().enumerate() {
         let name = flotilla_resources::message_record_name(&receiver, "system:turn-rules", &format!("cancel-{step}"));
         let mut cancel = intent.clone();
-        cancel.deadline = matches!(action, DropAction::Expire).then(|| Utc::now() - chrono::Duration::seconds(1));
+        cancel.deadline = matches!(action, DropAction::Expire).then(|| flotilla_resources::clock::now() - chrono::Duration::seconds(1));
         let routed = &cancel;
         // Exercise receiver admission through the router, then resume the sender's
         // record write separately to model a delayed or retried send continuation.
@@ -298,7 +298,7 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
             engine_a.await_reply(NS, &name, &cancel, &home_b, "reply", None).await.expect("sender record");
         }
         pump(&store_b, &home_b, &store_a, &mut b_to_a);
-        engine_a.sweep(NS, Timestamp::from_datetime(&Utc::now()), &mut observer).await.expect("live observation");
+        engine_a.sweep(NS, Timestamp::from_datetime(&flotilla_resources::clock::now()), &mut observer).await.expect("live observation");
         match action {
             DropAction::Supersede => {
                 let next = format!("{name}-successor");
@@ -309,7 +309,10 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
             }
             DropAction::Withdraw => engine_b.withdraw(NS, &receiver, &name, &crew).await.expect("receiver withdrawal"),
             DropAction::Expire => {
-                engine_b.sweep(NS, Timestamp::from_datetime(&Utc::now()), &mut OpenMessages::default()).await.expect("receiver expiry");
+                engine_b
+                    .sweep(NS, Timestamp::from_datetime(&flotilla_resources::clock::now()), &mut OpenMessages::default())
+                    .await
+                    .expect("receiver expiry");
             }
         }
         assert!(matches!(homed(&engine_b, &receiver, &name).await.expect("receiver message").1.state(), MessageState::Dropped { .. }));
@@ -326,7 +329,10 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
             observer = OpenMessages::default();
         }
         if *late_record {
-            engine_a.sweep(NS, Timestamp::from_datetime(&Utc::now()), &mut observer).await.expect("drop arrives before the record");
+            engine_a
+                .sweep(NS, Timestamp::from_datetime(&flotilla_resources::clock::now()), &mut observer)
+                .await
+                .expect("drop arrives before the record");
             engine_a.await_reply(NS, &name, &cancel, &home_b, "reply", None).await.expect("late sender record");
             assert_eq!(engine_a.awaiting().get(&reference).expect("late record").label(), AwaitingReplyLabel::Withdrawn);
         }
@@ -334,7 +340,10 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
             observer = OpenMessages::default();
         }
         for _ in 0..2 {
-            engine_a.sweep(NS, Timestamp::from_datetime(&Utc::now()), &mut observer).await.expect("sender observes receiver drop");
+            engine_a
+                .sweep(NS, Timestamp::from_datetime(&flotilla_resources::clock::now()), &mut observer)
+                .await
+                .expect("sender observes receiver drop");
             assert_eq!(engine_a.awaiting().get(&reference).expect("sender record").label(), AwaitingReplyLabel::Withdrawn);
             assert!(!engine_a.await_reply(NS, &name, &cancel, &home_b, "reply", None).await.expect("repeat send"));
             assert_eq!(engine_a.awaiting().get(&reference).expect("repeated record").label(), AwaitingReplyLabel::Withdrawn);

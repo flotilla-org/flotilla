@@ -1352,7 +1352,7 @@ async fn a_binding_not_read_here_keeps_its_copy_until_its_close_is() {
     let other = flotilla_provisioning_testkit::other_home_for(&target, "udder-root");
     let elsewhere = flotilla_provisioning::engine::account::EngineAccounts::open(
         Arc::clone(other.service()),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .expect("the binding's home");
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());

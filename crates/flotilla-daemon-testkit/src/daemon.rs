@@ -57,9 +57,7 @@ use flotilla_protocol::{
     CommandAction, CommandCaller, DaemonEvent, HostName, PrincipalRef, QueryCursor, QueryId, RepoSelector, ResultSet,
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
-use flotilla_resources::{
-    Clock, Convoy, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
-};
+use flotilla_resources::{Clock, Convoy, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject};
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 use flotilla_transport::traffic::Tracked;
@@ -152,8 +150,7 @@ impl TestDaemon {
         let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
         let composition = Composition {
             host: HostName::new(daemon_config.host_name.as_deref().expect("a host name")),
-            // The wall clock as the runtime measures it: the test's virtual time.
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(flotilla_store_testkit::PausedClock::start()),
             backend: ResourceBackend::from_arc(Arc::new(InMemoryBackend::default()) as Arc<dyn flotilla_store::Store>),
             resync,
             forges,
@@ -179,6 +176,7 @@ impl TestDaemon {
 fn assert_virtual_time() {
     let flavor = tokio::runtime::Handle::current().runtime_flavor();
     let before = tokio::time::Instant::now();
+    // Real time must pass for the probe: it is the real clock that paused time stands still against.
     std::thread::sleep(Duration::from_millis(1));
     let paused = tokio::time::Instant::now() == before;
     assert!(
