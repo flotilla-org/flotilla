@@ -77,6 +77,16 @@ impl FeederRecord {
         matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == SERVER_EXITED)
     }
 
+    /// The crew role it runs, from its process's name, `feeder-<vessel>-<role>`.
+    pub fn role(&self) -> Option<&str> {
+        launched(&self.name).strip_prefix("feeder-")?.strip_prefix(self.vessel.as_str())?.strip_prefix('-')
+    }
+
+    /// The launch number of its name, `<process>#<n>`.
+    pub fn launch_number(&self) -> u64 {
+        self.name.rsplit_once('#').and_then(|(_, number)| number.parse().ok()).unwrap_or_default()
+    }
+
     /// Whether it has ended: stopped, lost, failed or given up.
     pub fn has_ended(&self) -> bool {
         matches!(
@@ -100,8 +110,15 @@ pub enum FeederChange {
 /// The feeder port.
 pub trait FeederRecords: Send + Sync {
     fn home(&self) -> &str;
+    /// The stored kinds its records are read from.
+    fn codes(&self) -> Vec<flotilla_schema::KindCode>;
+    /// A cursor over the changes to its records in the log, at every home; none where the log
+    /// cannot be followed from here.
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<FeederChange>>>;
     /// Launch `name` at this home, or a name's newest launch there.
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String>;
+    /// This home's launches held for `vessel`.
+    fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String>;
     /// This home's live launches.
     fn live(&self) -> Result<Vec<FeederRecord>, String>;
     /// The launch serving `request`: its newest while that is live, else the next one. Its

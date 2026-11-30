@@ -545,6 +545,7 @@ pub(crate) struct Seating {
 }
 
 mod seats;
+pub(crate) use seats::{feeder_choice, feeder_name};
 
 impl VesselPlanning {
     async fn prepare_plan(&self, obj: &ResourceObject<Vessel>) -> Result<VesselPrepared, ResourceError> {

@@ -379,14 +379,14 @@ fn crew_members(
 
 /// The choice a crew agent runs as a feeder by: its harness, model and shape, every segment its
 /// connector fills filled.
-struct FeederChoice {
-    harness: String,
-    model: Option<String>,
-    shape: String,
+pub(crate) struct FeederChoice {
+    pub harness: String,
+    pub model: Option<String>,
+    pub shape: String,
 }
 
 /// `process`'s choice when its shape is fed to Fearnought; none for a tool or a terminal shape.
-fn feeder_choice(process: &flotilla_resources::CrewSpec) -> Result<Option<FeederChoice>, String> {
+pub(crate) fn feeder_choice(process: &flotilla_resources::CrewSpec) -> Result<Option<FeederChoice>, String> {
     let CrewSource::Agent { selector, .. } = &process.source else { return Ok(None) };
     let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
     let Some(shape) = fed_shape(&requirement.adapter, selector.shape.as_deref()) else { return Ok(None) };
@@ -394,7 +394,7 @@ fn feeder_choice(process: &flotilla_resources::CrewSpec) -> Result<Option<Feeder
 }
 
 /// The process a crew's feeder launches are of: `feeder-<vessel launch>-<role>`.
-fn feeder_name(vessel: &str, role: &str) -> String {
+pub(crate) fn feeder_name(vessel: &str, role: &str) -> String {
     format!("feeder-{vessel}-{role}")
 }
 

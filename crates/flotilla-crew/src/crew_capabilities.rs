@@ -62,7 +62,26 @@ pub async fn session_card(
         _ => None,
     };
     let card = CardRead { backend, namespace, convoy: &convoy, work: work.as_deref() };
-    render_card(&card, spec, credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
+    render_card(&card, &spec.into(), credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
+}
+
+/// The card of a crew in `seat` of work `work` of convoy `convoy_name`: what a feeder's brief
+/// carries, as a terminal's launch does.
+#[allow(clippy::too_many_arguments)]
+pub async fn seat_card(
+    backend: &ResourceBackend,
+    namespace: &str,
+    convoy_name: &str,
+    work: &str,
+    seat: &CardSeat<'_>,
+    credentials: &[CredentialCapability],
+    endpoints: &BTreeMap<String, String>,
+    reads: Arc<dyn LifecycleReads>,
+    accounts: &dyn AccountRecords,
+) -> Result<String, String> {
+    let convoy = backend.including_replicas::<Convoy>(namespace).get(convoy_name).await.map_err(|error| error.to_string())?.object;
+    let card = CardRead { backend, namespace, convoy: &convoy, work: Some(work) };
+    render_card(&card, seat, credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
 }
 
 /// What a crew launched into `role` on vessel `vessel_ref` is told its role has already
@@ -105,9 +124,22 @@ struct CardRead<'a> {
     work: Option<&'a str>,
 }
 
+/// The seat a card describes: its role, and the workspace and environment it works in.
+pub struct CardSeat<'a> {
+    pub role: &'a str,
+    pub cwd: &'a str,
+    pub env_ref: &'a str,
+}
+
+impl<'a> From<&'a TerminalSessionSpec> for CardSeat<'a> {
+    fn from(spec: &'a TerminalSessionSpec) -> Self {
+        Self { role: &spec.role, cwd: &spec.cwd, env_ref: &spec.env_ref }
+    }
+}
+
 async fn render_card(
     read: &CardRead<'_>,
-    spec: &TerminalSessionSpec,
+    spec: &CardSeat<'_>,
     credentials: &[CredentialCapability],
     endpoints: &BTreeMap<String, String>,
     reads: Arc<dyn LifecycleReads>,
@@ -157,7 +189,7 @@ async fn render_card(
         &repository_scope
             .clone()
             .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()),
-        &spec.cwd,
+        spec.cwd,
     );
     if let Some(scope) = repository_scope {
         text.push_str(&format!(
@@ -166,7 +198,7 @@ async fn render_card(
         ));
     }
     text.push_str("\n### Credentials\n");
-    text.push_str(&account_card(accounts, namespace, convoy_name, &spec.role).await?);
+    text.push_str(&account_card(accounts, namespace, convoy_name, spec.role).await?);
     text.push_str(&credential_card(credentials));
     text.push_str(&format!("\n### Session\nYou work at `{}` in environment `{}`.\n", spec.cwd, spec.env_ref));
     if !checkouts.is_empty() {
@@ -176,7 +208,7 @@ async fn render_card(
             text.push_str(&format!("- `{path}` — {}{branch}, remote {}\n", repository.repo_ref, repository.url));
         }
     }
-    let environment = reads.environments()?.find(&spec.env_ref)?.ok_or_else(|| format!("environment {} not found", spec.env_ref))?;
+    let environment = reads.environments()?.find(spec.env_ref)?.ok_or_else(|| format!("environment {} not found", spec.env_ref))?;
     // Backing host/image identities are not reachable capabilities; an equivalent
     // placement move must not generate a capability notice.
     text.push_str("\n### Reachable paths\n");
@@ -943,7 +975,7 @@ async fn refresh_record_card(
         let credentials = source.credentials(&session.spec.env_ref, &credential_refs).await?;
         let endpoints = source.endpoints(&session.spec.env_ref, &session.metadata.name).await?;
         let read = CardRead { backend, namespace, convoy: &convoy, work: Some(work) };
-        let (card, image) = render_card(&read, &session.spec, &credentials, &endpoints, reads, accounts).await?;
+        let (card, image) = render_card(&read, &(&session.spec).into(), &credentials, &endpoints, reads, accounts).await?;
         // Noted with what the card found, so the next change to the build is judged against it.
         tracker.reads().images.note(namespace, record.session_name(), image);
         let receiver = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, work, &session.spec.role);

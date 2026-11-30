@@ -10,19 +10,15 @@ use std::{
 };
 
 use flotilla_resources::{
-    artifact_records::ArtifactRecords,
-    forge_records::ForgeRecords,
-    lifecycle_reads::LifecycleReads,
-    observation_records::ObservationRecords,
-    project_records::ProjectRecords,
-    repository_records::RepositoryRecords,
-    terminal_records::{newest_launches, TerminalRecord},
-    vessel_records::VesselRecord,
-    Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
+    artifact_records::ArtifactRecords, feeder_records::FeederRecord, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
+    observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
+    terminal_records::newest_launches, vessel_records::VesselRecord, Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::reads::carry;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{ResourceBackend, WeakResourceBackend};
+
+use crate::ports::SeatLaunch;
 
 /// A convoy as this home holds it: this home's copy, else the first another home's replica lists.
 #[derive(Debug, Clone)]
@@ -140,7 +136,7 @@ impl KeyedReads {
         let homes = self.homes();
         self.blocking(move |reads| {
             let launches = seat_launches(reads, &homes, &convoy, &convoy_home, &work, &role)?;
-            Ok(launches.iter().map(|launch| launch.session_name().to_owned()).collect())
+            Ok(launches.into_iter().map(|launch| launch.session).collect())
         })
         .await
         .inspect_err(|error| tracing::debug!(%error, "a convoy role's sessions could not be read"))
@@ -224,7 +220,8 @@ fn found<T>(read: Result<T, ResourceError>) -> Result<Option<T>, ResourceError> 
 
 /// The newest launch of each agent session holding `role` in work `work` of convoy `convoy`
 /// homed at `convoy_home`: those of the work's newest vessel launch at each of `homes` and the
-/// convoy's home, since a vessel is homed where it was placed, one index read per home.
+/// convoy's home, since a vessel is homed where it was placed, one index read per home; and the
+/// newest launch of its feeder here.
 pub(crate) fn seat_launches(
     reads: &dyn LifecycleReads,
     homes: &BTreeSet<String>,
@@ -232,13 +229,40 @@ pub(crate) fn seat_launches(
     convoy_home: &str,
     work: &str,
     role: &str,
-) -> Result<Vec<TerminalRecord>, String> {
-    let (vessels, terminals) = (reads.vessels()?, reads.terminals()?);
+) -> Result<Vec<SeatLaunch>, String> {
+    let (vessels, terminals, feeders) = (reads.vessels()?, reads.terminals()?, reads.feeders().ok());
     let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), work);
     let mut launches = Vec::new();
+    let mut fed = Vec::new();
     for home in homes.iter().map(String::as_str).chain([convoy_home]).collect::<BTreeSet<_>>() {
         let Some(vessel) = vessels.newest(convoy, convoy_home, &launch_of, Some(home))? else { continue };
         launches.extend(terminals.of_vessel(&vessel.name)?.into_iter().filter(|launch| launch.role == role));
+        if let Some(feeders) = feeders {
+            fed.extend(feeders.of_vessel(&vessel.name)?.into_iter().filter(|launch| launch.role() == Some(role)));
+        }
     }
-    Ok(newest_launches(launches).into_values().collect())
+    let terminals = newest_launches(launches).into_values().map(|launch| SeatLaunch {
+        session: launch.session_name().to_owned(),
+        live: launch.is_agent() && !launch.ended(),
+        vessel: launch.vessel.clone().unwrap_or_default(),
+        role: launch.role.clone(),
+        name: launch.name,
+        home: launch.home,
+    });
+    let mut newest = std::collections::BTreeMap::<String, FeederRecord>::new();
+    for launch in fed {
+        let process = flotilla_resources::feeder_records::launched(&launch.name).to_owned();
+        if newest.get(&process).is_none_or(|held| held.launch_number() < launch.launch_number()) {
+            newest.insert(process, launch);
+        }
+    }
+    let feeders = newest.into_iter().map(|(session, launch)| SeatLaunch {
+        session,
+        live: !launch.has_ended(),
+        role: role.to_owned(),
+        vessel: launch.vessel,
+        name: launch.name,
+        home: launch.home,
+    });
+    Ok(terminals.chain(feeders).collect())
 }

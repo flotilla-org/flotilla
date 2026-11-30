@@ -137,3 +137,182 @@ async fn stop_feeder(socket: &std::path::Path, id: &str) {
     let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
     assert!(response.status().is_success(), "{}", response.status());
 }
+
+// A conversation of a feeder: its Process row is a facet of its AgentSession carrying its vessel's
+// server's publication and the thread; its agent's activity follows the thread's status document,
+// Idle once its brief's run ends; and a crew's handoff reaches a feeder crew as a run of its
+// thread, its message settled to the feeder's session, whose agent ran it.
+#[tokio::test(start_paused = true)]
+async fn a_feeders_conversation_is_a_facet_follows_its_status_and_takes_messages_as_runs() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("talk", CrewMix::CoderReviewer.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    let started = daemon.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let convoy =
+        daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|convoy| convoy.spec.role.starts_with("talk")).expect("convoy");
+    let convoy = convoy.metadata.name;
+    let of_role =
+        |role: &'static str| move |row: &Row| text(row, "launch_of").ends_with(&format!("-{role}")) && text(row, "state") == "Realised";
+
+    let coder = daemon.wait_row("the coder's feeder running", "process", "", of_role("coder")).await;
+    let session = text(&coder, "resource.name").to_owned();
+    let vessel = text(&coder, "holder").strip_prefix("vessel:").expect("held for its vessel").to_owned();
+    let idle = daemon
+        .wait_row("the coder idle after its brief", "agent_session", "", |row| {
+            text(row, "resource.name") == session && text(row, "activity") == "Idle" && text(row, "activity_cause") == "fearnought"
+        })
+        .await;
+    let thread = text(&idle, "thread_id").to_owned();
+    let facet = daemon.wait_row("the coder's conversation facet", "process", "", |row| text(row, "resource.name") == session).await;
+    assert_eq!(
+        ["scope", "name", "label", "thread", "openable"].map(|column| text(&facet, column).to_owned()),
+        [format!("vessel/{vessel}"), "agent-view/fearnought".into(), "agent-view".into(), thread, "Realised".into()],
+    );
+
+    let context = flotilla_protocol::query::CrewCommandContext {
+        namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()),
+        convoy: Some(convoy),
+        vessel_ref: Some(vessel),
+        role: Some("coder".into()),
+        ..Default::default()
+    };
+    let handoff = CommandAction::CrewHandoff {
+        context,
+        target: "reviewer".into(),
+        message: "Review this.".into(),
+        carries: Vec::new(),
+        reassign: Vec::new(),
+    };
+    let handed = daemon.execute(handoff).await;
+    assert!(!matches!(handed, CommandValue::Error { .. }), "{handed:?}");
+    let reviewer = daemon.wait_row("the reviewer's feeder running", "process", "", of_role("reviewer")).await;
+    let reviewer = text(&reviewer, "resource.name").to_owned();
+    daemon
+        .wait_row("the handoff settled to the reviewer's session", "message", "", |row| {
+            text(row, "state") == "Settled" && text(row, "receiver_id") == reviewer
+        })
+        .await;
+    daemon
+        .wait_row("the reviewer's agent ran it", "agent_session", "", |row| {
+            text(row, "resource.name") == reviewer && text(row, "activity") == "Idle"
+        })
+        .await;
+}
+
+/// A Fearnought server of the locked commit, on a socket of its own, in a process group of its own
+/// with its feeders and what they start, all ended when dropped.
+struct Server(std::process::Child);
+
+impl Server {
+    fn start(binary: &std::path::Path, socket: &std::path::Path) -> Self {
+        use std::os::unix::process::CommandExt;
+        Self(
+            std::process::Command::new(binary)
+                .arg("serve")
+                .arg("--socket")
+                .arg(socket)
+                .process_group(0)
+                .spawn()
+                .expect("the server starts"),
+        )
+    }
+}
+
+impl Drop for Server {
+    // The group, as a server ending leaves its feeders' own children running.
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{}", self.0.id())]).status();
+        let _ = self.0.wait();
+    }
+}
+
+async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+    use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
+    let client = ReqwestHttpClient::local(socket).expect("a client");
+    let mut request = reqwest::Request::new(method, format!("http://fearnought{path}").parse().expect("url"));
+    if let Some(body) = body {
+        request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        *request.body_mut() = Some(serde_json::to_vec(&body).expect("json").into());
+    }
+    let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
+    assert!(response.status().is_success(), "{path}: {} {}", response.status(), String::from_utf8_lossy(response.body()));
+    serde_json::from_slice(response.body()).expect("a JSON answer")
+}
+
+// The Codex connector's app-server shape runs on a real Fearnought server through Fearnought's
+// Codex feeder, here starting its fake app-server: the feeder declares the thread the app-server
+// picked, a run given to that thread in a mode the feeder declares is taken, and the agent answers
+// in the thread.
+#[tokio::test]
+#[ignore = "needs Node 22 (the Codex feeder's WebSocket), which CI's Test job does not install yet"]
+async fn the_codex_app_server_shape_declares_its_thread_and_takes_runs() {
+    use flotilla_agent_connector::{LaunchRequest, Launcher, ShapeId};
+    use flotilla_connector_codex::{Codex, APP_SERVER_SHAPE};
+
+    let dir = flotilla_test_support::TestSocketDir::new();
+    // The server makes its socket's directory, private.
+    let socket = dir.path().join("f").join("s");
+    let binary = flotilla_daemon_testkit::fearnought::binaries().iter().find(|(name, _)| name == "fearnought").expect("built").1.clone();
+    let _server = Server::start(&binary, &socket);
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let request = LaunchRequest { cwd: dir.path().display().to_string(), autonomous: true, ..LaunchRequest::default() };
+    let plan = Codex.launch(&ShapeId::new(APP_SERVER_SHAPE), &request).expect("app-server launches");
+    assert_eq!(plan.thread, None, "the app-server picks the thread");
+    let feeders = flotilla_daemon_testkit::fearnought::feeders().join("codex");
+    // The image's `fearnought-codex-feeder` wrapper, with the fake app-server as Codex.
+    let argv: Vec<String> = ["node".to_owned(), feeders.join("codex-feeder.mjs").display().to_string()]
+        .into_iter()
+        .chain(plan.args)
+        .chain(["--codex".to_owned(), feeders.join("fake-codex.mjs").display().to_string()])
+        .collect();
+    let started = ask(&socket, reqwest::Method::POST, "/feeders", Some(serde_json::json!({ "argv": argv, "cwd": request.cwd }))).await;
+    let id = started["id"].as_u64().expect("a feeder id");
+
+    let mut entry = serde_json::Value::Null;
+    for _ in 0..400 {
+        let listed = ask(&socket, reqwest::Method::GET, "/feeders", None).await;
+        entry = listed.as_array().and_then(|feeders| feeders.iter().find(|feeder| feeder["id"] == id).cloned()).unwrap_or_default();
+        if entry["threads"].get(0).is_some() && entry["state"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let thread = entry["threads"][0]["threadId"].as_str().unwrap_or_else(|| panic!("a declared thread: {entry}")).to_owned();
+    let modes = entry["capabilities"]["modes"].as_array().cloned().unwrap_or_default();
+    let mode = ["queue", "steer"].into_iter().find(|mode| modes.iter().any(|offered| offered == mode));
+
+    let (woken, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+    let endpoint = fearnought_client::Endpoint::open(&fearnought_client::Route::Local(socket.clone())).expect("an endpoint");
+    let watch = endpoint.watch(
+        &thread,
+        std::sync::Arc::new(move || {
+            let _ = woken.send(());
+        }),
+    );
+    let mut input = serde_json::json!({ "messages": [{ "id": "m1", "role": "user", "content": "hello" }] });
+    if let Some(mode) = mode {
+        input["mode"] = serde_json::Value::from(mode);
+    }
+    ask(&socket, reqwest::Method::POST, &format!("/threads/{thread}/run"), Some(input)).await;
+    let answered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            wakes.recv().await.expect("the watch wakes");
+            let answer = watch.take().any(|update| {
+                matches!(update, fearnought_client::Update::Event(conversation_events::Event::TextMessageContent(content)) if content.delta.contains("echo: hello"))
+            });
+            if answer {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(answered.is_ok(), "the agent answers the run in its thread");
+}
