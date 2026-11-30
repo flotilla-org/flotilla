@@ -1,14 +1,13 @@
-//! Resource storage, typed resolvers, replica/watch machinery and controller runtime.
+//! Resource storage, typed resolvers and replica/watch machinery.
 // async_trait's generated future annotation is redundant on Rust 1.99.
 #![allow(clippy::double_must_use)]
 
 use flotilla_resources::*;
-use flotilla_resources::{error, host, labels, resource, retention};
+use flotilla_resources::{error, host, resource, retention};
 
 mod attentions;
 mod backend;
 pub use backend::*;
-pub mod controller;
 mod convoy;
 pub mod load_metrics;
 pub mod occupancy;

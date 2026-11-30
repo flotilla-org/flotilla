@@ -5,7 +5,6 @@ use super::*;
 use crate::leaf_engine::stalls::TURN_INACTIVITY_BOUND;
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
 use flotilla_resources::Clock as _;
-use flotilla_store::controller::WorkQueueSender;
 use flotilla_store_testkit::PausedClock;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
@@ -177,9 +176,9 @@ async fn paused_wake(
 /// Runs `wake`'s loop in namespace `flotilla`, as its Convoy controller does.
 fn run(wake: &ReconcilerWake) -> tokio::task::JoinHandle<Result<(), String>> {
     let wake = wake.clone();
-    let (queue, _receiver) = WorkQueueSender::channel();
+    let (queue, receiver) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let _receiver = _receiver;
+        let _receiver = receiver;
         wake.run("flotilla".into(), queue).await
     })
 }

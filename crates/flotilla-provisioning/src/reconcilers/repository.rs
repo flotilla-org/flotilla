@@ -349,12 +349,10 @@ pub fn repository_wakes(
     repositories: Arc<dyn RepositoryRecords>,
 ) -> BoxStream<'static, RepositoryWake> {
     let discovered = futures::stream::unfold(discovered.changes(), |mut changes| async move {
-        loop {
-            match changes.recv().await {
-                Ok(repository) => return Some((RepositoryWake::Named(repository.0), changes)),
-                Err(RecvError::Lagged(_)) => return Some((RepositoryWake::Every, changes)),
-                Err(RecvError::Closed) => return None,
-            }
+        match changes.recv().await {
+            Ok(repository) => Some((RepositoryWake::Named(repository.0), changes)),
+            Err(RecvError::Lagged(_)) => Some((RepositoryWake::Every, changes)),
+            Err(RecvError::Closed) => None,
         }
     });
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();

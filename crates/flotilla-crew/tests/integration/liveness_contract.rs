@@ -22,7 +22,6 @@ use flotilla_resources::ObservedChecks;
 use flotilla_resources::ObservedMergeability;
 use flotilla_resources::ResourceObject;
 use flotilla_resources::WorkPhase;
-use flotilla_store::controller::Reconciler;
 use flotilla_store_testkit::assert_bounded_convergence;
 use flotilla_store_testkit::assert_degradation_not_wedging;
 use flotilla_store_testkit::assert_quiescence_at_fixpoint;
@@ -195,10 +194,10 @@ impl ReconcileStep<ConvoyWorld> for ConvoyStep {
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let deps = world.reconciler.prepare(&world.current).await.map_err(|error| error.to_string())?;
-        let outcome = world.reconciler.reconcile(&world.current, &deps, world.clock.now());
+        // A pass writes the convoy's edges and its home's notes: it has no status to patch.
+        world.reconciler.pass(&world.current).await.map_err(|error| error.to_string())?;
         world.passes += 1;
-        Ok(LivenessStep::new(outcome.patch, outcome.actuations))
+        Ok(LivenessStep::new(None, Vec::new()))
     }
 
     async fn apply_patch(&self, world: &mut ConvoyWorld, patch: Self::Patch) -> Result<(), String> {

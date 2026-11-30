@@ -859,7 +859,7 @@ pub struct InProcessDaemon {
     operator_reconciler: RwLock<Option<Arc<dyn OperatorReconciler>>>,
     /// The convoy launches an operator asks the Convoy controller to reconcile now: a launch is
     /// admitted on the engine, not written, so the wake is its name, sent here (#3108).
-    convoy_wakes: flotilla_store::controller::NamedWakes<flotilla_resources::Convoy>,
+    convoy_wakes: tokio::sync::broadcast::Sender<String>,
     /// Sessions on SSH hosts run in their vessels' agents (#3792).
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
     /// Process-lifetime host discovery, independent of tracked-root membership.
@@ -1607,7 +1607,7 @@ impl InProcessDaemon {
             repository_inspector: RwLock::new(None),
             charter_heads: Arc::default(),
             operator_reconciler: RwLock::new(None),
-            convoy_wakes: Default::default(),
+            convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
             local_provider_statuses,
             local_placement_provider_statuses: RwLock::new(Vec::new()),
@@ -2648,20 +2648,23 @@ impl InProcessDaemon {
         self.crew.unsubscribe_waits(connection_id).await;
     }
 
-    pub fn reconciler_wake_watch(&self) -> Box<dyn flotilla_store::controller::SecondaryWatch<Primary = flotilla_resources::Convoy>> {
-        self.crew.reconciler_wake_watch()
+    /// The convoys the leaf rows wake, for the Convoy controller; the stream ends, with why, when
+    /// the rows stop.
+    pub fn reconciler_wakes(&self, namespace: String) -> futures::stream::BoxStream<'static, Result<String, String>> {
+        self.crew.reconciler_wakes(namespace)
     }
 
-    /// The Convoy controller's watch of operators' reconcile-now wakes.
-    pub fn convoy_wake_watch(&self) -> Box<dyn flotilla_store::controller::SecondaryWatch<Primary = flotilla_resources::Convoy>> {
-        Box::new(self.convoy_wakes.clone())
+    /// The launches operators ask the Convoy controller to reconcile now, from when it subscribes.
+    pub fn convoy_wakes(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.convoy_wakes.subscribe()
     }
 
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
     /// this home does not hold is refused as not found.
-    async fn wake_convoy(&self, namespace: &str, name: &str) -> Result<String, String> {
-        self.resource_backend().using::<flotilla_resources::Convoy>(namespace).get(name).await.map_err(|error| error.to_string())?;
-        if !self.convoy_wakes.wake(name) {
+    async fn wake_convoy(&self, _namespace: &str, name: &str) -> Result<String, String> {
+        let launch = self.engine_convoys.launch(name).or_else(|| self.engine_convoys.get(name));
+        let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
+        if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));
         }
         Ok(format!("Convoy/{name} woken"))

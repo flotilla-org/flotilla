@@ -2536,10 +2536,9 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         .with_federated_dependencies(&backend, CanonicalHostId::resolved(HOST_REF)),
     );
     let wake = flotilla_crew::reconcilers::vessel::ConvoyVesselWake::new(
-        &backend,
         NAMESPACE,
         lease_engine.reads(),
-        crate::common::detached_convoys(),
+        Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(service))),
         accounts,
     );
     let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);

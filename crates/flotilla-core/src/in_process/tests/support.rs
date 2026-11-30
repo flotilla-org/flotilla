@@ -750,13 +750,11 @@ pub(super) async fn stall_test_daemon_with_clock(clock: Arc<dyn flotilla_resourc
     .await;
     let engine = test_engine(&daemon);
     designate_fleet(&backend).await;
-    let (sender, mut receiver) = flotilla_store::controller::WorkQueueSender::channel();
-    let watch = daemon.reconciler_wake_watch();
-    let watch_backend = backend.clone();
+    let mut wakes = daemon.reconciler_wakes("flotilla".to_string());
     let task = tokio::spawn(async move {
-        let drain = tokio::spawn(async move { while receiver.recv().await.is_some() {} });
-        watch.spawn(watch_backend, "flotilla".to_string(), sender).await.expect("stall watch");
-        drain.abort();
+        while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
+            wake.expect("stall watch");
+        }
     });
     (daemon, backend, temp, task, engine)
 }

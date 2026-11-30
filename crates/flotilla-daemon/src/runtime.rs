@@ -1311,24 +1311,11 @@ fn spawn_convoy_controller(
 ) -> JoinHandle<()> {
     use flotilla_provisioning::engine::controller::Runner;
     let daemon = Arc::clone(&state.daemon);
-    let lifecycle_status_reads = daemon.lifecycle_reads();
-    // Its passes' and its wake watches' reads count for the Convoy controller.
+    // Its passes' and its wakes' reads count for the Convoy controller.
     let reads = Arc::clone(&state.controller_metrics.for_kind(Convoy::API_PATHS.kind).reads);
     tokio::spawn(async move {
         tasks::supervise_controller(Convoy::API_PATHS.kind, supervision, runtime_health, move || {
             let daemon = Arc::clone(&daemon);
-            let mut secondaries = ConvoyReconciler::secondary_watches(
-                &backend,
-                &namespace_string,
-                daemon.host_records(),
-                daemon.convoy_engine_path(),
-                daemon.crew_message_path(),
-            );
-            secondaries.push(daemon.reconciler_wake_watch());
-            secondaries.push(daemon.convoy_wake_watch());
-            // A convoy's checkouts are the engine's: their changes wake the convoy holding them.
-            let service = daemon.decided_store();
-            secondaries.push(Box::new(flotilla_provisioning::engine::checkouts::CheckoutConvoyWake::new(service)));
             let reconciler = ConvoyReconciler::new(
                 daemon.lifecycle_reads(),
                 daemon.host_records(),
@@ -1345,22 +1332,41 @@ fn spawn_convoy_controller(
             .with_artifacts(backend.including_replicas::<flotilla_resources::Artifact>(&namespace_string))
             .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(backend.clone(), &namespace_string));
-            let convoys =
-                backend.clone().using::<Convoy>(&namespace_string).with_lifecycle_status_reads(Arc::clone(&lifecycle_status_reads));
             let home = Arc::clone(daemon.engine_convoys());
-            let policy = convoy_controller::ConvoyPolicy::new(reconciler, convoys, Arc::clone(&home), daemon.lifecycle_reads())
-                .map_err(ResourceError::other);
-            let wakes = convoy_controller::wakes(secondaries, backend.clone(), namespace_string.clone(), Arc::clone(&reads));
+            // The records a convoy's promises are observed from, by the kind its home notes them as.
+            let evidence = vec![
+                (flotilla_provisioning::engine::observations::change_request_code(), flotilla_resources::ChangeRequest::API_PATHS.kind),
+                (flotilla_provisioning::engine::artifacts::code(), flotilla_resources::Artifact::API_PATHS.kind),
+            ];
+            let policy = convoy_controller::ConvoyPolicy::new(
+                reconciler,
+                namespace_string.clone(),
+                Arc::clone(&home),
+                daemon.lifecycle_reads(),
+                evidence,
+            )
+            .map_err(ResourceError::other);
+            let wakes = convoy_controller::wakes(
+                Arc::clone(home.memory()),
+                daemon.host_records(),
+                daemon.crew_message_path(),
+                daemon.reconciler_wakes(namespace_string.clone()),
+                daemon.convoy_wakes(),
+            );
             let (clock, service) = (daemon.clock_for_scenarios(), daemon.decided_store());
             attributed(Arc::clone(&reads), async move {
                 let policy = policy?;
                 let code =
                     <flotilla_state_machines::Resource<flotilla_state_machines::machines::convoy::Convoy> as flotilla_schema::Kind>::CODE;
-                // A convoy reads its vessels' phases and its sessions' launches from the engine, so
-                // their commits in the same log pass it (`ConvoyPolicy::touches`).
+                // A convoy reads its vessels' phases, its sessions' launches, its checkouts and its
+                // evidence from the engine, so their commits in the same log pass it
+                // (`ConvoyPolicy::touches`).
                 let runner = Runner::start(code, home.home().to_owned(), policy.followed(), clock, service)
                     .map_err(|error| ResourceError::other(error.to_string()))?;
-                runner.run(policy, wakes).await.map_err(|error| ResourceError::other(error.to_string()))
+                let lost = policy.lost();
+                runner.run(policy, wakes).await.map_err(|error| ResourceError::other(error.to_string()))?;
+                let why = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                Err(ResourceError::other(why.unwrap_or_else(|| "the convoy wakes ended".to_owned())))
             })
         })
         .await;
@@ -1380,10 +1386,9 @@ fn spawn_vessel_controller(
     tasks.push(tokio::spawn(attributed(
         caller("ConvoyVesselWake"),
         ConvoyVesselWake::new(
-            &backend,
             &state.namespace,
             state.daemon.lifecycle_reads(),
-            state.daemon.convoy_engine_path(),
+            Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(state.daemon.decided_store())),
             state.daemon.account_records(),
         )
         .recheck(state.namespace.clone(), state.vessel_rechecks.clone()),

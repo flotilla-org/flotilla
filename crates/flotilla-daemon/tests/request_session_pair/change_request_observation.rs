@@ -280,9 +280,8 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     )
     .with_change_requests(requester.resource_backend().including_replicas::<ChangeRequest>("flotilla"), Duration::from_secs(180));
     eventually(Duration::from_secs(5), Duration::from_millis(10), "merged observation keeps promise", || async {
-        use flotilla_store::controller::Reconciler;
         let current = convoys.get(&producer).await.expect("producer");
-        reconciler.prepare(&current).await.expect("observe the producer's promise");
+        reconciler.pass(&current).await.expect("observe the producer's promise");
         let kept = convoys.get(&producer).await.expect("producer");
         kept.status.expect("producer status").promises["work"]["coder"].iter().any(|promise| promise.state == PromiseState::Kept)
     })
@@ -320,9 +319,8 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     // the last demand.
     end(second.clone()).await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "last consumer releases demand", || async {
-        use flotilla_store::controller::Reconciler;
         let current = convoys.get(&second).await.expect("second producer");
-        reconciler.prepare(&current).await.expect("the ended pass observes the second producer's promise");
+        reconciler.pass(&current).await.expect("the ended pass observes the second producer's promise");
         owner_observer.demanded_owned().await.is_ok_and(|subjects| subjects.is_empty())
     })
     .await;

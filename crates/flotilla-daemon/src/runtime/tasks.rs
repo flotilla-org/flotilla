@@ -507,8 +507,7 @@ pub(super) async fn supervise_controller<F, Fut>(
     }
 }
 
-/// A controller supervised under `name`: a second controller of one primary kind (the account
-/// bindings' over Convoy) keeps its own supervision and health.
+/// A controller supervised under `name`, which keeps its own supervision and health.
 pub(super) fn spawn_named_controller<F, Fut>(
     name: &'static str,
     backend: ResourceBackend,

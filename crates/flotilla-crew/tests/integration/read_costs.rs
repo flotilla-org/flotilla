@@ -15,27 +15,21 @@ use flotilla_crew::{
     reconcilers::vessel::ConvoyVesselWake,
 };
 use flotilla_engine_convoys_testkit::{agent, convoy, single_agent, EngineConvoysHome, KeyedGets};
-use flotilla_provisioning::engine::checkouts::CheckoutConvoyWake;
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     account_access::AccountRecords,
     address::{artifact_address, record_name},
-    checkout_records::CheckoutHolder,
     convoy_records::OpenLaunches,
     terminal_records::TerminalLaunchFacts,
     vessel_records::{environment_vessels, EnvironmentVessel},
-    Artifact, ArtifactSpec, CheckoutSpec, Convoy, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, ObservedCheckoutSpec,
-    RepositoryKey, ResourceError, ResourceObject, SystemClock, VesselRequirement,
+    Artifact, ArtifactSpec, Convoy, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, SystemClock, VesselRequirement,
 };
-use flotilla_store::{
-    controller::{ControllerLoop, ReconcileOutcome, Reconciler, SecondaryWatch, WorkQueueSender},
-    load_metrics::{attributed, measure_now, CallerReads, ControllerLoadMetrics, ControllerLoadSnapshot},
-    ResourceBackend,
-};
+use flotilla_store::{load_metrics::measure_now, ResourceBackend};
 use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::OldStoreAccounts;
 
 use crate::common::meta;
+use flotilla_provisioning::engine::artifacts::{EngineArtifactChanges, EngineArtifacts};
 
 const NAMESPACE: &str = "flotilla";
 
@@ -105,7 +99,7 @@ async fn launches_read_by_a_pass(others: usize) -> (u64, KeyedGets) {
 
     let vessels = &engine.vessels.vessels;
     let before = (vessels.launches_read(), keyed_gets(&convoys, &engine));
-    reconciler.prepare(&passed).await.expect("prepare");
+    reconciler.pass(&passed).await.expect("prepare");
     (vessels.launches_read() - before.0, keyed_gets(&convoys, &engine) - before.1)
 }
 
@@ -161,7 +155,10 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     }
 
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
-    let wake = ConvoyVesselWake::new(&backend, NAMESPACE, Arc::clone(convoys.reads()), convoys.path(), accounts);
+    // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
+    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
+    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
     let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
 
@@ -171,8 +168,11 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     let heard = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             publish_brief(&backend, warm, "coder").await;
-            if let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
-                return name;
+            // The launches' first sight, made before the wake followed them, may come first.
+            while let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
+                if name == *warm_vessel {
+                    return name;
+                }
             }
         }
     })
@@ -208,7 +208,10 @@ async fn a_brief_after_its_watch_overflowed_rechecks_its_vessel() {
     let launch = convoys.launch(convoy(NAMESPACE, "convoy", spec, single_agent("coder"))).await;
     let vessel = engine.vessels.request(&launch, "work", "host");
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
-    let wake = ConvoyVesselWake::new(&backend, NAMESPACE, Arc::clone(convoys.reads()), convoys.path(), accounts);
+    // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
+    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
+    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(1);
     let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
     let heard = tokio::time::timeout(Duration::from_secs(5), async {
@@ -252,7 +255,10 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
         launched.push((convoy(NAMESPACE, &launch, spec, single_agent("coder")), vessel));
     }
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
-    let wake = ConvoyVesselWake::new(&backend, NAMESPACE, Arc::clone(convoys.reads()), convoys.path(), accounts);
+    // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
+    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
+    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
     let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
 
@@ -262,8 +268,11 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     let heard = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             publish_brief(&backend, &warm.metadata.name, "coder").await;
-            if let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
-                return name;
+            // The launches' first sight, made before the wake followed them, may come first.
+            while let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
+                if name == *warm_vessel {
+                    return name;
+                }
             }
         }
     })
@@ -301,84 +310,6 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     }
     waking.abort();
     assert!(!before.contains(linked_vessel), "a linked subject moves nothing its vessel plans on: {before:?}");
-}
-
-/// The convoys queued, and the convoy views converted and keyed gets made, when a checkout held
-/// for one convoy is requested, with `others` other convoys launched.
-async fn queued_by_one_checkout(others: usize) -> (Vec<String>, u64, KeyedGets) {
-    let store = OtherHome::open("home");
-    let engine = EngineFixture::over_service(store.service());
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
-    let mut launches = Vec::new();
-    for n in 0..=others + 1 {
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        launches.push(convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await);
-    }
-    let checkout = |name: &str| {
-        CheckoutSpec::Observed(ObservedCheckoutSpec {
-            r#ref: name.into(),
-            path: format!("/work/{name}"),
-            repo_ref: RepositoryKey("github.com/o/r".into()),
-            host_ref: "home".into(),
-            is_main: false,
-        })
-    };
-
-    let (sender, mut queued) = WorkQueueSender::channel();
-    // The wake's reads count for it, as a controller's watch's do.
-    let reads = Arc::new(CallerReads::default());
-    let wake = Box::new(CheckoutConvoyWake::new(Arc::clone(store.service())));
-    let waking = tokio::spawn(attributed(Arc::clone(&reads), wake.spawn(backend.clone(), NAMESPACE.to_owned(), sender)));
-    let converted = || reads.snapshot().get("Convoy").map_or(0, |counts| counts.converted);
-
-    // The wake follows the log from when it starts: the first convoy's checkouts are requested
-    // until one is heard.
-    let warm = &launches[0];
-    let heard = tokio::time::timeout(Duration::from_secs(5), async {
-        for n in 0.. {
-            let name = format!("warm-{n}");
-            engine.checkouts.request(&name, &checkout(&name), Some(&CheckoutHolder::Convoy(warm.clone())));
-            if let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
-                return name;
-            }
-        }
-        unreachable!()
-    })
-    .await
-    .expect("the wake hears a checkout");
-    assert_eq!(&heard, warm);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    while queued.try_recv().is_ok() {}
-
-    let before = (converted(), keyed_gets(&convoys, &engine));
-    let changed = &launches[1];
-    engine.checkouts.request("changed", &checkout("changed"), Some(&CheckoutHolder::Convoy(changed.clone())));
-    let mut names = vec![tokio::time::timeout(Duration::from_secs(5), queued.recv()).await.expect("queued").expect("open queue")];
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    while let Ok(name) = queued.try_recv() {
-        names.push(name);
-    }
-    waking.abort();
-    (names, converted() - before.0, keyed_gets(&convoys, &engine) - before.1)
-}
-
-// Behaviour: a checkout's change queues the convoy it is held for, read by that convoy's launch
-// name, not by converting every convoy.
-#[tokio::test]
-async fn a_checkout_queues_only_its_holders_convoy() {
-    let (small, small_read, small_gets) = queued_by_one_checkout(5).await;
-    let (large, large_read, large_gets) = queued_by_one_checkout(60).await;
-    assert_eq!(small.len(), 1, "only the holder's convoy is queued: {small:?}");
-    assert_eq!(large.len(), 1, "only the holder's convoy is queued: {large:?}");
-    assert_eq!(small_read, 1, "only that convoy's view is converted");
-    assert_eq!(large_read, small_read, "the cost does not grow with the other convoys");
-    assert_eq!(
-        small_gets,
-        KeyedGets { vessels: 1, convoys: 1, ..KeyedGets::default() },
-        "the holder's view is composed from its record and its work's newest launch, each read by key"
-    );
-    assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
 }
 
 /// The vessels credential delivery finds in the shared environment, and the launches read,
@@ -606,90 +537,6 @@ async fn open_launches_are_read_by_those_changed_since() {
     assert_eq!(large_listings, small_listings, "the cost does not grow with the other convoys");
     assert_eq!(small_gets, KeyedGets { convoys: 2, ..KeyedGets::default() }, "only the ended and the admitted launches are got");
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
-}
-
-/// Changes nothing: a pass reads only what the controller reads to wake it.
-struct Unchanged;
-
-impl Reconciler for Unchanged {
-    type Resource = Convoy;
-    type Prepared = ();
-
-    async fn prepare(&self, _: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
-        Ok(())
-    }
-
-    fn reconcile(&self, _: &ResourceObject<Convoy>, _: &(), _: chrono::DateTime<Utc>) -> ReconcileOutcome<Convoy> {
-        ReconcileOutcome::new(None)
-    }
-
-    async fn run_finalizer(&self, _: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
-        Ok(())
-    }
-
-    fn finalizer_name(&self) -> Option<&'static str> {
-        None
-    }
-}
-
-/// A Convoy controller's load metrics once it has reconciled each of `count` convoys held by
-/// this home's engine.
-async fn first_pass(count: usize) -> ControllerLoadSnapshot {
-    let store = OtherHome::open("home");
-    let engine = EngineFixture::over_service(store.service());
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
-    for n in 0..count {
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
-    }
-    let metrics = Arc::new(ControllerLoadMetrics::default());
-    let controller = ControllerLoop {
-        primary: backend.using::<Convoy>(NAMESPACE),
-        secondaries: Vec::new(),
-        reconciler: Unchanged,
-        backend: backend.clone(),
-    };
-    let running = tokio::spawn(controller.run_observed(Arc::clone(&metrics)));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while metrics.snapshot().reconcile.count() < count as u64 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("each convoy is reconciled");
-    running.abort();
-    metrics.snapshot()
-}
-
-// Behaviour: a controller's load metrics count its wakes against what queued them, and its
-// reads by kind and shape, apart from its watches' (#3108 load measurement). Its first pass gets
-// each convoy by key through the engine port, composed from its records by key and index, each
-// converted to the old shape; its watch lists the kind as often whatever the convoys held.
-#[tokio::test]
-async fn a_controller_pass_counts_its_reads_by_kind_and_shape() {
-    let mut listings = Vec::new();
-    for count in [2, 8] {
-        let pass = first_pass(count).await;
-        let n = count as u64;
-        assert_eq!((pass.enqueued, pass.enqueued_coalesced, pass.wakes), (n, 0, n), "each listed convoy is queued and woken once");
-        let port = pass.reads.get("Convoy port").copied().unwrap_or_default();
-        assert_eq!((port.keyed, port.index, port.whole_kind, port.rows), (n, 0, 0, n), "each wake gets its convoy by key: {pass:#?}");
-        let store = pass.reads.get("Convoy").copied().unwrap_or_default();
-        assert_eq!(
-            (store.keyed, store.index, store.whole_kind),
-            (n, 0, 0),
-            "the port composes each convoy got from its record, read once: {pass:#?}"
-        );
-        assert_eq!(store.converted, n, "each convoy got is converted once: {pass:#?}");
-        let vessels = pass.reads.get("Vessel").copied().unwrap_or_default();
-        assert_eq!((vessels.keyed, vessels.index, vessels.whole_kind), (0, n, 0), "each work's newest launch through its index: {pass:#?}");
-        let watch = pass.watch_reads.get("Convoy port").copied().unwrap_or_default();
-        assert!(watch.whole_kind > 0, "the watch lists the kind: {pass:#?}");
-        assert_eq!((watch.keyed, watch.rows), (0, watch.whole_kind * n), "each listing returns every convoy: {pass:#?}");
-        listings.push(watch.whole_kind);
-    }
-    assert_eq!(listings[0], listings[1], "the watch lists the kind as often whatever the convoys held");
 }
 
 /// One home's convoys, each running a coder in a ready vessel, with the Convoy and TerminalSession
