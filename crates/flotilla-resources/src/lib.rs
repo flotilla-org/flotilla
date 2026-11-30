@@ -67,6 +67,7 @@ mod environment;
 pub mod environment_records;
 #[doc(hidden)]
 pub mod error;
+pub mod feeder_records;
 #[doc(hidden)]
 #[doc(hidden)]
 pub mod field_ownership;

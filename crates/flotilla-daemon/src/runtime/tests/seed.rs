@@ -326,3 +326,23 @@ async fn startup_registration_skips_repos_without_origin_and_gates_docker_kind()
     let kinds2 = daemon2.resource_backend().using::<FulfilmentKind>(NAMESPACE);
     assert!(kinds2.get(&format!("docker-on-{host_id2}")).await.is_ok(), "docker kind should be created when docker capability is true");
 }
+
+// A host with `fearnought` on its PATH grants its host-direct kind `tool:fearnought`, so
+// admission places a role fed to Fearnought there; once the host loses it, seeding withdraws
+// the grant, as it owns the platform's.
+#[tokio::test(start_paused = true)]
+async fn seeding_grants_fearnought_while_the_host_has_it() {
+    let home = EngineBackend::open_in("host-test", NAMESPACE);
+    let backend = home.backend.clone();
+    let kinds = backend.clone().using::<FulfilmentKind>(NAMESPACE);
+    let grant = FulfilmentGrant(flotilla_protocol::agent_choice::FEARNOUGHT_NEED.to_owned());
+    let with = LocalProvisioningProfile { fearnought: true, ..manual_profile("host-test", false) };
+    ensure_default_kinds(&backend, NAMESPACE, &with, "linux").await.expect("seed kinds");
+    let direct = kinds.get(&with.host_direct_policy_name()).await.expect("host-direct kind");
+    assert!(direct.spec.grants.contains(&grant), "{:?}", direct.spec.grants);
+
+    let without = LocalProvisioningProfile { fearnought: false, ..with };
+    ensure_default_kinds(&backend, NAMESPACE, &without, "linux").await.expect("seed kinds again");
+    let direct = kinds.get(&without.host_direct_policy_name()).await.expect("host-direct kind");
+    assert!(!direct.spec.grants.contains(&grant), "{:?}", direct.spec.grants);
+}

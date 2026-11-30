@@ -294,6 +294,52 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     stand_in.clean_up();
 }
 
+// A provisioned vessel's Fearnought server is published from the inward exposure named
+// `fearnought` that drydock keeps for it on this machine, in the vessel's scope.
+#[tokio::test(start_paused = true)]
+async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposure() {
+    use super::cleat_publications::TestTender;
+    use crate::runtime::{
+        cleat_publications::{carried_servers, CleatPublisher},
+        health::RuntimeHealth,
+    };
+    use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+
+    let stand_in = stand_in(None, true).await;
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+        .await
+        .expect("provision");
+    let mut tender = TestTender::start(&stand_in.root().join("t")).await;
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", RuntimeHealth::default());
+    let feeder = FeederRecord {
+        name: format!("feeder-{}-coder#1", stand_in.vessel),
+        home: "kiwi".into(),
+        environment: stand_in.env_id.as_str().into(),
+        environment_home: "kiwi".into(),
+        vessel: stand_in.vessel.clone(),
+        cwd: "/workspace".into(),
+        agent_session: None,
+        harness: "claude-code".into(),
+        model: None,
+        shape: "sdk".into(),
+        effort: None,
+        brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+    };
+
+    held(publisher.pass(&carried_servers([feeder]), &stand_in.state)).await;
+    let id = tender_types::PublicationId::new(format!("vessel/{}", stand_in.vessel), "agent-view/fearnought");
+    let (_, entry) = tender.listed(&id).await;
+    let entry = entry.expect("published");
+    assert_eq!(entry.publication.label.0, "agent-view");
+    let endpoint = entry.endpoint.expect("its own socket");
+    assert_eq!(endpoint.file_name().and_then(|name| name.to_str()), Some("fearnought.sock"), "the exposure named fearnought");
+
+    tender.stop().await;
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    stand_in.clean_up();
+}
+
 /// Drydock's sockets (its reqwest client, its host server and its agent) are not tracked
 /// streams, and its callers' own timers are not due while it works: the paused clock must not
 /// move while one of its calls is in flight.

@@ -1,5 +1,6 @@
 //! Startup resource seeding: this host's own resources and fulfilment kinds.
 
+use flotilla_protocol::agent_choice::FEARNOUGHT_NEED;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -178,7 +179,8 @@ pub(super) async fn discover_local_clones(
 }
 
 /// Seed this host's kinds: host-direct always, and Docker when it is available. Seeding owns
-/// their topology; grants others refine are kept, and the platform is the host's.
+/// their topology; grants others refine are kept, and the platform, and whether host-direct
+/// vessels have `fearnought`, are the host's.
 pub(super) async fn ensure_default_kinds(
     backend: &ResourceBackend,
     namespace: &str,
@@ -193,7 +195,10 @@ pub(super) async fn ensure_default_kinds(
             FulfilmentGrant::platform(platform.to_owned()),
             FulfilmentGrant::host_account_reach(),
             FulfilmentGrant::network("host".to_owned()),
-        ]),
+        ])
+        .into_iter()
+        .chain(profile.fearnought.then(|| FulfilmentGrant(FEARNOUGHT_NEED.to_owned())))
+        .collect(),
         realisation: FulfilmentRealisation::HostDirect,
     };
     seed_kind(backend, namespace, &profile.host_direct_policy_name(), host_direct).await?;
@@ -222,8 +227,9 @@ async fn seed_kind(backend: &ResourceBackend, namespace: &str, name: &str, desir
         Ok(existing) => {
             let mut spec = desired.clone();
             spec.cost_class = existing.spec.cost_class;
-            spec.grants = existing.spec.grants.iter().filter(|grant| !grant.0.starts_with("platform:")).cloned().collect();
-            spec.grants.extend(desired.grants.iter().filter(|grant| grant.0.starts_with("platform:")).cloned());
+            let host_owned = |grant: &&FulfilmentGrant| grant.0.starts_with("platform:") || grant.0 == FEARNOUGHT_NEED;
+            spec.grants = existing.spec.grants.iter().filter(|grant| !host_owned(grant)).cloned().collect();
+            spec.grants.extend(desired.grants.iter().filter(host_owned).cloned());
             if spec == existing.spec && existing.metadata.labels.contains_key(MANAGED_BY_LABEL) {
                 return Ok(());
             }

@@ -67,6 +67,9 @@ impl Exposures {
     }
 }
 
+/// The exposure of the vessel's Fearnought server's socket.
+pub(super) const FEARNOUGHT: &str = "fearnought";
+
 /// Exposure names are drydock file names: a guest path is named by its digest.
 pub(super) fn path_name(prefix: &str, path: &Path) -> String {
     format!("{prefix}-{}", &format!("{:x}", sha2::Sha256::digest(path.as_os_str().as_encoded_bytes()))[..16])

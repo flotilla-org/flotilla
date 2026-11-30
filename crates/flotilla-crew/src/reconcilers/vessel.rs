@@ -181,6 +181,11 @@ impl VesselPlanning {
         self.lifecycle_reads.terminals().map_err(ResourceError::other)
     }
 
+    /// The engine's feeder processes.
+    fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, ResourceError> {
+        self.lifecycle_reads.feeders().map_err(ResourceError::other)
+    }
+
     /// Session `name`'s newest launch at this home, the vessel's.
     /// Terminal session `name`'s newest launch, and that launch as its readers see the session.
     fn terminal_session(&self, name: &str) -> Result<(TerminalRecord, ResourceObject<TerminalSession>), ResourceError> {

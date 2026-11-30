@@ -203,6 +203,10 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for DecidedReads {
         self.reads.terminals()
     }
 
+    fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, String> {
+        self.reads.feeders()
+    }
+
     fn vessels(&self) -> Result<&dyn flotilla_resources::vessel_records::VesselRecords, String> {
         self.reads.vessels()
     }

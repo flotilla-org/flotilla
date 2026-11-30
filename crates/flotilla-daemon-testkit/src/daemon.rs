@@ -45,6 +45,9 @@ use flotilla_daemon::{
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
+use tender_types::api::PublicationEntry;
+
+use super::{fearnought::OnPath, tender::TestTender};
 use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
@@ -76,6 +79,24 @@ const LONG_RUNNER_TURNS: u32 = 2;
 const WAIT: Duration = Duration::from_secs(10 * 60);
 const HARNESS_RESYNC: Duration = Duration::from_secs(1);
 
+/// The test host's directory, its config and state among them. Its going ends the Fearnought
+/// servers its vessels left running, as the host's going would.
+struct HostDir(tempfile::TempDir);
+
+impl std::ops::Deref for HostDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &tempfile::TempDir {
+        &self.0
+    }
+}
+
+impl Drop for HostDir {
+    fn drop(&mut self) {
+        super::fearnought::stop_servers(&self.0.path().join("config"));
+    }
+}
+
 /// What a restart rebuilds the daemon from.
 struct Composition {
     host: HostName,
@@ -84,6 +105,8 @@ struct Composition {
     resync: Duration,
     forges: Option<ForgeTransport>,
     host_direct: bool,
+    fearnought: bool,
+    tender: Option<Arc<TestTender>>,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -102,7 +125,7 @@ pub struct TestDaemon {
     operator: Operator,
     composition: Composition,
     dispatched: AtomicU64,
-    dir: tempfile::TempDir,
+    dir: HostDir,
 }
 
 #[bon::bon]
@@ -141,9 +164,16 @@ impl TestDaemon {
         /// placed on its host-direct kind. Such a host has no container vendor.
         #[builder(default)]
         host_direct: bool,
+        /// Put Fearnought's server and test feeder on the host's PATH, built from the commit the
+        /// workspace locks, so its host-direct vessels can run feeders.
+        #[builder(default)]
+        fearnought: bool,
+        /// Run the account's Tender beside the daemon, which publishes its endpoints there.
+        #[builder(default)]
+        tender: bool,
     ) -> Self {
         assert_virtual_time();
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
         let config_dir = dir.path().join("config");
         std::fs::create_dir_all(&config_dir).expect("config dir");
         std::fs::write(config_dir.join("daemon.toml"), daemon_toml(settings, agent, environment, change_request, terminal, vcs))
@@ -158,6 +188,8 @@ impl TestDaemon {
             resync,
             forges,
             host_direct,
+            fearnought,
+            tender: tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -224,8 +256,11 @@ fn harness_options(resync: Duration) -> RuntimeOptions {
 
 /// The host's discovery: its directories under `dir`, the dummy fleet's markers when it runs crews
 /// host-direct, and the real forge providers behind its forges.
-fn discovery(dir: &tempfile::TempDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
+fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
+    if composition.fearnought {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(OnPath));
+    }
     if composition.host_direct {
         discovery.env = Arc::new(TestEnvVars::new([
             ("FLOTILLA_PROBE_MODELS", String::new()),
@@ -268,7 +303,7 @@ async fn compose(
     composition: &Composition,
     config: Arc<ConfigStore>,
     discovery: flotilla_discovery::DiscoveryRuntime,
-    dir: &tempfile::TempDir,
+    dir: &HostDir,
 ) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>) {
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
@@ -291,6 +326,7 @@ async fn compose(
     let options = RuntimeOptions {
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),
+        tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
         ..harness_options(composition.resync)
     };
     let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options)
@@ -301,6 +337,12 @@ async fn compose(
 }
 
 impl TestDaemon {
+    /// The live publications in the account's Tender, as its control API lists them; the daemon
+    /// must have been started with one.
+    pub async fn publications(&self) -> Vec<PublicationEntry> {
+        self.composition.tender.as_ref().expect("a TestDaemon started with Tender").publications().await
+    }
+
     /// Restart the daemon over the same store, as a process restart does.
     /// Vendor backings and crew processes survive; the new daemon adopts them.
     pub async fn restart(self) -> Self {
@@ -773,7 +815,7 @@ pub struct StoppedDaemon {
     fleet: Arc<DummyFleet>,
     composition: Composition,
     dispatched: AtomicU64,
-    dir: tempfile::TempDir,
+    dir: HostDir,
     node: flotilla_protocol::NodeId,
 }
 

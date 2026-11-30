@@ -3,18 +3,31 @@
 use flotilla_agent_connector::{ChosenSegments, Launcher, Segments, TUI_SHAPE};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;
+use flotilla_connector_dummy::Dummy;
 
 /// The launcher of `harness`'s connector.
 pub fn launcher(harness: &str) -> Option<&'static dyn Launcher> {
     static CLAUDE_CODE: ClaudeCode = ClaudeCode;
     static CODEX: Codex = Codex;
-    [&CLAUDE_CODE as &'static dyn Launcher, &CODEX].into_iter().find(|launcher| launcher.harness() == harness)
+    static DUMMY: Dummy = Dummy;
+    [&CLAUDE_CODE as &'static dyn Launcher, &CODEX, &DUMMY].into_iter().find(|launcher| launcher.harness() == harness)
 }
 
 /// The segments a choice of `harness` carries; a harness with no connector takes a model only.
 pub fn segments_of(harness: &str) -> Segments {
     launcher(harness).map_or_else(Segments::model_only, |launcher| launcher.segments())
 }
+
+/// The Fearnought server's program.
+pub const FEARNOUGHT: &str = "fearnought";
+
+/// The programs a host runs its vessels' Fearnought servers and feeders with, found on its PATH.
+pub const FEARNOUGHT_PROGRAMS: [&str; 4] = [
+    FEARNOUGHT,
+    flotilla_connector_claude_code::SDK_FEEDER,
+    flotilla_connector_codex::APP_SERVER_FEEDER,
+    flotilla_connector_dummy::TEST_FEEDER,
+];
 
 /// What a vessel needs to run a role in a shape fed to Fearnought: its server and feeders, from
 /// the image layer that provides them or a host that grants them.

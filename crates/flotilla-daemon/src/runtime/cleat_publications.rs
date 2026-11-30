@@ -1,10 +1,11 @@
 //! Each vessel's Cleat daemon, published through the Tender instance of the account this daemon
 //! runs as (#4401), and each daemon of the sessions here in no vessel, under that instance's own
-//! scope. A pass compares the daemons this home's launches run with this instance's own `cleat`
-//! publications as Tender lists them, so a Tender restart (which withdraws every API publication
-//! under a new epoch) and a vessel that ended or left here are settled alike. A pass runs when a
-//! launch here changes, when an environment's handle is registered, and when Tender's control
-//! socket appears or goes.
+//! scope; and each vessel's Fearnought server while it runs a feeder, as `agent-view/fearnought`
+//! in the vessel's scope. A pass compares the endpoints this home's launches run with this
+//! instance's own `cleat` and `agent-view` publications as Tender lists them, so a Tender restart
+//! (which withdraws every API publication under a new epoch) and a vessel that ended or left here
+//! are settled alike. A pass runs when a terminal or feeder launch here changes, when an
+//! environment's handle is registered, and when Tender's control socket appears or goes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,8 +14,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_protocol::result_set::{CleatEndpoint, CLEAT_PUBLICATION_LABEL};
-use flotilla_resources::terminal_records::{TerminalChange, TerminalRecord};
+use flotilla_protocol::result_set::{CleatEndpoint, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
+use flotilla_resources::{
+    feeder_records::{FeederChange, FeederRecord},
+    terminal_records::{TerminalChange, TerminalRecord},
+};
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
@@ -35,7 +39,8 @@ use super::{
     tender_link::{ControlError, TenderLink},
 };
 
-/// One Cleat daemon a launch here runs, and the generation that holds its sessions.
+/// One endpoint a launch here runs: a Cleat daemon, and the generation that holds its sessions,
+/// or a vessel's Fearnought server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CarriedDaemon {
     /// The Vessel resource it runs for; none for sessions in no vessel, which this instance
@@ -43,16 +48,44 @@ pub(super) struct CarriedDaemon {
     pub vessel: Option<String>,
     pub name: String,
     pub display: String,
-    pub endpoint: CleatEndpoint,
+    pub endpoint: Endpoint,
     pub environment: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    Cleat(CleatEndpoint),
+    Fearnought,
 }
 
 impl CarriedDaemon {
     /// Its publication's identity, given this instance's own scope.
     pub fn id(&self, instance: &Scope) -> PublicationId {
-        let scope = self.vessel.as_ref().map_or_else(|| instance.clone(), |vessel| Scope(self.endpoint.publication(vessel).scope));
+        let scope = self.vessel.as_ref().map_or_else(|| instance.clone(), |vessel| Scope(format!("vessel/{vessel}")));
         PublicationId { scope, name: self.name.clone() }
     }
+
+    fn label(&self) -> &'static str {
+        match self.endpoint {
+            Endpoint::Cleat(_) => CLEAT_PUBLICATION_LABEL,
+            Endpoint::Fearnought => AGENT_VIEW_PUBLICATION_LABEL,
+        }
+    }
+}
+
+/// The Fearnought server of each vessel with a feeder running in `records`.
+pub(super) fn carried_servers(records: impl IntoIterator<Item = FeederRecord>) -> Vec<CarriedDaemon> {
+    let mut servers = BTreeMap::new();
+    for record in records.into_iter().filter(FeederRecord::is_running) {
+        servers.entry(record.vessel.clone()).or_insert_with(|| CarriedDaemon {
+            display: format!("Fearnought server of vessel {}", record.vessel),
+            vessel: Some(record.vessel),
+            name: FEARNOUGHT_PUBLICATION_NAME.to_owned(),
+            endpoint: Endpoint::Fearnought,
+            environment: record.environment,
+        });
+    }
+    servers.into_values().collect()
 }
 
 /// The daemons the running launches at `host` in `records` name, one per vessel (or none) and
@@ -71,7 +104,13 @@ pub(super) fn carried(records: impl IntoIterator<Item = TerminalRecord>, host: &
         if newest.get(&key).is_some_and(|(held, _)| *held >= launch) {
             continue;
         }
-        let daemon = CarriedDaemon { vessel: record.vessel.clone(), name, display, endpoint, environment: record.environment.clone() };
+        let daemon = CarriedDaemon {
+            vessel: record.vessel.clone(),
+            name,
+            display,
+            endpoint: Endpoint::Cleat(endpoint),
+            environment: record.environment.clone(),
+        };
         newest.insert(key, (launch, daemon));
     }
     newest.into_values().map(|(_, daemon)| daemon).collect()
@@ -88,7 +127,14 @@ pub(super) trait CleatSockets: Send + Sync {
 #[async_trait]
 impl CleatSockets for Arc<ControllerRuntimeState> {
     async fn socket(&self, daemon: &CarriedDaemon) -> Result<PathBuf, String> {
-        let guest = daemon.endpoint.socket();
+        let endpoint = match &daemon.endpoint {
+            Endpoint::Cleat(endpoint) => endpoint,
+            Endpoint::Fearnought => {
+                let vessel = daemon.vessel.as_deref().ok_or("a Fearnought server runs for a vessel")?;
+                return super::fearnought::server_socket(self, &daemon.environment, vessel).await;
+            }
+        };
+        let guest = endpoint.socket();
         if daemon.environment == self.host_direct_environment_name {
             return Ok(guest);
         }
@@ -98,7 +144,7 @@ impl CleatSockets for Arc<ControllerRuntimeState> {
             (None, _) => None,
         };
         let agent = self.vessel_agent(&daemon.environment, access.as_deref()).await?;
-        agent.cleat_socket(daemon.endpoint.logical_daemon(), &guest).await
+        agent.cleat_socket(endpoint.logical_daemon(), &guest).await
     }
 }
 
@@ -113,14 +159,15 @@ impl CleatPublisher {
         Self { tender: TenderLink::new(runtime, health), host: host.into() }
     }
 
-    /// Publish every daemon in `carried` and withdraw this instance's other Cleat publications.
+    /// Publish every daemon in `carried` and withdraw this instance's other Cleat and Agent View
+    /// publications.
     pub(super) async fn pass(&self, carried: &[CarriedDaemon], sockets: &dyn CleatSockets) {
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
             Err(reason) => return self.tender.unreachable(reason),
         };
         self.tender.reachable();
-        let held = own_cleat_publications(listing.publications, &instance);
+        let held = own_publications(listing.publications, &instance);
         let carried = carried.iter().map(|daemon| (daemon.id(&instance), daemon)).collect::<Vec<_>>();
         let wanted = carried.iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
         for id in held.keys().filter(|id| !wanted.contains(id)) {
@@ -153,7 +200,7 @@ impl CleatPublisher {
             }
             let request = PublishEndpoint {
                 id: id.clone(),
-                label: Label(CLEAT_PUBLICATION_LABEL.to_owned()),
+                label: Label(daemon.label().to_owned()),
                 display: daemon.display.clone(),
                 endpoint: socket,
                 audience: None,
@@ -168,46 +215,54 @@ impl CleatPublisher {
     }
 }
 
-/// This instance's own live publications of Cleat daemons, in vessel scopes and its own, with
-/// their sockets.
-fn own_cleat_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMap<PublicationId, PathBuf> {
+/// This instance's own live publications of Cleat daemons, in vessel scopes and its own, and of
+/// vessels' Fearnought servers, with their sockets.
+fn own_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMap<PublicationId, PathBuf> {
     entries
         .into_iter()
         .filter_map(|PublicationEntry { publication, endpoint }| {
             let Publication { id, label, availability, .. } = publication;
-            let ours = label.0 == CLEAT_PUBLICATION_LABEL
-                && (id.scope.is_vessel() || id.scope == *instance)
-                && id.name.starts_with("cleat/")
-                && availability != Availability::Withdrawn;
-            ours.then_some((id, endpoint?))
+            let cleat =
+                label.0 == CLEAT_PUBLICATION_LABEL && (id.scope.is_vessel() || id.scope == *instance) && id.name.starts_with("cleat/");
+            let server = label.0 == AGENT_VIEW_PUBLICATION_LABEL && id.scope.is_vessel() && id.name == FEARNOUGHT_PUBLICATION_NAME;
+            ((cleat || server) && availability != Availability::Withdrawn).then_some((id, endpoint?))
         })
         .collect()
 }
 
-/// Publishes this home's Cleat daemons as their launches change, as environments are registered
-/// and as Tender comes and goes.
+/// Publishes this home's Cleat daemons and Fearnought servers as their launches change, as
+/// environments are registered and as Tender comes and goes.
 pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publisher: Arc<CleatPublisher>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("cleat publications"), async move {
         let reads = state.daemon.lifecycle_reads();
-        let changes = match reads.terminals() {
-            Ok(terminals) => terminals.changes(),
-            Err(error) => return warn!(%error, "the terminal launches cannot be followed; no vessel's Cleat daemon is published"),
+        let (changes, feeder_changes) = match (reads.terminals(), reads.feeders()) {
+            (Ok(terminals), Ok(feeders)) => (terminals.changes(), feeders.changes()),
+            (Err(error), _) | (_, Err(error)) => {
+                return warn!(%error, "the launches cannot be followed; no vessel's Cleat daemon or Fearnought server is published")
+            }
         };
         let home = reads.terminals().map(|terminals| terminals.home().to_owned()).unwrap_or_default();
-        let launches = || reads.terminals().and_then(|terminals| terminals.at(terminals.home()));
+        let host = publisher.host.clone();
+        let launches = || {
+            let terminals = reads.terminals()?;
+            let daemons = carried(terminals.at(terminals.home())?.into_iter().filter(TerminalRecord::is_running), &host);
+            Ok(daemons.into_iter().chain(carried_servers(reads.feeders()?.live()?)).collect())
+        };
         let registered = state.environment_registered.subscribe();
-        follow(&publisher, &home, launches, changes, registered, &state).await
+        follow(&publisher, &home, launches, changes, feeder_changes, registered, &state).await
     }))
 }
 
-/// Passes once, then again at each launch change at this home, each environment registered (a
-/// pass before a provisioned environment's handle is back after a restart finds no socket for its
-/// vessels) and each change to Tender's control socket, until the launches' feed closes.
+/// Passes once, then again at each terminal or feeder launch change at this home, each
+/// environment registered (a pass before a provisioned environment's handle is back after a
+/// restart finds no socket for its vessels) and each change to Tender's control socket, until the
+/// launches' feeds close.
 pub(super) async fn follow(
     publisher: &CleatPublisher,
     home: &str,
-    launches: impl Fn() -> Result<Vec<TerminalRecord>, String>,
+    launches: impl Fn() -> Result<Vec<CarriedDaemon>, String>,
     mut changes: broadcast::Receiver<TerminalChange>,
+    mut feeder_changes: broadcast::Receiver<FeederChange>,
     mut registered: watch::Receiver<()>,
     sockets: &dyn CleatSockets,
 ) {
@@ -215,11 +270,22 @@ pub(super) async fn follow(
     let mut tender = publisher.tender.watch(wake.clone());
     let forward_home = home.to_owned();
     let registrations = wake.clone();
+    let feeder_wake = wake.clone();
     let forward = tokio::spawn(async move {
         loop {
             match changes.recv().await {
                 Ok(TerminalChange::Changed { home: changed, .. }) if changed != forward_home => {}
                 Ok(_) | Err(RecvError::Lagged(_)) => drop(wake.send(())),
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+    let feeder_home = home.to_owned();
+    let forward_feeders = tokio::spawn(async move {
+        loop {
+            match feeder_changes.recv().await {
+                Ok(FeederChange::Changed { home: changed, .. }) if changed != feeder_home => {}
+                Ok(_) | Err(RecvError::Lagged(_)) => drop(feeder_wake.send(())),
                 Err(RecvError::Closed) => return,
             }
         }
@@ -235,8 +301,8 @@ pub(super) async fn follow(
             tender.arm();
         }
         match launches() {
-            Ok(records) => publisher.pass(&carried(records.into_iter().filter(TerminalRecord::is_running), &publisher.host), sockets).await,
-            Err(error) => warn!(%error, "the terminal launches here could not be read; Cleat publications wait for the next change"),
+            Ok(carried) => publisher.pass(&carried, sockets).await,
+            Err(error) => warn!(%error, "the launches here could not be read; publications wait for the next change"),
         }
         if woken.recv().await.is_none() {
             break;
@@ -244,5 +310,6 @@ pub(super) async fn follow(
         while woken.try_recv().is_ok() {}
     }
     forward.abort();
+    forward_feeders.abort();
     forward_registrations.abort();
 }

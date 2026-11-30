@@ -788,10 +788,7 @@ impl AdapterFlavor {
     }
 
     fn autonomy_args(&self, grants: Option<&BTreeSet<FulfilmentGrant>>) -> &'static [&'static str] {
-        let may_run_unattended = grants.is_none_or(|grants| {
-            grants.contains(&FulfilmentGrant::host_account_reach()) || grants.contains(&FulfilmentGrant::network("scoped".to_string()))
-        });
-        if !may_run_unattended {
+        if !may_run_unattended(grants) {
             return &[];
         }
         match self {
@@ -808,6 +805,14 @@ impl AdapterFlavor {
             Self::Codex { .. } => &[],
         }
     }
+}
+
+/// Whether a crew placed with `grants` runs its tools without asking: on its own account's host,
+/// or contained behind a scoped network. A session with no placement does.
+pub fn may_run_unattended(grants: Option<&BTreeSet<FulfilmentGrant>>) -> bool {
+    grants.is_none_or(|grants| {
+        grants.contains(&FulfilmentGrant::host_account_reach()) || grants.contains(&FulfilmentGrant::network("scoped".to_string()))
+    })
 }
 
 #[derive(Clone)]

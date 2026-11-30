@@ -42,6 +42,8 @@ use flotilla_engine_messages::{
 };
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
+use flotilla_protocol::LifecycleReading;
+use flotilla_provisioning::engine::feeder_actuator::FEEDER_EXITED;
 use flotilla_resources::{lifecycle_reads::ChangeCursor, terminal_records::agent_session_of, TerminalSession, VESSEL_REF_LABEL};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -529,17 +531,29 @@ impl MessageDelivery {
             }
             let reads = self.state.daemon.lifecycle_reads();
             let launch = name.clone();
-            // A store read: off the async workers.
-            let terminal = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.terminals()?.get(&launch, None)))
-                .await
-                .map_err(|error| error.to_string())??;
-            let reason = match terminal {
-                Some(launch) if launch.is_running() => continue,
-                // Stopped, as its view reads: released, or its process exited.
-                Some(launch) if launch.exited() || matches!(launch.reading, flotilla_protocol::LifecycleReading::Released) => {
-                    EndReason::Completed
+            // A store read: off the async workers. A session is a terminal's or a feeder's.
+            let ended = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+                if let Some(terminal) = reads.terminals()?.get(&launch, None)? {
+                    // Stopped, as its view reads: released, or its process exited.
+                    let stopped = terminal.exited() || matches!(terminal.reading, LifecycleReading::Released);
+                    return Ok::<_, String>((!terminal.is_running()).then_some(stopped));
                 }
-                _ => EndReason::Lost,
+                Ok(match reads.feeders()?.get(&launch)? {
+                    // Its session is made with its request, so it lives from before the feeder runs.
+                    Some(feeder) if !feeder.has_ended() => None,
+                    Some(feeder) => Some(
+                        matches!(&feeder.reading, LifecycleReading::Released)
+                            || matches!(&feeder.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == FEEDER_EXITED),
+                    ),
+                    None => Some(false),
+                })
+            }))
+            .await
+            .map_err(|error| error.to_string())??;
+            let reason = match ended {
+                None => continue,
+                Some(true) => EndReason::Completed,
+                Some(false) => EndReason::Lost,
             };
             let sessions = Arc::clone(self.primitives.sessions());
             let ended = name.clone();

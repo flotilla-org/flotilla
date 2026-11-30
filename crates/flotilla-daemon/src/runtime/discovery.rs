@@ -42,6 +42,7 @@ use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environme
 use super::ssh_host_vessels::SshHostVessels;
 use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
 use flotilla_drydock::host::SshAgentReach;
+use flotilla_protocol::agent_choice::FEARNOUGHT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalProvisioningProfile {
@@ -55,6 +56,8 @@ pub(super) struct LocalProvisioningProfile {
     pub(super) available_pools: Vec<String>,
     pub(super) available_agent_adapters: BTreeSet<String>,
     pub(super) docker_available: bool,
+    /// Whether `fearnought` is on this host's PATH, for its host-direct vessels' Fearnought servers.
+    pub(super) fearnought: bool,
     /// The vessels this host declares it can hold: an SSH host's from
     /// `hosts.toml` (#3793), the daemon's own host's Docker cap from
     /// `daemon.toml` (#4002).
@@ -148,6 +151,7 @@ pub(super) async fn discover_ssh_host_profile(
         available_pools,
         available_agent_adapters: registry.agent_adapters.ids().map(ToString::to_string).collect(),
         docker_available: false,
+        fearnought: direct.env_bag.find_binary(FEARNOUGHT).is_some(),
         max_vessels: direct.max_vessels,
     };
     daemon.set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
@@ -508,6 +512,7 @@ pub(super) async fn build_local_profile(
         available_pools,
         available_agent_adapters,
         docker_available,
+        fearnought: daemon.local_environment_bag().is_some_and(|bag| bag.find_binary(FEARNOUGHT).is_some()),
         // The composition root sets the daemon's own cap from `daemon.toml`.
         max_vessels: None,
     })
