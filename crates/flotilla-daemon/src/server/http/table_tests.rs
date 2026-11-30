@@ -35,6 +35,7 @@ use tower::ServiceExt;
 /// The router over `backend`, whose resource tables are positioned in `store`'s log.
 fn router(backend: ResourceBackend, store: &EngineStore) -> Router {
     HttpRouter::builder()
+        .reads(super::reads_over(&backend))
         .backend(backend)
         .table_store(Arc::clone(&store.service))
         .logins(Arc::new(LoginStore::new(paused_clock())))
@@ -520,6 +521,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -631,6 +633,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
     sessions.apply("session", End { reason: EndReason::Completed, observed }, &world, flotilla_schema::Timestamp(2)).unwrap();
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -697,6 +700,7 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     engine(&daemon);
     let router = HttpRouter::builder()
         .backend(daemon.resource_backend())
+        .reads(daemon.resource_reads())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1106,6 +1110,7 @@ async fn messages_filter_under_a_convoy_address() {
     }
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1213,7 +1218,8 @@ async fn convoy_rows_name_their_subject_by_address() {
             (json!(launched[2]), json!(address("test", &launched[2]))),
         ]
     );
-    let subjects = StoredSubjects::new(Catalog::stores(backend, Some(decided), SubjectTables::registered(), "test".into()));
+    let subjects =
+        StoredSubjects::new(Catalog::stores(super::reads_over(&backend), Some(decided), SubjectTables::registered(), "test".into()));
     for row in &all {
         let address: flotilla_schema::Address = row["address"].as_str().unwrap().parse().unwrap();
         let resolved = subjects.row("test", &address).await.unwrap().expect("the row's address names a convoy");
@@ -1310,8 +1316,13 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
-    let router =
-        HttpRouter::builder().backend(backend).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+    let router = HttpRouter::builder()
+        .reads(super::reads_over(&backend))
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "agent_session"));
@@ -1412,8 +1423,13 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
-    let router =
-        HttpRouter::builder().backend(backend).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+    let router = HttpRouter::builder()
+        .reads(super::reads_over(&backend))
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "projects"), "{listing:?}");
@@ -1463,8 +1479,13 @@ async fn the_listing_names_each_kind_once() {
     let backend = engine_home_backend();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, paused_clock(), engine.reads());
-    let router =
-        HttpRouter::builder().backend(backend).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+    let router = HttpRouter::builder()
+        .reads(super::reads_over(&backend))
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let kinds: Vec<&str> = listing.kinds.iter().map(|kind| kind.kind.as_str()).collect();

@@ -68,6 +68,8 @@ pub(in crate::server) const LOGOUT_PATH: &str = "/logout";
 #[derive(bon::Builder)]
 pub(in crate::server) struct HttpRouter {
     backend: ResourceBackend,
+    /// The generic resource read surface the resource API and the tables read.
+    reads: flotilla_read_surface::ResourceReads,
     #[builder(default)]
     metrics_enabled: bool,
     load_metrics: Option<Arc<metrics::LoadMetrics>>,
@@ -136,6 +138,7 @@ impl HttpRouter {
     pub(in crate::server) fn for_daemon(daemon: Arc<InProcessDaemon>, logins: Arc<LoginStore>, tcp_origin: ListenerOrigin) -> Self {
         Self {
             backend: daemon.resource_backend(),
+            reads: daemon.resource_reads(),
             metrics_enabled: false,
             load_metrics: None,
             agent_state_store: Some(Arc::clone(daemon.agent_state_store())),
@@ -159,7 +162,7 @@ impl HttpRouter {
     /// their own when it is `None`.
     pub(in crate::server) fn catalog(&self, queries: Option<Arc<QueryFeed>>) -> Catalog {
         Catalog {
-            backend: self.backend.clone(),
+            reads: self.reads.clone(),
             service: table_api::store(self),
             subjects: self.subjects.clone(),
             derived: self.derived.clone(),
@@ -201,7 +204,7 @@ impl HttpRouter {
         });
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {
-            let stores = Catalog::stores(self.backend.clone(), table_api::store(&self), self.subjects.clone(), self.incarnation.clone());
+            let stores = Catalog::stores(self.reads.clone(), table_api::store(&self), self.subjects.clone(), self.incarnation.clone());
             let subjects = verbs::subjects::StoredSubjects::new(stores);
             Arc::new(verbs::serve(registry, Arc::new(subjects)))
         });
@@ -378,7 +381,7 @@ async fn resource_api(
         return refused;
     }
     let target = request.uri().path_and_query().map_or_else(|| request.uri().path().to_owned(), |target| target.as_str().to_owned());
-    let reply = resource_api::respond(request.method().as_str(), &target, state.backend.clone(), state.daemon.as_ref()).await;
+    let reply = resource_api::respond(request.method().as_str(), &target, &state.reads, state.daemon.as_ref()).await;
     render(reply).await
 }
 
@@ -405,6 +408,13 @@ fn streaming(content_type: &'static str, body: Body) -> Response {
     ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
+/// Test-only: the read surface over the ports `backend` serves its engine kinds from.
+#[cfg(test)]
+pub(in crate::server) fn reads_over(backend: &ResourceBackend) -> flotilla_read_surface::ResourceReads {
+    let (namespace, ports) = backend.engine_kind_ports();
+    flotilla_read_surface::ResourceReads::from_ports(namespace.as_deref(), &ports).expect("a read surface over the backend's ports")
+}
+
 /// Test-only: serve a sniffed main-socket connection with the router over `backend` (and the
 /// daemon when given), exactly as the front door does, so resource API client tests drive
 /// the router through the real Unix-socket path.
@@ -418,7 +428,7 @@ pub(in crate::server) async fn serve_test_connection(
     let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
     let router = match daemon {
         Some(daemon) => HttpRouter::for_daemon(daemon, logins, ListenerOrigin::default()),
-        None => HttpRouter::builder().backend(backend).logins(logins).build(),
+        None => HttpRouter::builder().reads(reads_over(&backend)).backend(backend).logins(logins).build(),
     }
     .into_router();
     serve_sniffed(stream, first_byte, router, |peer| CallerAuth::Socket(Some(peer)), std::future::pending()).await

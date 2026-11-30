@@ -498,6 +498,15 @@ impl crate::EnginePort for LifecycleViews {
         backend.install_engine_kind::<Checkout>(self.clone());
         backend.install_engine_kind::<ImageBuild>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![
+            flotilla_resources::engine_records::KindPort::of::<flotilla_resources::Clone>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<Environment>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<Checkout>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<ImageBuild>(self.clone()),
+        ]
+    }
 }
 
 #[async_trait::async_trait]

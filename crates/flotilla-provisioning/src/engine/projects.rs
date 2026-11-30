@@ -427,6 +427,10 @@ impl flotilla_store::EnginePort for EngineProjects {
     fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
         backend.install_engine_kind::<Project>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![flotilla_resources::engine_records::KindPort::of::<Project>(self.clone())]
+    }
 }
 
 #[async_trait::async_trait]
@@ -599,6 +603,14 @@ impl KindRecords<Project> for EngineProjects {
             Some(((), judged))
         });
         Ok(Box::pin(futures::stream::select(logged, judged)))
+    }
+}
+
+/// The project port, over the resident declarations.
+#[async_trait::async_trait]
+impl flotilla_resources::project_records::ProjectRecords for EngineProjects {
+    async fn project(&self, name: &str) -> Result<Option<Record<Project>>, String> {
+        KindRecords::<Project>::get(self, name).await
     }
 }
 

@@ -7,8 +7,8 @@ use flotilla_protocol::{
     CommandValue, DaemonEvent, EvidenceFreshness, ExplainedCondition, NodeId, RepoIdentity, ResourceCursor, ResourceReadEnvelope,
     ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, StepStatus,
 };
+use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
 use flotilla_resources::{ConditionValue, IntegrationCondition, ResourceProvenance, WatchStart};
-use flotilla_store::{watch_resource_kind_with, DynamicWatchRequest, ResourceBackend};
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
@@ -16,7 +16,7 @@ use flotilla_daemon_api::event_sink::EventSink;
 
 #[derive(bon::Builder)]
 pub struct ResourceWatchCommandContext {
-    backend: ResourceBackend,
+    reads: ResourceReads,
     namespace: String,
     kind: String,
     name: Option<String>,
@@ -42,7 +42,7 @@ pub async fn run_resource_watch_command(context: ResourceWatchCommandContext) ->
     // Bookmarks carry the cursor a client resumes from after a drop: an object's resourceVersion
     // is no position.
     let request = DynamicWatchRequest { start, include_replicas: context.include_replicas, bookmarks: true };
-    let setup = watch_resource_kind_with(&context.backend, &context.namespace, &context.kind, request);
+    let setup = context.reads.watch(&context.namespace, &context.kind, request);
     let result = tokio::select! {
         biased;
         _ = context.token.cancelled() => return CommandValue::Cancelled,
@@ -309,7 +309,6 @@ pub fn checkout_provenance(
 mod cancellation_tests {
     use super::*;
     use flotilla_daemon_api::event_sink::BroadcastEventSink;
-    use flotilla_store_memory::InMemoryBackend;
 
     // Cancellation owns setup as well as stream consumption. A cancelled
     // command must return before even an immediately failing registry lookup.
@@ -319,7 +318,7 @@ mod cancellation_tests {
         let token = CancellationToken::new();
         token.cancel();
         let context = ResourceWatchCommandContext::builder()
-            .backend(ResourceBackend::new(InMemoryBackend::default()))
+            .reads(ResourceReads::new())
             .namespace("flotilla".into())
             .kind("not-a-registered-kind".into())
             .include_replicas(false)

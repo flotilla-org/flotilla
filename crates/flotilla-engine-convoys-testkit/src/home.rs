@@ -38,6 +38,8 @@ impl EngineHome {
         let engine = EngineBackend::open_with(home, namespace, Arc::clone(&clock));
         let convoys = EngineConvoysHome::over(&engine.service, namespace, &engine.backend, Arc::clone(&clock), engine.reads());
         let messages = EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), namespace, &engine.backend, clock);
+        // As the composition root installs them: a seat is read through its convoy and vessel.
+        messages.primitives().install_lifecycle_reads(Arc::clone(convoys.reads())).expect("lifecycle reads");
         Self { engine, convoys, messages, namespace: namespace.to_owned() }
     }
 

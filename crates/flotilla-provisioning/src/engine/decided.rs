@@ -35,6 +35,9 @@ pub struct DecidedPorts {
     /// The Forge and Repository ports, keyed and indexed reads with no listing.
     pub forges: Arc<dyn flotilla_resources::forge_records::ForgeRecords>,
     pub repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
+    /// The Artifact and Project ports, keyed reads with no listing.
+    pub artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
+    pub projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
     pub manifest_roots: Arc<dyn ManifestRoots>,
     /// Each standing role's running values, written by the home that admits it.
     pub standing_roles: Arc<dyn StandingRoles>,
@@ -56,6 +59,8 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
     let hosts = Arc::new(EngineHosts::open(Arc::clone(service), own_host.to_owned(), clock())?);
     let definitions = Arc::new(EngineDefinitions::open(Arc::clone(service), clock())?);
     let repositories = Arc::new(EngineRepositories::open(Arc::clone(service), clock())?);
+    let projects = Arc::new(EngineProjects::open(Arc::clone(service), clock())?);
+    let artifacts = Arc::new(EngineArtifacts::open(Arc::clone(service), clock())?);
     let records: Vec<Arc<dyn EnginePort>> = vec![
         Arc::clone(&accounts) as Arc<dyn EnginePort>,
         Arc::clone(&manifest_roots) as Arc<dyn EnginePort>,
@@ -63,8 +68,8 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
         Arc::clone(&definitions) as Arc<dyn EnginePort>,
         // #3824 layer 3a and 3b: Repository, and Project with its operations' record.
         Arc::clone(&repositories) as Arc<dyn EnginePort>,
-        Arc::new(EngineProjects::open(Arc::clone(service), clock())?),
-        Arc::new(EngineArtifacts::open(Arc::clone(service), clock())?),
+        Arc::clone(&projects) as Arc<dyn EnginePort>,
+        Arc::clone(&artifacts) as Arc<dyn EnginePort>,
         Arc::new(EngineAccessDeliveries::open(Arc::clone(service), clock())?),
         // FulfilmentKind, which admission and the vessel reconciler read and admission's snapshots write.
         Arc::new(EngineKinds::open(Arc::clone(service), clock())?),
@@ -79,6 +84,8 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
         accounts,
         forges: definitions,
         repositories,
+        artifacts,
+        projects,
         manifest_roots,
         standing_roles: Arc::new(EngineStandingRoles::open(Arc::clone(service), clock())),
         hosts,

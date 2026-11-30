@@ -70,8 +70,13 @@ impl Incarnation {
     fn over(backend: ResourceBackend, origin: ListenerOrigin) -> Self {
         let clock = Arc::new(ManualClock(Mutex::new(DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z").expect("time").into())));
         let logins = Arc::new(LoginStore::new(clock.clone()));
-        let router =
-            HttpRouter::builder().backend(backend.clone()).logins(Arc::clone(&logins)).tcp_origin(origin.clone()).build().into_router();
+        let router = HttpRouter::builder()
+            .reads(super::reads_over(&backend))
+            .backend(backend.clone())
+            .logins(Arc::clone(&logins))
+            .tcp_origin(origin.clone())
+            .build()
+            .into_router();
         Self { backend, clock, logins, origin, router, _store: None }
     }
 
@@ -1031,6 +1036,7 @@ async fn root_document_redirects_browsers_through_the_link_prefix() {
     assert_eq!(json.json()["link_prefix"], "https://flotilla.work/flotilla");
 
     let configured = HttpRouter::builder()
+        .reads(super::reads_over(&daemon.backend))
         .backend(daemon.backend.clone())
         .logins(Arc::clone(&daemon.logins))
         .link_prefix("https://pages.example/fleet/".into())

@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from check import (AGENT_CONNECTOR, AGENT_CONNECTOR_FORBIDDEN, CAPABILITY_CRATES, C_FREE_BASE, DISCOVERY_FORBIDDEN, DRYDOCK_COMPOSITION, DRYDOCK_IMPLEMENTATION, RESOURCE_EXEMPTIONS, SCHEMA_CRATES, STATE_MACHINES, c_free_violations,
+from check import (AGENT_CONNECTOR, AGENT_CONNECTOR_FORBIDDEN, CAPABILITY_CRATES, C_FREE_BASE, DISCOVERY_FORBIDDEN, DRYDOCK_COMPOSITION, DRYDOCK_IMPLEMENTATION, READ_SURFACE, READ_SURFACE_DEPENDENTS, RESOURCE_EXEMPTIONS, SCHEMA_CRATES, STATE_MACHINES, c_free_violations,
                    vessel_graph_violations, operator_graph_violations, feature_differences, is_testkit, layer, main, tree_features, violations)
 
 
@@ -77,6 +77,18 @@ class BuildGraphContract(unittest.TestCase):
                     metadata = graph(package(consumer, **{kind: (DRYDOCK_IMPLEMENTATION,)}), package(DRYDOCK_IMPLEMENTATION))
                     refused = kind != "dev" and consumer != "flotilla-daemon"
                     expected = [f"{consumer}: production dependency on {DRYDOCK_IMPLEMENTATION}; only flotilla-daemon composes drydock"]
+                    self.assertEqual(violations(metadata), expected if refused else [])
+
+    def test_only_the_generic_read_surfaces_read_through_it(self):
+        # #4412 E: a controller crate never reaches the generic reader; tests may use it anywhere.
+        self.assertEqual(READ_SURFACE_DEPENDENTS, {"flotilla-projections", "flotilla-executor", "flotilla-core", "flotilla-daemon"})
+        for consumer in ("flotilla-projections", "flotilla-daemon", "flotilla-provisioning", "flotilla-crew", "flotilla-engine-messages"):
+            for kind in ("normal", "build", "dev"):
+                with self.subTest(consumer=consumer, kind=kind):
+                    metadata = graph(package(consumer, **{kind: (READ_SURFACE,)}), package(READ_SURFACE))
+                    refused = kind != "dev" and consumer not in READ_SURFACE_DEPENDENTS
+                    expected = [f"{consumer}: production dependency on {READ_SURFACE}; only the generic read surfaces "
+                                "(flotilla-core, flotilla-daemon, flotilla-executor, flotilla-projections) read through it"]
                     self.assertEqual(violations(metadata), expected if refused else [])
 
     def test_vessel_cli_excludes_dashboard_dependencies(self):

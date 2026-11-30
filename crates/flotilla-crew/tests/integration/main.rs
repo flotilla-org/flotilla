@@ -10,6 +10,7 @@ mod message_reads;
 mod read_costs;
 mod review_bundle;
 mod review_bundle_aggregator;
+mod seat_spelling;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
 // vessel_finalization deleted: a vessel is now a read view of its launch, with no finalizer to run (#3108).
