@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{ColumnType, NewChange, Table, Value};
+use flotilla_schema::{ColumnType, Described, NewChange, Table, Value};
 use flotilla_schema_sqlite::Store;
 use hegel::TestCase;
 use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand, Relop};
@@ -49,11 +49,22 @@ fn equal(descriptor: &Table, column: &str, value: &str) -> Result<Checked<Condit
 /// The column's cells in an independent reading of storage: the table's readable view, which
 /// names codes through the `codes` table, or for the log, `log_view` with `cause` named by the
 /// log's declared vocabulary. `None` for an inherited key column, which the view leaves coded.
+/// A withdrawn row is no row of the read.
 fn oracle(store: &Store, stored: &Table, column: &str, log: Option<&[(String, String)]>) -> Option<Vec<Value>> {
     let sql = match log {
         Some(_) => format!("SELECT \"{column}\" FROM log_view WHERE kind = '{}'", store_kind(stored)),
         None if stored.parent_key().iter().any(|key| key.name == column) => return None,
-        None => format!("SELECT \"{column}\" FROM \"{}_view\"", stored.name),
+        None => {
+            let kept: String = stored
+                .described
+                .iter()
+                .filter_map(|mark| match *mark {
+                    Described::Withdrawn { column } => Some(format!(" AND NOT \"{column}\"")),
+                    _ => None,
+                })
+                .collect();
+            format!("SELECT \"{column}\" FROM \"{}_view\" WHERE 1{kept}", stored.name)
+        }
     };
     let mut statement = store.connection().prepare(&sql).expect("prepare");
     let cells = statement

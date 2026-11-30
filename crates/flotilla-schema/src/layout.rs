@@ -221,10 +221,7 @@ impl Layout {
     /// the column `field` (#4199). The column must be declared, and hold addresses.
     pub fn subject(&mut self, kind: flotilla_address::Kind, field: &str) {
         let table = self.frames.last().expect("layout has a current table").table;
-        let table = &mut self.set.tables[table];
-        let column = table.key.iter().chain(&table.columns).find(|column| column.name == field);
-        assert!(column.is_some_and(|column| column.address), "a subject field `{field}` is a declared address column");
-        table.subject = Some(crate::Subject { kind, field: field.to_owned() });
+        self.set.tables[table].declare_subject(Some(kind), field);
     }
 
     /// Declares the current table's own key: columns declared inside `f` become key columns.

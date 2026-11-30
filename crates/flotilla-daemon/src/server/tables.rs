@@ -719,7 +719,7 @@ impl TableSource {
                 merged.push(kind);
                 continue;
             };
-            for field in ["tables", "facets"] {
+            for field in ["tables", "facets", "subjects"] {
                 let Some(more) = kind[field].as_array() else { continue };
                 match first[field].as_array_mut() {
                     Some(names) => names.extend(more.iter().cloned()),
@@ -731,7 +731,9 @@ impl TableSource {
         // A surface finds the tables it builds its tree from without a compiled-in list (#4438).
         for kind in &mut kinds {
             let listed = |field: &str| kind[field].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);
-            let subjects: Vec<String> = listed("tables").filter(|table| catalog.subjects.of_table(table).is_some()).collect();
+            let declared: BTreeSet<String> = listed("subjects").collect();
+            let subjects: Vec<String> =
+                listed("tables").filter(|table| catalog.subjects.of_table(table).is_some() || declared.contains(table)).collect();
             if !subjects.is_empty() {
                 let facets: BTreeSet<String> = listed("facets").chain(subjects.iter().cloned()).collect();
                 kind["facets"] = json!(facets);
@@ -849,7 +851,7 @@ impl TableSource {
                     address.address = true;
                     address.properties.insert("title".into(), json!("Address"));
                     table.columns.push(address);
-                    table.subject = Some(flotilla_schema::Subject { kind: subject.kind, field: ADDRESS.into() });
+                    table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
                     table.described.push(ATTACH);
                 }
                 mark_scalar_columns(&mut table);
