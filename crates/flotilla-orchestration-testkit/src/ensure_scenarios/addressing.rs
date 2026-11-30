@@ -17,6 +17,29 @@ pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refus
     );
 }
 
+// A plain role name goes where the executor's lookup goes: to the home of the project's holder.
+pub async fn convoy_routing_places_a_plain_role_name_in_its_project(factory: &dyn EnsureScenarioController) {
+    let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
+    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false };
+
+    let target = daemon.resolve_existing_convoy_target(&action).await.expect("route a plain name").expect("routing target");
+    assert_eq!(target.record_name, "convoy-one");
+    assert_eq!(target.home, daemon.host_name().clone());
+}
+
+pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects(factory: &dyn EnsureScenarioController) {
+    let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
+    seed_convoy_routing_row(&daemon, "convoy-two", Some("reviewer"), "other", flotilla_protocol::ConvoyPhase::Active).await;
+    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false };
+
+    assert_eq!(
+        daemon.resolve_existing_convoy_target(&action).await,
+        Err("convoy `reviewer` is held in several projects; name one: reviewer@flotilla, reviewer@other".to_string())
+    );
+}
+
 pub async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record(factory: &dyn EnsureScenarioController) {
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "pre-identity-record", None, "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;

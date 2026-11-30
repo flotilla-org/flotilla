@@ -272,6 +272,31 @@ impl<'a> ConvoyName<'a> {
         Ok(projects.pop_first())
     }
 
+    /// [`Self::placed`] over rows already read: the project this name names its role in, from the
+    /// `identities` that hold the role (or, for a launch's name, that are the record). `Err` naming
+    /// each `<name>@<project>` when several projects do.
+    pub fn placed_among(&self, identities: &[ConvoyIdentity<'_>]) -> Result<Option<String>, String> {
+        if let Some(project) = self.project {
+            return Ok(Some(project.to_owned()));
+        }
+        let names = |identity: &ConvoyIdentity<'_>| {
+            if self.may_name_role() {
+                identity.role == Some(self.name)
+            } else {
+                identity.record == self.name
+            }
+        };
+        let mut projects: std::collections::BTreeSet<String> = identities
+            .iter()
+            .filter(|identity| names(identity))
+            .filter_map(|identity| identity.project.filter(|project| !project.is_empty()).map(str::to_owned))
+            .collect();
+        if projects.len() > 1 {
+            return Err(flotilla_resources::convoy_records::several_projects(self.name, &projects));
+        }
+        Ok(projects.pop_first())
+    }
+
     /// The newest launch holding this name's role in its project, a retired one included: what a
     /// plain name names once no live or unretired launch answers for it.
     pub async fn newest_launch(
