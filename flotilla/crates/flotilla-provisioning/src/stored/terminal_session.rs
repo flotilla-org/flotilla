@@ -21,6 +21,8 @@ use flotilla_state_machines::{
 
 use super::{environment::Environment, Holder};
 
+const NO_ENDPOINT_REASON: &str = "no observed Cleat daemon endpoint for this session";
+
 /// Terminal sessions as a lifecycle kind.
 pub struct TerminalSessionKind;
 
@@ -57,6 +59,13 @@ impl LifecycleKind for TerminalSessionKind {
             parts: &[Part::Present("scope"), Part::Text("cleat/"), Part::Field { field: "daemon", after: "", until: Some('@') }],
         },
         Described::Computed { column: "label", parts: &[Part::Present("name"), Part::Text(CLEAT_PUBLICATION_LABEL)] },
+        // Reachable only while it is realised and its daemon's endpoint is observed: the
+        // publication's name and the host paths both come from it.
+        Described::Computed {
+            column: "openable",
+            parts: &[Part::Present("daemon"), Part::Field { field: "state", after: "", until: None }],
+        },
+        Described::Computed { column: "unreachable", parts: &[Part::Otherwise { field: "ending", text: NO_ENDPOINT_REASON }] },
         // The host paths serve only a viewer on the session's own machine.
         Described::Facet {
             recipe: "cleat-session",
@@ -70,9 +79,9 @@ impl LifecycleKind for TerminalSessionKind {
                 ("runtime_root", "runtime_root"),
                 ("daemon", "daemon"),
             ],
-            state: "state",
+            state: "openable",
             reachable: &["Realised"],
-            reason: "ending",
+            reason: "unreachable",
         },
     ];
 }
