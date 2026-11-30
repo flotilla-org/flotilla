@@ -2948,7 +2948,9 @@ impl InProcessDaemon {
             })
             .collect::<Vec<_>>();
         // Routing selects as the executor's lookup does (#4272), so both choose the same record.
-        let selected = flotilla_store::ConvoyName::parse(name).select_indices(&identities)?;
+        let typed = flotilla_store::ConvoyName::parse(name);
+        let placed = typed.placed_among(&identities)?;
+        let selected = flotilla_store::ConvoyName { project: placed.as_deref(), name: typed.name }.select_indices(&identities)?;
         let record_name = selected.first().map(|index| candidates[*index].resource.name.clone()).unwrap_or_else(|| name.to_string());
         let mut hosts = selected.into_iter().filter_map(|index| candidates[index].resource.host.clone()).collect::<Vec<_>>();
         hosts.sort();

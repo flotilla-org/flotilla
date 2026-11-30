@@ -17,7 +17,7 @@ use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::Vcs;
 use tracing::{debug, warn};
 
-use crate::reconcilers::clone::runtime::{clone_staging_path, controller_vcs, remove_checkout_path};
+use crate::reconcilers::clone::runtime::{clone_staging_path, controller_vcs};
 
 /// How a checkout is removed: a worktree from its clone (plainly, archiving first, or as landed),
 /// a worktree whose clone is gone, or a clone of its own.
@@ -218,8 +218,8 @@ impl CheckoutControllerRuntime {
             CheckoutRemoval::LocalClone { target_path } => {
                 let vcs = controller_vcs(&self.vcs, &self.runner, target_path)?;
                 vcs.verify_local_clone_reclaimable(target_path).await?;
-                remove_checkout_path(&*runner, utf8_path(target_path)?).await?;
-                remove_checkout_path(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
+                flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
+                flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
                 Ok(CheckoutRemovalOutcome::Removed)
             }
             CheckoutRemoval::FreshClone { target_path } => {
@@ -230,8 +230,8 @@ impl CheckoutControllerRuntime {
                     vcs.verify_local_clone_reclaimable(target_path).await?;
                 }
                 let target_path = utf8_path(target_path)?;
-                remove_checkout_path(&*runner, target_path).await?;
-                remove_checkout_path(&*runner, &clone_staging_path(target_path)).await?;
+                flotilla_vcs::vcs::remove_checkout_tree(&*runner, target_path).await?;
+                flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(target_path)).await?;
                 Ok(CheckoutRemovalOutcome::Removed)
             }
             CheckoutRemoval::OrphanedWorktree { target_path } => {
@@ -251,7 +251,7 @@ impl CheckoutControllerRuntime {
                 } else {
                     None
                 };
-                if let Err(error) = remove_checkout_path(&*runner, utf8_path(target_path)?).await {
+                if let Err(error) = flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await {
                     if let Some(vcs) = registration {
                         let reason = managed_checkout_reason(
                             None,

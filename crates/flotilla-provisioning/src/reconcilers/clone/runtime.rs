@@ -76,7 +76,7 @@ impl CloneRuntime for CloneControllerRuntime {
         }
 
         let staging_path = clone_staging_path(target_path);
-        remove_checkout_path(&*self.runner, &staging_path).await?;
+        flotilla_vcs::vcs::remove_checkout_tree(&*self.runner, &staging_path).await?;
         let prepare = async {
             vcs.clone_repository(repo_url, Path::new(&staging_path)).await?;
             vcs.inspect_clone(Path::new(&staging_path)).await
@@ -149,19 +149,8 @@ async fn verify_clone_origin(
     Ok(())
 }
 
-pub(crate) async fn remove_checkout_path(runner: &dyn CommandRunner, target_path: &str) -> Result<(), String> {
-    runner.run("rm", &["-rf", target_path], Path::new("/"), &ChannelLabel::Default).await?;
-    for predicate in ["-e", "-L"] {
-        let remaining = runner.run_output("test", &[predicate, target_path], Path::new("/"), &ChannelLabel::Default).await?;
-        if remaining.success() {
-            return Err(format!("checkout cleanup reported success but path remains: {target_path}"));
-        }
-    }
-    Ok(())
-}
-
 async fn cleanup_failed_checkout(runner: &dyn CommandRunner, target_path: &str, error: String) -> String {
-    match remove_checkout_path(runner, target_path).await {
+    match flotilla_vcs::vcs::remove_checkout_tree(runner, target_path).await {
         Ok(()) => error,
         Err(cleanup_error) => format!("{error}; additionally failed to remove partial checkout: {cleanup_error}"),
     }

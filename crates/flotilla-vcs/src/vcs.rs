@@ -835,7 +835,7 @@ impl FlotillaVcs {
             CheckoutOwnership::CheckedOutElsewhere => return Ok(preserve(CheckoutPreservationReason::CheckedOutElsewhere)),
             CheckoutOwnership::OwnedAtBase => {}
         }
-        remove_worktree_path(&*self.runner, target).await?;
+        remove_checkout_tree(&*self.runner, target).await?;
         Ok(CheckoutRemoval::Removed)
     }
 
@@ -1306,7 +1306,7 @@ impl Vcs for FlotillaVcs {
             return self.materialise_fresh_clone(url, branch, None, target).await;
         }
         let staging = format!("{target}.flotilla-clone-partial");
-        remove_worktree_path(&*self.runner, &staging).await?;
+        remove_checkout_tree(&*self.runner, &staging).await?;
         let prepare = async {
             GitCliBackend::new(Path::new("/"), &*self.runner).clone_repo(url, &staging, Some(branch)).await?;
             let cli = GitCliBackend::checkout_root(Path::new(&staging), &*self.runner);
@@ -1365,7 +1365,7 @@ impl Vcs for FlotillaVcs {
             return Ok(CheckoutRemoval::Removed);
         }
         self.controller_cli().remove_protected_worktree(target).await?;
-        remove_worktree_path(&*self.runner, target).await?;
+        remove_checkout_tree(&*self.runner, target).await?;
         self.controller_cli().worktree_prune().await?;
         remove_empty_worktree_parents(&*self.runner, clone_path, target).await?;
 
@@ -1482,7 +1482,7 @@ impl Vcs for FlotillaVcs {
         if matches!(self.strategy, GitCheckoutStrategy::Worktree(_)) {
             self.controller_cli().remove_protected_worktree(target).await?;
         }
-        remove_worktree_path(&*self.runner, target).await?;
+        remove_checkout_tree(&*self.runner, target).await?;
         if matches!(self.strategy, GitCheckoutStrategy::Worktree(_)) {
             self.controller_cli().worktree_prune().await?;
         }
@@ -1716,7 +1716,7 @@ impl Vcs for FlotillaVcs {
             source_backend.verify_remote_adoption(branch, base_ref).await?;
         }
         let staging = format!("{target}.flotilla-clone-partial");
-        remove_worktree_path(&*self.runner, &staging).await?;
+        remove_checkout_tree(&*self.runner, &staging).await?;
         let prepare = async {
             let mut args = vec!["clone", "--local", "--no-checkout"];
             if !hardlinks {
@@ -1836,7 +1836,7 @@ impl Vcs for FlotillaVcs {
             });
         }
         let staging = format!("{target}.flotilla-clone-partial");
-        remove_worktree_path(&*self.runner, &staging).await?;
+        remove_checkout_tree(&*self.runner, &staging).await?;
         let clone_ref = base_ref.unwrap_or(branch);
         let prepare = async {
             GitCliBackend::new(Path::new("/"), &*self.runner).clone_repo(url, &staging, (clone_ref != "HEAD").then_some(clone_ref)).await?;
@@ -1965,7 +1965,7 @@ impl Vcs for FlotillaVcs {
 }
 
 pub(crate) async fn cleanup_clone_path(runner: &dyn CommandRunner, path: &str, error: String) -> String {
-    match remove_worktree_path(runner, path).await {
+    match remove_checkout_tree(runner, path).await {
         Ok(()) => error,
         Err(cleanup_error) => format!("{error}; additionally failed to remove partial checkout: {cleanup_error}"),
     }
@@ -2739,9 +2739,16 @@ fn bootstrap_branch_ref(branch: &str) -> String {
     format!("refs/flotilla/bootstrap/{branch}")
 }
 
-async fn remove_worktree_path(runner: &dyn CommandRunner, target: &str) -> Result<(), String> {
-    let rm_args = ["-rf", target];
-    runner.run("rm", &rm_args, Path::new("/"), &command_channel_label("rm", &rm_args)).await?;
+/// `$0` of the checkout-removal script, which a dummy environment recognises by it.
+const REMOVE_CHECKOUT_TREE: &str = "flotilla-remove-checkout";
+
+/// Remove a checkout tree. Builds and tests leave directories without an owner write bit, which
+/// `rm` cannot empty, so the tree is made writable first; a path owned by someone else still fails
+/// in `rm` and is reported.
+pub async fn remove_checkout_tree(runner: &dyn CommandRunner, target: &str) -> Result<(), String> {
+    const SCRIPT: &str = r#"[ -L "$1" ] || chmod -R u+rwX -- "$1" 2>/dev/null; rm -rf -- "$1""#;
+    let rm_args = ["-c", SCRIPT, REMOVE_CHECKOUT_TREE, target];
+    runner.run("sh", &rm_args, Path::new("/"), &command_channel_label("sh", &rm_args)).await?;
     for predicate in ["-e", "-L"] {
         let args = [predicate, target];
         let remaining = runner.run_output("test", &args, Path::new("/"), &command_channel_label("test", &args)).await?;
@@ -4607,6 +4614,45 @@ mod tests {
         );
         std::fs::remove_file(dirty_file).expect("remove dirty file");
         assert_eq!(vcs.remove_materialised_checkout("feature/new", target).await.expect("remove clean clone"), CheckoutRemoval::Removed);
+    }
+
+    // Builds and tests leave directories without an owner write bit inside a checkout; releasing
+    // it must still remove the tree.
+    #[tokio::test]
+    async fn checkout_removal_deletes_read_only_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let remote = root.join("remote.git");
+        let source = root.join("source");
+        let target = root.join("clone");
+        git(root, &["init", "--bare", remote.to_str().expect("remote path")]);
+        std::fs::create_dir(&source).expect("source directory");
+        git(&source, &["init", "-b", "main"]);
+        git(&source, &["config", "user.email", "test@example.com"]);
+        git(&source, &["config", "user.name", "Test"]);
+        std::fs::write(source.join(".gitignore"), "target/\n").expect("ignore file");
+        git(&source, &["add", ".gitignore"]);
+        git(&source, &["commit", "-m", "initial"]);
+        git(&source, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
+        git(&source, &["push", "origin", "main"]);
+
+        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let strategy = GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(
+            Arc::clone(&runner),
+            ExecutionEnvironmentPath::new(source.join(".git")),
+        ));
+        let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(&source), runner, strategy);
+        let target = target.to_str().expect("target path");
+        vcs.materialise_checkout("feature/new", Some("main"), target, "flotilla-managed: convoy/new").await.expect("materialised");
+        let unpacked = Path::new(target).join("target/store/opt");
+        std::fs::create_dir_all(&unpacked).expect("unpacked directory");
+        std::fs::write(unpacked.join("agent"), "binary").expect("unpacked file");
+        std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o555)).expect("read-only directory");
+
+        assert_eq!(vcs.remove_materialised_checkout("feature/new", target).await.expect("remove"), CheckoutRemoval::Removed);
+        assert!(!Path::new(target).exists());
     }
 
     // A pruned admin directory must produce a typed preservation result for both

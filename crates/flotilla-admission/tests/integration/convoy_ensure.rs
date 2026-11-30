@@ -147,6 +147,16 @@ async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refuses_m
 }
 
 #[tokio::test]
+async fn convoy_routing_places_a_plain_role_name_in_its_project() {
+    ensure_scenarios::convoy_routing_places_a_plain_role_name_in_its_project(&Controller).await;
+}
+
+#[tokio::test]
+async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects() {
+    ensure_scenarios::convoy_routing_refuses_a_plain_role_name_held_in_several_projects(&Controller).await;
+}
+
+#[tokio::test]
 async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record() {
     ensure_scenarios::convoy_routing_prefers_an_exact_terminal_pre_identity_record(&Controller).await;
 }

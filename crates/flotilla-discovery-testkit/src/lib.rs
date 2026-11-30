@@ -300,7 +300,8 @@ impl CommandRunner for DiscoveryMockRunner {
         if cmd == "pwd" && args == ["-P"] {
             return Ok(format!("{}\n", cwd.display()));
         }
-        if self.host_directories && (DIRECTORY_COMMANDS.contains(&cmd) || cmd == "rm" && args.starts_with(&["-rf"])) {
+        let removes_checkout = cmd == "sh" && args.get(2) == Some(&"flotilla-remove-checkout");
+        if self.host_directories && (DIRECTORY_COMMANDS.contains(&cmd) || cmd == "rm" && args.starts_with(&["-rf"]) || removes_checkout) {
             return ProcessCommandRunner.run(cmd, args, cwd, _label).await;
         }
         let key = (cmd.to_string(), args.join(" "));
