@@ -1325,7 +1325,8 @@ async fn the_cleat_facet_names_the_fields_wheelhouses_publication_recipe_reads()
 // running launch is a facet of its session and opens its cleat session through its vessel's
 // Tender publication, with host paths for a viewer on its machine; a session in no vessel has only
 // the host paths, and an ended one is unreachable and says why. A session's parent key reaches its convoy's subject row,
-// and its attach command renders with its address.
+// and its attach command renders with its address. A tool's launch held for a vessel is parented
+// by that vessel's convoy, through a key the read joins from the vessel.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_finds_subjects_parents_and_facets() {
     let directory = tempfile::tempdir().unwrap();
@@ -1358,6 +1359,14 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
+    let work = engine.vessels.request(&launched, "work", "home");
+    let held = TerminalLaunchRequest {
+        session: "terminal-watch".into(),
+        vessel: Some(work),
+        source: TerminalLaunchSource::Tool { command: "tail -f log".into() },
+        ..TerminalsFixture::agent("v1", "watch", "env-a")
+    };
+    let held = terminals.request(&held);
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
@@ -1402,6 +1411,9 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         ["daemon", "host", "runtime_root", "session"],
         "a session in no vessel has only host paths"
     );
+    let tool = launches.row_parent(key(&launches, &held)).expect("a held tool's launch has a parent");
+    assert_eq!((tool.resource(), tool.values.clone()), (Some("convoys"), vec![&text(&launched)]), "its vessel's convoy");
+    assert!(launches.row_parent(key(&launches, &standalone)).is_none(), "a session in no vessel has no convoy");
     let gone = cleat(key(&launches, &ended));
     assert!(!gone.reachable, "an ended terminal cannot be reached");
     assert_eq!(gone.reason, Some("Lost"));
