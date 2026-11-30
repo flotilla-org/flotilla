@@ -8,9 +8,12 @@
 //!   (its cleat endpoint, its harness, its build parallelism) as the launch's
 //!   [`TerminalLaunchFacts`] for the Realise edge, and records the command it ran as a local
 //!   observation. A launch refused for good gives up at once; its holder renews it. A launch that
-//!   waits on something that may yet arrive here (its brief's artifact in this host's blob store,
-//!   its environment's adoption after a restart) is a retryable try that fails; the probe asks for
-//!   the next try once nothing is missing.
+//!   waits on something that may yet arrive here (its brief's body in this host's blob store, its
+//!   environment's adoption after a restart) is a retryable try that fails; this home's taking an
+//!   environment up ([`retry_on_adoption`]) asks for the next try once nothing is missing.
+//! - **Usable** only while its environment is realised and, for an agent whose brief is an
+//!   artifact, while that artifact's body can be read here: put here, or uploaded by its writer.
+//!   The artifact's commit wakes the launch.
 //! - **Holder**: a crew's session is held for its vessel's lease, homed here; a tool's for its
 //!   environment. Either ending releases the launch. A launch is usable only while its environment
 //!   is realised.
@@ -57,9 +60,10 @@ use super::{
     terminals::{holder_vessel, stored_facts},
 };
 use crate::stored::{
+    artifact::ArtifactRecord,
     environment::EnvironmentKind,
     terminal_facts::TerminalLaunchFacts,
-    terminal_session::{TerminalSessionKind, TerminalSessionRequest},
+    terminal_session::{Launch, TerminalSessionKind, TerminalSessionRequest},
 };
 
 /// Whether a launch's pool session runs, as its pool reports it.
@@ -89,8 +93,8 @@ pub struct TerminalLaunched {
 pub struct LaunchFailure {
     pub message: String,
     /// Whether it waits on something that may yet arrive on this host, such as its environment's
-    /// adoption: the probe asks for the next try once nothing is missing. Otherwise the launch
-    /// gives up, and its holder renews it.
+    /// adoption, which asks for the next try once nothing is missing. Otherwise the launch gives
+    /// up, and its holder renews it.
     pub retryable: bool,
 }
 
@@ -157,6 +161,7 @@ pub trait TerminalProvider: Send + Sync {
 
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
+const ARTIFACT: KindCode = <ArtifactRecord as Kind>::CODE;
 
 fn transient(message: impl Into<String>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
@@ -189,9 +194,9 @@ async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalReco
     Ok(None)
 }
 
-/// The launches whose last try found something they wait for missing (their brief's artifact,
-/// their environment's adoption), in memory: the probe looks again and asks for the next try once
-/// nothing is missing.
+/// The launches whose last try found something they wait for missing (their brief's body, their
+/// environment's adoption), in memory: each time this home takes an environment up, each is looked
+/// at again, and tried again once nothing is missing.
 #[derive(Clone, Default)]
 pub struct AwaitedBriefs(Arc<Mutex<BTreeSet<String>>>);
 
@@ -261,7 +266,7 @@ impl<P: ?Sized> TerminalActuator<P> {
         self
     }
 
-    /// The launches waiting on their brief's artifact, which the probe looks for.
+    /// The launches waiting on what their last try found missing.
     pub fn awaited_briefs(&self) -> AwaitedBriefs {
         self.briefs.clone()
     }
@@ -423,7 +428,7 @@ where
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, VESSEL]
+        vec![ENVIRONMENT, VESSEL, ARTIFACT]
     }
 
     fn dependencies(&self, request: &TerminalSessionRequest) -> Vec<Identity> {
@@ -453,31 +458,95 @@ where
         let environment = &request.environment;
         let realised =
             matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
-        Ok(vec![Usability { fact: environment.identity(), usable: realised }])
+        let mut facts = vec![Usability { fact: environment.identity(), usable: realised }];
+        facts.extend(self.brief_body(read, request)?);
+        Ok(facts)
+    }
+}
+
+impl<P: ?Sized> TerminalActuator<P> {
+    /// Whether an agent's brief artifact's body can be read here: the artifact was put here, or its
+    /// writer has uploaded it. None for a launch whose brief is no artifact, or whose artifact this
+    /// store does not hold: its seat is made only once the artifact has replicated here.
+    fn brief_body(&self, read: &mut Read<'_>, request: &TerminalSessionRequest) -> Result<Option<Usability>, StoreError> {
+        let Launch::Agent { brief, .. } = &request.source else { return Ok(None) };
+        let Some(digest) = brief.value().artifact_digest.as_deref() else { return Ok(None) };
+        let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
+        let Some(id) = read.resolve(VESSEL, vessel, &self.home)? else { return Ok(None) };
+        let Some(vessel) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
+        let convoy = vessel.value.spec().convoy.name.clone();
+        let query = ArtifactRecord::by_convoy(&convoy);
+        let mut after = None;
+        loop {
+            let page = read.page(&query, after.as_ref(), 256)?;
+            for id in page.ids {
+                let Some(artifact) = read.load::<ArtifactRecord>(id)? else { continue };
+                if artifact.value.artifact_kind == "brief" && artifact.value.digest == digest {
+                    let usable = artifact.home == self.home || artifact.value.uploaded.is_some();
+                    return Ok(Some(Usability { fact: Identity { kind: ARTIFACT, name: artifact.name, home: artifact.home }, usable }));
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(None),
+            }
+        }
     }
 }
 
 /// How often this home's running launches are looked at. This is an edge probe: it reads the
-/// pools, screens and blob store and pushes what it finds as facts; the controller itself only
-/// wakes on those facts and on its log. Its brief check polls too, because nothing signals a
-/// brief's arrival here: the writer's daemon puts the blob in its local tier, then writes the
-/// Artifact record, and uploads to the fleet tier in the background, so the replicated record can
-/// arrive before the blob is readable from this host, and no tier notifies a reader. Its look at
-/// an environment's adoption polls for the same reason: the daemon registers an adopted
-/// environment in memory, on its own reconciliation interval, and commits nothing a launch could
-/// wake on; the environment's ending is a commit, and releases the launch.
+/// pools and screens and pushes what it finds as facts; the controller itself only wakes on those
+/// facts and on its log.
 pub const TERMINAL_PROBE_EVERY: Duration = Duration::from_secs(5);
+
+/// Each time this home takes an environment up (`adopted` changes), looks again at what each
+/// waiting launch lacks, and asks for its next try on `rechecks` once nothing is. Ends once the
+/// controller has stopped or the signal has.
+pub async fn retry_on_adoption<P>(
+    provider: Arc<P>,
+    records: Arc<dyn TerminalRecords>,
+    awaited: AwaitedBriefs,
+    mut adopted: tokio::sync::watch::Receiver<()>,
+    rechecks: mpsc::Sender<String>,
+) where
+    P: TerminalProvider + ?Sized + 'static,
+{
+    while adopted.changed().await.is_ok() {
+        let waiting = awaited.awaited();
+        if waiting.is_empty() {
+            continue;
+        }
+        let reads = Arc::clone(&records);
+        let live = match tokio::task::spawn_blocking(carry(move || reads.live())).await.unwrap_or_else(|error| Err(error.to_string())) {
+            Ok(live) => live,
+            Err(error) => {
+                warn!(%error, "the launches waiting on an adoption could not be read");
+                continue;
+            }
+        };
+        for record in live.iter().filter(|record| waiting.contains(&record.name)) {
+            match provider.launch_waits_for(record).await {
+                Ok(None) => {
+                    awaited.arrived(&record.name);
+                    if rechecks.send(record.name.clone()).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Err(error) => debug!(launch = %record.name, %error, "what the launch waits on could not be looked at"),
+            }
+        }
+    }
+}
 
 /// This home's probe of its running launches: it pushes each launch it finds ended to the
 /// controller, and records what it observes of the rest (attention, the screen, the seat, the
-/// crew's path back to the daemon) in memory, and their new output as crew progress. It also looks
-/// again at what waiting launches lack, and asks the controller to try each again once nothing is.
+/// crew's path back to the daemon) in memory, and their new output as crew progress.
 pub struct TerminalProbe<P: ?Sized> {
     provider: Arc<P>,
     records: Arc<dyn TerminalRecords>,
     progress: Option<Arc<ProgressFacts>>,
     backings: mpsc::Sender<BackingEvent>,
-    briefs: Option<(AwaitedBriefs, mpsc::Sender<String>)>,
 }
 
 impl<P> TerminalProbe<P>
@@ -485,13 +554,7 @@ where
     P: TerminalProvider + ?Sized + 'static,
 {
     pub fn new(provider: Arc<P>, records: Arc<dyn TerminalRecords>, backings: mpsc::Sender<BackingEvent>) -> Self {
-        Self { provider, records, progress: None, backings, briefs: None }
-    }
-
-    /// Looks for the briefs in `briefs`, asking for each launch's next try on `rechecks`.
-    pub fn with_briefs(mut self, briefs: AwaitedBriefs, rechecks: mpsc::Sender<String>) -> Self {
-        self.briefs = Some((briefs, rechecks));
-        self
+        Self { provider, records, progress: None, backings }
     }
 
     /// Records each launch's new output in `progress` (#3108).
@@ -514,8 +577,8 @@ where
 
     /// Looks at each running launch once; false once the controller has stopped.
     pub async fn pass(&self) -> bool {
-        // A store read, off the async workers, of the launches that can still change: an awaited
-        // brief's launch has not ended (its release forgets it), and only a running one is looked at.
+        // A store read, off the async workers, of the launches that can still change: only a
+        // running one is looked at.
         let reads = Arc::clone(&self.records);
         let records = match tokio::task::spawn_blocking(carry(move || reads.live())).await.unwrap_or_else(|error| Err(error.to_string())) {
             Ok(records) => records,
@@ -524,20 +587,6 @@ where
                 return true;
             }
         };
-        if let Some((briefs, rechecks)) = &self.briefs {
-            for record in records.iter().filter(|record| briefs.awaited().contains(&record.name)) {
-                match self.provider.launch_waits_for(record).await {
-                    Ok(None) => {
-                        briefs.arrived(&record.name);
-                        if rechecks.send(record.name.clone()).await.is_err() {
-                            return false;
-                        }
-                    }
-                    Ok(Some(_)) => {}
-                    Err(error) => debug!(launch = %record.name, %error, "terminal probe could not look for what the launch waits on"),
-                }
-            }
-        }
         for record in records.into_iter().filter(TerminalRecord::is_running) {
             let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
             match ended(&*self.provider, &record, &session_id).await {

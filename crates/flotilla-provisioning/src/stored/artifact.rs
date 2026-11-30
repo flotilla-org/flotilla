@@ -81,6 +81,9 @@ pub struct ArtifactRecord {
     pub expires_at: Timestamp,
     /// Kept past `expires_at`.
     pub pinned: bool,
+    /// When the writer's upload of the body to its fleet tier landed, recorded by the writer;
+    /// none until it has.
+    pub uploaded: Option<Timestamp>,
 }
 
 impl ArtifactRecord {
@@ -104,6 +107,7 @@ impl ArtifactRecord {
             recorded_at: spec.recorded_at.as_ref().map(Timestamp::from_datetime),
             expires_at: Timestamp::from_datetime(&spec.expires_at),
             pinned: spec.pinned,
+            uploaded: spec.uploaded.as_ref().map(Timestamp::from_datetime),
         })
     }
 
@@ -122,6 +126,7 @@ impl ArtifactRecord {
             recorded_at: self.recorded_at.map(time).transpose()?,
             expires_at: time(self.expires_at)?,
             pinned: self.pinned,
+            uploaded: self.uploaded.map(time).transpose()?,
         })
     }
 }

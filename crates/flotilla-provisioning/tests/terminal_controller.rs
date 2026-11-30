@@ -15,12 +15,13 @@ use flotilla_provisioning::{
         controller::Controller,
         reads::StoreReads,
         terminal_actuator::{
-            LaunchFailure, ScreenReading, TerminalActuator, TerminalLaunched, TerminalLiveness, TerminalProbe, TerminalProvider,
+            retry_on_adoption, LaunchFailure, ScreenReading, TerminalActuator, TerminalLaunched, TerminalLiveness, TerminalProbe,
+            TerminalProvider,
         },
     },
     stored::decided_registry,
 };
-use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
+use flotilla_provisioning_testkit::{other_home::OtherHome, EngineFixture, TerminalsFixture};
 use flotilla_resources::{
     environment_records::LaunchFacts,
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords},
@@ -42,11 +43,9 @@ struct Asked {
     killed: Vec<String>,
     receipts_removed: Vec<String>,
     cleaned: Vec<String>,
-    /// Whether the brief's artifact is still missing from this host.
-    brief_missing: bool,
     /// Why a launch fails to start, when it does.
     launch_error: Option<LaunchFailure>,
-    /// What a launch waits for besides its brief, such as its environment's adoption.
+    /// What a launch waits for, such as its environment's adoption.
     waits_for: Option<String>,
     /// What the pool says of the session; running when unset.
     liveness: Option<TerminalLiveness>,
@@ -79,7 +78,7 @@ impl RecordingProvider {
 impl TerminalProvider for RecordingProvider {
     async fn launch_waits_for(&self, _: &TerminalRecord) -> Result<Option<String>, String> {
         let asked = self.asked();
-        Ok(asked.brief_missing.then(|| "its brief artifact is not on this host yet".into()).or_else(|| asked.waits_for.clone()))
+        Ok(asked.waits_for.clone())
     }
 
     async fn launch(&self, launch: &TerminalRecord) -> Result<TerminalLaunched, LaunchFailure> {
@@ -152,6 +151,9 @@ struct World {
     terminals: TerminalsFixture,
     /// This home's probe, passed by hand.
     probe: TerminalProbe<RecordingProvider>,
+    /// This home's taking an environment up.
+    adopted: tokio::sync::watch::Sender<()>,
+    service: Arc<Service>,
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
 }
@@ -236,14 +238,17 @@ impl World {
             terminals.staged.clone(),
         )
         .with_release_retry(RELEASE_BACKOFF, release_tries);
-        let briefs = actuator.awaited_briefs();
+        let awaited = actuator.awaited_briefs();
         let controller =
-            Controller::start(Arc::clone(&terminals.lifecycles), Arc::new(actuator), Arc::new(SystemClock), service).expect("controller");
+            Controller::start(Arc::clone(&terminals.lifecycles), Arc::new(actuator), Arc::new(SystemClock), Arc::clone(&service))
+                .expect("controller");
         let (backings, backing_events) = tokio::sync::mpsc::channel(8);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run_with(backing_events, recheck_events));
-        let probe = TerminalProbe::new(Arc::clone(&provider), records, backings).with_briefs(briefs, rechecks);
-        Self { _directory: directory, provider, vessels, terminals, probe, commits, _listener: listener }
+        let (adopted, adoptions) = tokio::sync::watch::channel(());
+        tokio::spawn(retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adoptions, rechecks));
+        let probe = TerminalProbe::new(Arc::clone(&provider), records, backings);
+        Self { _directory: directory, provider, vessels, terminals, probe, adopted, service, commits, _listener: listener }
     }
 
     /// A crew's agent session for a launch of work `work`, its lease held here; the session and
@@ -304,19 +309,35 @@ async fn a_session_waits_for_its_environment_then_starts_once() {
     assert_eq!(observation.launch_command, Some(format!("run {launch}")));
 }
 
-// Behaviour: a brief whose artifact is not on this host fails its try and waits; the probe finds
-// the artifact once it arrives and the session starts then, once.
+// Behaviour: a brief artifact put on another host waits, untried, until its writer records the
+// body's upload; that record's arrival starts the session, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_waits_for_its_brief_artifact_then_starts() {
+async fn a_session_waits_untried_for_its_brief_artifacts_upload_then_starts() {
     let world = World::start(RecordingProvider::default(), true);
-    world.provider.asked().brief_missing = true;
-    let (launch, _lease) = world.agent("v1");
-    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { .. })).await;
-    assert!(world.probe.pass().await);
+    let writer = OtherHome::open("writer");
+    let mut brief = flotilla_resources::ArtifactSpec::builder()
+        .convoy("c1".to_owned())
+        .producer("lead".to_owned())
+        .kind("brief".to_owned())
+        .subject("c1".to_owned())
+        .digest("sha256:brief".to_owned())
+        .size(11)
+        .media_type("text/markdown".to_owned())
+        .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
+        .build();
+    writer.artifact("brief-c1-lead", &brief).await;
+    writer.replicate_to(&world.service);
+    let lease = world.vessels.vessels.request("c1", "v1", HOME);
+    let mut request = TerminalsFixture::agent(&lease, "lead", ENVIRONMENT);
+    let TerminalLaunchSource::Agent { brief: launch_brief, .. } = &mut request.source else { unreachable!("an agent") };
+    launch_brief.artifact_digest = Some("sha256:brief".into());
+    let launch = world.terminals.request(&request);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(world.provider.asked().launches.is_empty(), "not started while its brief is missing");
-    world.provider.asked().brief_missing = false;
-    assert!(world.probe.pass().await);
+    assert!(world.provider.asked().launches.is_empty(), "not tried while its brief's body is not uploaded");
+    assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "waiting spends no try");
+    brief.uploaded = Some(flotilla_resources::clock::now());
+    writer.artifact("brief-c1-lead", &brief).await;
+    writer.replicate_to(&world.service);
     world.until("ready", |world| world.ready(&launch)).await;
     assert_eq!(world.provider.asked().launches, vec![launch]);
 }
@@ -325,8 +346,8 @@ const UNREGISTERED: &str = "environment host-direct-home is not registered on th
 
 // Behaviour: a launch that reaches its pool before its environment is registered here, as after a
 // restart before the environment's adoption, fails a retryable try recorded on the launch rather
-// than giving up. The probe does not try it again while the registration is missing, and starts it
-// once it is back.
+// than giving up. Taking an environment up here does not try it again while its registration is
+// missing, and starts it once it is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_registered() {
     let world = World::start(RecordingProvider::default(), true);
@@ -341,11 +362,11 @@ async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_regist
         asked.launch_error = None;
         asked.waits_for = Some(UNREGISTERED.into());
     }
-    assert!(world.probe.pass().await);
+    world.adopted.send_replace(());
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(world.provider.asked().launches, vec![launch.clone()], "not tried again while unregistered");
     world.provider.asked().waits_for = None;
-    assert!(world.probe.pass().await);
+    world.adopted.send_replace(());
     world.until("ready", |world| world.ready(&launch)).await;
     assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
 }

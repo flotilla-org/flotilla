@@ -344,6 +344,10 @@ impl DaemonRuntime {
             ),
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
+                caller("artifact uploads"),
+                crate::artifact::run_upload_records(daemon.resource_backend(), options.namespace.clone(), Arc::clone(&blob_store)),
+            )),
+            tokio::spawn(attributed(
                 caller("artifact gc"),
                 run_artifact_gc(
                     daemon.resource_backend(),
@@ -1155,7 +1159,7 @@ fn spawn_terminal_controller(
     use flotilla_provisioning::engine::{
         controller::Controller,
         reads::StoreReads,
-        terminal_actuator::{TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
+        terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
     };
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
@@ -1168,13 +1172,17 @@ fn spawn_terminal_controller(
         home,
         engine.terminal_facts.clone(),
     );
-    let briefs = actuator.awaited_briefs();
+    let awaited = actuator.awaited_briefs();
     match Controller::start(Arc::clone(&engine.terminal_sessions), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
-            let probe =
-                TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress()).with_briefs(briefs, rechecks);
+            let adopted = state.environment_registered.subscribe();
+            tasks.push(tokio::spawn(attributed(
+                caller("terminal adoption waits"),
+                retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adopted, rechecks),
+            )));
+            let probe = TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress());
             tasks.push(tokio::spawn(attributed(caller("TerminalProbe"), probe.run(TERMINAL_PROBE_EVERY))));
             Some(tokio::spawn(counted(state, "engine TerminalSession", reported(controller.run_with(backing_events, recheck_events)))))
         }
