@@ -207,7 +207,7 @@ async fn checkout_removals_queue_across_environments_and_release_capacity() {
     #[async_trait]
     impl CommandRunner for GatedRemovalRunner {
         async fn run(&self, cmd: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
-            if cmd == "rm" {
+            if cmd == "sh" {
                 self.started.send(()).expect("removal observer");
                 self.release.acquire().await.expect("removal gate").forget();
                 Ok(String::new())
