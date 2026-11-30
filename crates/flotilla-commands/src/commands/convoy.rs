@@ -216,6 +216,9 @@ pub struct ConvoyCreateArgs {
     /// Pin a fulfilment kind for vessel provisioning
     #[arg(long = "fulfilment")]
     pub placement_policy: Option<String>,
+    /// Reason for a pin above the least privileged alternatives
+    #[arg(long = "escalation-reason", conflicts_with = "adopted_checkout")]
+    pub escalation_reason: Option<String>,
     /// Existing local checkout/worktree to adopt as the convoy vessel
     #[arg(long = "adopt-checkout")]
     pub adopted_checkout: Option<PathBuf>,
@@ -561,7 +564,15 @@ impl ConvoyNoun {
                     host: HostResolution::Local,
                 })
             }
-            ConvoyVerb::Create(ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, adopted_checkout }) => {
+            ConvoyVerb::Create(ConvoyCreateArgs {
+                template,
+                inputs,
+                r#ref,
+                project_ref,
+                placement_policy,
+                escalation_reason,
+                adopted_checkout,
+            }) => {
                 let name = self.subject.ok_or_else(|| "convoy role is required before `create`".to_string())?;
                 if adopted_checkout.is_none() {
                     return Ok(Resolved::NeedsContext {
@@ -584,7 +595,7 @@ impl ConvoyNoun {
                                     instruction: None,
                                     placement_policy,
                                     needs: Vec::new(),
-                                    escalation_reason: None,
+                                    escalation_reason,
                                     agent_overrides: Vec::new(),
                                     promise_exclusions: Vec::new(),
                                     promises: Vec::new(),
@@ -786,7 +797,15 @@ impl std::fmt::Display for ConvoyNoun {
                     write!(f, " --attach")?;
                 }
             }
-            ConvoyVerb::Create(ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, adopted_checkout }) => {
+            ConvoyVerb::Create(ConvoyCreateArgs {
+                template,
+                inputs,
+                r#ref,
+                project_ref,
+                placement_policy,
+                escalation_reason,
+                adopted_checkout,
+            }) => {
                 write!(f, " create --template {}", quote_value(template))?;
                 for (k, v) in inputs {
                     write!(f, " --input {}", quote_value(&format!("{k}={v}")))?;
@@ -797,6 +816,9 @@ impl std::fmt::Display for ConvoyNoun {
                 write!(f, " --project {}", quote_value(project_ref))?;
                 if let Some(placement_policy) = placement_policy {
                     write!(f, " --fulfilment {}", quote_value(placement_policy))?;
+                }
+                if let Some(reason) = escalation_reason {
+                    write!(f, " --escalation-reason {}", quote_value(reason))?;
                 }
                 if let Some(adopted_checkout) = adopted_checkout {
                     write!(f, " --adopt-checkout {}", quote_value(&adopted_checkout.display().to_string()))?;
@@ -1171,6 +1193,19 @@ mod tests {
     #[test]
     fn round_trip_start_with_agent_overrides() {
         assert_round_trip::<ConvoyNoun>(&["convoy", "start", "--project", "flotilla", "--agent", "code=claude-code:sonnet"]);
+    }
+
+    #[test]
+    fn create_carries_the_escalation_reason_its_placement_refusal_asks_for() {
+        let args = ["convoy", "reviewer", "create", "--template", "review", "--project", "flotilla", "--fulfilment", "host-direct-feta"];
+        let with_reason = [&args[..], &["--escalation-reason", "desktop verification"]].concat();
+        let Resolved::NeedsContext { command: Command { action: CommandAction::ConvoyStart { intent }, .. }, .. } =
+            parse(&with_reason).resolve().expect("resolve")
+        else {
+            panic!("create resolves to a convoy start intent");
+        };
+        assert_eq!(intent.escalation_reason.as_deref(), Some("desktop verification"));
+        assert_round_trip::<ConvoyNoun>(&with_reason);
     }
 
     #[test]
