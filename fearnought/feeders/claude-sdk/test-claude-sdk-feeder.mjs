@@ -188,6 +188,27 @@ test('a resumed session reads its history through the log translator', async () 
   }
 });
 
+test('a new session starts with the id it is given', async () => {
+  const id = '5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e';
+  const chosen = startFeeder(['--new', '--session-id', id, '--cwd', '/w']);
+  try {
+    await until(() => chosen.stderr.includes('turns of history'), 'the new feeder to take controls');
+    assert.equal(chosen.lines.find((e) => e.type === 'Hello' && e.threadId).threadId, id);
+    assert.equal(chosen.recorded().find((r) => r.call === 'query').sessionId, id);
+  } finally {
+    chosen.child.kill();
+  }
+});
+
+test('an id is refused for a session that is resumed', async () => {
+  const id = '5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e';
+  for (const args of [['--session', id, '--session-id', id], ['--session-id', id], ['--new', '--session-id', 'not-a-uuid']]) {
+    const refused = startFeeder(args);
+    const code = await new Promise((resolve) => refused.child.on('exit', resolve));
+    assert.equal(code, 2, args.join(' '));
+  }
+});
+
 function readdirJsonl(path) {
   return execFileSync('ls', [path], { encoding: 'utf-8' }).split('\n').find((f) => f.endsWith('.jsonl'));
 }
