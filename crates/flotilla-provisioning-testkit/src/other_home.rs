@@ -136,8 +136,11 @@ impl OtherHome {
 
     /// Writes Artifact `name` here, as the host that put its body would.
     pub async fn artifact(&self, name: &str, spec: &flotilla_resources::ArtifactSpec) {
-        let artifacts = flotilla_provisioning::engine::artifacts::EngineArtifacts::open(Arc::clone(&self.service), Arc::new(flotilla_store_testkit::PausedClock::start()))
-            .expect("other home artifacts");
+        let artifacts = flotilla_provisioning::engine::artifacts::EngineArtifacts::open(
+            Arc::clone(&self.service),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
+        )
+        .expect("other home artifacts");
         let held = artifacts.get(name).await.expect("read artifact at its home");
         artifacts
             .apply(name, held.map(|held| held.version), &Default::default(), &Default::default(), spec)
