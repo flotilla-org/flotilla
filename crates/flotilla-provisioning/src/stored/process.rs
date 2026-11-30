@@ -4,8 +4,9 @@
 //! Declared beside TerminalSession for the same reason: a process refers to
 //! its Environment by `Ref`, which only a crate holding that kind can name.
 
+use flotilla_protocol::result_set::{AGENT_VIEW_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{Frozen, IndexQuery, Ref, Stored};
+use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored};
 use flotilla_state_machines::{
     launch_name,
     machines::{
@@ -16,6 +17,8 @@ use flotilla_state_machines::{
 };
 
 use super::{environment::Environment, Holder};
+
+const NO_THREAD_REASON: &str = "no observed thread for this feeder's session";
 
 /// Processes as a lifecycle kind: Requested while starting, Realised under
 /// the server's feeder id while running, then Gone (Released when stopped,
@@ -33,6 +36,35 @@ impl LifecycleKind for ProcessKind {
         let agent_session = Some(Ref::new(launch_name(&request.launch_of, launch), request.environment.home.clone()));
         ProcessRequest { launch, agent_session, ..request }
     }
+    const DESCRIBED: &'static [Described] = &[
+        Described::FacetOf("agent_session"),
+        Described::Role { column: "harness", role: "badge" },
+        Described::Role { column: "model", role: "badge" },
+        Described::Role { column: "shape", role: "badge" },
+        // Its AgentSession is named and homed as the launch.
+        Described::Joined { table: "agent_session", on: None, columns: &[("thread", "thread_id")] },
+        // The Tender publication of its vessel's Fearnought server, and the thread inside it.
+        Described::Computed {
+            column: "scope",
+            parts: &[Part::Text("vessel/"), Part::Field { field: "holder", after: "vessel:", until: None }],
+        },
+        Described::Computed { column: "name", parts: &[Part::Present("scope"), Part::Text(FEARNOUGHT_PUBLICATION_NAME)] },
+        Described::Computed { column: "label", parts: &[Part::Present("name"), Part::Text(AGENT_VIEW_PUBLICATION_LABEL)] },
+        // Reachable only while it runs and its thread is observed.
+        Described::Computed {
+            column: "openable",
+            parts: &[Part::Present("thread"), Part::Field { field: "state", after: "", until: None }],
+        },
+        Described::Computed { column: "unreachable", parts: &[Part::Otherwise { field: "ending", text: NO_THREAD_REASON }] },
+        Described::Facet {
+            recipe: "agent-session",
+            label: "Conversation",
+            endpoint: &[("scope", "scope"), ("name", "name"), ("label", "label"), ("thread", "thread")],
+            state: "openable",
+            reachable: &["Realised"],
+            reason: "unreachable",
+        },
+    ];
 }
 
 impl super::Launches for ProcessKind {

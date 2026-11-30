@@ -1320,6 +1320,32 @@ async fn the_cleat_facet_names_the_fields_wheelhouses_publication_recipe_reads()
     assert!(["scope", "name", "label", "session"].iter().all(|field| fields.contains(field)), "{fields:?}");
 }
 
+// A feeder's Process row is a facet of its AgentSession whose conversation Wheelhouse opens as
+// its `agent-session` recipe reads it: its vessel's Fearnought server's publication (`scope`,
+// `name`, `label`) and the thread inside it.
+#[tokio::test(start_paused = true)]
+async fn a_feeders_conversation_facet_names_its_publication_and_thread() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let router = HttpRouter::builder()
+        .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
+
+    let processes = described(&router, "process").await;
+    let schema = processes.schema().expect("a schema");
+    let facet = schema.facets.iter().find(|facet| facet.recipe == "agent-session").expect("conversation facet");
+    let Endpoint::Fields(endpoint) = &facet.endpoint else { panic!("a conversation facet takes fields") };
+    let fields: BTreeSet<&str> = endpoint.keys().map(String::as_str).collect();
+    assert_eq!(fields, BTreeSet::from(["scope", "name", "label", "thread"]));
+    let of = schema.foreign_keys.iter().find(|key| key.relation.is_some()).expect("a facet of something");
+    assert_eq!((of.resource.as_deref(), of.fields.last().map(String::as_str)), (Some("agent_session"), Some("agent_session")), "{of:?}");
+}
+
 // Behaviour (#4438 acceptance): a binnacle-described client finds what a surface opens from the
 // tables alone. The listing names the session subject table and the facet tables. An agent's
 // running launch is a facet of its session and opens its cleat session through its vessel's
