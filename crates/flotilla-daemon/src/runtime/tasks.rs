@@ -47,7 +47,7 @@ use super::discovery::{
     observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, LocalProvisioningProfile, ProbeListings, SshHostProfile,
 };
 use super::docker::DockerControllerRuntime;
-use super::environments::reconcile_provisioned_environments;
+use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
 use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
@@ -920,20 +920,51 @@ where
     (task, ready_rx)
 }
 
+/// The provider-edge liveness poll of this home's provisioned environments, every `interval`, and
+/// one environment's reconcile each time its provider's supervision restores its agent. A
+/// readiness signal missed by lagging runs the whole pass.
 pub(super) fn spawn_provisioned_environment_reconciliation_task(
     state: Arc<ControllerRuntimeState>,
     namespace: String,
     interval: Duration,
 ) -> JoinHandle<()> {
-    spawn_periodic_task("provisioned environments", interval, PeriodicTaskStart::AfterInterval, move || {
-        let state = Arc::clone(&state);
-        let namespace = namespace.clone();
-        async move {
-            if let Err(error) = reconcile_provisioned_environments(&state, &namespace).await {
+    let readiness =
+        state.local_registry.environment_providers.iter().filter_map(|(_, provider)| provider.agent_readiness()).map(|receiver| {
+            futures::stream::unfold(receiver, |mut receiver| async move {
+                match receiver.recv().await {
+                    Ok(environment) => Some((Some(environment), receiver)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((None, receiver)),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                }
+            })
+            .boxed()
+        });
+    let mut readiness = futures::stream::select_all(readiness);
+    tokio::spawn(attributed(caller("provisioned environments"), async move {
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let ready = tokio::select! {
+                _ = ticker.tick() => None,
+                Some(ready) = readiness.next() => ready,
+            };
+            let reconciled = match &ready {
+                Some(environment) => {
+                    reconcile_agent_ready_environment(&state, &namespace, environment)
+                        .instrument(tracing::info_span!("agent_ready", environment = %environment))
+                        .await
+                }
+                None => {
+                    reconcile_provisioned_environments(&state, &namespace)
+                        .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
+                        .await
+                }
+            };
+            if let Err(error) = reconciled {
                 warn!(%error, "failed to reconcile provisioned environment registrations");
             }
         }
-    })
+    }))
 }
 
 pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {

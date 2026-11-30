@@ -496,6 +496,12 @@ pub trait EnvironmentProvider: Send + Sync {
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         None
     }
+    /// Each environment whose resident agent this instance's supervision has just restored, so its
+    /// host tools and daemon forward can be delivered; `None` for an instance that supervises no
+    /// agents. A lagged receiver missed some and must look at every environment.
+    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
+        None
+    }
     async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String>;
     async fn provision(
         &self,
