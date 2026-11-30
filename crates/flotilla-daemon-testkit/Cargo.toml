@@ -25,7 +25,6 @@ flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
 flotilla-store = { path = "../flotilla-store" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 flotilla-transport = { path = "../flotilla-transport" }
 tokio = { workspace = true }
 async-trait = { workspace = true }

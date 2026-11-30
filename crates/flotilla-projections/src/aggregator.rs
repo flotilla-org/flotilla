@@ -4431,7 +4431,6 @@ mod tests {
         aggregator.replace_replica_convoys(records.clone()).await;
         let before = aggregator.copied_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(std::sync::atomic::Ordering::Relaxed);
-        let started = tokio::time::Instant::now();
         for index in 0..20 {
             let mut event = records[0].clone();
             event.object.status.as_mut().unwrap().message = Some(format!("progress-{index:02}"));
@@ -4442,7 +4441,7 @@ mod tests {
         assert_eq!(rows.len(), 320);
         assert!(rows.iter().find(|row| row.resource.name == "remote-0").unwrap().message.as_ref().unwrap().ends_with("19"));
         let copied = aggregator.copied_convoys.load(std::sync::atomic::Ordering::Relaxed) - before;
-        eprintln!("replica aggregator: bodies/event={}, elapsed/event={:?}", copied / 20, started.elapsed() / 20);
+        eprintln!("replica aggregator: bodies/event={}", copied / 20);
         assert_eq!(copied, 0, "ordinary events share previous/current bodies");
         assert_eq!(
             aggregator.summarized_convoys.load(std::sync::atomic::Ordering::Relaxed) - summarized,

@@ -82,7 +82,8 @@ fn web_url(config: &ForgejoIssueProviderConfig, repository: &str, pull: &serde_j
 mod tests {
     use std::io::Write;
 
-    use flotilla_fake_forge::{FakeForge, FixedClock, ForgeSettings, InProcessClient, RepoRef};
+    use flotilla_fake_forge::recorded::ManualClock;
+    use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, RepoRef};
     use hegel::generators as gs;
 
     use super::*;
@@ -91,7 +92,7 @@ mod tests {
     const TOKEN: &str = "rehearsal-token";
 
     fn fake() -> Arc<FakeForge> {
-        let fake = Arc::new(FakeForge::new(PUBLIC_URL, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))));
+        let fake = Arc::new(FakeForge::new(PUBLIC_URL, Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))));
         fake.add_forge("github", ForgeSettings { token: TOKEN.into(), login: "rehearsal-crew".into() }).expect("forge");
         fake
     }

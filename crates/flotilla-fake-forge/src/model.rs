@@ -28,15 +28,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// A clock that always reads the one instant it was built with.
-pub struct FixedClock(pub DateTime<Utc>);
-
-impl Clock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
 /// One forge the fake serves, as a Forge record names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeSettings {

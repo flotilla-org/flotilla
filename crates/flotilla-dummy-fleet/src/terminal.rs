@@ -888,9 +888,10 @@ mod tests {
         use std::io::Write;
 
         use flotilla_config::dummy_fleet::DummySharedForgeConfig;
-        use flotilla_fake_forge::{FakeForge, FixedClock, ForgeSettings, InProcessClient, RepoRef};
+        use flotilla_fake_forge::recorded::ManualClock;
+        use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, RepoRef};
 
-        let fake = Arc::new(FakeForge::new("https://fake-forge.test:3443", Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))));
+        let fake = Arc::new(FakeForge::new("https://fake-forge.test:3443", Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))));
         fake.add_forge("github", ForgeSettings { token: "right".into(), login: "rehearsal-crew".into() }).expect("forge");
         let mut token = tempfile::NamedTempFile::new().expect("token file");
         write!(token, "wrong").expect("write token");

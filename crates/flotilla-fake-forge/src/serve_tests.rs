@@ -8,10 +8,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch};
 
 use super::{auto_merge, build_forge, start, AUTO_MERGE_TICK};
-use crate::{
-    model::{Clock, FixedClock},
-    Config, FakeForge, ForgeSettings, NewPull, RepoRef,
-};
+use crate::{model::Clock, Config, FakeForge, ForgeSettings, NewPull, RepoRef};
 
 const ADMIN_TOKEN: &str = "admin-test-token";
 const LAB_TOKEN: &str = "lab-test-token";
@@ -54,7 +51,7 @@ fn config() -> Config {
 #[tokio::test]
 async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
     let config = config();
-    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
+    let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
     let running = start(&config, Arc::clone(&forge)).await.expect("start");
     let client = client();
     let api = format!("https://localhost:{}", running.api_addr().port());
@@ -106,11 +103,11 @@ async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
 async fn bad_tls_material_fails_startup() {
     let mut config = config();
     config.tls_key = fixture("ca.pem");
-    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
+    let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("ca.pem"), "{error}");
     config.tls_cert = fixture("absent.pem");
-    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
+    let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("absent.pem"), "{error}");
 }

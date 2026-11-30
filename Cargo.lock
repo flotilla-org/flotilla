@@ -2651,7 +2651,6 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-store",
  "flotilla-store-memory",
- "flotilla-store-testkit",
  "flotilla-transport",
  "futures",
  "rusqlite",
