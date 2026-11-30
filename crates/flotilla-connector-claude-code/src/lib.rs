@@ -1,9 +1,7 @@
 //! The Claude Code connector: a session in its TUI (the default), or a conversation through the
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
-use flotilla_agent_connector::{
-    LaunchPlan, LaunchRequest, Launcher, SegmentDeclaration, SegmentKind, SegmentValues, Segments, SessionShape, ShapeId, TUI_SHAPE,
-};
+use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionShape, ShapeId, TUI_SHAPE};
 
 pub const HARNESS: &str = "claude-code";
 pub const SDK_SHAPE: &str = "sdk";
@@ -15,15 +13,6 @@ pub struct ClaudeCode;
 impl Launcher for ClaudeCode {
     fn harness(&self) -> &str {
         HARNESS
-    }
-
-    fn segments(&self) -> Segments {
-        let shapes = self.shapes().into_iter().map(|shape| shape.id.0).collect();
-        Segments::new(vec![
-            SegmentDeclaration { kind: SegmentKind::Model, values: SegmentValues::Open, default: None },
-            SegmentDeclaration { kind: SegmentKind::Shape, values: SegmentValues::Named(shapes), default: Some(TUI_SHAPE.to_owned()) },
-        ])
-        .expect("Claude Code declares each value in one segment")
     }
 
     fn shapes(&self) -> Vec<SessionShape> {

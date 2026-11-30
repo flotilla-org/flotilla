@@ -1,9 +1,7 @@
 //! The Codex connector: a session in its TUI (the default), or a thread of its app-server fed to
 //! Fearnought (`app-server`), the feeder starting the app-server itself.
 
-use flotilla_agent_connector::{
-    LaunchPlan, LaunchRequest, Launcher, SegmentDeclaration, SegmentKind, SegmentValues, Segments, SessionShape, ShapeId, TUI_SHAPE,
-};
+use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionShape, ShapeId, TUI_SHAPE};
 
 pub const HARNESS: &str = "codex";
 pub const APP_SERVER_SHAPE: &str = "app-server";
@@ -15,15 +13,6 @@ pub struct Codex;
 impl Launcher for Codex {
     fn harness(&self) -> &str {
         HARNESS
-    }
-
-    fn segments(&self) -> Segments {
-        let shapes = self.shapes().into_iter().map(|shape| shape.id.0).collect();
-        Segments::new(vec![
-            SegmentDeclaration { kind: SegmentKind::Model, values: SegmentValues::Open, default: None },
-            SegmentDeclaration { kind: SegmentKind::Shape, values: SegmentValues::Named(shapes), default: Some(TUI_SHAPE.to_owned()) },
-        ])
-        .expect("Codex declares each value in one segment")
     }
 
     fn shapes(&self) -> Vec<SessionShape> {

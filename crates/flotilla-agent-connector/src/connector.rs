@@ -2,7 +2,12 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use crate::{choice::Segments, declaration::RouteDeclarations, state::StateStream, HarnessRef};
+use crate::{
+    choice::{SegmentDeclaration, SegmentKind, SegmentValues, Segments},
+    declaration::RouteDeclarations,
+    state::StateStream,
+    HarnessRef,
+};
 
 /// A way a harness can run a session, such as a TUI in cleat or a headless
 /// app-server. One session may have several shapes live at once.
@@ -87,7 +92,16 @@ pub struct LiveSession {
 pub trait Launcher: Send + Sync {
     /// The harness name receipts and configuration use, such as `codex`.
     fn harness(&self) -> &str;
-    fn segments(&self) -> Segments;
+    /// A model, any value, then the shape, one of [`Self::shapes`], its first the default.
+    fn segments(&self) -> Segments {
+        let shapes: Vec<String> = self.shapes().into_iter().map(|shape| shape.id.0).collect();
+        let default = shapes.first().cloned();
+        Segments::new(vec![
+            SegmentDeclaration { kind: SegmentKind::Model, values: SegmentValues::Open, default: None },
+            SegmentDeclaration { kind: SegmentKind::Shape, values: SegmentValues::Named(shapes), default },
+        ])
+        .expect("a model open to any value and shapes named once")
+    }
     /// Its shapes; the first is its default.
     fn shapes(&self) -> Vec<SessionShape>;
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String>;

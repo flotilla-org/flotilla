@@ -20,16 +20,10 @@ pub fn segments_of(harness: &str) -> Segments {
 /// the image layer that provides them or a host that grants them.
 pub const FEARNOUGHT_NEED: &str = "tool:fearnought";
 
-/// Whether `harness` runs `shape` as a feeder of its vessel's Fearnought server, rather than in
-/// a terminal.
-pub fn fed_to_fearnought(harness: &str, shape: &str) -> bool {
-    shape != TUI_SHAPE && launcher(harness).is_some_and(|launcher| launcher.shapes().iter().any(|declared| declared.id.as_str() == shape))
-}
-
 /// The shape a choice of `shape` runs `harness` in, the connector's default where it names none,
 /// when that shape is fed to Fearnought; none when it runs in a terminal. Admission and seating
 /// both read it, so a role admitted needing Fearnought is seated as a feeder.
 pub fn fed_shape(harness: &str, shape: Option<&str>) -> Option<String> {
     let chosen = ChosenSegments { model: None, shape: shape.map(str::to_owned) };
-    chosen.filled(&segments_of(harness)).shape.filter(|shape| fed_to_fearnought(harness, shape))
+    chosen.filled(&segments_of(harness)).shape.filter(|shape| shape != TUI_SHAPE)
 }
