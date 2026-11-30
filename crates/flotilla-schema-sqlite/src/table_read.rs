@@ -8,7 +8,7 @@
 //! every literal is a parameter. An address column is matched by its interned id, so `under` and
 //! equality search the `strings` table's `UNIQUE(domain, s)` index.
 use crate::{ddl::text_literal, quote_ident, StoreError};
-use flotilla_schema::{ColumnDef, ColumnType, Described, Filterable, KindRegistry, Part, Table, Value};
+use flotilla_schema::{ColumnDef, ColumnType, Described, Filterable, KindRegistry, Part, Table, Value, RESOURCE_NAME_DOMAIN};
 use rigging_condition::{Checked, Column, ColumnMap, Condition, InternTable, Param, Path};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use std::collections::BTreeMap;
@@ -161,21 +161,34 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
     let unknown = |what: &str| StoreError::Stream(format!("{what} of read field {name}"));
     for mark in &source.described {
         match *mark {
-            Described::Joined { table, columns } => {
+            Described::Joined { table, on, columns } => {
                 let Some((_, column)) = columns.iter().find(|(field, _)| *field == name) else { continue };
-                let joined =
-                    kinds.iter().find_map(|set| set.tables.iter().find(|candidate| candidate.name == table && candidate.parent.is_none()));
-                if !joined
-                    .and_then(|joined| joined.columns.iter().find(|stored| stored.name == *column))
-                    .is_some_and(|stored| stored.ty == ColumnType::Text)
-                {
-                    return Err(unknown("joined text column"));
-                }
-                return Ok(Some(format!(
-                    "(SELECT j.{} FROM {} j JOIN resource_identity ji ON ji.id=j.id WHERE ji.home=i.home AND ji.name=i.name)",
-                    quote_ident(column),
-                    quote_ident(table)
-                )));
+                let (set, stored) = kinds
+                    .iter()
+                    .find_map(|set| {
+                        let joined = set.tables.iter().find(|candidate| candidate.name == table && candidate.parent.is_none())?;
+                        Some((set, joined.columns.iter().find(|stored| stored.name == *column)?))
+                    })
+                    .ok_or_else(|| unknown("joined column"))?;
+                let value = format!("j.{}", quote_ident(column));
+                let value = match stored.ty {
+                    ColumnType::Text => value,
+                    ColumnType::Ref => format!("(SELECT s FROM strings WHERE id=(SELECT name FROM resource_identity WHERE id={value}))"),
+                    _ => return Err(unknown("joined text or reference column")),
+                };
+                let from = format!("FROM {} j JOIN resource_identity ji ON ji.id=j.id", quote_ident(table));
+                return Ok(Some(match on {
+                    None => format!("(SELECT {value} {from} WHERE ji.home=i.home AND ji.name=i.name)"),
+                    Some(on) => {
+                        let on = read.get(on).ok_or_else(|| unknown("earlier field"))?;
+                        format!(
+                            "(SELECT CASE WHEN count(*)=1 THEN max({value}) END {from} WHERE ji.kind={} AND ji.name=\
+                             (SELECT id FROM strings WHERE domain={} AND s={on}))",
+                            text_literal(set.code.as_str()),
+                            text_literal(RESOURCE_NAME_DOMAIN.as_str()),
+                        )
+                    }
+                }));
             }
             Described::Computed { column, parts } if column == name => {
                 let mut pieces = Vec::new();

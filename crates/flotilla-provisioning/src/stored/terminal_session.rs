@@ -45,15 +45,18 @@ impl LifecycleKind for TerminalSessionKind {
         Described::Role { column: "source_model", role: "badge" },
         Described::Joined {
             table: "terminal_launch_facts",
+            on: None,
             columns: &[("runtime_root", "endpoint_runtime_root"), ("daemon", "endpoint_daemon")],
         },
+        Described::Computed { column: "vessel", parts: &[Part::Field { field: "holder", after: "vessel:", until: None }] },
+        // A held launch's convoy is its vessel's; a tool's launch, which no AgentSession has, is
+        // its own subject under it.
+        Described::Joined { table: "vessel", on: Some("vessel"), columns: &[("convoy", "convoy")] },
+        Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         // The Tender publication of a vessel's Cleat daemon, as `CleatEndpoint::publication` names
         // it. A session in no vessel is published under its host's instance scope, which no record
         // holds, so it has none.
-        Described::Computed {
-            column: "scope",
-            parts: &[Part::Text("vessel/"), Part::Field { field: "holder", after: "vessel:", until: None }],
-        },
+        Described::Computed { column: "scope", parts: &[Part::Text("vessel/"), Part::Field { field: "vessel", after: "", until: None }] },
         Described::Computed {
             column: "name",
             parts: &[Part::Present("scope"), Part::Text("cleat/"), Part::Field { field: "daemon", after: "", until: Some('@') }],
