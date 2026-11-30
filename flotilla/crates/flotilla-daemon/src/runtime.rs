@@ -67,12 +67,12 @@ use self::ports::{
 use self::seed::register_startup_resources;
 use self::state::ControllerRuntimeState;
 use self::tasks::{
-    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task,
-    spawn_environment_orphan_sweep_task, spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task,
-    spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task,
-    spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
-    spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep, PeriodicTaskStart,
-    MANIFEST_RECONCILE_INTERVAL,
+    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
+    spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task, spawn_environment_orphan_sweep_task,
+    spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task, spawn_local_fulfilment_probe_task,
+    spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task, spawn_provisioned_environment_reconciliation_task,
+    spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot,
+    CheckoutArchiveSweep, PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::environment_sockets::EnvironmentSocketService;
@@ -346,6 +346,10 @@ impl DaemonRuntime {
             ),
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
+                caller("artifact uploads"),
+                crate::artifact::run_upload_records(daemon.resource_backend(), options.namespace.clone(), Arc::clone(&blob_store)),
+            )),
+            tokio::spawn(attributed(
                 caller("artifact gc"),
                 run_artifact_gc(
                     daemon.resource_backend(),
@@ -451,15 +455,8 @@ impl DaemonRuntime {
                 result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await?;
             }
         }
-        let charter_daemon = Arc::clone(&daemon);
-        tasks.push(spawn_periodic_task("charter manifests", MANIFEST_RECONCILE_INTERVAL, PeriodicTaskStart::Immediate, move || {
-            let daemon = Arc::clone(&charter_daemon);
-            async move {
-                if let Err(error) = daemon.reconcile_bound_project_charters().await {
-                    warn!(%error, "bound project charter reconciliation failed");
-                }
-            }
-        }));
+        tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
+        tasks.push(spawn_charter_head_observer_task(Arc::clone(&daemon)));
         if let Some(manifests) = manifests.clone() {
             if manifest_reconciler_enabled(&manifests.reconciler_root, &profile.host_id) {
                 tasks.push(spawn_manifest_reconciler_task(
@@ -945,6 +942,20 @@ fn spawn_controller_loops(
     });
     // #3964: each access's delivery status, removed with its place or convoy.
     controllers.extend(spawn_access_delivery_controller(&state));
+    let sweeping = Arc::clone(&state);
+    controllers.push(spawn_periodic_task(
+        "requester orphan sweep",
+        access_layer::status::REQUESTER_ORPHAN_SWEEP_INTERVAL,
+        PeriodicTaskStart::AfterInterval,
+        move || {
+            let state = Arc::clone(&sweeping);
+            async move {
+                for error in access_layer::status::sweep_requester_orphans(&state).await {
+                    warn!(%error, "requester orphan sweep failed; will retry");
+                }
+            }
+        },
+    ));
     controllers
 }
 
@@ -1153,7 +1164,8 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
 
 /// The TerminalSession controller (#3108): the single writer of this home's terminal launches,
 /// starting each in its environment's terminal pool and killing it once its holder has ended. This
-/// host's probe looks at the running launches at an interval, pushing each one it finds ended.
+/// host's probe looks at the running launches at an interval, pushing each one it finds ended, and
+/// its orphan sweep kills what an ended launch left running.
 fn spawn_terminal_controller(
     state: &Arc<ControllerRuntimeState>,
     engine: &ProvisioningLifecycles,
@@ -1162,8 +1174,9 @@ fn spawn_terminal_controller(
     use flotilla_provisioning::engine::{
         controller::Controller,
         reads::StoreReads,
-        terminal_actuator::{TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
+        terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
     };
+    use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
     let provider = Arc::new(TerminalControllerRuntime { state: Arc::clone(state) });
@@ -1175,13 +1188,31 @@ fn spawn_terminal_controller(
         home,
         engine.terminal_facts.clone(),
     );
-    let briefs = actuator.awaited_briefs();
+    let awaited = actuator.awaited_briefs();
     match Controller::start(Arc::clone(&engine.terminal_sessions), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
-            let probe =
-                TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress()).with_briefs(briefs, rechecks);
+            let adopted = state.environment_registered.subscribe();
+            tasks.push(tokio::spawn(attributed(
+                caller("terminal adoption waits"),
+                retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adopted, rechecks),
+            )));
+            let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
+            tasks.push(spawn_periodic_task(
+                "terminal orphan sweep",
+                TERMINAL_ORPHAN_SWEEP_INTERVAL,
+                PeriodicTaskStart::AfterInterval,
+                move || {
+                    let (provider, records) = (Arc::clone(&orphans), Arc::clone(&orphan_records));
+                    async move {
+                        for error in sweep_terminal_orphans(&*records, &provider).await {
+                            warn!(%error, "terminal orphan sweep failed; will retry");
+                        }
+                    }
+                },
+            ));
+            let probe = TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress());
             tasks.push(tokio::spawn(attributed(caller("TerminalProbe"), probe.run(TERMINAL_PROBE_EVERY))));
             Some(tokio::spawn(counted(state, "engine TerminalSession", reported(controller.run_with(backing_events, recheck_events)))))
         }

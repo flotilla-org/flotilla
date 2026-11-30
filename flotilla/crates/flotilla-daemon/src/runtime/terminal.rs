@@ -21,7 +21,6 @@ use flotilla_provisioning::engine::terminal_actuator::{
     LaunchFailure, ScreenReading, TerminalLaunched, TerminalLiveness, TerminalProvider,
 };
 use flotilla_resources::{
-    attentions::{Attention, Fact},
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalRecord},
     Convoy, FulfilmentKind, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalOccupancy, TerminalSession,
     TerminalSessionSource, TerminalSessionTarget, Vessel, CONVOY_LABEL, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG,
@@ -1113,18 +1112,9 @@ impl TerminalProvider for TerminalControllerRuntime {
         self.cleanup_session_artifacts((&view).into()).await
     }
 
-    async fn left_running(&self, launch: &TerminalRecord, reason: &str) {
-        let told = async {
-            let view = self.session_view(launch).await?;
-            // Only a crew's session has a vessel to be told about; a tool's is in the log alone.
-            let TerminalSessionSource::Agent { context, .. } = &view.spec.source else { return Ok(()) };
-            let backend = self.state.daemon.resource_backend();
-            let vessel = vessel_name_of(&backend, context).await.ok_or_else(|| format!("vessel {} has no name", context.vessel_ref))?;
-            let fact = Fact::SessionLeftRunning { convoy: context.convoy.clone(), vessel, session: launch.name.clone() };
-            self.state.daemon.attentions().raise(&context.namespace, &Attention::new(fact, reason, flotilla_resources::clock::now())).await
-        };
-        if let Err(error) = told.await {
-            warn!(launch = %launch.name, %error, %reason, "a session left running could not be told to a person");
-        }
+    async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String> {
+        let view = self.session_view(launch).await?;
+        let pool = self.pool_for_spec((&view).into()).await?;
+        Ok(pool.list_sessions().await?.into_iter().map(|session| session.session_name).collect())
     }
 }

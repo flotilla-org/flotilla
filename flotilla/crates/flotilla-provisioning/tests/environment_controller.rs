@@ -599,26 +599,18 @@ async fn a_provider_refusal_gives_the_environment_up(#[case] spec: EnvironmentSp
     assert_eq!(world.provider.provisioned("env-v1").len(), 1, "a refusal is not tried again");
 }
 
-// Behaviour: a failed teardown leaves the environment realised under its backing, with the
-// provider asked to destroy it under its identity.
+// Behaviour: a failed teardown releases the environment all the same, after the provider was asked
+// once to destroy its backing under its identity: the backing left is the orphan sweep's.
 #[tokio::test]
-async fn a_failed_teardown_keeps_the_environment_realised() {
+async fn a_failed_teardown_releases_the_environment_leaving_its_backing() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
     world.environments.request("env-v1", &docker("crew@sha256:pinned", None), Some(&v1)).expect("request");
     world.until("env-v1 ready", |world| world.ready("env-v1")).await;
     world.provider.asked().teardown_failure = Some("failed to parse provisioned mount metadata: corrupt label".into());
     world.vessels.step(&v1, &Step::Released, now()).expect("vessel ended");
-    tokio::time::timeout(Duration::from_secs(10), world.provider.torn_down.notified()).await.expect("teardown asked");
-    world.passed("v2").await;
-    // A later change may try the release again; each try destroys the same backing.
-    let destroyed = world.provider.asked().destroyed.clone();
-    assert!(
-        !destroyed.is_empty() && destroyed.iter().all(|asked| *asked == ("env-v1".to_owned(), "ctr-env-v1".to_owned())),
-        "{destroyed:?}"
-    );
-    let record = world.environments.get("env-v1", None).expect("read").expect("held");
-    assert_eq!(record.identity(), Some("ctr-env-v1"), "still realised under its backing");
+    world.until("env-v1 released", |world| world.released("env-v1")).await;
+    assert_eq!(world.provider.asked().destroyed, [("env-v1".to_owned(), "ctr-env-v1".to_owned())]);
 }
 
 // Behaviour: an environment whose vessel ends before it is realised is released through the

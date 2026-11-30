@@ -30,7 +30,7 @@ use flotilla_state_machines::{
 use flotilla_store_testkit::VirtualClock;
 use tokio::sync::{mpsc, Notify};
 
-use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Recheck, Usability};
+use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Recheck, Unreleased, Usability};
 use crate::{
     engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
     stored::{
@@ -107,8 +107,10 @@ struct Script {
     records: Option<Arc<LifecycleHome<ImageBuildKind, StoreLog>>>,
     /// While set, a release tells the notify that it runs and waits for a permit.
     release_gate: Option<(Arc<Notify>, Arc<tokio::sync::Semaphore>)>,
+    /// While set, a try at realising does the same.
+    realise_gate: Option<(Arc<Notify>, Arc<tokio::sync::Semaphore>)>,
     /// Each key's release results, in turn; an empty queue releases.
-    release: BTreeMap<String, VecDeque<Result<(), ProviderFailure>>>,
+    release: BTreeMap<String, VecDeque<Result<(), Unreleased>>>,
     /// Each key's tries at releasing, failed or not.
     release_tries: Vec<String>,
     /// The keys of those tries made under a person's ruling.
@@ -152,6 +154,11 @@ impl Actuator<EnvironmentKind> for Scripted {
     }
 
     async fn realise(&self, _: &str, request: &EnvironmentRequest) -> Result<String, ProviderFailure> {
+        let gate = self.script().realise_gate.clone();
+        if let Some((realising, permits)) = gate {
+            realising.notify_one();
+            permits.acquire().await.expect("permits").forget();
+        }
         let key = key(request);
         let realised = {
             let mut script = self.script();
@@ -163,7 +170,7 @@ impl Actuator<EnvironmentKind> for Scripted {
         realised
     }
 
-    async fn release(&self, _: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), ProviderFailure> {
+    async fn release(&self, _: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), Unreleased> {
         let gate = self.script().release_gate.clone();
         if let Some((releasing, permits)) = gate {
             releasing.notify_one();
@@ -184,7 +191,7 @@ impl Actuator<EnvironmentKind> for Scripted {
         released
     }
 
-    async fn release_ruled(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), ProviderFailure> {
+    async fn release_ruled(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), Unreleased> {
         self.script().ruled_tries.push(key(request));
         self.release(name, request, identity).await
     }
@@ -252,6 +259,16 @@ impl Actuator<EnvironmentKind> for Scripted {
         }
         Ok(Holdings { held, complete: true })
     }
+}
+
+/// A teardown that left something behind.
+fn left(detail: &str) -> Unreleased {
+    Unreleased::Left(Cause::new(CauseCategory::Transient, detail))
+}
+
+/// A release its kind holds back.
+fn held(detail: &str) -> Unreleased {
+    Unreleased::Held(Cause::new(CauseCategory::Transient, detail))
 }
 
 /// A retryable or final failure.
@@ -700,16 +717,40 @@ async fn a_failed_observation_is_made_again_on_the_backoff() {
     assert!(world.actuator.script().unobservable["lost"].is_empty(), "the failed observation was made");
 }
 
-// A release that fails naming no time of its own is tried again on the backoff, with no event.
+// A release whose teardown leaves something behind ends the resource released, after one try:
+// what it left is its kind's orphan sweep's.
 #[tokio::test(start_paused = true)]
-async fn a_failed_release_with_no_time_is_tried_again_on_the_backoff() {
+async fn a_release_that_leaves_its_backing_ends_the_resource_at_once() {
     let mut world = World::open();
-    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(failure("kill failed", true))]));
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(left("kill failed"))]));
     world.record("holder-a");
     world.start();
     world.request("a");
     world.until("a realised", |world| world.state("a").realised()).await;
     world.record_step("holder-a", Step::Released);
+    world.until("a ended", |world| world.state("a").gone()).await;
+    let LifecycleState::Gone { ending } = world.state("a") else { unreachable!() };
+    assert_eq!(ending, flotilla_state_machines::machines::lifecycle::Ending::Released);
+    assert_eq!(world.actuator.script().release_tries, ["a"]);
+}
+
+// A release its kind holds back waits for an event, never a time: a change of a record it depends
+// on tries it again.
+#[tokio::test(start_paused = true)]
+async fn a_held_release_is_tried_again_at_an_event_not_on_time() {
+    let mut world = World::open();
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(held("work not clean"))]));
+    world.record("holder-a");
+    world.record("input-a");
+    world.start();
+    world.request("a");
+    world.until("a realised", |world| world.state("a").realised()).await;
+    world.record_step("holder-a", Step::Released);
+    world.until("a's release tried and held", |world| world.actuator.script().release_tries == ["a"] && world.actuator.settled()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(world.actuator.script().release_tries, ["a"], "not tried again on time");
+    assert!(world.state("a").realised(), "a held release keeps the resource");
+    world.record_step("input-a", Step::Realised { identity: "changed".into() });
     world.until("a released at its second try", |world| world.state("a").gone()).await;
     assert_eq!(world.actuator.script().release_tries, ["a", "a"]);
 }
@@ -721,7 +762,7 @@ async fn a_ruling_during_a_release_is_carried_by_the_next_try() {
     let mut world = World::open();
     let (releasing, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
     world.actuator.script().release_gate = Some((Arc::clone(&releasing), Arc::clone(&permits)));
-    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(failure("held on its work", true))]));
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(held("held on its work"))]));
     world.record("holder-a");
     world.start();
     world.request("a");
@@ -740,6 +781,26 @@ async fn a_ruling_during_a_release_is_carried_by_the_next_try() {
     let script = world.actuator.script();
     assert_eq!(script.release_tries, ["a", "a"]);
     assert_eq!(script.ruled_tries, ["a"], "the second try carries the ruling");
+}
+
+// A recheck that comes while a try is under way, which that try may not have seen, is made once
+// the try has ended: a failed try is tried again then, with no other event.
+#[tokio::test(start_paused = true)]
+async fn a_recheck_during_a_try_is_made_once_it_ends() {
+    let mut world = World::open();
+    let (realising, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    world.actuator.script().realise_gate = Some((Arc::clone(&realising), Arc::clone(&permits)));
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(failure("its environment is not taken up yet", true))]));
+    world.start();
+    let reached = realising.notified();
+    world.request("a");
+    reached.await;
+    let looked = world.actuator.script().reads;
+    world.rechecks.as_ref().expect("started").send(Recheck { name: "a".into(), ruled_release: false }).await.expect("send");
+    world.until("the recheck taken", |world| world.actuator.script().reads > looked).await;
+    permits.add_permits(2);
+    world.until("a realised at its second try", |world| world.state("a").realised()).await;
+    assert_eq!(world.actuator.script().realised, ["a", "a"]);
 }
 
 // A pushed backing fact is recorded: a realised resource whose backing died is lost.
@@ -792,13 +853,13 @@ async fn an_absence_pushed_while_releasing_ends_the_resource_released() {
     assert_eq!(world.actuator.script().released, [("a".to_owned(), Some("id-a".to_owned()))]);
 }
 
-// A release that has started owns the ending, also after a failed try: its backing found absent
+// A release that has started owns the ending, also after a held try: its backing found absent
 // later is what the release expects, not a loss (d13: a release failing after its container was
 // gone, then the host's probe reporting the container absent, would end the launch Lost).
 #[tokio::test]
-async fn an_absence_pushed_after_a_failed_release_ends_the_resource_released() {
+async fn an_absence_pushed_after_a_held_release_ends_the_resource_released() {
     let mut world = World::open();
-    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(failure("container removed; cleanup failed", true))]));
+    world.actuator.script().release.insert("a".into(), VecDeque::from([Err(held("container removed; cleanup held"))]));
     world.record("holder-a");
     world.start();
     world.request("a");
@@ -806,8 +867,8 @@ async fn an_absence_pushed_after_a_failed_release_ends_the_resource_released() {
     world.until("a and b realised", |world| world.state("a").realised() && world.state("b").realised()).await;
 
     world.record_step("holder-a", Step::Released);
-    world.until("a's release tried and failed", |world| world.actuator.script().release_tries == ["a"] && world.actuator.settled()).await;
-    assert!(world.state("a").realised(), "a failed release leaves a realised");
+    world.until("a's release tried and held", |world| world.actuator.script().release_tries == ["a"] && world.actuator.settled()).await;
+    assert!(world.state("a").realised(), "a held release leaves a realised");
     let backing = world.backing.as_ref().expect("started");
     backing
         .send(BackingEvent { name: "a".into(), observed: Backing::Absent { reason: Some("container gone".into()) } })

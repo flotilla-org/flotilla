@@ -70,6 +70,49 @@ pub(crate) fn read_decision_ledger(path: &Path) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// Records, on each of this home's artifacts whose body is `digest` (every one not yet recorded
+/// uploaded, when none is named) and whose upload to the fleet landed, that it did.
+pub(crate) async fn record_uploaded(
+    backend: &ResourceBackend,
+    namespace: &str,
+    blobs: &TieredBlobStore,
+    digest: Option<&BlobDigest>,
+) -> Result<(), String> {
+    let resolver = backend.using::<Artifact>(namespace);
+    let artifacts = resolver.list().await.map_err(|error| error.to_string())?;
+    for artifact in artifacts.items.into_iter().filter(|artifact| artifact.spec.uploaded.is_none()) {
+        let named = BlobDigest::parse(&artifact.spec.digest)?;
+        if digest.is_some_and(|digest| *digest != named) || !blobs.uploaded(&named).await {
+            continue;
+        }
+        let spec = ArtifactSpec { uploaded: Some(flotilla_resources::clock::now()), ..artifact.spec.clone() };
+        let meta = InputMeta::builder().name(artifact.metadata.name.clone()).build();
+        match resolver.update(&meta, &artifact.metadata.resource_version, &spec).await {
+            // Rewritten meanwhile: its writer saw the body uploaded, or a newer body is pending.
+            Ok(_) | Err(ResourceError::Conflict { .. }) => {}
+            Err(error) => return Err(format!("record artifact {} uploaded: {error}", artifact.metadata.name)),
+        }
+    }
+    Ok(())
+}
+
+/// Records each upload the fleet sync lands on the artifacts that name its body, until the blob
+/// store goes.
+pub(crate) async fn run_upload_records(backend: ResourceBackend, namespace: String, blobs: Arc<TieredBlobStore>) {
+    let mut uploaded = blobs.follow_uploaded();
+    loop {
+        let digest = match uploaded.recv().await {
+            Ok(digest) => Some(digest),
+            // Some were missed: every artifact is looked at.
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        };
+        if let Err(error) = record_uploaded(&backend, &namespace, &blobs, digest.as_ref()).await {
+            tracing::warn!(%error, "an artifact's upload could not be recorded");
+        }
+    }
+}
+
 pub struct SystemBriefArtifactWriter {
     pub backend: ResourceBackend,
     pub blobs: Arc<TieredBlobStore>,
@@ -115,6 +158,9 @@ impl BriefArtifactWriter for SystemBriefArtifactWriter {
             .recorded_at(flotilla_resources::clock::now())
             .expires_at(expires_at)
             .pinned(prior.as_ref().is_some_and(|artifact| artifact.spec.pinned))
+            .maybe_uploaded(
+                prior.as_ref().filter(|artifact| artifact.spec.digest == digest.as_str()).and_then(|artifact| artifact.spec.uploaded),
+            )
             .build();
         // The spec's convoy is the artifact's owner.
         let meta = InputMeta::builder().name(name).build();
@@ -125,6 +171,10 @@ impl BriefArtifactWriter for SystemBriefArtifactWriter {
         if let Err(error) = written {
             self.blobs.unwritten(&digest);
             return Err(error.to_string());
+        }
+        // An upload that landed before the artifact was written told no one.
+        if let Err(error) = record_uploaded(&self.backend, namespace, &self.blobs, Some(&digest)).await {
+            tracing::warn!(%error, "a brief's upload could not be recorded");
         }
         Ok(digest.as_str().to_string())
     }
@@ -411,6 +461,39 @@ mod tests {
         assert!(backend.using::<Artifact>(namespace).get(&artifact.metadata.name).await.is_ok());
         let fetched = remote_blobs.get(&BlobDigest::parse(&digest).expect("valid digest")).await.expect("fetch on remote host");
         assert_eq!(fetched.as_deref(), Some(body.as_slice()));
+    }
+
+    // A brief's artifact says its body was uploaded only once the fleet sync lands it, and keeps
+    // saying so when the same body is put again.
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_records_its_body_uploaded_once_the_fleet_holds_it() {
+        let state = tempfile::tempdir().expect("home state");
+        let fleet: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::default());
+        let blobs = Arc::new(TieredBlobStore::new(state.path(), vec![("fleet".into(), fleet)]));
+        let namespace = "flotilla";
+        let home = EngineHome::open_in("home", namespace);
+        let backend = home.backend().clone();
+        let records = tokio::spawn(run_upload_records(backend.clone(), namespace.into(), Arc::clone(&blobs)));
+        tokio::task::yield_now().await;
+        let writer = SystemBriefArtifactWriter { backend: backend.clone(), blobs: Arc::clone(&blobs), retention_days: 30 };
+        let uploaded = || async {
+            let artifacts = backend.using::<Artifact>(namespace).list().await.expect("artifacts").items;
+            let [artifact] = artifacts.as_slice() else { panic!("one brief: {artifacts:?}") };
+            artifact.spec.uploaded
+        };
+        writer.put_brief(namespace, "c1", "coder", "c1", b"# brief\n", None).await.expect("put");
+        assert_eq!(uploaded().await, None, "not uploaded before the sync");
+        blobs.sync_once().await.expect("sync to the fleet");
+        let mut changes = backend.including_replicas::<Artifact>(namespace).watch().await.expect("watch");
+        let recorded = async {
+            while uploaded().await.is_none() {
+                futures::StreamExt::next(&mut changes).await.expect("an artifact change").expect("read");
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), recorded).await.expect("recorded uploaded");
+        writer.put_brief(namespace, "c1", "coder", "c1", b"# brief\n", None).await.expect("put the same body again");
+        assert!(uploaded().await.is_some(), "the same body stays uploaded");
+        records.abort();
     }
 
     #[test]

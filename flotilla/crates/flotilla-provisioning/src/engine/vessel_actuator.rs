@@ -29,7 +29,7 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Resource,
 };
 
-use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Usability};
+use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Unreleased, Usability};
 use crate::stored::{checkout::CheckoutKind, clone::CloneKind, environment::EnvironmentKind, terminal_session::TerminalSessionKind};
 
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
@@ -122,7 +122,7 @@ impl Actuator<VesselKind> for VesselActuator {
         }
     }
 
-    async fn release(&self, _: &str, _: &VesselSpec, _: Option<&str>) -> Result<(), ProviderFailure> {
+    async fn release(&self, _: &str, _: &VesselSpec, _: Option<&str>) -> Result<(), Unreleased> {
         Ok(())
     }
 

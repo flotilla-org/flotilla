@@ -67,8 +67,25 @@ pub(super) fn environment_readiness(environment: &EnvironmentRecord) -> Environm
 }
 
 pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRuntimeState>, namespace: &str) -> Result<(), String> {
+    reconcile_environments(state, namespace, None).await
+}
+
+/// Reconciles environment `env_id` alone, as its provider's supervision restored its agent: its
+/// host tools and daemon forward are delivered now. It observes no inventory for the barrier.
+pub(super) async fn reconcile_agent_ready_environment(
+    state: &Arc<ControllerRuntimeState>,
+    namespace: &str,
+    env_id: &EnvironmentId,
+) -> Result<(), String> {
+    reconcile_environments(state, namespace, Some(env_id)).await
+}
+
+async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: &str, only: Option<&EnvironmentId>) -> Result<(), String> {
     // This home's environments: the ones its providers realise.
-    let candidates = state.live_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
+    let mut candidates = state.live_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
+    if let Some(only) = only {
+        candidates.retain(|environment| environment.name == only.as_str());
+    }
     let local_host_id = CanonicalHostId::resolved(&state.local_host_ref);
     let mut environments = Vec::new();
     // Lifecycle read errors abort candidate selection: skipping an unreadable environment
@@ -104,6 +121,9 @@ pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRun
     // This adoption path still consumes stored Docker status. Its input filter
     // must stay narrower than the profile's per_vessel capability test. Retire
     // the legacy-input bridge and these recovery filters together at #3108.
+    if environments.is_empty() && only.is_some() {
+        return collect_cloud_reconciliations(cloud_reconciliations, Vec::new()).await;
+    }
     if environments.is_empty() {
         let mut observed = false;
         for (_, provider) in state
@@ -173,7 +193,7 @@ pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRun
     // Cloud uncertainty must not suppress the successful Docker inventory
     // barrier used by standing-convoy teardown, and neither does an agent not ready yet: its
     // environment's backing was observed.
-    if results.iter().all(Result::is_ok) {
+    if only.is_none() && results.iter().all(Result::is_ok) {
         state.local_backing_observed.send_if_modified(|observed| !std::mem::replace(observed, true));
     }
     let mut errors = results.into_iter().filter_map(|result| result.unwrap_or_else(Some)).collect::<Vec<_>>();

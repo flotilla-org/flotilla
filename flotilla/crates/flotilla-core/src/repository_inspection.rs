@@ -25,6 +25,7 @@ pub struct GitRepositoryInspector {
     host_ref: String,
     forges: Vec<ForgeSpec>,
     charter_cache: PathBuf,
+    charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
     probe: BlockingProbe,
 }
 
@@ -37,6 +38,7 @@ impl GitRepositoryInspector {
             vcs_cache: tokio::sync::Mutex::new(HashMap::new()),
             host_ref: host_ref.into(),
             forges: Vec::new(),
+            charter_heads: Arc::default(),
             probe: BlockingProbe::shared(),
         }
     }
@@ -49,6 +51,12 @@ impl GitRepositoryInspector {
 
     pub fn with_charter_cache(mut self, cache: PathBuf) -> Self {
         self.charter_cache = cache;
+        self
+    }
+
+    /// Each charter source read is followed in `heads`.
+    pub fn with_charter_heads(mut self, heads: Arc<flotilla_charter::charter_heads::CharterHeads>) -> Self {
+        self.charter_heads = heads;
         self
     }
 
@@ -191,6 +199,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         source: &flotilla_resources::CharterSource,
     ) -> Result<flotilla_charter::charter_store::CharterSnapshot, String> {
         let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(self.runner.clone());
+        self.charter_heads.read(source);
         flotilla_charter::charter_store::read_charter_source(source, &self.charter_cache, Some(&vcs)).await
     }
 
@@ -199,6 +208,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         source: &flotilla_resources::CharterSource,
     ) -> Result<Option<flotilla_charter::charter_store::LayerDirectorySnapshot>, String> {
         let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(self.runner.clone());
+        self.charter_heads.read(source);
         flotilla_charter::charter_store::read_layer_directory(source, &self.charter_cache, Some(&vcs)).await
     }
 

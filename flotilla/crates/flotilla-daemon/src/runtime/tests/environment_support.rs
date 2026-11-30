@@ -607,6 +607,46 @@ impl EnvironmentProvider for AdoptionEnvironmentProvider {
     }
 }
 
+/// Lists its handles, as [`AdoptionEnvironmentProvider`] does, and signals the environments whose
+/// agent its supervision restored.
+pub(super) struct SupervisingEnvironmentProvider {
+    pub(super) handles: Vec<EnvironmentHandle>,
+    pub(super) readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
+}
+
+#[async_trait]
+impl EnvironmentProvider for SupervisingEnvironmentProvider {
+    flotilla_discovery_testkit::injected_environment_provider!();
+    async fn prepare(
+        &self,
+        _spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &flotilla_environment::environment::PrepareOpts,
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+        Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
+    }
+
+    async fn provision(
+        &self,
+        _id: EnvironmentId,
+        _image: &flotilla_environment::environment::PreparedEnvironment,
+        _opts: flotilla_environment::environment::ProvisionOpts,
+    ) -> Result<EnvironmentHandle, EnvironmentProvisionError> {
+        Err("not used".into())
+    }
+
+    async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
+        Ok(self.handles.clone())
+    }
+
+    async fn destroy(&self, _container_id: &str) -> Result<(), String> {
+        Err("not used".into())
+    }
+
+    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
+        Some(self.readiness.subscribe())
+    }
+}
+
 pub(super) struct CapturingFailingEnvironmentProvider {
     pub(super) create_opts: Mutex<Option<CreateOpts>>,
     pub(super) prepared_auth: Mutex<Option<PreparedEnvironmentAuth>>,
@@ -913,6 +953,21 @@ pub(super) fn observed_backings(state: &ControllerRuntimeState) -> Vec<flotilla_
         observed.push(event);
     }
     observed
+}
+
+/// A registry whose Docker provider lists `handles` and signals restored agents on `readiness`.
+pub(super) fn supervising_registry(
+    handles: Vec<EnvironmentHandle>,
+    readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
+) -> Arc<ProviderRegistry> {
+    let mut registry = ProviderRegistry::new();
+    register_host_adoption(&mut registry);
+    registry.environment_providers.insert(
+        "docker",
+        ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, "docker"),
+        Arc::new(SupervisingEnvironmentProvider { handles, readiness }),
+    );
+    Arc::new(registry)
 }
 
 pub(super) fn adoption_registry(handles: Vec<EnvironmentHandle>) -> Arc<ProviderRegistry> {
