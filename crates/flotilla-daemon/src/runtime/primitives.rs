@@ -767,17 +767,25 @@ impl MessageDelivery {
                 }
             };
             let took_up = agent.as_ref().is_some_and(|agent| agent.took_up_after(turn.submitted_at));
-            // The session's view, while it still shows the launch the turn was typed in.
+            // The session's newest launch, while it is still the launch the turn was typed in.
             let session = flotilla_resources::terminal_records::launched(&turn.consumer.id);
+            let read = self.state.daemon.lifecycle_reads().terminals().and_then(|terminals| {
+                let launch = terminals.get(session, None)?;
+                Ok(launch.map(|launch| {
+                    let observation = terminals.observations().get(&launch.name);
+                    (launch.agent_session.clone(), launch.read_view(&self.namespace, None, observation.as_ref(), None))
+                }))
+            });
             let completed = !took_up
-                && match self.state.daemon.resource_backend().using::<TerminalSession>(&self.namespace).get(session).await {
-                    Ok(terminal) => {
-                        agent_session_of(&terminal) == Some(turn.consumer.id.as_str())
+                && match read {
+                    Ok(Some((launched, terminal))) => {
+                        launched.as_deref() == Some(turn.consumer.id.as_str())
                             && terminal
                                 .status
                                 .as_ref()
                                 .is_some_and(|status| status.codex_completed_after(agent.as_ref(), turn.submitted_at))
                     }
+                    Ok(None) => false,
                     Err(error) => {
                         debug!(session = %turn.consumer.id, %error, "a held turn's session could not be read");
                         false
