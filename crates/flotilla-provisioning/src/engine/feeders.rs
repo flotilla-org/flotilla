@@ -13,7 +13,7 @@ use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, ReadError, StoreReads, View},
+    reads::{keyed, latest, ReadError, StoreReads, View},
     terminals::holder_vessel,
     EngineError, Lifecycles,
 };
@@ -48,14 +48,12 @@ pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
     let request = view.request;
     FeederRecord {
         environment: request.environment.name.clone(),
-        environment_home: request.environment.home.clone(),
         vessel: holder_vessel(&request.holder).unwrap_or_default().to_owned(),
         cwd: request.cwd,
         agent_session: request.agent_session.map(|session| session.name),
         harness: request.harness,
         model: request.model,
         shape: request.shape,
-        effort: request.effort,
         brief: request.brief.value().clone(),
         reading: view.judgement.reading(),
         name: view.name,
@@ -148,10 +146,6 @@ impl FeederRecords for EngineFeeders {
                 Ok(view.map(record))
             })
             .map_err(|error| format!("engine Process/{name}: {error}"))
-    }
-
-    fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String> {
-        self.records(&format!("of vessel {vessel}"), |read| indexed(read, &ProcessRequest::by_holder(&Holder::vessel(vessel))))
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {

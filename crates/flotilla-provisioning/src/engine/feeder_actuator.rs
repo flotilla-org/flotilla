@@ -16,7 +16,7 @@
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use flotilla_resources::feeder_records::{FeederRecord, FeederRecords};
+use flotilla_resources::feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED};
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
@@ -56,12 +56,6 @@ pub enum FeederLiveness {
     Unavailable(String),
 }
 
-/// The reason a launch ended when its feeder exited on its own.
-pub const FEEDER_EXITED: &str = "the feeder exited";
-
-/// The reason a launch ended when its vessel's server exited.
-pub const SERVER_EXITED: &str = "its Fearnought server exited";
-
 /// This host's Fearnought servers, as the Process controller uses them.
 #[async_trait]
 pub trait FeederProvider: Send + Sync {
@@ -71,6 +65,8 @@ pub trait FeederProvider: Send + Sync {
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness;
     /// Stops feeder `feeder`, and its server once it was the last.
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String>;
+    /// `record`'s feeder ended on its own: its server stops once it runs no other.
+    async fn ended(&self, record: &FeederRecord);
 }
 
 /// The Process kind's [`Actuator`] over this host's Fearnought servers.
@@ -187,7 +183,7 @@ fn transient(message: impl Into<String>) -> Cause {
 pub const FEEDER_PROBE_EVERY: Duration = Duration::from_secs(5);
 
 /// This home's probe of its running feeders: it pushes each one its server says has ended, or
-/// whose server is gone, to the controller.
+/// whose server is gone, to the controller, and stops a server left running no feeder.
 pub struct FeederProbe<P: ?Sized> {
     provider: Arc<P>,
     records: Arc<dyn FeederRecords>,
@@ -238,6 +234,7 @@ where
             if self.backings.send(BackingEvent { name: record.name.clone(), observed }).await.is_err() {
                 return false;
             }
+            self.provider.ended(&record).await;
         }
         true
     }

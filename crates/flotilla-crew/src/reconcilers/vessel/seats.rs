@@ -108,18 +108,7 @@ impl VesselPlanning {
                     let agent = matches!(process.source, CrewSource::Agent { .. });
                     if phase == Some(TerminalSessionPhase::Stopped) || (agent && phase == Some(TerminalSessionPhase::Lost)) {
                         if agent {
-                            let work_phase =
-                                convoy.status.as_ref().and_then(|status| status.work.get(&obj.spec.vessel_name)).map(|work| work.phase);
-                            let crew_phase = convoy
-                                .status
-                                .as_ref()
-                                .and_then(|status| status.crew_work.get(&obj.spec.vessel_name))
-                                .and_then(|crew| crew.get(&process.role))
-                                .map(|work| work.phase);
-                            let active = matches!(crew_phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
-                                || (matches!(crew_phase, None | Some(CrewWorkPhase::Pending))
-                                    && should_start
-                                    && matches!(work_phase, Some(WorkPhase::Launching | WorkPhase::Running)));
+                            let (active, work_phase) = wanted_running(seating, &obj.spec.vessel_name, &process.role, should_start);
                             if !active {
                                 continue;
                             }
@@ -234,24 +223,15 @@ impl VesselPlanning {
                 }
                 LifecycleReading::Failed { reason } => return Ok(Some(Seated::Failed(format!("feeder {name} failed: {reason}")))),
                 LifecycleReading::GaveUp { cause } => return Ok(Some(Seated::Failed(format!("feeder {name} gave up: {cause}")))),
-                // An agent that exited, or was lost with its server, starts its next launch while
-                // its crew is still wanted running. The convoy reads crew sessions from terminals,
-                // so a feeder's end records no interruption to wait for.
-                LifecycleReading::Lost { .. } | LifecycleReading::Released => {
-                    let status = seating.convoy.status.as_ref();
-                    let work_phase = status.and_then(|status| status.work.get(&obj.spec.vessel_name)).map(|work| work.phase);
-                    let crew_phase = status
-                        .and_then(|status| status.crew_work.get(&obj.spec.vessel_name))
-                        .and_then(|crew| crew.get(&process.role))
-                        .map(|work| work.phase);
-                    let active = matches!(crew_phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
-                        || (matches!(crew_phase, None | Some(CrewWorkPhase::Pending))
-                            && should_start
-                            && matches!(work_phase, Some(WorkPhase::Launching | WorkPhase::Running | WorkPhase::Interrupted)));
-                    if !active {
+                // An agent lost with its server starts its next launch while its crew is still
+                // wanted running. The convoy reads crew sessions from terminals, so that loss
+                // records no interruption to wait for. One that exited or was released stays so.
+                LifecycleReading::Lost { .. } if record.lost_with_its_server() => {
+                    if !wanted_running(seating, &obj.spec.vessel_name, &process.role, should_start).0 {
                         return Ok(None);
                     }
                 }
+                LifecycleReading::Lost { .. } | LifecycleReading::Released => return Ok(None),
             }
         } else if !should_start {
             return Ok(None);
@@ -427,4 +407,17 @@ fn feeder_name(vessel: &str, role: &str) -> String {
 /// Crew feeder `record` as a holding of its vessel.
 fn held_feeder(record: &FeederRecord) -> Held {
     Held { kind: HeldKind::Feeder, launch: launched(&record.name).to_owned(), home: record.home.clone(), ready: record.is_running() }
+}
+
+/// Whether crew `role` aboard work `vessel` is wanted running, being Working or Interrupted or
+/// starting with its work while it launches or runs; and the work's phase.
+fn wanted_running(seating: &Seating, vessel: &str, role: &str, should_start: bool) -> (bool, Option<WorkPhase>) {
+    let status = seating.convoy.status.as_ref();
+    let work_phase = status.and_then(|status| status.work.get(vessel)).map(|work| work.phase);
+    let crew_phase = status.and_then(|status| status.crew_work.get(vessel)).and_then(|crew| crew.get(role)).map(|work| work.phase);
+    let active = matches!(crew_phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
+        || (matches!(crew_phase, None | Some(CrewWorkPhase::Pending))
+            && should_start
+            && matches!(work_phase, Some(WorkPhase::Launching | WorkPhase::Running)));
+    (active, work_phase)
 }

@@ -100,3 +100,40 @@ async fn a_tui_role_starts_no_server() {
     assert!(daemon.rows("process", "").await.is_empty(), "no feeder Process");
     assert!(servers(&daemon).await.is_empty(), "no Fearnought server published");
 }
+
+// A feeder that ends on its own, its server's only one, is Lost with the reason, its server stops
+// and is withdrawn, and it is not started again.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_that_exits_stops_its_idle_server_and_stays_stopped() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "exits", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    // Its feeder ends as a feeder's own exit does, through its server.
+    stop_feeder(&socket, text(&running, "identity")).await;
+    let ended = daemon
+        .wait_row("the feeder lost as it exited", "process", "", |row| {
+            text(row, "resource.name") == text(&running, "resource.name") && text(row, "state") == "Gone"
+        })
+        .await;
+    assert_eq!(text(&ended, "ending"), "Lost");
+    servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
+    assert!(!socket.exists(), "the server stopped");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(daemon.rows("process", "").await.len(), 1, "no next launch");
+}
+
+/// Ends feeder `id` on the server at `socket`, as its own exit would.
+async fn stop_feeder(socket: &std::path::Path, id: &str) {
+    use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
+    let client = ReqwestHttpClient::local(socket).expect("a client");
+    let request = reqwest::Request::new(reqwest::Method::DELETE, format!("http://fearnought/feeders/{id}").parse().expect("url"));
+    // The server is another process: the runtime waits on it as its own work.
+    let _busy = rigging_process::busy::busy();
+    let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
+    assert!(response.status().is_success(), "{}", response.status());
+}

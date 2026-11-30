@@ -20,8 +20,8 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_agent::{
-    account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV,
-    adapter::{may_run_unattended, CapabilityTable},
+    account_access::{declared_account_access, CLAUDE_OAUTH_TOKEN_FILE_ENV},
+    adapter::may_run_unattended,
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_environment::environment::VesselAgent;
@@ -31,7 +31,7 @@ use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
-use flotilla_resources::{feeder_records::FeederRecord, Selector, TerminalBrief};
+use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
 use reqwest::{Method, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -183,10 +183,9 @@ impl FearnoughtServers {
         Arc::clone(self.vessels.lock().await.entry(vessel.to_owned()).or_default())
     }
 
-    /// The vessel's server's socket, starting the server if none answers.
+    /// The vessel's server's socket, starting the server if none answers. Its caller holds the
+    /// vessel's lock.
     async fn ensure(&self, record: &FeederRecord) -> Result<(Place, PathBuf), String> {
-        let lock = self.lock(&record.vessel).await;
-        let _held = lock.lock().await;
         let place = self.place(&record.environment, &record.vessel).await?;
         let local = place.local().await?;
         if feeders(&local).await.is_ok() {
@@ -243,8 +242,7 @@ impl FearnoughtServers {
             None if requirement.credential_refs.is_empty() => Vec::new(),
             None => return Err("host-local credential store unavailable".into()),
         };
-        let selector = Selector { capability: String::new(), adapter: Some(record.harness.clone()), model: None, shape: None };
-        let harness = CapabilityTable::seeded().resolve_selector(&selector)?;
+        let access = declared_account_access(&record.harness);
         let account = AccountLaunch {
             namespace: &namespace,
             convoy,
@@ -253,7 +251,7 @@ impl FearnoughtServers {
             ssh_host: self.state.ssh_host.contains_key(&record.environment),
         };
         let delivered = match &place.at {
-            At::Host { .. } => match harness.account_access() {
+            At::Host { .. } => match &access {
                 Some(access) => deliver_host_account(&self.state, &account, access, &*place.runner()).await?,
                 None => AccessDelivered::default(),
             },
@@ -262,7 +260,7 @@ impl FearnoughtServers {
                     account,
                     vessel_ref: &record.vessel,
                     adapter: &record.harness,
-                    access: harness.account_access(),
+                    access: access.as_ref(),
                     carries_harness: true,
                 };
                 deliver_access(&self.state, &launch, Arc::clone(agent), &env).await?
@@ -321,6 +319,10 @@ impl FearnoughtServers {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         let convoy = self.convoy(record).await?;
+        // Held until the feeder is posted: a release of the vessel's last other feeder must not
+        // stop the server between its start and this feeder's.
+        let lock = self.lock(&record.vessel).await;
+        let held = lock.lock().await;
         let (place, local) = self.ensure(record).await?;
         let env = self.environment(record, &convoy, &role, &place).await?;
         let request = LaunchRequest {
@@ -347,6 +349,7 @@ impl FearnoughtServers {
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
+        drop(held);
         let thread = match plan.thread {
             Some(thread) => thread,
             None => self.declared_thread(&local, started.id).await?,
@@ -424,6 +427,12 @@ impl FeederProvider for FearnoughtServers {
             },
             Err(_) if !place.running().await => FeederLiveness::ServerGone,
             Err(error) => FeederLiveness::Unavailable(error),
+        }
+    }
+
+    async fn ended(&self, record: &FeederRecord) {
+        if let Err(error) = self.stop_if_idle(record).await {
+            warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
         }
     }
 

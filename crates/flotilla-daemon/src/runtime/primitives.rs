@@ -43,7 +43,6 @@ use flotilla_engine_messages::{
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_provisioning::engine::feeder_actuator::FEEDER_EXITED;
 use flotilla_resources::{lifecycle_reads::ChangeCursor, terminal_records::agent_session_of, TerminalSession, VESSEL_REF_LABEL};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -541,10 +540,7 @@ impl MessageDelivery {
                 Ok(match reads.feeders()?.get(&launch)? {
                     // Its session is made with its request, so it lives from before the feeder runs.
                     Some(feeder) if !feeder.has_ended() => None,
-                    Some(feeder) => Some(
-                        matches!(&feeder.reading, LifecycleReading::Released)
-                            || matches!(&feeder.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == FEEDER_EXITED),
-                    ),
+                    Some(feeder) => Some(feeder.stopped()),
                     None => Some(false),
                 })
             }))

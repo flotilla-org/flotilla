@@ -11,6 +11,12 @@ use flotilla_protocol::LifecycleReading;
 pub use crate::clone_records::launched;
 use crate::TerminalBrief;
 
+/// The reason a launch ended when its feeder exited on its own.
+pub const FEEDER_EXITED: &str = "the feeder exited";
+
+/// The reason a launch ended when its vessel's server exited.
+pub const SERVER_EXITED: &str = "its Fearnought server exited";
+
 /// What a crew's seat asks for: a feeder of `harness` on `model` in `shape`, for `role` aboard
 /// `vessel`, in `environment`, whose conversation starts with `brief`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +42,6 @@ pub struct FeederRecord {
     pub name: String,
     pub home: String,
     pub environment: String,
-    pub environment_home: String,
     pub vessel: String,
     pub cwd: String,
     /// Its AgentSession's name, at `home`.
@@ -44,7 +49,6 @@ pub struct FeederRecord {
     pub harness: String,
     pub model: Option<String>,
     pub shape: String,
-    pub effort: Option<String>,
     pub brief: TerminalBrief,
     pub reading: LifecycleReading,
 }
@@ -62,9 +66,15 @@ impl FeederRecord {
         self.feeder_id().is_some()
     }
 
-    /// The launch number of its name, `<process>#<n>`.
-    pub fn launch_number(&self) -> u64 {
-        self.name.rsplit_once('#').and_then(|(_, number)| number.parse().ok()).unwrap_or_default()
+    /// Whether it ended as its feeder exited cleanly, or as it was released: stopped.
+    pub fn stopped(&self) -> bool {
+        matches!(&self.reading, LifecycleReading::Released)
+            || matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == FEEDER_EXITED)
+    }
+
+    /// Whether it was lost with its vessel's server.
+    pub fn lost_with_its_server(&self) -> bool {
+        matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == SERVER_EXITED)
     }
 
     /// Whether it has ended: stopped, lost, failed or given up.
@@ -92,8 +102,6 @@ pub trait FeederRecords: Send + Sync {
     fn home(&self) -> &str;
     /// Launch `name` at this home, or a name's newest launch there.
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String>;
-    /// This home's launches held for `vessel`.
-    fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String>;
     /// This home's live launches.
     fn live(&self) -> Result<Vec<FeederRecord>, String>;
     /// The launch serving `request`: its newest while that is live, else the next one. Its
