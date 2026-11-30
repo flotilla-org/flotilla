@@ -3,7 +3,7 @@
 //! state of a delivery that failed. `convoy explain` reads it; launch honours its retry.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -14,7 +14,7 @@ use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::{
     engine::{
         access_deliveries::{AccessDeliveries, HeldDelivery},
-        controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
+        controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
         plain_controlled::PlainLifecycle,
     },
     stored::environment::Environment,
@@ -282,15 +282,13 @@ pub(in crate::runtime) struct AccessDeliveryActuator {
     /// Each record held because its place or convoy cannot be found, by name, with the reason
     /// last logged: a hold is logged when it begins or its reason changes, not at every pass.
     held: Mutex<BTreeMap<String, String>>,
-    /// The failed releases of each record in a row, which its next try's backoff doubles from.
-    failures: Mutex<BTreeMap<String, u32>>,
 }
 
 impl AccessDeliveryActuator {
     pub(in crate::runtime) fn new(state: Arc<ControllerRuntimeState>) -> Self {
         let service = state.daemon.decided_store();
         let home = service.home().to_owned();
-        Self { state, service, home, held: Mutex::default(), failures: Mutex::default() }
+        Self { state, service, home, held: Mutex::default() }
     }
 
     /// How `delivery` stands against its place and its convoy now.
@@ -352,24 +350,11 @@ impl Actuator<PlainLifecycle<AccessDeliverySpec>> for AccessDeliveryActuator {
         Ok(name.to_owned())
     }
 
-    async fn release(&self, name: &str, delivery: &AccessDeliverySpec, _: Option<&str>) -> Result<(), ProviderFailure> {
-        match self.release_requester_state(delivery).await {
-            Ok(()) => {
-                self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
-                self.hold(name, None);
-                Ok(())
-            }
-            Err(error) => {
-                let failures = {
-                    let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                    let failures = failures.entry(name.to_owned()).or_default();
-                    *failures = failures.saturating_add(1);
-                    *failures
-                };
-                let retry_at = Timestamp::from_datetime(&(self.state.daemon.clock().now() + retry_delay(failures)));
-                Err(ProviderFailure { retry_at: Some(retry_at), ..ProviderFailure::new(Cause::new(CauseCategory::External, error), true) })
-            }
-        }
+    /// Requester state that cannot be removed is left to the SSH host's requester-state orphan
+    /// sweep.
+    async fn release(&self, name: &str, delivery: &AccessDeliverySpec, _: Option<&str>) -> Result<(), Unreleased> {
+        self.hold(name, None);
+        self.release_requester_state(delivery).await.map_err(|error| Unreleased::Left(Cause::new(CauseCategory::External, error)))
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -415,6 +400,77 @@ async fn remove_requester_state(runner: &dyn CommandRunner, convoy: &str) -> Res
         .map(drop)
         .map_err(|error| format!("remove requester state of convoy `{convoy}`: {error}"))
 }
+
+/// How often each SSH host is looked at for requester state no access serves: the provider edge.
+pub(in crate::runtime) const REQUESTER_ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Removes from each SSH host the requester state of every convoy that has ended here and that no
+/// live access delivery of that host serves: what a release could not remove. A host whose state
+/// cannot be listed is left for the next pass. The failures, as errors.
+pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntimeState) -> Vec<String> {
+    if state.ssh_host.is_empty() {
+        return Vec::new();
+    }
+    let convoys = match state.daemon.resource_backend().using::<flotilla_resources::Convoy>(&state.namespace).list().await {
+        Ok(convoys) => convoys.items,
+        Err(error) => return vec![format!("list convoys: {error}")],
+    };
+    let ended = convoys
+        .into_iter()
+        .filter(|convoy| convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()))
+        .map(|convoy| convoy.metadata.name)
+        .collect::<Vec<_>>();
+    let served = match state.access_deliveries().here() {
+        Ok(here) => here
+            .into_iter()
+            .filter_map(|delivery| convoy_of_access(&delivery.spec.access).map(|convoy| (delivery.spec.place.clone(), convoy)))
+            .collect::<BTreeSet<_>>(),
+        Err(error) => return vec![format!("read access deliveries: {error}")],
+    };
+    let mut errors = Vec::new();
+    for (place, profile) in &state.ssh_host {
+        let runner = profile.runner.as_ref();
+        let present = match requester_convoy_dirs(runner).await {
+            Ok(present) => present,
+            Err(error) => {
+                errors.push(format!("list requester state on {place}: {error}"));
+                continue;
+            }
+        };
+        for convoy in ended.iter().filter(|convoy| !served.contains(&(place.clone(), (*convoy).clone()))) {
+            let name = requester_convoy_dir(Path::new("/"), REQUESTER_HOME_DIR, convoy);
+            if !name.file_name().is_some_and(|name| present.contains(&name.to_string_lossy().into_owned())) {
+                continue;
+            }
+            tracing::warn!(%place, %convoy, "reclaiming an ended convoy's requester state");
+            if let Err(error) = remove_requester_state(runner, convoy).await {
+                errors.push(error);
+            }
+        }
+    }
+    errors
+}
+
+/// The names of the convoy directories of requester state on a host, in each tree it keeps them.
+async fn requester_convoy_dirs(runner: &dyn CommandRunner) -> Result<BTreeSet<String>, String> {
+    let fallback = Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE);
+    let runtime = runner.writable_config_base(None, fallback).await?;
+    let durable = flotilla_environment::environment::runner::home_base(runner).await?;
+    let parents =
+        [(runtime.clone(), REQUESTER_MATERIAL_DIR), (durable, REQUESTER_HOME_DIR), (runtime, REQUESTER_HOME_DIR)].map(|(base, tree)| {
+            requester_convoy_dir(&base, tree, "convoy").parent().map(|parent| parent.display().to_string()).unwrap_or_default()
+        });
+    let mut args = vec!["-c", LIST_TREES, "flotilla-requester-list"];
+    args.extend(parents.iter().map(String::as_str));
+    let listed = runner.run("sh", &args, Path::new("/"), &ChannelLabel::Default).await?;
+    Ok(listed.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect())
+}
+
+/// Each argument is a directory whose entries are listed, one a line; a missing one lists none.
+const LIST_TREES: &str = r#"for path in "$@"; do
+  [ -d "$path" ] || continue
+  ls -1A -- "$path" || exit 1
+done"#;
 
 /// Each argument is a directory to remove; a read-only tree is made writable first.
 const REMOVE_TREES: &str = r#"for path in "$@"; do

@@ -15,7 +15,7 @@
 //!   provider's readiness, an input's realisation;
 //! - a record blocking a release changing ([`Actuator::release_blockers`]), such as a checkout
 //!   made in an environment ending;
-//! - a fact a failed release waits on changing ([`Actuator::release_waits`]), such as a
+//! - a fact a held release waits on changing ([`Actuator::release_waits`]), such as a
 //!   checkout's integration once its work is cleaned up;
 //! - one of its own flights (realise, release, observe) finishing;
 //! - a [`BackingEvent`] its provider pushes, such as a container's death;
@@ -31,9 +31,13 @@
 //!
 //! A retryable failure is recorded and nothing else: the resource is tried again on an event
 //! that could change the outcome, or at the time its provider named, no sooner than the kind's
-//! backoff allows. A non-retryable failure, or a spent failure limit, gives up. A failed release
-//! is tried again on a change of a record it depends on, at its provider's time, or, when its
-//! provider names none, on [`LOCAL_RETRY_BACKOFF`]; never at once.
+//! backoff allows. A non-retryable failure, or a spent failure limit, gives up.
+//!
+//! A release is intent: the resource's record ends once its teardown has been tried, whatever the
+//! teardown left in the world ([`Unreleased::Left`]), which its kind's host-local orphan sweep
+//! reclaims. Only a release its kind holds back for a person ([`Unreleased::Held`]), such as a
+//! checkout whose work is not clean, keeps the record live; it is tried again on a change of a
+//! record it depends on or waits on, or a recheck; never on time.
 //!
 //! A resource whose read fails, whose flight's finding cannot be recorded, or whose observation
 //! fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at most [`LOCAL_RETRY_LIMIT`] times in a
@@ -116,6 +120,17 @@ impl ProviderFailure {
     }
 }
 
+/// What a release did not tear down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreleased {
+    /// The teardown failed for `Cause`: the record ends all the same, and what it left is its
+    /// kind's orphan sweep's to reclaim.
+    Left(Cause),
+    /// The kind holds the release back for `Cause` until a person or a fact it waits on lets it
+    /// go: the record stays live.
+    Held(Cause),
+}
+
 /// A backing fact the provider pushed for a resource.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackingEvent {
@@ -186,11 +201,11 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     async fn realise(&self, name: &str, request: &K::Request) -> Result<String, ProviderFailure>;
     /// Tears `name`'s backing down; an absent backing is done. `identity` is the one it was
     /// realised under, if it was.
-    async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), ProviderFailure>;
+    async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Unreleased>;
     /// Tears `name`'s backing down as [`Actuator::release`] does, under a person's ruling that it
     /// may discard what a release would otherwise keep; a kind with no such choice releases it
     /// plainly.
-    async fn release_ruled(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), ProviderFailure>
+    async fn release_ruled(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Unreleased>
     where
         K::Request: Sync,
     {
@@ -213,8 +228,8 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn release_blockers(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, StoreError> {
         Ok(Vec::new())
     }
-    /// The facts whose change could let a failed release of `name` succeed, read once its holder
-    /// has ended: each one's change tries the release again.
+    /// The facts whose change could let a held release of `name` go, read once its holder has
+    /// ended: each one's change tries the release again.
     fn release_waits(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, StoreError> {
         Ok(Vec::new())
     }
@@ -264,7 +279,7 @@ enum Done {
     /// What an observation found, and for a holding kind what it holds, when that could be read.
     Observed(Result<Backing, Cause>, Option<Holdings>),
     Realised(Result<String, ProviderFailure>),
-    Released(Result<(), ProviderFailure>),
+    Released(Result<(), Unreleased>),
 }
 
 /// What a read found for one resource.
@@ -277,7 +292,7 @@ struct Found {
     holdings_complete: bool,
     /// The records its release waits on, read only once its holder has ended.
     blockers: Vec<Identity>,
-    /// The facts a failed release waits on, read only once its holder has ended.
+    /// The facts a held release waits on, read only once its holder has ended.
     release_waits: Vec<Identity>,
 }
 
@@ -292,12 +307,12 @@ impl Found {
     }
 }
 
-/// The decision for one resource, from its state and what was read for it. A release that failed
-/// (`release_failed`) is tried again only when a record it depends on changed, its time came, or a
-/// host probe or a person's ruling rechecks it.
-fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, release_failed: bool) -> Action {
+/// The decision for one resource, from its state and what was read for it. A release held back
+/// (`release_held`) is tried again only when a record it depends on changed, or a host probe or a
+/// person's ruling rechecks it.
+fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, release_held: bool) -> Action {
     let usable = found.usable();
-    let release_again = !release_failed || matches!(trigger, Trigger::Dependency | Trigger::Retry | Trigger::Recheck);
+    let release_again = !release_held || matches!(trigger, Trigger::Dependency | Trigger::Recheck);
     match state {
         LifecycleState::Requested { .. } if found.release() && release_again => Action::Release { identity: None },
         LifecycleState::Realised { identity } if found.release() && release_again => Action::Release { identity: Some(identity.clone()) },
@@ -432,9 +447,9 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     actuator: Arc<A>,
     /// Whether each resource's provider was last read usable.
     usable: BTreeMap<String, bool>,
-    /// The resources whose last release failed: tried again only on a dependency's change or at
-    /// their provider's time.
-    release_failed: BTreeSet<String>,
+    /// The resources whose last release was held back: tried again only on a dependency's change
+    /// or a recheck.
+    release_held: BTreeSet<String>,
     /// What each resource of a holding kind held at its last [`Actuator::holdings`].
     holdings: BTreeMap<String, Holdings>,
     /// The resources whose holdings are being read, and those of them a record changed for
@@ -443,12 +458,12 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     stale_holdings: BTreeSet<String>,
     /// The resource a recheck carrying a person's release ruling is evaluating, for that pass only.
     ruled: Option<String>,
-    /// The resources whose ruling came while a try of theirs was under way, which that try does
-    /// not carry: each is rechecked with it once the try has ended.
-    ruled_after_flight: BTreeSet<String>,
+    /// The resources rechecked while a try of theirs was under way, which that try may not have
+    /// seen: each is rechecked once the try has ended, with the ruling one carried, if any did.
+    rechecked_after_flight: BTreeMap<String, bool>,
     /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
     requeued: BTreeMap<String, Requeued>,
-    /// Each resource's failed reads in a row, and its failed observations and releases in a row.
+    /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
 }
@@ -459,7 +474,7 @@ enum Landed {
     Judge,
     /// It is looked at again at once: a holding kind's resource just realised, observed for what
     /// it holds once realised; or a realised resource whose backing was found gone or broken after
-    /// its holder ended, whose release owns the ending, so the finding ends nothing and the
+    /// its holder ended, whose release owns the ending, so the finding ends nothing and a held
     /// release is tried again.
     Again,
     /// Its next try waits for the time just scheduled.
@@ -533,12 +548,12 @@ where
                 records,
                 actuator,
                 usable: BTreeMap::new(),
-                release_failed: BTreeSet::new(),
+                release_held: BTreeSet::new(),
                 holdings: BTreeMap::new(),
                 holding: BTreeSet::new(),
                 stale_holdings: BTreeSet::new(),
                 ruled: None,
-                ruled_after_flight: BTreeSet::new(),
+                rechecked_after_flight: BTreeMap::new(),
                 requeued: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
@@ -630,8 +645,8 @@ where
             Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
             Landed::Waits => {}
         }
-        if self.ruled_after_flight.remove(&name) {
-            self.recheck(runner, name.clone(), true).await;
+        if let Some(ruled) = self.rechecked_after_flight.remove(&name) {
+            self.recheck(runner, name.clone(), ruled).await;
         }
         if unseen {
             self.evaluate(runner, BTreeMap::from([(name, Trigger::Dependency)])).await;
@@ -662,8 +677,8 @@ where
 {
     /// Looks at `name` again, under a person's ruling on its release when `ruled_release`.
     async fn recheck(&mut self, runner: &mut Runner<Done>, name: String, ruled_release: bool) {
-        if ruled_release && runner.flying(&name) {
-            self.ruled_after_flight.insert(name.clone());
+        if runner.flying(&name) {
+            *self.rechecked_after_flight.entry(name.clone()).or_default() |= ruled_release;
         }
         self.ruled = ruled_release.then(|| name.clone());
         self.evaluate(runner, BTreeMap::from([(name, Trigger::Recheck)])).await;
@@ -750,17 +765,17 @@ where
                 self.end_predecessor(runner, &name).await;
             }
             let judgement = judge::<K>(state);
-            let release_failed = self.release_failed.contains(&name);
+            let release_held = self.release_held.contains(&name);
             // A holding kind requests and reads its holdings before any try it would make were
             // it usable, then is judged on them.
             if self.actuator.holds() && trigger != Trigger::Held {
                 let unwaited = Found { usability: Vec::new(), holdings_complete: true, ..found.clone() };
-                if act(state, &judgement, &unwaited, trigger, usable_again, release_failed) == Action::Realise {
+                if act(state, &judgement, &unwaited, trigger, usable_again, release_held) == Action::Realise {
                     self.perform(runner, &name, resource.spec().clone(), Action::Hold).await;
                     continue;
                 }
             }
-            let action = act(state, &judgement, &found, trigger, usable_again, release_failed);
+            let action = act(state, &judgement, &found, trigger, usable_again, release_held);
             self.perform(runner, &name, resource.spec().clone(), action).await;
         }
     }
@@ -888,28 +903,21 @@ where
                 }
             }
             (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled).await,
-            (Done::Released(Ok(())), state) if state.live() => {
-                self.release_failed.remove(name);
-                self.flight_failures.remove(name);
-                self.write(runner, name, Step::Released).await;
-            }
-            (Done::Released(Err(failure)), LifecycleState::Requested { .. }) => {
-                self.release_failed.insert(name.to_owned());
-                waits = self.failed(runner, name, &state, failure, scheduled).await;
-            }
-            (Done::Released(Err(failure)), _) => {
-                // A realised resource has no failed-teardown edge yet, so the failure is not
-                // counted: a change of a record its release depends on, or the next start, tries
-                // the release again, and so does the time its actuator asks for, which bounds
-                // its own tries, or else the requeue's backoff.
-                self.release_failed.insert(name.to_owned());
-                warn!(kind = K::NAME, name, cause = ?failure.cause, "release failed");
-                match failure.retry_at {
-                    Some(retry_at) if failure.retryable => runner.retry_at(name, retry_at),
-                    _ if failure.retryable => self.flight_failed(runner, name, Trigger::Recheck),
-                    _ => {}
+            (Done::Released(released), state) if state.live() => match released {
+                Ok(()) => {
+                    self.release_held.remove(name);
+                    self.write(runner, name, Step::Released).await;
                 }
-            }
+                Err(Unreleased::Left(cause)) => {
+                    self.release_held.remove(name);
+                    warn!(kind = K::NAME, name, cause = %cause.detail, "released with its teardown unfinished; its orphan sweep reclaims what is left");
+                    self.write(runner, name, Step::Released).await;
+                }
+                Err(Unreleased::Held(cause)) => {
+                    self.release_held.insert(name.to_owned());
+                    warn!(kind = K::NAME, name, cause = %cause.detail, "release held");
+                }
+            },
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
                 self.write(runner, name, Step::Realised { identity }).await;
             }
@@ -1057,8 +1065,7 @@ where
         self.requeue(runner, name, trigger, failures);
     }
 
-    /// An observation or a release of `name` failed with no time of its provider's: it is looked
-    /// at again for `trigger` on the backoff.
+    /// An observation of `name` failed: it is looked at again for `trigger` on the backoff.
     fn flight_failed(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger) {
         let failures = self.flight_failures.entry(name.to_owned()).or_default();
         *failures += 1;
@@ -1090,8 +1097,8 @@ where
         self.usable.remove(name);
         self.holdings.remove(name);
         self.stale_holdings.remove(name);
-        self.release_failed.remove(name);
-        self.ruled_after_flight.remove(name);
+        self.release_held.remove(name);
+        self.rechecked_after_flight.remove(name);
         runner.forget(name);
     }
 }

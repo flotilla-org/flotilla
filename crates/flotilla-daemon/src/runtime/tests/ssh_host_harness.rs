@@ -46,6 +46,8 @@ struct FakeHost {
     writes: StdMutex<Vec<PathBuf>>,
     /// Paths whose protected writes the host refuses, as a full disk would.
     refused: StdMutex<BTreeSet<PathBuf>>,
+    /// Whether the host refuses to remove requester state.
+    keeps_requester_state: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHost {
@@ -90,8 +92,22 @@ impl CommandRunner for FakeHost {
             ("mkdir" | "chmod" | "mv" | "rm", _) => ok(),
             ("sh", ["-c", _, "flotilla-requester-home", _]) => ok(),
             ("sh", ["-c", _, "flotilla-requester-remove", paths @ ..]) => {
+                if self.keeps_requester_state.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("rm: Permission denied".into());
+                }
                 self.files.lock().expect("files").retain(|file, _| !paths.iter().any(|path| file.starts_with(path)));
                 ok()
+            }
+            ("sh", ["-c", _, "flotilla-requester-list", parents @ ..]) => {
+                let files = self.files.lock().expect("files");
+                let names = files
+                    .keys()
+                    .filter_map(|file| {
+                        let parent = parents.iter().find(|parent| file.starts_with(parent))?;
+                        file.strip_prefix(parent).ok()?.components().next().map(|name| name.as_os_str().to_string_lossy().into_owned())
+                    })
+                    .collect::<BTreeSet<_>>();
+                Ok(names.into_iter().map(|name| format!("{name}\n")).collect())
             }
             ("sh", ["-c", _, "flotilla-create-dir", _, _]) => ok(),
             ("sh", ["-c", _, "flotilla-stat", path]) => Ok(match self.entry(path) {
@@ -1486,6 +1502,33 @@ async fn retiring_a_convoy_removes_its_requester_state_from_the_ssh_host() {
     end_convoy(&runtime.daemon, &runtime.convoy).await;
     until_no_deliveries(&runtime.state, "the record to go with its convoy").await;
     assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "removed with its convoy");
+}
+
+// An ended convoy's access ends though its requester state could not be removed from the SSH
+// host; the host's requester orphan sweep removes it then, and leaves a live convoy's alone.
+#[tokio::test(start_paused = true)]
+async fn requester_state_a_release_left_is_reclaimed_by_the_orphan_sweep() {
+    let tokens = TempDir::new().expect("token dir");
+    let token = tokens.path().join("box-a");
+    fs::write(&token, "box-a-token").expect("token");
+    let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
+    let requester_files = |host: &FakeHost| {
+        let files = host.files.lock().expect("files");
+        files.keys().filter(|path| path.components().any(|part| part.as_os_str() == "requesters")).cloned().collect::<Vec<_>>()
+    };
+    let before = requester_files(&host);
+    assert!(before.iter().any(|path| path.starts_with(bound_material(&runtime.convoy))), "the material landed: {before:?}");
+    let _controller = access_delivery_controller(&runtime.state);
+    settle().await;
+    assert!(super::super::access_layer::status::sweep_requester_orphans(&runtime.state).await.is_empty());
+    assert_eq!(requester_files(&host), before, "a live convoy's state is not an orphan");
+    host.keeps_requester_state.store(true, std::sync::atomic::Ordering::SeqCst);
+    end_convoy(&runtime.daemon, &runtime.convoy).await;
+    until_no_deliveries(&runtime.state, "the record to go with its convoy").await;
+    assert_eq!(requester_files(&host), before, "the release could not remove it");
+    host.keeps_requester_state.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(super::super::access_layer::status::sweep_requester_orphans(&runtime.state).await.is_empty());
+    assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "reclaimed by the sweep");
 }
 
 // #3108: not finding an access's convoy or place is no record that it ended. A delivery whose

@@ -19,7 +19,8 @@
 //!   is realised.
 //! - **Release** kills the process, unless the environment has ended and taken it with it. A turn
 //!   already typed into it settles first, so its receipt is recorded. The launch's exit receipt and
-//!   its harness's files go with it.
+//!   its harness's files go with it. The launch ends whatever that teardown left, which this home's
+//!   terminal orphan sweep reclaims.
 //! - **Backing**: an agent whose exit receipt is written has exited; a session the pool no longer
 //!   runs is gone, as the pool says why; a screen that shows the harness refused its credential
 //!   failed it. Each ends the launch, which is never revived: its holder asks for the next.
@@ -27,7 +28,7 @@
 //! [`Controller`]: super::controller::Controller
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -36,10 +37,9 @@ use async_trait::async_trait;
 use flotilla_resources::{
     agent_activity::ProgressFacts,
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
-    RetryBackoff, ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy, LOCAL_RETRY_LIMIT,
-    PROVISIONING_RETRY_BACKOFF,
+    ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -52,7 +52,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::{
-    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
+    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Unreleased, Usability},
     environment_actuator::{has_ended, state_of},
     environments::RecipeOf,
     launch_log::StagedFacts,
@@ -154,9 +154,8 @@ pub trait TerminalProvider: Send + Sync {
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String>;
     /// Removes the files `launch`'s harness was prepared with.
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String>;
-    /// Tells a person that `launch` is released without its process known to be stopped, and why:
-    /// its release kept failing and nothing else ends it.
-    async fn left_running(&self, launch: &TerminalRecord, reason: &str);
+    /// The sessions `launch`'s pool runs now, by session id.
+    async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String>;
 }
 
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
@@ -222,11 +221,6 @@ pub struct TerminalActuator<P: ?Sized> {
     home: String,
     staged: StagedFacts<TerminalLaunchFacts>,
     briefs: AwaitedBriefs,
-    /// When a failed release is tried again, and how many tries it gets.
-    release_backoff: RetryBackoff,
-    release_limit: u32,
-    /// Each launch's failed releases in a row, in memory: a restart tries again from none.
-    release_failures: Mutex<BTreeMap<String, u32>>,
 }
 
 /// What a launch's environment does to it at teardown.
@@ -246,41 +240,12 @@ impl<P: ?Sized> TerminalActuator<P> {
         home: impl Into<String>,
         staged: StagedFacts<TerminalLaunchFacts>,
     ) -> Self {
-        Self {
-            provider,
-            records,
-            reads,
-            home: home.into(),
-            staged,
-            briefs: AwaitedBriefs::default(),
-            release_backoff: PROVISIONING_RETRY_BACKOFF,
-            release_limit: LOCAL_RETRY_LIMIT,
-            release_failures: Mutex::default(),
-        }
-    }
-
-    /// Tries a failed release again after `backoff`, at most `limit` times in all.
-    pub fn with_release_retry(mut self, backoff: RetryBackoff, limit: u32) -> Self {
-        self.release_backoff = backoff;
-        self.release_limit = limit;
-        self
+        Self { provider, records, reads, home: home.into(), staged, briefs: AwaitedBriefs::default() }
     }
 
     /// The launches waiting on what their last try found missing.
     pub fn awaited_briefs(&self) -> AwaitedBriefs {
         self.briefs.clone()
-    }
-
-    /// Counts a failed release of `name`: how many in a row, this one included.
-    fn release_failed(&self, name: &str) -> u32 {
-        let mut failures = self.release_failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let failed = failures.entry(name.to_owned()).or_default();
-        *failed += 1;
-        *failed
-    }
-
-    fn release_done(&self, name: &str) {
-        self.release_failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
     }
 
     fn record(&self, name: &str) -> Result<TerminalRecord, Cause> {
@@ -318,14 +283,6 @@ impl<P: ?Sized> TerminalActuator<P> {
             RecipeOf::of(loaded.spec().recipe.value()).map_err(|error| transient(format!("environment {}: {error}", environment.name)))?;
         Ok(EnvironmentTeardown { ended: !loaded.state().live(), ends_processes: recipe.teardown_ends_processes() })
     }
-
-    /// Whether the vessel `request` is held for, if any, has ended.
-    fn vessel_ended(&self, request: &TerminalSessionRequest) -> Result<bool, Cause> {
-        let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(false) };
-        self.reads
-            .read(|read| Ok(has_ended::<VesselKind>(read, vessel, &self.home)?))
-            .map_err(|error| transient(format!("read vessel {vessel}: {error}")))
-    }
 }
 
 #[async_trait]
@@ -342,43 +299,42 @@ where
 
     async fn realise(&self, name: &str, _: &TerminalSessionRequest) -> Result<String, ProviderFailure> {
         let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
+        // Awaited before it looks: an adoption signalled while this try runs finds it, and its
+        // recheck is made once the try has ended.
+        self.briefs.await_brief(name);
         match self.provider.launch_waits_for(&record).await {
-            Ok(None) => self.briefs.arrived(name),
-            Ok(Some(missing)) => {
-                self.briefs.await_brief(name);
-                return Err(ProviderFailure::new(transient(missing), true));
-            }
+            Ok(None) => {}
+            Ok(Some(missing)) => return Err(ProviderFailure::new(transient(missing), true)),
             Err(message) => return Err(ProviderFailure::new(transient(message), true)),
         }
         match self.provider.launch(&record).await {
             Ok(launched) => {
+                self.briefs.arrived(name);
                 self.staged.stage(name, stored_facts(&launched.facts));
                 self.records.observations().update(name, |observation| observation.launch_command = Some(launched.launch_command));
                 Ok(launched.session_id)
             }
-            Err(LaunchFailure { message, retryable: true }) => {
-                self.briefs.await_brief(name);
-                Err(ProviderFailure::new(transient(message), true))
-            }
+            Err(LaunchFailure { message, retryable: true }) => Err(ProviderFailure::new(transient(message), true)),
             // The launch gives up: its holder renews it once what failed is fixed.
             Err(LaunchFailure { message, retryable: false }) => {
+                self.briefs.arrived(name);
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }
         }
     }
 
-    async fn release(&self, name: &str, request: &TerminalSessionRequest, identity: Option<&str>) -> Result<(), ProviderFailure> {
-        let failed = |message: String| ProviderFailure::new(transient(message), true);
+    /// A kill or cleanup that fails leaves the session to its environment's teardown, when that
+    /// ends its processes, and to this home's terminal orphan sweep.
+    async fn release(&self, name: &str, request: &TerminalSessionRequest, identity: Option<&str>) -> Result<(), Unreleased> {
         self.records.observations().forget(name);
         self.briefs.arrived(name);
-        let environment = self.environment_teardown(request).map_err(|cause| ProviderFailure::new(cause, true))?;
+        let environment = self.environment_teardown(request).map_err(Unreleased::Left)?;
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
-            self.release_done(name);
             return Ok(());
         }
-        let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
+        let record = self.record(name).map_err(Unreleased::Left)?;
         let mut errors = Vec::new();
         if let Some(session_id) = identity {
             self.provider.settle_turn(session_id).await;
@@ -395,36 +351,10 @@ where
         if let Err(error) = self.provider.cleanup_artifacts(&record).await {
             errors.push(error);
         }
-        if errors.is_empty() {
-            self.release_done(name);
-            return Ok(());
+        match errors.is_empty() {
+            true => Ok(()),
+            false => Err(Unreleased::Left(transient(errors.join("; ")))),
         }
-        let errors = errors.join("; ");
-        // A crew's session whose vessel ended goes with its environment, whose release waits
-        // for it: one that cannot be reached here, as when its environment was not adopted after
-        // a restart, is removed by that teardown, when the teardown ends its processes.
-        if environment.ends_processes && self.vessel_ended(request).map_err(|cause| ProviderFailure::new(cause, true))? {
-            warn!(session = name, %errors, "a session of an ended vessel is left to its environment's teardown");
-            self.release_done(name);
-            return Ok(());
-        }
-        // Nothing else ends it: tried again on time, a bounded number of times, after which a
-        // person is told its process may still run, and it is released so its holders' teardown
-        // goes on.
-        let failures = self.release_failed(name);
-        if failures >= self.release_limit {
-            let reason = format!(
-                "the session's release failed {failures} times ({errors}); its process may still be running on {}. Check it and stop it by hand.",
-                record.environment
-            );
-            warn!(session = name, %errors, failures, "a session's release gave up; it may still be running");
-            self.provider.left_running(&record, &reason).await;
-            self.release_done(name);
-            return Ok(());
-        }
-        let delay = chrono::Duration::from_std(self.release_backoff.delay(failures)).unwrap_or_else(|_| chrono::Duration::days(1));
-        let retry_at = Timestamp::from_datetime(&(flotilla_resources::clock::now() + delay));
-        Err(ProviderFailure { retry_at: Some(retry_at), ..failed(errors) })
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -525,9 +455,10 @@ pub async fn retry_on_adoption<P>(
             }
         };
         for record in live.iter().filter(|record| waiting.contains(&record.name)) {
+            // It stays awaited until a try starts it: a recheck made while one runs is made again
+            // once it ends.
             match provider.launch_waits_for(record).await {
                 Ok(None) => {
-                    awaited.arrived(&record.name);
                     if rechecks.send(record.name.clone()).await.is_err() {
                         return;
                     }

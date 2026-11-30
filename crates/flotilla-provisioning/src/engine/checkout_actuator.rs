@@ -41,7 +41,7 @@ use tracing::warn;
 use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host, CloneFailure},
-    controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Unreleased, Usability},
     environment_actuator::state_of,
     launch_log::StagedFacts,
     reads::StoreReads,
@@ -951,13 +951,14 @@ where
         Ok(request.path.clone())
     }
 
-    async fn release(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), ProviderFailure> {
-        self.release_as(name, request, false).await
+    /// A removal not made is held: its work is a person's to rule on, or waits on its host's facts.
+    async fn release(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
+        self.release_as(name, request, false).await.map_err(|failure| Unreleased::Held(failure.cause))
     }
 
     /// A person ruled it archived: it is archived and removed, whatever its integration says.
-    async fn release_ruled(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), ProviderFailure> {
-        self.release_as(name, request, true).await
+    async fn release_ruled(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
+        self.release_as(name, request, true).await.map_err(|failure| Unreleased::Held(failure.cause))
     }
 
     fn followed(&self) -> Vec<KindCode> {

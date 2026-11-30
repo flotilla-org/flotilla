@@ -935,6 +935,20 @@ fn spawn_controller_loops(
     });
     // #3964: each access's delivery status, removed with its place or convoy.
     controllers.extend(spawn_access_delivery_controller(&state));
+    let sweeping = Arc::clone(&state);
+    controllers.push(spawn_periodic_task(
+        "requester orphan sweep",
+        access_layer::status::REQUESTER_ORPHAN_SWEEP_INTERVAL,
+        PeriodicTaskStart::AfterInterval,
+        move || {
+            let state = Arc::clone(&sweeping);
+            async move {
+                for error in access_layer::status::sweep_requester_orphans(&state).await {
+                    warn!(%error, "requester orphan sweep failed; will retry");
+                }
+            }
+        },
+    ));
     controllers
 }
 
@@ -1143,7 +1157,8 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
 
 /// The TerminalSession controller (#3108): the single writer of this home's terminal launches,
 /// starting each in its environment's terminal pool and killing it once its holder has ended. This
-/// host's probe looks at the running launches at an interval, pushing each one it finds ended.
+/// host's probe looks at the running launches at an interval, pushing each one it finds ended, and
+/// its orphan sweep kills what an ended launch left running.
 fn spawn_terminal_controller(
     state: &Arc<ControllerRuntimeState>,
     engine: &ProvisioningLifecycles,
@@ -1154,6 +1169,7 @@ fn spawn_terminal_controller(
         reads::StoreReads,
         terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
     };
+    use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
     let provider = Arc::new(TerminalControllerRuntime { state: Arc::clone(state) });
@@ -1175,6 +1191,20 @@ fn spawn_terminal_controller(
                 caller("terminal adoption waits"),
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adopted, rechecks),
             )));
+            let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
+            tasks.push(spawn_periodic_task(
+                "terminal orphan sweep",
+                TERMINAL_ORPHAN_SWEEP_INTERVAL,
+                PeriodicTaskStart::AfterInterval,
+                move || {
+                    let (provider, records) = (Arc::clone(&orphans), Arc::clone(&orphan_records));
+                    async move {
+                        for error in sweep_terminal_orphans(&*records, &provider).await {
+                            warn!(%error, "terminal orphan sweep failed; will retry");
+                        }
+                    }
+                },
+            ));
             let probe = TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress());
             tasks.push(tokio::spawn(attributed(caller("TerminalProbe"), probe.run(TERMINAL_PROBE_EVERY))));
             Some(tokio::spawn(counted(state, "engine TerminalSession", reported(controller.run_with(backing_events, recheck_events)))))
