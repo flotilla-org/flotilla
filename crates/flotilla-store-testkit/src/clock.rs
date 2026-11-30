@@ -50,3 +50,9 @@ impl Clock for PausedClock {
         self.origin + Duration::from_std(self.started.elapsed()).expect("paused time fits")
     }
 }
+
+/// A fixed instant for fixtures of pure data (replica sync stamps, observation times) that need a
+/// timestamp and no running clock.
+pub fn fixed_now() -> DateTime<Utc> {
+    "2026-01-01T00:00:00Z".parse().expect("fixed instant")
+}

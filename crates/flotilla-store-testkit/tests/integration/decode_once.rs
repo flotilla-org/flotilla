@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
 use flotilla_protocol::NodeId;
 use flotilla_resources::{ApiPaths, InputMeta, ObjectMeta, ReplicationClass, Resource, ResourceObject, StatusPatch, WatchStart};
 use flotilla_store::{replica::StoredReplicaEventKind, ResourceBackend, ResourceKind, SerializedResource, StoreExt, StoreQuery};
@@ -99,7 +98,7 @@ fn replica_object<const ID: usize>(name: &str) -> ResourceObject<Probe<ID>> {
             owner_references: Vec::new(),
             finalizers: Vec::new(),
             deletion_timestamp: None,
-            creation_timestamp: Utc::now(),
+            creation_timestamp: flotilla_store_testkit::fixed_now(),
             merge: None,
         },
         spec: spec(name),
@@ -162,7 +161,13 @@ fn typed_reads_decode_each_row_once(tc: hegel::TestCase) {
         for name in &replica_names {
             backend
                 .store()
-                .apply_replica_typed(&origin, NAMESPACE, StoredReplicaEventKind::Added, &replica_object::<ID>(name), Utc::now())
+                .apply_replica_typed(
+                    &origin,
+                    NAMESPACE,
+                    StoredReplicaEventKind::Added,
+                    &replica_object::<ID>(name),
+                    flotilla_store_testkit::fixed_now(),
+                )
                 .await
                 .expect("apply replica");
         }
@@ -212,7 +217,7 @@ fn typed_reads_decode_each_row_once(tc: hegel::TestCase) {
 // Behaviour (#3154, ADR 0047): raw readers receive the stored spec tree as
 // written, so a field this generation does not know survives a raw read for
 // pass-through; typed readers decode the same row into the registered type.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn raw_reads_keep_unknown_fields_and_typed_reads_ignore_them() {
     const ID: usize = 3;
     for store in [Store::Memory] {
@@ -226,7 +231,14 @@ async fn raw_reads_keep_unknown_fields_and_typed_reads_ignore_them() {
         };
         backend
             .store()
-            .apply_replica_raw(kind, &NodeId::new("decode-origin"), NAMESPACE, StoredReplicaEventKind::Added, &object, Utc::now())
+            .apply_replica_raw(
+                kind,
+                &NodeId::new("decode-origin"),
+                NAMESPACE,
+                StoredReplicaEventKind::Added,
+                &object,
+                flotilla_store_testkit::fixed_now(),
+            )
             .await
             .expect("apply replica with an unknown field");
 
@@ -242,7 +254,7 @@ async fn raw_reads_keep_unknown_fields_and_typed_reads_ignore_them() {
 
 // Behaviour (#3154): a stored `status: null` decodes to no status on the typed
 // path, exactly as an absent status does, in both stores.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn typed_reads_decode_null_status_as_none() {
     const ID: usize = 4;
     for store in [Store::Memory] {
@@ -256,7 +268,14 @@ async fn typed_reads_decode_null_status_as_none() {
         };
         backend
             .store()
-            .apply_replica_raw(kind, &NodeId::new("decode-origin"), NAMESPACE, StoredReplicaEventKind::Added, &object, Utc::now())
+            .apply_replica_raw(
+                kind,
+                &NodeId::new("decode-origin"),
+                NAMESPACE,
+                StoredReplicaEventKind::Added,
+                &object,
+                flotilla_store_testkit::fixed_now(),
+            )
             .await
             .expect("apply replica with a null status");
 

@@ -55,7 +55,7 @@ async fn person_inboxes_follow_the_projects_changes() {
 // them, so a home's stores close with it.
 #[test]
 fn a_followed_namespace_frees_its_backend_with_its_runtime() {
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let backend = runtime.block_on(async {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         designate_fleet(&backend, NAMESPACE).await;

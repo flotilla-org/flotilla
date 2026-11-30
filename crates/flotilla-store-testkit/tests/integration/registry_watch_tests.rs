@@ -114,7 +114,7 @@ fn generated_merged_watch_membership(tc: hegel::TestCase) {
 }
 
 // Pin the final-replica removal and tombstone failures independently of seeds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn merged_watch_removes_last_replica_and_preserves_surviving_sources() {
     for backend in [ResourceBackend::new(flotilla_store_testkit::memory_backend())] {
         contract(backend, &[0, 0, 2, 1, 3, 6, 0, 7, 4, 0, 1, 5, 6]).await;
@@ -124,7 +124,7 @@ async fn merged_watch_removes_last_replica_and_preserves_surviving_sources() {
 // #2523: changes queued after snapshot capture but before the consumer applies
 // it must still be replayed. The initial member is removed and a different
 // member arrives, so either dropping a deletion or an addition fails this test.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn merged_watch_replays_changes_queued_during_bootstrap() {
     for backend in [ResourceBackend::new(flotilla_store_testkit::memory_backend())] {
         let source = ResourceBackend::new(flotilla_store_testkit::memory_backend());
@@ -134,10 +134,10 @@ async fn merged_watch_replays_changes_queued_during_bootstrap() {
         let after =
             source.using::<Project>("flotilla").create(&InputMeta::builder().name("after".into()).build(), &spec).await.expect("after");
         let writer = backend.replica_writer::<Project>(NodeId::new("remote"), "flotilla");
-        writer.apply(WatchEvent::Added(before.clone()), chrono::Utc::now()).await.expect("initial replica");
+        writer.apply(WatchEvent::Added(before.clone()), flotilla_store_testkit::fixed_now()).await.expect("initial replica");
         let mut watch = watch_resource_kind_including_replicas(&backend, "flotilla", "projects").await.expect("watch initial snapshot");
-        writer.apply(WatchEvent::Deleted(before), chrono::Utc::now()).await.expect("bootstrap deletion");
-        writer.apply(WatchEvent::Added(after), chrono::Utc::now()).await.expect("bootstrap arrival");
+        writer.apply(WatchEvent::Deleted(before), flotilla_store_testkit::fixed_now()).await.expect("bootstrap deletion");
+        writer.apply(WatchEvent::Added(after), flotilla_store_testkit::fixed_now()).await.expect("bootstrap arrival");
         let mut view = BTreeSet::new();
         for initial in &watch.initial {
             apply(&mut view, initial);

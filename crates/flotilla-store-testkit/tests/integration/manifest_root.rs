@@ -1,4 +1,3 @@
-use chrono::Utc;
 use flotilla_resources::{
     DocumentKey, DocumentPhase, DocumentState, InputMeta, ManifestRoot, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction,
     ResourceError,
@@ -26,7 +25,7 @@ async fn contract(backend: ResourceBackend) {
             live_hash: Some("live".into()),
             desired_hash: Some("desired".into()),
             baseline_hash: Some("baseline".into()),
-            observed_at: Utc::now(),
+            observed_at: flotilla_store_testkit::fixed_now(),
             resolved_token: None,
             resolution_outcome: None,
             removed_in: None,
@@ -44,7 +43,7 @@ async fn contract(backend: ResourceBackend) {
     assert!(decoded.status.expect("status").documents.contains_key(&key));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn in_memory_contract() {
     contract(ResourceBackend::new(InMemoryBackend::default())).await;
 }

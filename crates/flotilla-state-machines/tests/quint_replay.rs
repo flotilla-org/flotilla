@@ -89,7 +89,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
     path::Path,
-    time::Instant,
 };
 
 use flotilla_schema::{Address, Timestamp};
@@ -1765,7 +1764,6 @@ fn replay_quint_itf_traces() {
         .map(|entry| entry.expect("entry").path())
         .collect();
     paths.sort();
-    let started = Instant::now();
     for path in paths {
         let file = path.file_name().expect("file name").to_string_lossy().into_owned();
         if !file.ends_with(".itf.json") {
@@ -1785,7 +1783,7 @@ fn replay_quint_itf_traces() {
         eprintln!("{name:>20}: {tally}");
         total.add(tally);
     }
-    eprintln!("{:>20}: {total} in {:.1?}", "replayed", started.elapsed());
+    eprintln!("{:>20}: {total}", "replayed");
     for ((name, _), tally) in scenarios.iter().zip(&tallies) {
         assert!(tally.traces > 0, "{name} supplied no traces in {directory}");
     }

@@ -21,7 +21,7 @@ macro_rules! contract {
             // including optimistic concurrency, no-ops, metadata and watch replay.
             #[rstest::rstest]
             #[case("memory")]
-            #[tokio::test]
+            #[tokio::test(start_paused = true)]
             async fn shared_contract(#[case] adapter: &str, #[values(0, 1, 2, 3, 4, 5, 6, 7, 8)] scenario: u8) {
                 let backend = backend(adapter).await;
                 match scenario {
@@ -46,7 +46,7 @@ contract!(convoy, ConvoyFixture);
 // through every adapter, while an unobserved handle has no counters attached.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn read_observers_cross_the_store_trait(#[case] adapter: &str) {
     let plain = backend(adapter).await;
     let observed = plain.clone().with_read_counts();
@@ -67,7 +67,7 @@ async fn read_observers_cross_the_store_trait(#[case] adapter: &str) {
 // API spells them; replica-inclusive reads keep the same classification.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn read_operations_classify_selectors(#[case] adapter: &str) {
     use flotilla_store::StoreQuery;
     let plain = backend(adapter).await;
@@ -114,7 +114,7 @@ async fn read_operations_classify_selectors(#[case] adapter: &str) {
 }
 
 // Default refusal messages describe the port.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unsupported_defaults_are_neutral() {
     let memory = ResourceBackend::new(InMemoryBackend::default());
     assert_eq!(memory.store().unsupported_operation("replicas"), ResourceError::invalid("this store does not support replicas"));
@@ -125,7 +125,7 @@ async fn unsupported_defaults_are_neutral() {
 // replaced a list-and-find with `get_all` keep choosing the same copy.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn get_all_orders_provenances_like_list(#[case] adapter: &str) {
     use flotilla_protocol::NodeId;
     use flotilla_store::StoreExt;
@@ -140,7 +140,7 @@ async fn get_all_orders_provenances_like_list(#[case] adapter: &str) {
         }
         let listed = peer.using::<Convoy>("flotilla").list().await.expect("peer list");
         backend
-            .replace_replicas_typed::<Convoy>(&NodeId::new(origin), "flotilla", &listed, chrono::Utc::now(), None)
+            .replace_replicas_typed::<Convoy>(&NodeId::new(origin), "flotilla", &listed, flotilla_store_testkit::fixed_now(), None)
             .await
             .expect("replicas");
     }
@@ -166,7 +166,7 @@ async fn get_all_orders_provenances_like_list(#[case] adapter: &str) {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_burst_recovers_in_memory() {
     assert_replica_burst_recovers(ResourceBackend::new(InMemoryBackend::default())).await;
 }
@@ -175,7 +175,7 @@ async fn replica_burst_recovers_in_memory() {
 // not mean zero calls. All adapters obey the same accounting contract.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn read_counts_include_missing_gets(#[case] adapter: &str) {
     let plain = backend(adapter).await;
     let counted = plain.with_read_counts();
@@ -187,7 +187,7 @@ async fn read_counts_include_missing_gets(#[case] adapter: &str) {
 // a subject under the same or different relationships (#3171).
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn duplicate_collection_values(#[case] adapter: &str) {
     use flotilla_store::StoreQuery;
     let backend = backend(adapter).await;
@@ -207,13 +207,13 @@ async fn duplicate_collection_values(#[case] adapter: &str) {
         subject.clone(),
         flotilla_protocol::Relationship::Produces,
         SubjectDiscoverySource::Operator,
-        chrono::Utc::now(),
+        flotilla_store_testkit::fixed_now(),
     );
     status.discover_subject(
         subject.clone(),
         flotilla_protocol::Relationship::Supersedes,
         SubjectDiscoverySource::Operator,
-        chrono::Utc::now(),
+        flotilla_store_testkit::fixed_now(),
     );
     status.subjects.push(status.subjects[0].clone());
     let updated =
@@ -223,7 +223,7 @@ async fn duplicate_collection_values(#[case] adapter: &str) {
         .replica_writer::<Convoy>(origin, "remote")
         .replace(
             &ResourceList { items: vec![updated.clone()], resource_version: updated.metadata.resource_version.clone(), generation: None },
-            chrono::Utc::now(),
+            flotilla_store_testkit::fixed_now(),
         )
         .await
         .expect("apply duplicate replica subjects");
@@ -266,7 +266,7 @@ async fn duplicate_collection_values(#[case] adapter: &str) {
 // valid objects on both sides still apply, and a corrected delivery clears it.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_batch_quarantines_one_object(#[case] adapter: &str, #[values(false, true)] snapshot: bool) {
     use flotilla_store::{SerializedResource, StoreExt};
     let backend = backend(adapter).await;
@@ -281,7 +281,7 @@ async fn replica_batch_quarantines_one_object(#[case] adapter: &str, #[values(fa
     let rejected = objects[1].clone();
     let origin = flotilla_protocol::NodeId::new("peer");
     let kind = ResourceKind::of::<Convoy>();
-    let at = chrono::Utc::now();
+    let at = flotilla_store_testkit::fixed_now();
     if snapshot {
         backend
             .store()
@@ -364,7 +364,7 @@ async fn replica_batch_quarantines_one_object(#[case] adapter: &str, #[values(fa
 // subsequently clears the remaining rejected name for the same origin.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_snapshot_quarantine_pruning_is_bucket_scoped(#[case] adapter: &str) {
     use flotilla_store::SerializedResource;
     let backend = backend(adapter).await;
@@ -376,7 +376,7 @@ async fn replica_snapshot_quarantine_pruning_is_bucket_scoped(#[case] adapter: &
         .unwrap();
     let kind = ResourceKind::of::<Convoy>();
     let origin = flotilla_protocol::NodeId::new("peer");
-    let at = chrono::Utc::now();
+    let at = flotilla_store_testkit::fixed_now();
     for name in [first, &second] {
         let object = source.using::<Convoy>("flotilla").create(&ConvoyFixture::meta(name), &ConvoyFixture::spec()).await.unwrap();
         let mut object = flotilla_store::transcode::<_, ResourceObject<SerializedResource>>(object).unwrap();
@@ -400,7 +400,7 @@ async fn replica_snapshot_quarantine_pruning_is_bucket_scoped(#[case] adapter: &
 // response, first Added event and stored object all carry the same decision.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn admission_placement_is_published_with_convoy(#[case] adapter: &str) {
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
     use flotilla_resources::convoy::ADMISSION_PLACEMENT_ANNOTATION;
@@ -466,7 +466,7 @@ async fn admission_placement_is_published_with_convoy(#[case] adapter: &str) {
 // canonical write; equality of canonical specs must not cause update loops.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn legacy_environment_instance_survives_read_write_and_noop(#[case] adapter: &str, #[values(false, true)] direct: bool) {
     let backend = backend(adapter).await;
     let meta = InputMeta::builder()
@@ -507,7 +507,7 @@ async fn legacy_environment_instance_survives_read_write_and_noop(#[case] adapte
 // (An HTTP backend authors no definitions, so this runs on the local adapters.)
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn built_in_definitions_are_read_from_the_code_and_never_written(#[case] adapter: &str) {
     use flotilla_resources::{builtins::builtin_definitions, ImageLayer, WorkflowTemplate};
     let backend = backend(adapter).await;

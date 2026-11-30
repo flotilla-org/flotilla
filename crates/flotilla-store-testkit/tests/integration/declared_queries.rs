@@ -82,7 +82,10 @@ async fn seed(backend: &ResourceBackend) {
         source.using::<Convoy>("flotilla").create(&meta, &convoy_spec("template")).await.unwrap();
     }
     let listed = source.using::<Convoy>("flotilla").list().await.unwrap();
-    backend.replace_replicas_typed::<Convoy>(&NodeId::new("local"), "flotilla", &listed, chrono::Utc::now(), None).await.unwrap();
+    backend
+        .replace_replicas_typed::<Convoy>(&NodeId::new("local"), "flotilla", &listed, flotilla_store_testkit::fixed_now(), None)
+        .await
+        .unwrap();
 }
 async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
     // The Environment admission query must have the same candidate cover on
@@ -216,7 +219,13 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
         .unwrap();
     let peer_rows = peer.using::<Project>("flotilla").list().await.unwrap();
     authority
-        .replace_replicas_typed::<Project>(&NodeId::new("membership-peer"), "flotilla", &peer_rows, chrono::Utc::now(), None)
+        .replace_replicas_typed::<Project>(
+            &NodeId::new("membership-peer"),
+            "flotilla",
+            &peer_rows,
+            flotilla_store_testkit::fixed_now(),
+            None,
+        )
         .await
         .unwrap();
     let observed = backend.clone().with_read_counts();
@@ -252,7 +261,7 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
             &NodeId::new("membership-peer"),
             "flotilla",
             &flotilla_resources::ResourceList { items: vec![], resource_version: "0".into(), generation: None },
-            chrono::Utc::now(),
+            flotilla_store_testkit::fixed_now(),
             None,
         )
         .await
@@ -424,7 +433,7 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
             &NodeId::new("null-source"),
             "flotilla",
             &serde_json::from_value(raw).unwrap(),
-            chrono::Utc::now(),
+            flotilla_store_testkit::fixed_now(),
             None,
         )
         .await
@@ -708,7 +717,7 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
             &NodeId::new("peer"),
             "flotilla",
             &peer.using::<flotilla_resources::Project>("flotilla").list().await.unwrap(),
-            chrono::Utc::now(),
+            flotilla_store_testkit::fixed_now(),
             None,
         )
         .await
@@ -799,7 +808,7 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
             &NodeId::new("local"),
             "flotilla",
             &flotilla_resources::ResourceList { items: vec![], resource_version: "0".into(), generation: None },
-            chrono::Utc::now(),
+            flotilla_store_testkit::fixed_now(),
             None,
         )
         .await
@@ -811,7 +820,7 @@ async fn contract(backend: &ResourceBackend, authority: &ResourceBackend) {
         .items
         .is_empty());
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shared_query_contract() {
     let memory = ResourceBackend::new(InMemoryBackend::default());
     for backend in [&memory] {

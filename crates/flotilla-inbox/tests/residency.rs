@@ -524,6 +524,8 @@ async fn watch_reads_do_not_take_inbox_writer_lock() {
     let writer = backend.clone();
     let task = tokio::spawn(async move { writer.enqueue(spec()).await });
     ready.await.unwrap();
+    // The writer is parked on a thread the runtime counts as running, so paused time would not
+    // bound the watch; real time does.
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), backend.watch(&inbox(), None)).await;
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
@@ -686,17 +688,11 @@ async fn watch_lag_crosses_pages_and_restart() {
 // unconsumed buffered entries, and resumes through multiple source pages.
 #[tokio::test]
 async fn watch_lag_survives_sqlite_connection_restart() {
-    struct File(std::path::PathBuf);
-    impl Drop for File {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let file = File(std::env::temp_dir().join(format!("inbox-watch-{}-{unique}.sqlite", std::process::id())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("inbox-watch.sqlite");
     let open = || {
         CountingLog::new(Arc::new(StoreHandle::new(
-            Store::open(Connection::open(&file.0).unwrap(), "test", flotilla_state_machines::kinds().unwrap()).unwrap(),
+            Store::open(Connection::open(&file).unwrap(), "test", flotilla_state_machines::kinds().unwrap()).unwrap(),
         )))
     };
     let evidence = Arc::new(Evidence::default());

@@ -118,12 +118,18 @@ async fn contract(reader: ResourceBackend, writer: ResourceBackend) {
     let local = convoys.create(&meta, &convoy_spec("template")).await.unwrap();
     writer
         .replica_writer::<Convoy>(NodeId::new("local-root"), "flotilla")
-        .replace(&ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None }, chrono::Utc::now())
+        .replace(
+            &ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None },
+            flotilla_store_testkit::fixed_now(),
+        )
         .await
         .unwrap();
     writer
         .replica_writer::<Convoy>(NodeId::new("remote-root"), "flotilla")
-        .replace(&ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None }, chrono::Utc::now())
+        .replace(
+            &ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None },
+            flotilla_store_testkit::fixed_now(),
+        )
         .await
         .unwrap();
     let gap = Arc::new(AtomicBool::new(false));
@@ -182,7 +188,7 @@ async fn contract(reader: ResourceBackend, writer: ResourceBackend) {
     for root in ["local-root", "remote-root"] {
         writer
             .replica_writer::<Convoy>(NodeId::new(root), "flotilla")
-            .replace(&ResourceList { items: vec![], resource_version: "2".into(), generation: None }, chrono::Utc::now())
+            .replace(&ResourceList { items: vec![], resource_version: "2".into(), generation: None }, flotilla_store_testkit::fixed_now())
             .await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
@@ -232,7 +238,10 @@ async fn contract(reader: ResourceBackend, writer: ResourceBackend) {
     replica.spec.display_name = "Remote".into();
     writer
         .replica_writer::<flotilla_resources::Project>(NodeId::new("remote-root"), "flotilla")
-        .replace(&ResourceList { items: vec![replica], resource_version: "100".into(), generation: None }, chrono::Utc::now())
+        .replace(
+            &ResourceList { items: vec![replica], resource_version: "100".into(), generation: None },
+            flotilla_store_testkit::fixed_now(),
+        )
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
@@ -241,7 +250,7 @@ async fn contract(reader: ResourceBackend, writer: ResourceBackend) {
     assert_eq!(serde_json::to_value(actual.to_k8s_object()).unwrap(), serde_json::to_value(expected.to_k8s_object()).unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn memory_watch_view_contract() {
     let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("local-root"));
     contract(backend.clone(), backend).await;

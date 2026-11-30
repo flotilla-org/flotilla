@@ -6,7 +6,6 @@ use std::{
     collections::BTreeMap,
 };
 
-use chrono::Utc;
 use flotilla_protocol::NodeId;
 use flotilla_resources::{Convoy, ConvoySpec, InputMeta, WatchEvent, WatchStart};
 use flotilla_store::ResourceBackend;
@@ -99,7 +98,7 @@ async fn delivered_watch_allocation_workload() {
         assert!(matches!(&replay_event, WatchEvent::Added(delivered) if delivered.spec == spec));
         let writer = backend.replica_writer::<Convoy>(NodeId::new("remote"), "replica-allocation");
         let mut replica = backend.including_replicas::<Convoy>("replica-allocation").watch().await.expect("replica watch");
-        writer.apply(WatchEvent::Added(object), Utc::now()).await.expect("replicate");
+        writer.apply(WatchEvent::Added(object), flotilla_store_testkit::fixed_now()).await.expect("replicate");
         let (replica_event, replica_cost) = measured(&format!("{name}/replica"), replica.next()).await;
         let replica_event = replica_event.expect("replica").expect("decode");
         assert!(replica_cost.0 < legacy_cost.0 && replica_cost.1 < legacy_cost.1, "replica delivery avoids the JSON-tree clone");
