@@ -1284,6 +1284,7 @@ async fn a_session_without_an_endpoint_has_an_unreachable_cleat_facet_with_a_rea
     terminals.ready(&unobserved, "cleat-7", &TerminalLaunchFacts::default());
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1306,6 +1307,7 @@ async fn the_cleat_facet_names_the_fields_wheelhouses_publication_recipe_reads()
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1566,8 +1568,13 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
         convoys.path().link(convoy, linked, operator, "alice").await.unwrap();
     }
     convoys.path().unlink(&launched[0], &dropped, "alice").await.unwrap();
-    let router =
-        HttpRouter::builder().backend(backend).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+    let router = HttpRouter::builder()
+        .reads(super::reads_over(&backend))
+        .backend(backend)
+        .table_store(service)
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
