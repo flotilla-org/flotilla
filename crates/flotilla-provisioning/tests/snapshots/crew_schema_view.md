@@ -4,6 +4,7 @@ Kind tables only; the shared tables are in `crew.sql`.
 
 | Table | Role | Columns | From enum expansion | Child tables | Indexes |
 |---|---|--:|---|---|---|
+| `process` | root | 24 | 2: `ending` 2 | – | `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
 | `terminal_launch_facts` | root | 8 | – | – | – |
 | `terminal_session` | root | 28 | 8: `source` 6, `ending` 2 | `terminal_session_env` (child) | `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
 | `terminal_session_env` | child | 3 | – | – | – |
@@ -14,6 +15,7 @@ Tables wider than 30 columns:
 - none
 
 States with data (one label column, then data shared by name across the labels):
+- `process`.`state`: label `state` and `state_since`; data columns `failures`, `last_failure_at`, `last_failure_cause_category`, `last_failure_cause_detail`, `last_failure_retryable`, `identity`, `ending`, `ending_reason`, `cause_category`, `cause_detail`; data tables –
 - `terminal_session`.`state`: label `state` and `state_since`; data columns `failures`, `last_failure_at`, `last_failure_cause_category`, `last_failure_cause_detail`, `last_failure_retryable`, `identity`, `ending`, `ending_reason`, `cause_category`, `cause_detail`; data tables –
 - `vessel`.`state`: label `state` and `state_since`; data columns `failures`, `last_failure_at`, `last_failure_cause_category`, `last_failure_cause_detail`, `last_failure_retryable`, `identity`, `ending`, `ending_reason`, `cause_category`, `cause_detail`; data tables –
 
@@ -21,6 +23,9 @@ Interned column domains:
 
 | Table | Column | Domain |
 |---|---|---|
+| `process` | `launch_of` | `ln` |
+| `process` | `holder` | `hl` |
+| `process` | `harness` | `ad` |
 | `terminal_launch_facts` | `agent_adapter` | `ad` |
 | `terminal_session` | `launch_of` | `ln` |
 | `terminal_session` | `holder` | `hl` |

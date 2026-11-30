@@ -78,6 +78,7 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         image_build::ImageBuild,
         launch_facts::EnvironmentLaunchFacts,
         manifest_root::ManifestRoot,
+        process::Process,
         terminal_session::TerminalSession,
     };
     use flotilla_state_machines::machines::{
@@ -101,6 +102,7 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         .companion::<Checkout, CheckoutFacts>()
         .companion::<Checkout, CheckoutIntegration>()
         .with::<TerminalSession>()
+        .with::<Process>()
         .with::<Vessel>()
         .with::<AccountBinding>()
         .with::<ManifestRoot>()
