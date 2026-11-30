@@ -79,7 +79,7 @@ impl ChangeRequestQueryPort for NoCooldownForgeReads {
 async fn distinct_cooldowns_block_all_observation_reads() {
     let source =
         ProviderChangeRequestObservationSource::new(ResourceBackend::new(InMemoryBackend::default()), Arc::new(NoCooldownForgeReads));
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let timed = |seconds| ObservationError::RateLimited {
         budget: "test".into(),
         retry_at: Some(now + chrono::Duration::seconds(seconds)),
@@ -247,7 +247,7 @@ fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() 
         subject.clone(),
         flotilla_protocol::Relationship::Produces,
         flotilla_resources::SubjectDiscoverySource::Claim,
-        Utc::now(),
+        fixed_time(),
     );
     status.workflow_snapshot = Some(flotilla_resources::WorkflowSnapshot {
         cascade: None,
@@ -271,7 +271,7 @@ fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() 
             owner_references: Vec::new(),
             finalizers: Vec::new(),
             deletion_timestamp: None,
-            creation_timestamp: Utc::now(),
+            creation_timestamp: fixed_time(),
             merge: None,
         },
         spec,
@@ -290,7 +290,7 @@ fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() 
         subject,
         flotilla_protocol::Relationship::Supersedes,
         flotilla_resources::SubjectDiscoverySource::Operator,
-        Utc::now(),
+        fixed_time(),
     );
     assert!(convoy_change_request_credential_refs(&convoy, &requested, &[]).expect("superseded PR").numbers.is_empty());
 }
@@ -360,7 +360,7 @@ impl ChangeRequestTracker for BoundBatchTracker {
                     *number,
                     Ok(flotilla_change_request::observation::parse_gh_observation(
                         r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[]}"#,
-                        Utc::now(),
+                        fixed_time(),
                     )
                     .expect("status")),
                 )
@@ -380,7 +380,7 @@ impl ChangeRequestQueryPort for BoundBatchReads {
 }
 // #3710: a selected merged record is absent from a sibling's bound batch and
 // can be read directly without a provider call. Closed requests still enter it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn merged_record_excluded_from_bound_batch() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository");
@@ -404,10 +404,10 @@ async fn merged_record_excluded_from_bound_batch() {
                 &record.metadata.name,
                 &record.metadata.resource_version,
                 &flotilla_resources::ChangeRequestStatus {
-                    state: flotilla_resources::Observation::known(state, Utc::now()),
+                    state: flotilla_resources::Observation::known(state, fixed_time()),
                     ..flotilla_change_request::observation::parse_gh_observation(
                         r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[]}"#,
-                        Utc::now(),
+                        fixed_time(),
                     )
                     .expect("status")
                 },
@@ -457,7 +457,7 @@ impl ChangeRequestQueryPort for ForgejoWithClone {
 // Conflicting through the host's observation, as a conflicting GitHub request does, so its
 // readiness is conflicting and `$cr.mergeable == conflicting` turn rules fire. With no clone
 // to judge in, Forgejo's false stays unknown and the request is not conflicting.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_forgejo_request_git_finds_conflicting_reads_conflicting() {
     use flotilla_fake_forge::{recorded::ManualClock, FakeForge, ForgeSettings, InProcessClient, MergeStatus, NewPull, RepoRef};
     use flotilla_manifest::projection::{change_request_readiness, ChangeRequestReadiness};
@@ -511,4 +511,8 @@ async fn a_forgejo_request_git_finds_conflicting_reads_conflicting() {
         assert_eq!(status.mergeable.value, judgement);
         assert_eq!(change_request_readiness(&status, false) == ChangeRequestReadiness::Conflicting, conflicting, "{judgement:?}");
     }
+}
+
+fn fixed_time() -> chrono::DateTime<Utc> {
+    chrono::DateTime::from_timestamp(1_780_000_000, 0).expect("timestamp")
 }

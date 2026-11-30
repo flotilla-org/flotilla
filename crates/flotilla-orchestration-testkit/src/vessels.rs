@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning};
 use flotilla_provisioning::engine::{controller::Controller, vessel_actuator::VesselActuator, Lifecycles};
-use flotilla_resources::{lifecycle_reads::LifecycleReads, SystemClock};
+use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::vessel::VesselKind;
 use flotilla_store::ResourceBackend;
@@ -45,8 +45,13 @@ pub fn run_vessels(
     let artifacts = Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(&service)));
     let wake = ConvoyVesselWake::new(namespace, reads, artifacts, Arc::new(OldStoreAccounts::new(backend.clone())));
     let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
-    let controller = Controller::start(lifecycles, Arc::new(VesselActuator::new(planning as _)), Arc::new(SystemClock), service)
-        .expect("vessel controller");
+    let controller = Controller::start(
+        lifecycles,
+        Arc::new(VesselActuator::new(planning as _)),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
+        service,
+    )
+    .expect("vessel controller");
     RunningVessels {
         tasks: vec![
             tokio::spawn(async move {

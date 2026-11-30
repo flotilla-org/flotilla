@@ -9,11 +9,12 @@ use flotilla_provisioning::engine::definitions::EngineDefinitions;
 use flotilla_resources::{
     definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_REVISION_ANNOTATION},
     definitions::{origin, stamp, DefinitionOrigin},
-    Clock, Forge, ForgeKind, ForgeSpec, InputMeta, SystemClock, WorkflowTemplate, MANAGED_BY_LABEL,
+    Clock, Forge, ForgeKind, ForgeSpec, InputMeta, WorkflowTemplate, MANAGED_BY_LABEL,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -121,7 +122,7 @@ async fn contract(backend: &ResourceBackend) {
     assert!(selected.is_empty(), "{:?}", selected.iter().map(|template| &template.metadata.name).collect::<Vec<_>>());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_definition_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
@@ -135,7 +136,7 @@ async fn engine_backend(directory: &tempfile::TempDir) -> ResourceBackend {
     flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
     hold_root(&service).await;
-    let records = EngineDefinitions::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineDefinitions::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     backend
@@ -146,7 +147,7 @@ async fn hold_root(service: &Arc<Service>) {
     use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
     use flotilla_resources::manifest_roots::{ManifestRoots, RootDeclaration};
 
-    let roots = EngineManifestRoots::open(Arc::clone(service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open roots");
+    let roots = EngineManifestRoots::open(Arc::clone(service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open roots");
     let declaration =
         RootDeclaration { host: "alpha".into(), path: "/manifests".into(), source: "project-map".into(), binding: None, ops: false };
     roots.declare(NS, "manifest-0011223344556677", declaration).await.expect("declare");
@@ -155,7 +156,7 @@ async fn hold_root(service: &Arc<Service>) {
 // Behaviour (ADR 0053, ADR 0047): a previous generation's retired image layer still applies on the
 // engine, so its manifest is not refused during the roll, and it is inert: nothing reads it, and a
 // current layer of that name it replaces is removed, as the import drops retired layers.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn on_the_engine_a_retired_layer_applies_and_holds_nothing() {
     let directory = tempfile::tempdir().expect("temp dir");
     let backend = engine_backend(&directory).await;
@@ -170,7 +171,7 @@ async fn on_the_engine_a_retired_layer_applies_and_holds_nothing() {
     assert!(layers.get(name).await.is_err(), "a retired layer is inert");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_definition_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let backend = engine_backend(&directory).await;
@@ -183,7 +184,7 @@ async fn the_engine_keeps_the_definition_contract() {
 // root's documents at one revision are one change however many writes carry them, an unchanged
 // document declared again at that revision writes nothing, and at a new revision it is written
 // again under the new change, which names the root at that revision.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn on_the_engine_one_root_revision_is_one_change() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
@@ -196,7 +197,7 @@ async fn on_the_engine_one_root_revision_is_one_change() {
     hold_root(&service).await;
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(
-        EngineDefinitions::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"),
+        EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"),
     ));
     let forges = backend.definitions::<Forge>(NS);
     let last_change = |name: &str| {
@@ -236,7 +237,7 @@ async fn on_the_engine_one_root_revision_is_one_change() {
 // Behaviour (#4024, ADR 0064): a definition's manifest source is read from the root its change
 // names, by the name the root was declared under. A root declared again after it retired is that
 // name's next generation, so the source read is the live generation's, not the first's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_manifest_definition_reads_the_source_of_its_roots_live_generation() {
     use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
     use flotilla_resources::{
@@ -251,7 +252,7 @@ async fn a_manifest_definition_reads_the_source_of_its_roots_live_generation() {
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+    let clock = Arc::new(PausedClock::start()) as Arc<dyn Clock>;
     let roots = EngineManifestRoots::open(Arc::clone(&service), Arc::clone(&clock)).expect("open roots");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(EngineDefinitions::open(service, clock).expect("open")));
@@ -276,7 +277,7 @@ async fn a_manifest_definition_reads_the_source_of_its_roots_live_generation() {
 // apply carrying one is written under the one live root here with that host and source, and reads
 // back with that root's name; a host no live root here matches with that source, or several do,
 // is refused, each with its own reason.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_apply_stamped_with_a_host_names_the_root_that_host_declares() {
     use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
     use flotilla_resources::manifest_roots::{ManifestRoots, RootDeclaration};
@@ -288,7 +289,7 @@ async fn an_apply_stamped_with_a_host_names_the_root_that_host_declares() {
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+    let clock = Arc::new(PausedClock::start()) as Arc<dyn Clock>;
     let roots = EngineManifestRoots::open(Arc::clone(&service), Arc::clone(&clock)).expect("open roots");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(EngineDefinitions::open(service, clock).expect("open")));
@@ -322,7 +323,7 @@ async fn an_apply_stamped_with_a_host_names_the_root_that_host_declares() {
 // apply stamped with a root only another home holds is refused, naming the root and the home it
 // is declared at; at the root's home the reconciler's write passes, and so does a re-apply of the
 // document it reads back.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_apply_stamped_with_a_root_another_home_holds_is_refused() {
     use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
     use flotilla_resources::{
@@ -340,13 +341,13 @@ async fn an_apply_stamped_with_a_root_another_home_holds_is_refused() {
         let service = Arc::new(Service::open(&directory.path().join(format!("{home}.sqlite")), home, kinds).expect("store"));
         let backend = ResourceBackend::new(InMemoryBackend::default());
         backend.install_engine_records(Arc::new(
-            EngineDefinitions::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"),
+            EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"),
         ));
         (service, backend)
     };
     let (alpha, alpha_backend) = open("alpha");
     let (beta, beta_backend) = open("beta");
-    let roots = EngineManifestRoots::open(Arc::clone(&beta), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open roots");
+    let roots = EngineManifestRoots::open(Arc::clone(&beta), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open roots");
     let declaration =
         RootDeclaration { host: "beta".into(), path: "/manifests".into(), source: "project-map".into(), binding: None, ops: false };
     roots.declare(NS, "manifest-0011223344556677", declaration).await.expect("declare");
@@ -371,12 +372,12 @@ async fn an_apply_stamped_with_a_root_another_home_holds_is_refused() {
         live_hash: Some("h".into()),
         desired_hash: Some("h".into()),
         baseline_hash: Some("h".into()),
-        observed_at: chrono::Utc::now(),
+        observed_at: flotilla_resources::clock::now(),
         resolved_token: None,
         resolution_outcome: None,
         removed_in: None,
     };
-    let pass = PassReport { revision: "r1".into(), complete: true, documents: [(key, state)].into(), at: chrono::Utc::now() };
+    let pass = PassReport { revision: "r1".into(), complete: true, documents: [(key, state)].into(), at: flotilla_resources::clock::now() };
     roots.record_pass(NS, "manifest-0011223344556677", pass).await.expect("record the pass");
     let read = forges.get("lab").await.expect("get");
     forges.apply(&InputMeta::from(&read.metadata), &read.spec).await.expect("a re-apply of the read document");
@@ -386,7 +387,7 @@ async fn an_apply_stamped_with_a_root_another_home_holds_is_refused() {
 // Behaviour (#3108): a definition is written at its home. Another home reads it as that home's,
 // by name and in a listing, and refuses an apply or delete of it there, naming the home, instead
 // of writing a copy of its own or finding nothing to delete; its home writes it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_homes_definition_reads_as_that_homes_and_is_written_only_there() {
     use flotilla_resources::{ResourceError, ResourceProvenance};
     use flotilla_store::{apply_resource_document, delete_resource_kind};
@@ -401,7 +402,7 @@ async fn another_homes_definition_reads_as_that_homes_and_is_written_only_there(
         let service = Arc::new(Service::open(&directory.path().join(format!("{home}.sqlite")), home, kinds).expect("store"));
         let backend = ResourceBackend::new(InMemoryBackend::default());
         backend.install_engine_records(Arc::new(
-            EngineDefinitions::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"),
+            EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"),
         ));
         (service, backend)
     };
@@ -439,7 +440,7 @@ async fn another_homes_definition_reads_as_that_homes_and_is_written_only_there(
 // Behaviour (#3108 item B): every watcher of the definitions on a daemon is woken by one shared
 // follower. Each watcher gets the tick for a write after it subscribed, and once every watcher has
 // gone a new one is still woken.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write() {
     use flotilla_resources::engine_records::KindRecords;
 
@@ -450,7 +451,7 @@ async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write()
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let records = Arc::new(EngineDefinitions::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"));
+    let records = Arc::new(EngineDefinitions::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"));
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::clone(&records));
     let forges = backend.definitions::<Forge>(NS);

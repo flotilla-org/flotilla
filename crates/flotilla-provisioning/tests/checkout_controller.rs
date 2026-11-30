@@ -29,11 +29,12 @@ use flotilla_resources::{
     checkout_records::{CheckoutHolder, CheckoutRecords, Inspection},
     environment_records::LaunchFacts,
     CheckoutBranchProvenance, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, EnvironmentSpec, FreshCloneCheckoutSpec,
-    HostDirectEnvironmentSpec, ObservedCheckoutSpec, RepositorySpec, SystemClock,
+    HostDirectEnvironmentSpec, ObservedCheckoutSpec, RepositorySpec,
 };
 use flotilla_schema::{ChangeItem, Timestamp};
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::machines::lifecycle::LifecycleState;
+use flotilla_store_testkit::PausedClock;
 use flotilla_vcs::vcs::{CheckoutMaterialisationError, LocalCloneRequest};
 use tokio::sync::Notify;
 
@@ -299,9 +300,13 @@ impl World {
             .with_branch_validation(Arc::clone(&validation) as Arc<dyn BranchValidation>)
             .with_holds(Arc::clone(&holds) as Arc<dyn CheckoutHolds>),
         );
-        let controller =
-            Controller::start(Arc::clone(&checkouts.lifecycles), Arc::clone(&actuator), Arc::new(SystemClock), Arc::clone(&service))
-                .expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&checkouts.lifecycles),
+            Arc::clone(&actuator),
+            Arc::new(PausedClock::start()),
+            Arc::clone(&service),
+        )
+        .expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(1);
         let (rechecks, recheck_receiver) = tokio::sync::mpsc::channel(8);
         // The sender is kept by the controller's task: a checkout's backing is never pushed.
@@ -378,7 +383,7 @@ fn inspection(clean: bool, pushed: bool, landed: bool) -> Inspection {
 
 // Behaviour: a worktree waits, untried, while its clone is not realised; once it is, the worktree
 // is made from the clone's path, registered for its convoy, and realised under its path.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worktree_waits_for_its_clone_then_is_made_once() {
     let world = World::start(RecordingProvider::default());
     world.checkouts.open_convoy("c1");
@@ -397,7 +402,7 @@ async fn a_worktree_waits_for_its_clone_then_is_made_once() {
 
 // Behaviour: a checkout is requested only under an open engine Convoy: one not held here, or one
 // that has ended, holds no new checkout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_checkout_is_requested_only_under_an_open_convoy() {
     let world = World::start(RecordingProvider::default());
     let clone = world.clone(true);
@@ -413,7 +418,7 @@ async fn a_checkout_is_requested_only_under_an_open_convoy() {
 // Behaviour: a convoy abandoned as deleted releases its checkout; a clean and pushed worktree is
 // inspected afresh, the inspection recorded, and removed plainly, keeping its branch. Another
 // convoy's checkout is not released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_abandoned_convoys_clean_pushed_worktree_is_removed_plainly() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), ..Asked::default() }),
@@ -435,7 +440,7 @@ async fn an_abandoned_convoys_clean_pushed_worktree_is_removed_plainly() {
 }
 
 // Behaviour: a dirty worktree is archived and removed when its convoy is force-deleted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_is_archived_then_removed() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(false, true, false)), ..Asked::default() }),
@@ -456,7 +461,7 @@ async fn a_dirty_worktree_is_archived_then_removed() {
 
 // Behaviour: an inspection that fails judges nothing: the worktree is archived and removed, and
 // the inspection is recorded as failing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worktree_that_cannot_be_inspected_is_archived() {
     let world = World::start(RecordingProvider::default());
     world.checkouts.open_convoy("c1");
@@ -468,7 +473,7 @@ async fn a_worktree_that_cannot_be_inspected_is_archived() {
 }
 
 // Behaviour: a delivered convoy's landed worktree is removed by the landed removal.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_delivered_convoys_landed_worktree_takes_the_landed_removal() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(false, false, true)), ..Asked::default() }),
@@ -482,7 +487,7 @@ async fn a_delivered_convoys_landed_worktree_takes_the_landed_removal() {
 
 // Behaviour: a checkout adopted where it was found is realised once it is seen there, and is left
 // on disk when its convoy ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_adopted_checkout_is_seen_and_never_removed() {
     let provider = RecordingProvider::default();
     provider.asked().paths.insert("/work/found".into());
@@ -505,7 +510,7 @@ async fn an_adopted_checkout_is_seen_and_never_removed() {
 
 // Behaviour: a local clone seeded from the clone's launch records how it was made short of what
 // was asked; a second one for the same convoy and branch shares the branch the first made.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_local_clone_records_its_degradation_and_a_sibling_shares_its_branch() {
     let world =
         World::start(RecordingProvider { asked: Mutex::new(Asked { degraded: Some("objects not shared".into()), ..Asked::default() }) });
@@ -533,7 +538,7 @@ async fn a_local_clone_records_its_degradation_and_a_sibling_shares_its_branch()
 
 // Behaviour: a refused removal is not tried again at once; the checkout's integration being
 // written again, as cleaning its work up does, tries it again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_refused_removal_waits_for_the_checkouts_integration_to_change() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), refusals: 1, ..Asked::default() }),
@@ -558,7 +563,7 @@ async fn a_refused_removal_waits_for_the_checkouts_integration_to_change() {
 // Behaviour (d11 finding 1): a delivered convoy's worktree whose work is not clean, and whose
 // landing could not be judged, is held for a person as landed work that is not clean is, and is
 // not archived: unknown is not false. Once its work is clean it is removed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_whose_landing_is_unknown_is_held_for_a_person() {
     let unjudged = Inspection { clean: Some(false), pushed: Some(true), landed: None, ..Inspection::default() };
     let world = World::start(RecordingProvider { asked: Mutex::new(Asked { inspection: Some(unjudged), ..Asked::default() }) });
@@ -587,7 +592,7 @@ async fn a_dirty_worktree_whose_landing_is_unknown_is_held_for_a_person() {
 // request at its release when it has not been since the daemon started, so the release judges
 // its landing: a dirty landed worktree takes the landed removal, whose refusal holds it for a
 // person.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_release_searches_its_convoys_branch_to_judge_landing() {
     let dirty = Inspection { clean: Some(false), pushed: Some(true), ..Inspection::default() };
     let inputs = Arc::new(SearchedOnRelease::default());
@@ -632,7 +637,7 @@ impl HolderInputs for UnreadInputs {
 // Behaviour: a release whose inputs do not read judges nothing from none: it fails, naming the
 // read, and the worktree is neither removed nor held for a person. Once the inputs read, the
 // release judges the work as it is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_release_whose_inputs_do_not_read_waits_for_them() {
     let inputs = Arc::new(UnreadInputs::default());
     let world = World::with_inputs(
@@ -684,7 +689,7 @@ fn ended_across_a_snapshot(write: impl FnOnce(&CheckoutFixture)) -> bool {
     });
     let request = request_of("found", &spec, Some(&CheckoutHolder::Convoy(convoy.name.clone())), "alpha").expect("request");
     alpha.inputs.stage("found", vec![ChangeItem::new(convoy.clone(), Some(read_at.to_string()))]);
-    let found = alpha.lifecycles.request("found", request, Timestamp::from_datetime(&chrono::Utc::now())).expect("requested");
+    let found = alpha.lifecycles.request("found", request, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("requested");
 
     let store = alpha_service.store();
     let mut store = store.lock().expect("store");
@@ -712,7 +717,7 @@ fn gave_up_with(world: &World, launch: &str, cause: &str) -> bool {
 // Behaviour: a branch another live checkout of the repository already holds in the environment is
 // refused, in the old reconciler's words, and nothing is made; once that checkout's convoy has
 // ended, a new request for the branch is made.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_branch_another_live_checkout_holds_is_refused() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), ..Asked::default() }),
@@ -755,7 +760,7 @@ fn world_worktree(clone: &str, branch: &str) -> CheckoutWorktreeSpec {
 // to wake it, and one that keeps failing gives up at the failure limit with its reason. A lookup
 // dropped before it was answered says nothing of the branch: it is not counted, however often it
 // happens, and the branch is made once a lookup is answered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
     let dropped = || Err(BranchLookupError::Undelivered("the request was dropped: Undeliverable".into()));
     let limited = || Err(BranchLookupError::Failed("rate limited".into()));
@@ -786,7 +791,7 @@ async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
 
 // Behaviour: a host probe's recheck observes a realised worktree again: one still there has its
 // registration protection restored, and one whose path vanished is recorded lost.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_recheck_reprotects_a_present_worktree_and_records_a_vanished_one() {
     let world = World::start(RecordingProvider::default());
     world.checkouts.open_convoy("c1");
@@ -802,7 +807,7 @@ async fn a_recheck_reprotects_a_present_worktree_and_records_a_vanished_one() {
 
 // Behaviour: a gate's inspection of a checkout reads its branch's ref on the remote and is recorded
 // on the checkout's latest launch; a checkout with no realised launch here has nothing to inspect.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_gate_inspection_is_recorded_on_the_checkouts_latest_launch() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(false, true, false)), ..Asked::default() }),

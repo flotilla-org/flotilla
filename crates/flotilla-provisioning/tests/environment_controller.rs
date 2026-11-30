@@ -39,7 +39,7 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     environment_records::EnvironmentRecords, CloudSandboxEnvironmentSpec, CloudSandboxSize, DockerEnvironmentSpec, DockerImagePullPolicy,
     EnvironmentProviderDescriptor, EnvironmentSpec, HostDirectEnvironmentSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
-    SystemClock, CREDENTIAL_REFS_ENV,
+    CREDENTIAL_REFS_ENV,
 };
 use flotilla_schema::{Frozen, NewChange, Ref, Timestamp};
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
@@ -48,6 +48,7 @@ use flotilla_state_machines::machines::{
     vessel::{VesselKind, VesselSpec},
 };
 use flotilla_state_machines::placement::Host;
+use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
 
 const HOME: &str = "alpha";
@@ -182,7 +183,7 @@ struct World {
 }
 
 fn now() -> Timestamp {
-    Timestamp::from_datetime(&chrono::Utc::now())
+    Timestamp::from_datetime(&flotilla_resources::clock::now())
 }
 
 impl World {
@@ -218,7 +219,7 @@ impl World {
             Arc::new(Credentials),
         ));
         let controller =
-            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(SystemClock), Arc::clone(&service)).expect("controller");
+            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&service)).expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run(receiver));
         Self {
@@ -422,7 +423,7 @@ fn provider_readiness(readiness: Readiness) -> HostObservation {
 // Behaviour: a vessel's environment is launched with its declared env and the env derived from the
 // vessel at launch, and is realised under the provider's container with the facts the provider
 // reported. The derived env is never stored: the record shows only what was declared.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_s_environment_launches_with_its_derived_env_and_its_facts() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -460,7 +461,7 @@ async fn a_vessel_s_environment_launches_with_its_derived_env_and_its_facts() {
 #[rstest::rstest]
 #[case::local(Delivery::Local, DockerImagePullPolicy::Never)]
 #[case::registry(Delivery::Registry { repository: "registry.test/crew".into() }, DockerImagePullPolicy::IfNotPresent)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_built_environment_waits_for_its_build(#[case] delivery: Delivery, #[case] pull: DockerImagePullPolicy) {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -484,7 +485,7 @@ async fn a_built_environment_waits_for_its_build(#[case] delivery: Delivery, #[c
 
 // Behaviour: while the host reports its provider unready nothing is launched there; the provider
 // turning ready is the event that launches it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unready_provider_holds_the_launch_until_it_is_ready() {
     let world = World::start(Some(provider_readiness(Readiness::MissingTool { reason: "docker missing".into() })));
     let v1 = world.vessel("v1");
@@ -504,7 +505,7 @@ async fn an_unready_provider_holds_the_launch_until_it_is_ready() {
 
 // Behaviour: the host's own environment, held for no vessel, is realised under its root and never
 // released.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_host_direct_environment_is_realised_under_its_root() {
     let world = World::start(None);
     let host = EnvironmentSpec {
@@ -522,7 +523,7 @@ async fn a_host_direct_environment_is_realised_under_its_root() {
 // Behaviour: an environment whose vessel lease this store does not read (its replica missing or
 // behind) keeps its container: a lease that does not read has not ended. A lease's end releases it
 // (`a_vessel_s_end_releases_its_environment_after_its_checkouts`).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_environment_whose_lease_is_not_read_keeps_its_container() {
     let world = World::start(None);
     world.environments.request("env-v1", &docker("crew@sha256:pinned", None), Some("unread#1")).expect("request");
@@ -537,7 +538,7 @@ async fn an_environment_whose_lease_is_not_read_keeps_its_container() {
 
 // Behaviour: a vessel's end releases its environment, but only once no live checkout is made in it:
 // the checkout's teardown runs there. The container is destroyed under its identity.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_s_end_releases_its_environment_after_its_checkouts() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -561,7 +562,7 @@ async fn a_vessel_s_end_releases_its_environment_after_its_checkouts() {
 
 // Behaviour: a vessel's end releases its environment only once no live terminal session runs in it:
 // the session's teardown needs the environment's provider.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_s_end_releases_its_environment_after_its_terminal_sessions() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -587,7 +588,7 @@ async fn a_vessel_s_end_releases_its_environment_after_its_terminal_sessions() {
 #[rstest::rstest]
 #[case::container(docker("crew@sha256:pinned", None))]
 #[case::host_direct(host_direct("/repos"))]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_provider_refusal_gives_the_environment_up(#[case] spec: EnvironmentSpec) {
     let refusal = "central Codex credential is not provisioned on this host";
     let world = World::with(RecordingProvider::failing(EnvironmentProvisionError::Failed(refusal.into())), None);
@@ -601,7 +602,7 @@ async fn a_provider_refusal_gives_the_environment_up(#[case] spec: EnvironmentSp
 
 // Behaviour: a failed teardown releases the environment all the same, after the provider was asked
 // once to destroy its backing under its identity: the backing left is the orphan sweep's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_teardown_releases_the_environment_leaving_its_backing() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -615,7 +616,7 @@ async fn a_failed_teardown_releases_the_environment_leaving_its_backing() {
 
 // Behaviour: an environment whose vessel ends before it is realised is released through the
 // provider's teardown of a backing with no recorded identity, which a launch may have left.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unrealised_environment_s_end_tears_down_an_unrecorded_backing() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -629,7 +630,7 @@ async fn an_unrealised_environment_s_end_tears_down_an_unrecorded_backing() {
 
 // Behaviour: an environment observed absent is lost, with the reason its probe gave, and is never
 // launched again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lost_environment_is_not_launched_again() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -646,7 +647,7 @@ async fn a_lost_environment_is_not_launched_again() {
 
 // Behaviour: a build that ends without an image fails its environment with the build's ending; it
 // never falls back to another image.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_build_that_gave_up_gives_its_environment_up() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -670,7 +671,7 @@ async fn a_build_that_gave_up_gives_its_environment_up() {
 
 // Behaviour (#3719 rulings 5-6): an environment's recipe is its provider's typed recipe, so a
 // request naming a provider but no recipe is refused, and nothing is launched.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_with_no_recipe_is_refused() {
     let world = World::start(None);
     let neutral =
@@ -682,7 +683,7 @@ async fn a_request_with_no_recipe_is_refused() {
 
 // Behaviour (#3620): a cloud sandbox is realised under its opaque backing, with the provider's
 // descriptor as a fact of its launch, and its teardown destroys that backing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cloud_sandbox_is_realised_and_destroyed_under_its_backing() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -707,7 +708,7 @@ async fn a_cloud_sandbox_is_realised_and_destroyed_under_its_backing() {
 #[rstest::rstest]
 #[case::registry(Delivery::Registry { repository: "registry.test/crew".into() })]
 #[case::local(Delivery::Local)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_built_cloud_sandbox_launches_on_the_registry_digest(#[case] delivery: Delivery) {
     let world = World::start(None);
     let v1 = world.vessel("v1");
@@ -739,7 +740,7 @@ fn an_unadopted_backing_is_retried_and_other_failures_are_not(tc: hegel::TestCas
         diagnostic = format!("adoption setup failed; backing retained for retry: {diagnostic}");
     }
     let retry = tc.draw(gs::booleans());
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let failure = if retry {
             EnvironmentProvisionError::RetryAdoption(diagnostic.clone())
@@ -768,7 +769,7 @@ fn an_unadopted_backing_is_retried_and_other_failures_are_not(tc: hegel::TestCas
 // Behaviour: a controller acts only on the launches homed at its own daemon. An environment homed
 // at another daemon, replicated here, is never launched or torn down by this one, whether it
 // arrives with its home or changes later: its home's controller owns it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_environment_homed_elsewhere_is_never_acted_on() {
     use flotilla_provisioning_testkit::{replicate_home, EnvironmentFixture, OtherHome};
     let world = World::start(None);

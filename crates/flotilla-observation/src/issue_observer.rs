@@ -518,7 +518,7 @@ mod tests {
     impl IssueObservationSource for CountingSource {
         async fn observe(&self, _subject: &IssueKey) -> Result<IssueStatus, String> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            let now = Utc::now();
+            let now = flotilla_resources::clock::now();
             Ok(IssueStatus {
                 title: Default::default(),
                 assignees: Default::default(),
@@ -534,7 +534,7 @@ mod tests {
         IssueKey::new("flotilla", address).expect("issue key")
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unowned_hint_does_not_fetch_and_stale_demand_takes_over() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let records = backend.using::<Issue>("flotilla");
@@ -547,7 +547,7 @@ mod tests {
             .build();
         let name = subject.record_name();
         let created = records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.expect("create issue");
-        let old = Utc::now() - chrono::Duration::hours(1);
+        let old = flotilla_resources::clock::now() - chrono::Duration::hours(1);
         records
             .update_status(
                 &name,
@@ -589,7 +589,7 @@ mod tests {
         assert!(matches!(records.get(&name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fresh_foreign_authority_is_not_refreshed() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let records = backend.using::<Issue>("flotilla");
@@ -602,7 +602,7 @@ mod tests {
             .observing_authority("owner".to_string())
             .build();
         let created = records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.expect("create issue");
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         records
             .update_status(
                 &name,
@@ -651,7 +651,7 @@ mod tests {
 
     // Behaviour (age as a judgement): under the engine, the observer records a failed read on its
     // record, from its refresh loop and from a claim-time refresh alike.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn under_the_engine_a_failed_read_is_recorded() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = IssueRefresher::new(backend, "authority".into(), Arc::new(FailingSource), IssueRefreshCadence::default());
@@ -661,7 +661,7 @@ mod tests {
         assert!(refresher.refresh_once(&subject).await.is_err());
         assert_eq!(failures.0.lock().expect("failures").as_slice(), [("Issue".to_owned(), subject.record_name())]);
         let demand = uuid::Uuid::new_v4();
-        refresher.demand(demand, subject.clone(), Some(Utc::now())).await.expect("demand");
+        refresher.demand(demand, subject.clone(), Some(flotilla_resources::clock::now())).await.expect("demand");
         tokio::time::timeout(Duration::from_secs(1), async {
             while failures.0.lock().expect("failures").len() < 2 {
                 tokio::task::yield_now().await;
@@ -673,7 +673,7 @@ mod tests {
     }
 
     // Behaviour: the sweep deletes this home's records nothing demands, and keeps a demanded one.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_sweep_keeps_demanded_records_and_deletes_the_rest() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = IssueRefresher::new(backend.clone(), "authority".into(), Arc::new(FailingSource), IssueRefreshCadence::default());

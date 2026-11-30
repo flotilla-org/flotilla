@@ -7,10 +7,11 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{TimeZone, Utc};
 use flotilla_provisioning::engine::artifacts::EngineArtifacts;
-use flotilla_resources::{Artifact, ArtifactSpec, Clock, InputMeta, SystemClock};
+use flotilla_resources::{Artifact, ArtifactSpec, Clock, InputMeta};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -68,18 +69,18 @@ async fn contract(backend: &ResourceBackend) {
     assert_eq!(artifacts.list().await.expect("list").items.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_artifact_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_artifact_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::artifact::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let records = EngineArtifacts::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineArtifacts::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     contract(&backend).await;
@@ -90,7 +91,7 @@ fn home(directory: &tempfile::TempDir, home: &str) -> (Arc<Service>, Arc<EngineA
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::artifact::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join(format!("{home}.sqlite")), home, kinds).expect("store"));
-    let records = EngineArtifacts::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineArtifacts::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     (service, Arc::new(records))
 }
 
@@ -123,7 +124,7 @@ fn backend_at(directory: &tempfile::TempDir, home: &str, clock: &Arc<ManualClock
 // Behaviour (#3108 creation time): an engine record reads the time it was created as its
 // creation timestamp, from the write's answer and from every read; a later write keeps it, and
 // another home reads the home's time, not when the record arrived there.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_engine_record_reads_its_creation_time_at_every_home() {
     let directory = tempfile::tempdir().expect("temp dir");
     let created_at = Utc.timestamp_opt(1_000, 0).single().expect("time");
@@ -151,7 +152,7 @@ async fn an_engine_record_reads_its_creation_time_at_every_home() {
 fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>) -> u64 {
     let mut frames = Vec::new();
     let next = from
-        .serve(cursor, flotilla_schema::Timestamp::from_datetime(&Utc::now()), |frame| {
+        .serve(cursor, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
             frames.push(frame.to_vec());
             Ok(())
         })
@@ -166,7 +167,7 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>) -> u
 // Behaviour (one home writes, every home reads): an artifact another home wrote reads at this home
 // once its log arrives; a name both homes hold reads as this home's own, every home's copies are
 // listed as sources, and only this home's own copy is deleted here.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_homes_artifacts_read_here_and_this_homes_own_win() {
     use flotilla_resources::engine_records::{KindRecords, Record};
     let directory = tempfile::tempdir().expect("temp dir");

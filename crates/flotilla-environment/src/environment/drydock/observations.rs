@@ -109,7 +109,7 @@ mod tests {
     async fn until(predicate: impl Fn() -> bool) {
         tokio::time::timeout(Duration::from_secs(4), async {
             while !predicate() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
@@ -120,7 +120,7 @@ mod tests {
     }
     // A provider owns one stream across inventory handles, resumes its opaque
     // cursor after disconnect, and never turns unavailable inventory into Gone.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shared_stream_resumes_and_preserves_terminal_evidence() {
         let (api, tx) = super::super::memory::MemoryApi::new("p", PathBuf::new());
         let hub = Hub::start(api.clone(), "p".into());

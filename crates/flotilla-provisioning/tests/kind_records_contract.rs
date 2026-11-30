@@ -21,13 +21,14 @@ use flotilla_resources::{
     address::record_name, engine_records::KindRecords, environment_records::LaunchFacts, Artifact, ChangeRequest,
     ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Clock, DeclarationRefusedCondition, Environment, Host,
     HostConnection, HostSpec, HostStatus, Issue, IssueSpec, IssueStatus, Observation, ObservedChangeRequestState, ObservedIssueState,
-    Project, ProjectSpec, ProjectStatus, Repository, Resource, SystemClock,
+    Project, ProjectSpec, ProjectStatus, Repository, Resource,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::LifecycleViews;
+use flotilla_store_testkit::PausedClock;
 
 fn clock() -> Arc<dyn Clock> {
-    Arc::new(SystemClock)
+    Arc::new(PausedClock::start())
 }
 
 /// A decided store at home `alpha`, with the port `open` reads over it.
@@ -75,13 +76,13 @@ impl<R: Resource, S: Samples<R>> Subject<R> for Decided<R, S> {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_plain_artifact_port_keeps_the_contract() {
     let subject = Decided::<Artifact, _>::open(Artifacts, |service| Arc::new(EngineArtifacts::open(service, clock()).expect("artifacts")));
     contract::check(&subject).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_repository_port_keeps_the_contract() {
     let subject =
         Decided::<Repository, _>::open(Repositories, |service| Arc::new(EngineRepositories::open(service, clock()).expect("repositories")));
@@ -116,7 +117,7 @@ impl Subject<Environment> for Held {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_environment_views_keep_the_contract() {
     // Every lifecycle kind's readings over a daemon's decided store, its environments' changes
     // followed from the log, as a daemon composes them.
@@ -282,19 +283,19 @@ impl Samples<Issue> for Issues {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_host_port_refuses_stale_writes() {
     let subject = Written::<Host, _>::open(Hosts, |service| Arc::new(EngineHosts::open(service, "alpha".into(), clock()).expect("hosts")));
     contract::refuses_stale_writes(&subject).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_project_port_refuses_stale_writes() {
     let subject = Written::<Project, _>::open(Projects, |service| Arc::new(EngineProjects::open(service, clock()).expect("projects")));
     contract::refuses_stale_writes(&subject).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_observation_ports_refuse_stale_writes() {
     let observations = |service| Arc::new(EngineObservations::open(service, clock()).expect("observations"));
     contract::refuses_stale_writes(&Written::<ChangeRequest, _>::open(ChangeRequests, |service| observations(service))).await;

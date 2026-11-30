@@ -7,12 +7,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_provisioning::{engine::kinds::EngineKinds, stored::placement::FulfilmentKindDefinition};
 use flotilla_resources::{
     definition_provenance::SEEDING_MANAGER, Clock, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta,
-    PlacementImageSource, SystemClock, CONVOY_LABEL, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
+    PlacementImageSource, CONVOY_LABEL, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
 };
 use flotilla_schema::{ChangeHeader, Kind};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 
 const NS: &str = "flotilla";
 
@@ -95,7 +96,7 @@ async fn contract(backend: &ResourceBackend) {
     assert_eq!(kinds.list().await.expect("list").items.len(), 5);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_kind_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
@@ -107,13 +108,13 @@ fn engine(directory: &tempfile::TempDir) -> (Arc<Service>, ResourceBackend) {
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let records = EngineKinds::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineKinds::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     (service, backend)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_kind_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, backend) = engine(&directory);
@@ -127,7 +128,7 @@ async fn the_engine_keeps_the_kind_contract() {
 // A kind holds only its fields: who wrote it is its change. A seeded kind is `seeding`'s; a
 // placement snapshot is `admission`'s with the Convoy it was frozen for as its item; an
 // operator's kind is the operator's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn on_the_engine_each_writer_is_its_change() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, backend) = engine(&directory);

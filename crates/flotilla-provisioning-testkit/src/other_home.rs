@@ -14,11 +14,10 @@ use chrono::{DateTime, Utc};
 use flotilla_provisioning::engine::{
     definitions::EngineDefinitions, hosts::EngineHosts, projects::EngineProjects, repositories::EngineRepositories,
 };
-use flotilla_resources::{
-    engine_records::KindRecords, HostConnection, HostSpec, HostStatus, ProjectSpec, RepositorySpec, Resource, SystemClock,
-};
+use flotilla_resources::{engine_records::KindRecords, HostConnection, HostSpec, HostStatus, ProjectSpec, RepositorySpec, Resource};
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::{Follower, Service};
+use flotilla_store_testkit::PausedClock;
 
 type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
 
@@ -69,7 +68,7 @@ impl OtherHome {
             HostConnection::Daemon => name.to_owned(),
             HostConnection::SshHost { owning_daemon, .. } => owning_daemon.clone(),
         };
-        let hosts = EngineHosts::open(Arc::clone(&self.service), own_host, Arc::new(SystemClock)).expect("other home hosts");
+        let hosts = EngineHosts::open(Arc::clone(&self.service), own_host, Arc::new(PausedClock::start())).expect("other home hosts");
         let written = hosts.apply(name, None, &Default::default(), &Default::default(), spec).await.expect("write host at its home");
         if let Some(status) = status {
             hosts.set_status(name, written.version, status).await.expect("observe host at its home");
@@ -78,27 +77,29 @@ impl OtherHome {
 
     /// Writes FulfilmentKind `name` here, as its home's operator would declare it.
     pub async fn kind(&self, name: &str, spec: &flotilla_resources::FulfilmentKindSpec) {
-        let kinds = flotilla_provisioning::engine::kinds::EngineKinds::open(Arc::clone(&self.service), Arc::new(SystemClock))
+        let kinds = flotilla_provisioning::engine::kinds::EngineKinds::open(Arc::clone(&self.service), Arc::new(PausedClock::start()))
             .expect("other home kinds");
         kinds.apply(name, None, &Default::default(), &Default::default(), spec).await.expect("write kind at its home");
     }
 
     /// Writes Repository `name` here, as this home's observer or operator would.
     pub async fn repository(&self, name: &str, spec: &RepositorySpec) {
-        let repositories = EngineRepositories::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("other home repositories");
+        let repositories =
+            EngineRepositories::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("other home repositories");
         repositories.apply(name, None, &Default::default(), &Default::default(), spec).await.expect("write repository at its home");
     }
 
     /// Records what this home's Repository reconciler observed of Repository `name`.
     pub async fn repository_status(&self, name: &str, status: &flotilla_resources::RepositoryStatus) {
-        let repositories = EngineRepositories::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("other home repositories");
+        let repositories =
+            EngineRepositories::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("other home repositories");
         let held = repositories.get(name).await.expect("read repository at its home").expect("held at its home");
         repositories.set_status(name, held.version, status).await.expect("observe repository at its home");
     }
 
     /// Writes Project `name` here with its writer's stamps, as this home declares it.
     pub async fn project(&self, name: &str, labels: &BTreeMap<String, String>, annotations: &BTreeMap<String, String>, spec: &ProjectSpec) {
-        let projects = EngineProjects::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("other home projects");
+        let projects = EngineProjects::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("other home projects");
         projects.apply(name, None, labels, annotations, spec).await.expect("write project at its home");
     }
 
@@ -116,7 +117,8 @@ impl OtherHome {
     where
         EngineDefinitions: KindRecords<R>,
     {
-        let definitions = EngineDefinitions::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("other home definitions");
+        let definitions =
+            EngineDefinitions::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("other home definitions");
         KindRecords::<R>::apply(&definitions, name, None, &Default::default(), annotations, spec)
             .await
             .expect("write definition at its home");
@@ -127,7 +129,8 @@ impl OtherHome {
     where
         EngineDefinitions: KindRecords<R>,
     {
-        let definitions = EngineDefinitions::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("other home definitions");
+        let definitions =
+            EngineDefinitions::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("other home definitions");
         KindRecords::<R>::delete(&definitions, name).await.expect("delete definition at its home");
     }
 
@@ -276,8 +279,8 @@ pub async fn seed_home(path: &std::path::Path, home: &str, seed: Vec<Seed>) -> R
     let registry = flotilla_provisioning::stored::decided_registry().map_err(|error| format!("{error:?}"))?;
     let service = Arc::new(Service::open(path, home, registry).map_err(|error| error.to_string())?);
     let ports = Arc::new(SeedPorts {
-        definitions: EngineDefinitions::open(Arc::clone(&service), Arc::new(SystemClock))?,
-        repositories: EngineRepositories::open(Arc::clone(&service), Arc::new(SystemClock))?,
+        definitions: EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()))?,
+        repositories: EngineRepositories::open(Arc::clone(&service), Arc::new(PausedClock::start()))?,
     });
     for Seed(write) in seed {
         write(Arc::clone(&ports)).await?;
@@ -293,7 +296,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_written_at_its_home_reads_where_it_is_replicated() {
         let target = OtherHome::open("target");
-        let hosts = EngineHosts::open(Arc::clone(target.service()), "target-host".into(), Arc::new(SystemClock)).expect("hosts");
+        let hosts = EngineHosts::open(Arc::clone(target.service()), "target-host".into(), Arc::new(PausedClock::start())).expect("hosts");
         put_host_at_its_home(target.service(), "feta", &HostSpec::default(), Some(&HostStatus::default())).await;
         let feta = hosts.get("feta").await.expect("read").expect("replicated host");
         assert_eq!(feta.home, "node-of-feta");

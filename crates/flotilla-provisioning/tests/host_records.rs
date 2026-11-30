@@ -20,12 +20,13 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, WriteError},
     Clock, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta, ResourceError,
-    ResourceObject, SystemClock, IMAGE_DIGESTS_CAPABILITY,
+    ResourceObject, IMAGE_DIGESTS_CAPABILITY,
 };
 use flotilla_schema::{Kind, KindCode};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::stream::BoxStream;
 use serde_json::json;
 
@@ -89,7 +90,7 @@ fn engine(directory: &std::path::Path) -> (Arc<Service>, ResourceBackend) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let records = EngineHosts::open(Arc::clone(&service), "kiwi".into(), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineHosts::open(Arc::clone(&service), "kiwi".into(), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     (service, backend)
@@ -109,7 +110,7 @@ fn last_writer(service: &Service, code: flotilla_schema::KindCode, name: &str) -
 // time alone. The observers' heartbeat, a figure that changes every pass and a diagnostic condition
 // write nothing; a condition whose value stands keeps the reason and message it took that value
 // with; a changed value is one write.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_observation_is_written_only_when_a_value_changes() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, backend) = engine(directory.path());
@@ -145,13 +146,13 @@ async fn an_observation_is_written_only_when_a_value_changes() {
 // was last heard, now for this home, and it is ready while that is fresh and no condition blocks;
 // its capabilities are rebuilt from the observation, an SSH host's markers from its connection;
 // its summary carries the architecture, and its disk figures stand in for the floor flag.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_host_reads_back_with_its_judgements() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, backend) = engine(directory.path());
     let hosts = backend.using::<Host>(NS);
     let host = hosts.create(&InputMeta { name: "kiwi".into(), ..Default::default() }, &HostSpec::default()).await.expect("create");
-    let before = Utc::now();
+    let before = flotilla_resources::clock::now();
     let written = hosts.update_status("kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("status");
     let status = written.status.expect("status");
     assert!(status.heartbeat_at.is_some_and(|heard| heard >= before), "this home is heard now");
@@ -194,7 +195,7 @@ fn another_homes_host_is_ready_while_its_home_is_heard() {
 // Behaviour (#3824 layer 4d): a Host is written only at its home. A daemon's Host is refused at
 // another daemon, an SSH host at any daemon but its owner, and no Host's status is written where
 // its Host is not held.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_host_is_written_only_at_its_home() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, backend) = engine(directory.path());
@@ -220,7 +221,7 @@ async fn a_host_is_written_only_at_its_home() {
 // Behaviour (#3824 layer 4d): the daemon's own conditions that block are recorded and judged as
 // before. A full file-descriptor table holds readiness, and a quarantined record holds readiness
 // and forge observation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_daemons_blocking_conditions_hold_readiness() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, backend) = engine(directory.path());
@@ -355,7 +356,7 @@ async fn observed_with_second_writer(directory: &std::path::Path) -> (Arc<Second
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let inner = Arc::new(EngineHosts::open(service, "kiwi".into(), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"));
+    let inner = Arc::new(EngineHosts::open(service, "kiwi".into(), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"));
     let port = Arc::new(SecondWriter { inner, armed: AtomicBool::new(false), spec: Default::default() });
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_kind::<Host>(port.clone());
@@ -368,7 +369,7 @@ async fn observed_with_second_writer(directory: &std::path::Path) -> (Arc<Second
 // Behaviour (two Host writers): a writer that reads a Host and writes its whole status back, as the
 // image inventory did, loses nothing another writer patched in between. The version it read is
 // checked in the port's own order of writes: its write is refused as stale, and the patch stands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_status_written_back_over_another_writers_patch_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (port, backend, first) = observed_with_second_writer(directory.path()).await;
@@ -387,7 +388,7 @@ async fn a_status_written_back_over_another_writers_patch_is_refused() {
 // Behaviour (two Host writers): a writer that reads a Host and writes its spec back loses nothing
 // another writer wrote in between. The version it read is checked in the port's own order of
 // writes: its write is refused as stale, and the other writer's spec stands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_spec_written_back_over_another_writers_edit_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (port, backend, first) = observed_with_second_writer(directory.path()).await;
@@ -414,7 +415,7 @@ impl ImageInventoryIo for Cache {
 
 // Behaviour (two Host writers): the image inventory and the fulfilment probe each write only their
 // own part of the Host, against it as its port holds it: both stand, whichever writes first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_image_inventory_and_a_fulfilment_fact_written_together_both_stand() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (port, backend, _) = observed_with_second_writer(directory.path()).await;
@@ -448,7 +449,7 @@ async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
     // The clock follows the runtime's paused time.
-    let records = Arc::new(EngineHosts::open(service, "kiwi".into(), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open"));
+    let records = Arc::new(EngineHosts::open(service, "kiwi".into(), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"));
     let _following = records.follow().expect("follow");
     let mut changes = HostRecords::changes(records.as_ref());
     let ssh = |max_vessels: u32| HostSpec {

@@ -927,7 +927,7 @@ async fn provider_observation(runner: &dyn CommandRunner, container: &str) -> Re
             if let Ok(raw) = runner.run("cat", &[&path], Path::new("/"), &ChannelLabel::Default).await {
                 observation.memory_usage_bytes = raw.trim().parse().ok();
                 if observation.memory_usage_bytes.is_some() {
-                    observation.memory_observed_at = Some(chrono::Utc::now().to_rfc3339());
+                    observation.memory_observed_at = Some(flotilla_resources::clock::now().to_rfc3339());
                 }
             }
         }
@@ -2192,7 +2192,7 @@ mod adoption_tests {
         }
     }
     // Initialization is exclusive per backing, not across the provider map.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_hello_does_not_serialize_other_vessels() {
         let root = tempfile::tempdir().unwrap();
         for id in ["slow", "healthy"] {

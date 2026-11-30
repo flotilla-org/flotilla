@@ -103,7 +103,7 @@ pub async fn gone_worktree_satisfies_teardown_gate_without_integration_observati
             clone_ref: "clone".to_string(),
         }),
         holder: Some(flotilla_resources::checkout_records::CheckoutHolder::Convoy(name.clone())),
-        requested_at: chrono::Utc::now(),
+        requested_at: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Lost { reason: None },
         degraded: None,
         integration: None,
@@ -333,7 +333,7 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     let launch = engine(&daemon).vessels.request(&convoy_ref, "work", "local");
     // Attentions about the convoy, its vessel and its role end with them.
     let attentions = backend.attentions();
-    let now = chrono::Utc::now();
+    let now = flotilla_resources::clock::now();
     for attention in [
         Attention::new(Fact::Hold { ensure: "quartermaster".into(), convoy: convoy_ref.clone() }, "held", now),
         Attention::credential_refresh(&convoy_ref, "work", BTreeMap::from([("github".into(), "expired".into())]), now),
@@ -363,7 +363,7 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
         flotilla_protocol::CanonicalHostId::resolved("local"),
         [],
     );
-    let pass = requests.sync_once(chrono::Utc::now()).await.expect("vessel requests");
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("vessel requests");
     assert_eq!(pass.released, vec![launch], "a reaped convoy's vessel is released");
     assert_eq!(*gate.asked.lock().expect("asked"), vec![convoy_ref.clone()], "an ended convoy's reclaim is sanctioned first");
 

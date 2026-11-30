@@ -10,9 +10,10 @@ use flotilla_provisioning::engine::{
     decided::{open_ports, DecidedPorts},
     repositories::EngineRepositories,
 };
-use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus, SystemClock};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{LifecycleViews, ResourceBackend, TerminalViews, VesselViews};
+use flotilla_store_testkit::PausedClock;
 
 use crate::{other_home_for, put_host_at_its_home, EngineFixture, OtherHome};
 
@@ -37,7 +38,7 @@ impl EngineBackend {
 
     /// The engine at `home`, serving its kinds in `namespace`.
     pub fn open_in(home: &str, namespace: &str) -> Self {
-        Self::open_with(home, namespace, Arc::new(SystemClock))
+        Self::open_with(home, namespace, Arc::new(PausedClock::start()))
     }
 
     /// The engine at `home`, serving its kinds in `namespace`, its records stamped by `clock`.
@@ -91,7 +92,7 @@ impl EngineBackend {
 
     /// A second handle on this home's Repository port, for a test that wraps the port it installs.
     pub fn repository_port(&self) -> EngineRepositories {
-        EngineRepositories::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("the engine's Repository port")
+        EngineRepositories::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("the engine's Repository port")
     }
 }
 
