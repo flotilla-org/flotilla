@@ -151,7 +151,8 @@ impl EngineMessagesHome {
 /// The engine's record ports over `service`, as the decided store's composition opens them.
 pub fn record_ports(service: &Arc<Service>, clock: Arc<dyn Clock>) -> RecordPorts {
     use flotilla_provisioning::engine::{
-        artifacts::EngineArtifacts, definitions::EngineDefinitions, projects::EngineProjects, repositories::EngineRepositories,
+        artifacts::EngineArtifacts, definitions::EngineDefinitions, observations::EngineObservations, projects::EngineProjects,
+        repositories::EngineRepositories,
     };
     let clock = || Arc::clone(&clock);
     RecordPorts {
@@ -159,6 +160,7 @@ pub fn record_ports(service: &Arc<Service>, clock: Arc<dyn Clock>) -> RecordPort
         repositories: Arc::new(EngineRepositories::open(Arc::clone(service), clock()).expect("repository records")),
         artifacts: Arc::new(EngineArtifacts::open(Arc::clone(service), clock()).expect("artifact records")),
         projects: Arc::new(EngineProjects::open(Arc::clone(service), clock()).expect("project records")),
+        observations: Arc::new(EngineObservations::open(Arc::clone(service), clock()).expect("observation records")),
     }
 }
 

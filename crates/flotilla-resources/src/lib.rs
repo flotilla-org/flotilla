@@ -87,6 +87,7 @@ pub mod manifest_roots;
 #[doc(hidden)]
 pub mod message;
 mod message_inbox;
+pub mod observation_records;
 #[doc(hidden)]
 pub mod placement;
 mod platform;

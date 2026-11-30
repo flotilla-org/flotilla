@@ -698,6 +698,18 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 }
 
+/// The observation port, over the resident records.
+#[async_trait::async_trait]
+impl flotilla_resources::observation_records::ObservationRecords for EngineObservations {
+    async fn change_request(&self, name: &str) -> Result<Option<Record<ChangeRequest>>, String> {
+        KindRecords::<ChangeRequest>::get(self, name).await
+    }
+
+    async fn issue(&self, name: &str) -> Result<Option<Record<Issue>>, String> {
+        KindRecords::<Issue>::get(self, name).await
+    }
+}
+
 #[async_trait::async_trait]
 impl ObservationFailures for EngineObservations {
     /// A subject with no record here has no values to age: its observer creates the record before

@@ -768,6 +768,7 @@ pub struct InProcessDaemon {
     repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    observation_port: Arc<dyn flotilla_resources::observation_records::ObservationRecords>,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
@@ -883,6 +884,7 @@ pub struct ComposedEngine {
     pub records: Vec<Arc<dyn flotilla_store::EnginePort>>,
     /// ChangeRequest and Issue, which the forge observers write only on change.
     pub observations: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
+    pub observation_records: Arc<dyn flotilla_resources::observation_records::ObservationRecords>,
     pub observation_failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
     /// The change requests the forge observers found on their repositories' own branches (#3108).
     pub change_request_branches: Arc<dyn flotilla_resources::engine_records::ChangeRequestBranches>,
@@ -1451,6 +1453,7 @@ impl InProcessDaemon {
         let repositories = Arc::clone(&engine.repositories);
         let artifacts = Arc::clone(&engine.artifacts);
         let projects = Arc::clone(&engine.projects);
+        let observation_port = Arc::clone(&engine.observation_records);
         let manifest_roots = Arc::clone(&engine.manifest_roots);
         let standing_roles = Arc::clone(&engine.standing_roles);
         let crew = Arc::new(
@@ -1570,6 +1573,7 @@ impl InProcessDaemon {
             repositories,
             artifacts,
             projects,
+            observation_port,
             manifest_roots,
             standing_roles,
             hosts,
@@ -2519,6 +2523,7 @@ impl InProcessDaemon {
             repositories: Arc::clone(&self.repositories),
             artifacts: Arc::clone(&self.artifacts),
             projects: Arc::clone(&self.projects),
+            observations: Arc::clone(&self.observation_port),
         })?;
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;

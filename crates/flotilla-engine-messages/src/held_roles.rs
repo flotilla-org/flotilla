@@ -6,14 +6,14 @@
 //! which are launches of the same convoy. So a change to a convoy or vessel record reroutes only
 //! the sessions here of that convoy, a change to a session only the sessions here in its role in
 //! that convoy (the only ones competing for what it holds: its seat's other launches and the
-//! standing role's other generations), and a pass with nothing changed routes nothing. Watches of the
-//! records report each change ([`RoutingChanges::touched`], through [`RoutingInput`]); the view
-//! takes them at the next refresh.
+//! standing role's other generations), and a pass with nothing changed routes nothing. The
+//! engine's changes to the records ([`RoutingChange`]) are read by key and reported
+//! ([`RoutingChanges::touched`], through [`touched`]); the view takes them at the next refresh.
 //!
-//! What every session's holding may turn on reroutes every session: the fleet roles, a standing
-//! declaration, and an adopted claim with the project declarations that validate it. So does a
-//! watch opened again, which may have missed changes, and a watch that stopped: while it stays
-//! stopped, each refresh routes every session, as no change can be followed for its kind.
+//! What every session's holding may turn on reroutes every session: the fleet roles, and a change
+//! that names no record (a home's log read afresh). So does a follower opened again, which may
+//! have missed changes, and one that stopped: while it stays stopped, each refresh routes every
+//! session, as no change can be followed for its kind.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,9 +21,8 @@ use std::{
 };
 
 use flotilla_resources::{
-    Convoy, ConvoyEnsure, ConvoySpec, CrewDefaults, CrewSessionStatus, FleetDesignation, Project, ReadWatchEvent, Resource,
-    ResourceProvenance, TerminalSession, TerminalSessionPhase, TerminalSessionSpec, Vessel, VesselSpec, WorkflowSnapshot, CONVOY_LABEL,
-    ROLE_ADDRESS_ANNOTATION, ROLE_LABEL,
+    convoy_records::ConvoyChange, lifecycle_reads::LifecycleReads, terminal_records::TerminalChange, vessel_records::VesselChange,
+    WorkflowSnapshot,
 };
 use tracing::{info_span, Instrument};
 
@@ -43,214 +42,111 @@ pub enum Touched {
     /// or is gone (`None`): its sessions here are routed again unless what routing reads of the
     /// record is as the last change reported it.
     Record { convoy: String, record: RecordKey, facts: Option<Box<RoutingFacts>> },
-    /// Session `name`, crew of `convoy` when its view names one, held `here` or at another home,
-    /// and whether it claims an adopted role. Where its view is carried, `facts` holds the copy's
-    /// key and what routing reads of it (`None` once it is gone): the change touches nothing while
-    /// that is as the last change reported it.
+    /// Session `name`, crew of `convoy` in `role` when its vessel names one, held `here` or at
+    /// another home. Where its launch was read, `facts` holds the launch's key and what routing
+    /// reads of it (`None` once it is gone): the change touches nothing while that is as the last
+    /// change reported it.
     Session {
         name: String,
         convoy: Option<String>,
         role: Option<String>,
         here: bool,
-        claims: bool,
         facts: Option<(RecordKey, Option<Box<RoutingFacts>>)>,
     },
-    /// The declarations that validate adopted claims: every session is routed again while any
-    /// session here claims a role.
-    Claims,
     /// What any session's holding may turn on.
     Everything,
 }
 
-/// A record routing reads in part: its kind, its name and the home of the copy, `None` for this
-/// home's. Each copy is compared with its own last change.
-pub type RecordKey = (&'static str, String, Option<String>);
+/// A record routing reads in part: its kind, its name and its home.
+pub type RecordKey = (&'static str, String, String);
 
 /// What role routing reads of a record it reads only in part: a change that leaves this as it was
-/// changes no holding ([`RoleRouting`](crate::ports::RoleRouting) and the receiver snapshot it
-/// resolves over).
+/// changes no holding ([`RoleRouting`](crate::ports::RoleRouting)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingFacts {
-    /// A convoy launch's names, its spec (project, role, generation), the seats of its frozen
+    /// A convoy launch's project, the standing role it was ensured for, the seats of its frozen
     /// workflow and whether it ended; not its progress, which every handoff changes.
-    Convoy {
-        labels: BTreeMap<String, String>,
-        annotations: BTreeMap<String, String>,
-        spec: Box<ConvoySpec>,
-        ended: bool,
-        seats: Option<Box<WorkflowSnapshot>>,
-    },
-    /// A Vessel launch's names and spec: routing reads which launches a work has, and their
-    /// sessions, never a launch's state.
-    Vessel { labels: BTreeMap<String, String>, annotations: BTreeMap<String, String>, spec: VesselSpec },
-    /// A session's names (its convoy, vessel, role, launch and claim among them), its spec, its
-    /// phase, the agent session it runs and its crew harness: routing, the receiver snapshot it
-    /// resolves over and the holder delivery types into read these, never the session's
-    /// attention, occupancy or screen, which its agent's every turn changes.
-    Session {
-        labels: BTreeMap<String, String>,
-        annotations: BTreeMap<String, String>,
-        spec: Box<TerminalSessionSpec>,
-        phase: Option<TerminalSessionPhase>,
-        session_id: Option<String>,
-        crew: Option<CrewSessionStatus>,
-    },
+    Convoy { project: String, standing: Option<(String, String)>, ended: bool, seats: Box<WorkflowSnapshot> },
+    /// A vessel launch's work: routing reads which launches a work has, never a launch's state.
+    Vessel { convoy: String, convoy_home: String, launch_of: String },
+    /// A session launch's vessel and role, whether it runs an agent, the pool session it runs
+    /// under and whether it ended.
+    Session { vessel: Option<String>, role: String, agent: bool, session_id: Option<String>, ended: bool },
 }
 
-/// The key of the copy an event is about.
-fn record_key<R: Resource>(kind: &'static str, read: &flotilla_resources::ReadResourceObject<R>) -> RecordKey {
-    let home = match &read.provenance {
-        ResourceProvenance::Local => None,
-        ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.to_string()),
-    };
-    (kind, read.object.metadata.name.clone(), home)
+/// A change to a record role routing reads, as the engine follows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutingChange {
+    Terminal(TerminalChange),
+    Convoy(ConvoyChange),
+    Vessel(VesselChange),
 }
 
-/// A kind whose records role routing reads, and what a change to one touches.
-pub trait RoutingInput: Resource + Sized {
-    fn touched(event: &ReadWatchEvent<Self>) -> Touched;
-}
-
-/// The object an event carries, if it carries one.
-fn object<R: Resource>(event: &ReadWatchEvent<R>) -> Option<&flotilla_resources::ReadResourceObject<R>> {
-    match event {
-        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read) => Some(read),
-        ReadWatchEvent::DeletedByName { .. } => None,
-    }
-}
-
-/// The name an event is about.
-fn name<R: Resource>(event: &ReadWatchEvent<R>) -> &str {
-    match event {
-        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read) => &read.object.metadata.name,
-        ReadWatchEvent::DeletedByName { tombstone, .. } => &tombstone.name,
-    }
+/// What `change` touches, its record read by key from `reads`.
+pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Touched, String> {
+    let here = LifecycleReads::home(reads)?;
+    Ok(match change {
+        RoutingChange::Terminal(TerminalChange::Changed { name, home }) => {
+            let key: RecordKey = ("TerminalSession", name.clone(), home.clone());
+            let session = flotilla_resources::terminal_records::launched(name).to_owned();
+            let Some(launch) = reads.terminals()?.get(name, Some(home))? else {
+                return Ok(Touched::Session { name: session, convoy: None, role: None, here: home == here, facts: Some((key, None)) });
+            };
+            let holder = match &launch.vessel {
+                Some(vessel) => reads.joins()?.read(reads, |joins| joins.holder(vessel, home).map(|holder| holder.convoy.clone()))?,
+                // Another home's session held for no vessel seats no role here.
+                None if home != here => return Ok(Touched::Nothing),
+                None => None,
+            };
+            let facts = RoutingFacts::Session {
+                vessel: launch.vessel.clone(),
+                role: launch.role.clone(),
+                agent: launch.is_agent(),
+                session_id: launch.session_id().map(str::to_owned),
+                ended: launch.ended(),
+            };
+            Touched::Session {
+                name: session,
+                convoy: holder,
+                role: Some(launch.role.clone()),
+                here: home == here,
+                facts: Some((key, Some(Box::new(facts)))),
+            }
+        }
+        RoutingChange::Convoy(ConvoyChange::Changed { name, home }) => {
+            let facts = reads.convoys()?.get(name, Some(home))?.map(|record| {
+                Box::new(RoutingFacts::Convoy {
+                    project: record.project.clone(),
+                    standing: record.admission.ensure_admission.as_ref().map(|ensure| (ensure.project_ref.clone(), ensure.role.clone())),
+                    ended: record.ended.is_some(),
+                    seats: Box::new(record.admission.workflow_snapshot.clone()),
+                })
+            });
+            Touched::Record { convoy: name.clone(), record: ("Convoy", name.clone(), home.clone()), facts }
+        }
+        RoutingChange::Vessel(VesselChange::Changed { name, home }) => match reads.vessels()?.get(name, Some(home))? {
+            Some(record) => Touched::Record {
+                convoy: record.convoy.clone(),
+                record: ("Vessel", name.clone(), home.clone()),
+                facts: Some(Box::new(RoutingFacts::Vessel {
+                    convoy: record.convoy.clone(),
+                    convoy_home: record.convoy_home.clone(),
+                    launch_of: record.launch_of.clone(),
+                })),
+            },
+            // A launch's name is never used again, so a gone one names no convoy to route.
+            None => Touched::Everything,
+        },
+        RoutingChange::Terminal(TerminalChange::Rescanned)
+        | RoutingChange::Convoy(ConvoyChange::Rescanned)
+        | RoutingChange::Vessel(VesselChange::Rescanned) => Touched::Everything,
+    })
 }
 
 /// The convoy a record of convoy `name`'s launches is grouped under: its launches share their
 /// sessions' routing, since a standing role's generations are launches of one convoy.
 fn group(convoy: &str) -> String {
     flotilla_resources::convoy::launch_of(convoy).to_owned()
-}
-
-impl RoutingInput for TerminalSession {
-    fn touched(event: &ReadWatchEvent<Self>) -> Touched {
-        let (here, convoy, role, claims) = match (object(event), event) {
-            (Some(read), _) => (
-                matches!(read.provenance, ResourceProvenance::Local),
-                read.object.metadata.labels.get(CONVOY_LABEL).cloned(),
-                read.object.metadata.labels.get(ROLE_LABEL).cloned(),
-                read.object.metadata.annotations.contains_key(ROLE_ADDRESS_ANNOTATION),
-            ),
-            (None, ReadWatchEvent::DeletedByName { tombstone, provenance }) => {
-                (matches!(provenance, ResourceProvenance::Local), None, None, tombstone.annotations.contains_key(ROLE_ADDRESS_ANNOTATION))
-            }
-            (None, _) => return Touched::Everything,
-        };
-        // Another home's session crew of no convoy seats no role here, unless it claims one.
-        if !here && convoy.is_none() && !claims && object(event).is_some() {
-            return Touched::Nothing;
-        }
-        let facts = match event {
-            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
-                let object = &read.object;
-                let status = object.status.as_ref();
-                let facts = RoutingFacts::Session {
-                    labels: object.metadata.labels.clone(),
-                    annotations: object.metadata.annotations.clone(),
-                    spec: Box::new(object.spec.clone()),
-                    phase: status.map(|status| status.phase),
-                    session_id: status.and_then(|status| status.session_id.clone()),
-                    crew: status.and_then(|status| status.crew.clone()),
-                };
-                Some((record_key("TerminalSession", read), Some(Box::new(facts))))
-            }
-            ReadWatchEvent::Deleted(read) => Some((record_key("TerminalSession", read), None)),
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
-                let home = match provenance {
-                    ResourceProvenance::Local => None,
-                    ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.to_string()),
-                };
-                Some((("TerminalSession", tombstone.name.clone(), home), None))
-            }
-        };
-        Touched::Session { name: name(event).to_owned(), convoy, role, here, claims, facts }
-    }
-}
-
-impl RoutingInput for Convoy {
-    fn touched(event: &ReadWatchEvent<Self>) -> Touched {
-        let (record, facts) = match event {
-            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
-                let object = &read.object;
-                let facts = RoutingFacts::Convoy {
-                    labels: object.metadata.labels.clone(),
-                    annotations: object.metadata.annotations.clone(),
-                    spec: Box::new(object.spec.clone()),
-                    ended: object.status.as_ref().is_some_and(|status| status.phase.is_terminal()),
-                    seats: object.status.as_ref().and_then(|status| status.workflow_snapshot.clone()).map(Box::new),
-                };
-                (record_key("Convoy", read), Some(Box::new(facts)))
-            }
-            ReadWatchEvent::Deleted(read) => (record_key("Convoy", read), None),
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
-                let home = match provenance {
-                    ResourceProvenance::Local => None,
-                    ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.to_string()),
-                };
-                (("Convoy", tombstone.name.clone(), home), None)
-            }
-        };
-        Touched::Record { convoy: name(event).to_owned(), record, facts }
-    }
-}
-
-impl RoutingInput for Vessel {
-    fn touched(event: &ReadWatchEvent<Self>) -> Touched {
-        // A vessel's sessions seat its convoy's roles; one deleted by name names no convoy. A
-        // launch's name is never used again, so what is kept of it is never read for another.
-        match event {
-            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
-                let object = &read.object;
-                let facts = RoutingFacts::Vessel {
-                    labels: object.metadata.labels.clone(),
-                    annotations: object.metadata.annotations.clone(),
-                    spec: object.spec.clone(),
-                };
-                Touched::Record { convoy: object.spec.convoy_ref.clone(), record: record_key("Vessel", read), facts: Some(Box::new(facts)) }
-            }
-            ReadWatchEvent::Deleted(read) => {
-                Touched::Record { convoy: read.object.spec.convoy_ref.clone(), record: record_key("Vessel", read), facts: None }
-            }
-            ReadWatchEvent::DeletedByName { .. } => Touched::Everything,
-        }
-    }
-}
-
-impl RoutingInput for ConvoyEnsure {
-    fn touched(_: &ReadWatchEvent<Self>) -> Touched {
-        Touched::Everything
-    }
-}
-
-impl RoutingInput for FleetDesignation {
-    fn touched(_: &ReadWatchEvent<Self>) -> Touched {
-        // The fleet roles are compared at each refresh; the fleet's project roots adopted claims'
-        // project hierarchy.
-        Touched::Claims
-    }
-}
-
-impl RoutingInput for Project {
-    fn touched(_: &ReadWatchEvent<Self>) -> Touched {
-        Touched::Claims
-    }
-}
-
-impl RoutingInput for CrewDefaults {
-    fn touched(_: &ReadWatchEvent<Self>) -> Touched {
-        Touched::Claims
-    }
 }
 
 /// A convoy group and a role in it: the sessions competing for what one of them holds.
@@ -260,7 +156,6 @@ type Seat = (String, Option<String>);
 #[derive(Debug, Default)]
 struct Dirty {
     all: bool,
-    claims: bool,
     /// Convoys whose sessions here are routed again, by their group.
     convoys: BTreeSet<String>,
     /// Sessions here routed again, each with its convoy's group and its role when the change
@@ -273,7 +168,6 @@ struct Dirty {
 impl Dirty {
     fn merge(&mut self, other: Dirty) {
         self.all |= other.all;
-        self.claims |= other.claims;
         self.convoys.extend(other.convoys);
         self.seats.extend(other.seats);
         for (session, convoy) in other.sessions {
@@ -329,7 +223,7 @@ impl RoutingChanges {
                 }
                 Touched::Convoy(convoy)
             }
-            Touched::Session { name, convoy, role, here, claims, facts: Some((record, facts)) } => {
+            Touched::Session { name, convoy, role, here, facts: Some((record, facts)) } => {
                 let mut seen = self.seen();
                 match facts {
                     // As routing last read it: the change touches no holding.
@@ -337,7 +231,7 @@ impl RoutingChanges {
                     Some(facts) => drop(seen.insert(record, facts)),
                     None => drop(seen.remove(&record)),
                 }
-                Touched::Session { name, convoy, role, here, claims, facts: None }
+                Touched::Session { name, convoy, role, here, facts: None }
             }
             Touched::Everything => {
                 // Every session is routed from what is held then: each record's next change is
@@ -355,11 +249,8 @@ impl RoutingChanges {
                 Touched::Convoy(convoy) | Touched::Record { convoy, .. } => {
                     dirty.convoys.insert(group(&convoy));
                 }
-                Touched::Session { name, convoy, role, here, claims, .. } => {
+                Touched::Session { name, convoy, role, here, .. } => {
                     let seat = convoy.map(|convoy| (group(&convoy), role));
-                    if claims {
-                        dirty.all = true;
-                    }
                     match (here, seat) {
                         (true, seat) => drop(dirty.sessions.insert(name, seat)),
                         (false, Some(seat)) => drop(dirty.seats.insert(seat)),
@@ -367,7 +258,6 @@ impl RoutingChanges {
                         (false, None) => dirty.all = true,
                     }
                 }
-                Touched::Claims => dirty.claims = true,
                 Touched::Everything => dirty.all = true,
             }
         }
@@ -419,9 +309,6 @@ pub struct HeldRoles {
     members: BTreeMap<String, BTreeMap<Option<String>, BTreeSet<String>>>,
     /// Each such session's convoy group and role.
     member_of: BTreeMap<String, Seat>,
-    /// The sessions here that claim an adopted role: routed with every convoy, since a claim
-    /// shadows a standing role's generation.
-    claimants: BTreeSet<String>,
 }
 
 impl HeldRoles {
@@ -433,7 +320,6 @@ impl HeldRoles {
             holders: BTreeMap::new(),
             members: BTreeMap::new(),
             member_of: BTreeMap::new(),
-            claimants: BTreeSet::new(),
         }
     }
 
@@ -453,9 +339,6 @@ impl HeldRoles {
         if self.roles.as_ref() != Some(roles) {
             taken.all = true;
         }
-        if taken.claims && !self.claimants.is_empty() {
-            taken.all = true;
-        }
         if taken.all {
             return match bindings.route(&self.namespace, roles, None).instrument(info_span!("held_roles.route_all")).await {
                 Ok(routed) => {
@@ -463,7 +346,6 @@ impl HeldRoles {
                     let before = std::mem::take(&mut self.holders);
                     self.members.clear();
                     self.member_of.clear();
-                    self.claimants.clear();
                     Ok(self.apply(before, routed))
                 }
                 Err(error) => {
@@ -492,7 +374,6 @@ impl HeldRoles {
         if sessions.is_empty() {
             return Ok(Refreshed::default());
         }
-        sessions.extend(self.claimants.iter().cloned());
         let routed = match bindings
             .route(&self.namespace, roles, Some(&sessions))
             .instrument(info_span!("held_roles.route", sessions = sessions.len()))
@@ -522,7 +403,6 @@ impl HeldRoles {
                     }
                 }
             }
-            self.claimants.remove(session);
         }
         Ok(self.apply(before, routed))
     }
@@ -532,19 +412,15 @@ impl HeldRoles {
     fn apply(&mut self, mut before: BTreeMap<String, RoleHolder>, routed: crate::ports::Routed) -> Refreshed {
         for candidate in routed.candidates {
             let convoy = group(&candidate.convoy);
-            self.members.entry(convoy.clone()).or_default().entry(candidate.role.clone()).or_default().insert(candidate.session.clone());
-            self.member_of.insert(candidate.session.clone(), (convoy, candidate.role));
-            if candidate.claims {
-                self.claimants.insert(candidate.session);
-            }
+            let role = Some(candidate.role);
+            self.members.entry(convoy.clone()).or_default().entry(role.clone()).or_default().insert(candidate.session.clone());
+            self.member_of.insert(candidate.session, (convoy, role));
         }
         let mut changed = BTreeSet::new();
         for holder in routed.holders {
             let name = holder.terminal.metadata.name.clone();
             let same = before.remove(&name).is_some_and(|held| {
-                held.session_id == holder.session_id
-                    && held.inboxes == holder.inboxes
-                    && held.terminal.metadata.resource_version == holder.terminal.metadata.resource_version
+                held.session_id == holder.session_id && held.inboxes == holder.inboxes && held.launch.name == holder.launch.name
             });
             if !same {
                 changed.insert(name.clone());
@@ -578,17 +454,17 @@ mod tests {
     use super::*;
     use crate::ports::{Routed, RoutedSession};
 
-    /// Routing over fixed running sessions, by name (`<convoy>-<role>`): their convoy and whether
-    /// they claim a role. It records which sessions each route asked for (`None` for every one).
+    /// Routing over fixed running sessions, by name (`<convoy>-<role>`), with their convoys. It
+    /// records which sessions each route asked for (`None` for every one).
     #[derive(Default)]
     struct Sessions {
-        running: Mutex<BTreeMap<String, (String, bool)>>,
+        running: Mutex<BTreeMap<String, String>>,
         routes: Mutex<Vec<Option<BTreeSet<String>>>>,
     }
 
     impl Sessions {
-        fn run(&self, session: &str, convoy: &str, claims: bool) {
-            self.running.lock().expect("running").insert(session.to_owned(), (convoy.to_owned(), claims));
+        fn run(&self, session: &str, convoy: &str) {
+            self.running.lock().expect("running").insert(session.to_owned(), convoy.to_owned());
         }
 
         fn routes(&self) -> Vec<Option<BTreeSet<String>>> {
@@ -604,11 +480,10 @@ mod tests {
             let candidates = running
                 .iter()
                 .filter(|(name, _)| sessions.is_none_or(|sessions| sessions.contains(*name)))
-                .map(|(name, (convoy, claims))| RoutedSession {
+                .map(|(name, convoy)| RoutedSession {
                     session: name.clone(),
                     convoy: convoy.clone(),
-                    role: name.split_once('-').map(|(_, role)| role.to_owned()),
-                    claims: *claims,
+                    role: name.split_once('-').map(|(_, role)| role.to_owned()).unwrap_or_default(),
                 })
                 .collect();
             Ok(Routed { holders: Vec::new(), candidates })
@@ -621,7 +496,7 @@ mod tests {
 
     fn session(name: &str, convoy: &str) -> Touched {
         let role = name.split_once('-').map(|(_, role)| role.to_owned());
-        Touched::Session { name: name.into(), convoy: Some(convoy.into()), role, here: true, claims: false, facts: None }
+        Touched::Session { name: name.into(), convoy: Some(convoy.into()), role, here: true, facts: None }
     }
 
     // A refresh routes only the sessions of the convoys a change to a convoy touched, a standing
@@ -631,13 +506,12 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_routes_only_what_changes_touched() {
         let bindings = Sessions::default();
-        bindings.run("a-coder", "alpha#1", false);
-        bindings.run("a-reviewer", "alpha#1", false);
-        bindings.run("b-coder", "beta#1", false);
+        bindings.run("a-coder", "alpha#1");
+        bindings.run("a-reviewer", "alpha#1");
+        bindings.run("b-coder", "beta#1");
         let roles = FleetRoles::declared("lab").expect("roles");
         let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
         let mut held = HeldRoles::new("flotilla", Arc::clone(&changes));
-
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![None], "the first refresh routes every session");
         held.refresh(&bindings, &roles).await.expect("refresh");
@@ -654,7 +528,6 @@ mod tests {
             convoy: Some("beta#1".into()),
             role: Some("coder".into()),
             here: false,
-            claims: false,
             facts: None,
         });
         held.refresh(&bindings, &roles).await.expect("refresh");
@@ -662,7 +535,7 @@ mod tests {
 
         // A session starting here routes its role's sessions in its convoy, not the convoy's other
         // roles; then a change to the convoy routes it with them.
-        bindings.run("b-reviewer", "beta#1", false);
+        bindings.run("b-reviewer", "beta#1");
         changes.touched(session("b-reviewer", "beta#1"));
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["b-reviewer"])]);
@@ -670,188 +543,131 @@ mod tests {
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["b-coder", "b-reviewer"])]);
 
-        // A project declaration changes no holding while no session claims an adopted role.
-        changes.touched(Touched::Claims);
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), Vec::<Option<BTreeSet<String>>>::new());
-
-        // A claim reroutes every session; the claimant is routed with every convoy after it.
-        bindings.run("adopted", "", true);
-        changes.touched(Touched::Session { name: "adopted".into(), convoy: None, role: None, here: true, claims: true, facts: None });
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![None]);
-        changes.touched(Touched::Convoy("beta#1".into()));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["adopted", "b-coder", "b-reviewer"])]);
-        changes.touched(Touched::Claims);
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![None], "with a claimant, a declaration change reroutes every session");
-
         // Other fleet roles reroute every session.
         let other = FleetRoles::declared("other").expect("roles");
         held.refresh(&bindings, &other).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![None]);
     }
 
-    /// Convoy `name`'s view, held here, in `phase` with its seats `seats`, as its watch reports a
-    /// change to it.
-    fn convoy_event(name: &str, phase: flotilla_resources::ConvoyPhase, seats: Option<WorkflowSnapshot>) -> ReadWatchEvent<Convoy> {
-        let object = flotilla_resources::ResourceObject {
-            metadata: flotilla_resources::ObjectMeta {
-                name: name.into(),
-                namespace: "flotilla".into(),
-                resource_version: "1".into(),
-                labels: BTreeMap::new(),
-                annotations: BTreeMap::new(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: chrono::Utc::now(),
-                merge: None,
-            },
-            spec: ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("lab".into()).build(),
-            status: Some(flotilla_resources::ConvoyStatus { phase, workflow_snapshot: seats, ..Default::default() }),
-        };
-        ReadWatchEvent::Modified(flotilla_resources::ReadResourceObject { object, provenance: ResourceProvenance::Local })
-    }
-
-    // A convoy change routing does not read (its progress, which each handoff moves) routes
-    // nothing; one to what it reads (its seats, its ending) and its leaving route its sessions.
-    // After every session is routed again, the next change of any record routes its convoy.
-    #[tokio::test]
-    async fn a_convoy_change_routes_only_when_routing_reads_it() {
-        use flotilla_resources::ConvoyPhase;
-        let bindings = Sessions::default();
-        bindings.run("a-coder", "alpha#1", false);
-        let roles = FleetRoles::declared("lab").expect("roles");
-        let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
-        let mut held = HeldRoles::new("flotilla", Arc::clone(&changes));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![None]);
-
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Pending, None)));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "the first change seen of a record routes");
-
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Active, None)));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), Vec::<Option<BTreeSet<String>>>::new(), "progress alone routes nothing");
-
+    /// Convoy launch `name`'s change, held here, with what routing reads of it.
+    fn convoy_change(name: &str, ended: bool, seats: usize) -> Touched {
         let seats = WorkflowSnapshot {
             cascade: None,
             exit: None,
             turn_delivery: Default::default(),
             stall_nudges: Default::default(),
             supervision: None,
-            vessels: Vec::new(),
+            vessels: (0..seats)
+                .map(|n| flotilla_resources::VesselRequirement::builder().name(format!("work-{n}")).crew(Vec::new()).build())
+                .collect(),
         };
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Active, Some(seats))));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its seats are read");
-
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Landed, None)));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its ending is read");
-
-        let ReadWatchEvent::Modified(read) = convoy_event("alpha#1", ConvoyPhase::Landed, None) else { unreachable!() };
-        changes.touched(Convoy::touched(&ReadWatchEvent::Deleted(read)));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its leaving routes");
-
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Landed, None)));
-        changes.reopened();
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![None]);
-        changes.touched(Convoy::touched(&convoy_event("alpha#1", ConvoyPhase::Landed, None)));
-        held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "a reopened watch forgets what it saw");
+        let facts = RoutingFacts::Convoy { project: "lab".into(), standing: None, ended, seats: Box::new(seats) };
+        Touched::Record { convoy: name.into(), record: ("Convoy", name.into(), "home".into()), facts: Some(Box::new(facts)) }
     }
 
-    /// Session `name`'s view, crew of `convoy`, held here, in `phase` with status message
-    /// `message`, as its watch reports a change to it.
-    fn session_event(
-        name: &str,
-        convoy: &str,
-        phase: TerminalSessionPhase,
-        message: Option<&str>,
-    ) -> ReadWatchEvent<flotilla_resources::TerminalSession> {
-        let object = flotilla_resources::ResourceObject {
-            metadata: flotilla_resources::ObjectMeta {
-                name: name.into(),
-                namespace: "flotilla".into(),
-                resource_version: "1".into(),
-                labels: BTreeMap::from([(CONVOY_LABEL.to_owned(), convoy.to_owned()), (ROLE_LABEL.to_owned(), "coder".to_owned())]),
-                annotations: BTreeMap::new(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: chrono::Utc::now(),
-                merge: None,
-            },
-            spec: TerminalSessionSpec::builder()
-                .env_ref("env".into())
-                .role("coder".into())
-                .source(flotilla_resources::TerminalSessionSource::Tool { command: "true".into() })
-                .cwd("/work".into())
-                .pool("cleat".into())
-                .build(),
-            status: Some(flotilla_resources::TerminalSessionStatus {
-                phase,
-                session_id: Some("sid".into()),
-                message: message.map(str::to_owned),
-                ..Default::default()
-            }),
-        };
-        ReadWatchEvent::Modified(flotilla_resources::ReadResourceObject { object, provenance: ResourceProvenance::Local })
-    }
-
-    // A session change routing does not read (here its status message, as its agent's turns
-    // change it) routes nothing; one to what it reads (its phase) and its leaving route the
-    // sessions of its role in its convoy, not the convoy's other roles (d15: a session's every
-    // change routed its whole convoy; c6: so did every routed one).
+    // A convoy change that leaves what routing reads as it was (its progress, which each handoff
+    // moves) routes nothing; one to what it reads (its seats, its ending) and its leaving route its
+    // sessions. After every session is routed again, the next change of any record routes its
+    // convoy.
     #[tokio::test]
-    async fn a_session_change_routes_only_when_routing_reads_it() {
+    async fn a_convoy_change_routes_only_when_routing_reads_it() {
         let bindings = Sessions::default();
-        bindings.run("a-coder", "alpha#1", false);
-        bindings.run("a-reviewer", "alpha#1", false);
+        bindings.run("a-coder", "alpha#1");
         let roles = FleetRoles::declared("lab").expect("roles");
         let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
         let mut held = HeldRoles::new("flotilla", Arc::clone(&changes));
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![None]);
 
-        let touched = |phase, message| TerminalSession::touched(&session_event("a-coder", "alpha#1", phase, message));
-        changes.touched(touched(TerminalSessionPhase::Running, None));
+        changes.touched(convoy_change("alpha#1", false, 0));
         held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "the first change seen of a session routes");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "the first change seen of a record routes");
 
-        changes.touched(touched(TerminalSessionPhase::Running, Some("working")));
-        changes.touched(touched(TerminalSessionPhase::Running, Some("idle")));
+        changes.touched(convoy_change("alpha#1", false, 0));
         held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), Vec::<Option<BTreeSet<String>>>::new(), "a turn's churn routes nothing");
+        assert_eq!(bindings.routes(), Vec::<Option<BTreeSet<String>>>::new(), "progress alone routes nothing");
 
-        changes.touched(touched(TerminalSessionPhase::Stopped, Some("idle")));
+        changes.touched(convoy_change("alpha#1", false, 1));
         held.refresh(&bindings, &roles).await.expect("refresh");
-        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its phase is read");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its seats are read");
 
-        let ReadWatchEvent::Modified(read) = session_event("a-coder", "alpha#1", TerminalSessionPhase::Stopped, None) else {
-            unreachable!()
-        };
-        changes.touched(TerminalSession::touched(&ReadWatchEvent::Deleted(read)));
+        changes.touched(convoy_change("alpha#1", true, 1));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its ending is read");
+
+        changes.touched(Touched::Record { convoy: "alpha#1".into(), record: ("Convoy", "alpha#1".into(), "home".into()), facts: None });
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its leaving routes");
 
-        changes.touched(touched(TerminalSessionPhase::Stopped, None));
+        changes.touched(convoy_change("alpha#1", true, 1));
+        changes.reopened();
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![None]);
+        changes.touched(convoy_change("alpha#1", true, 1));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "a reopened follower forgets what it saw");
+    }
+
+    /// Session `a-coder`'s launch's change, crew of `alpha#1`, held here, with what routing reads.
+    fn session_change(session_id: Option<&str>, ended: bool) -> Option<Box<RoutingFacts>> {
+        Some(Box::new(RoutingFacts::Session {
+            vessel: Some("alpha-work#1".into()),
+            role: "coder".into(),
+            agent: true,
+            session_id: session_id.map(str::to_owned),
+            ended,
+        }))
+    }
+
+    // A session change that leaves what routing reads as it was routes nothing; one to what it
+    // reads (its pool session, its ending) and its leaving route the sessions of its role in its
+    // convoy, not the convoy's other roles (d15: a session's every change routed its whole convoy;
+    // c6: so did every routed one).
+    #[tokio::test]
+    async fn a_session_change_routes_only_when_routing_reads_it() {
+        let bindings = Sessions::default();
+        bindings.run("a-coder", "alpha#1");
+        bindings.run("a-reviewer", "alpha#1");
+        let roles = FleetRoles::declared("lab").expect("roles");
+        let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
+        let mut held = HeldRoles::new("flotilla", Arc::clone(&changes));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![None]);
+
+        let touched = |facts| Touched::Session {
+            name: "a-coder".into(),
+            convoy: Some("alpha#1".into()),
+            role: Some("coder".into()),
+            here: true,
+            facts: Some((("TerminalSession", "a-coder#1".into(), "home".into()), facts)),
+        };
+        changes.touched(touched(session_change(Some("sid"), false)));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "the first change seen of a session routes");
+
+        changes.touched(touched(session_change(Some("sid"), false)));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), Vec::<Option<BTreeSet<String>>>::new(), "a change routing does not read routes nothing");
+
+        changes.touched(touched(session_change(None, true)));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its ending is read");
+
+        changes.touched(touched(None));
+        held.refresh(&bindings, &roles).await.expect("refresh");
+        assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its leaving routes");
+
+        changes.touched(touched(session_change(None, true)));
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "a session seen again after it left routes");
     }
 
-    // A watch that stopped leaves no change to follow for its kind: every refresh routes every
+    // A follower that stopped leaves no change to follow for its kind: every refresh routes every
     // session.
     #[tokio::test]
-    async fn a_stopped_watch_routes_every_session_each_refresh() {
+    async fn a_stopped_follower_routes_every_session_each_refresh() {
         let bindings = Sessions::default();
-        bindings.run("a-coder", "alpha#1", false);
+        bindings.run("a-coder", "alpha#1");
         let roles = FleetRoles::declared("lab").expect("roles");
         let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
         let mut held = HeldRoles::new("flotilla", Arc::clone(&changes));

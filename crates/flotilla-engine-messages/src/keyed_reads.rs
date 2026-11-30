@@ -10,9 +10,9 @@ use std::{
 };
 
 use flotilla_resources::{
-    artifact_records::ArtifactRecords, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads, project_records::ProjectRecords,
-    repository_records::RepositoryRecords, terminal_records::TerminalRecord, vessel_records::VesselRecord, Convoy, Resource, ResourceError,
-    ResourceObject, ResourceProvenance,
+    artifact_records::ArtifactRecords, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
+    observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
+    vessel_records::VesselRecord, Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::reads::carry;
 use flotilla_schema_sqlite::stream::Service;
@@ -48,6 +48,7 @@ pub struct RecordPorts {
     pub repositories: Arc<dyn RepositoryRecords>,
     pub artifacts: Arc<dyn ArtifactRecords>,
     pub projects: Arc<dyn ProjectRecords>,
+    pub observations: Arc<dyn ObservationRecords>,
 }
 
 impl KeyedReads {
@@ -121,38 +122,10 @@ impl KeyedReads {
         Ok(found(backend.including_replicas::<Convoy>(namespace).get_all(name).await)?.map(|copies| copies.items).unwrap_or_default())
     }
 
-    /// Record `name` of a replicated kind, this home's copy first.
-    pub async fn record<K: Resource>(&self, namespace: &str, name: &str) -> Result<Option<ResourceObject<K>>, ResourceError> {
-        Ok(self.read::<K>(namespace, name).await?.map(|read| read.object))
-    }
-
-    /// Record `name` of a replicated kind with where it is read from.
-    pub async fn read<K: Resource>(
-        &self,
-        namespace: &str,
-        name: &str,
-    ) -> Result<Option<flotilla_resources::ReadResourceObject<K>>, ResourceError> {
-        let backend = self.backend().map_err(ResourceError::other)?;
-        found(backend.including_replicas::<K>(namespace).get(name).await)
-    }
-
     /// Declaration `name` of a definition kind (a project, a standing role's ensure).
     pub async fn declared<K: Resource>(&self, namespace: &str, name: &str) -> Result<Option<ResourceObject<K>>, ResourceError> {
         let backend = self.backend().map_err(ResourceError::other)?;
         found(backend.definitions::<K>(namespace).get(name).await)
-    }
-
-    /// The sessions of the vessel launched for the work holding `role` in `convoy`, through the
-    /// convoy's snapshot; see [`Self::work_sessions`]. None when the snapshot names no work for the
-    /// role.
-    pub async fn seat_sessions(
-        &self,
-        convoy: &ResourceObject<Convoy>,
-        convoy_home: &str,
-        role: &str,
-    ) -> Result<Vec<String>, ResourceError> {
-        let Some(work) = snapshot_work(convoy, role) else { return Ok(Vec::new()) };
-        self.work_sessions(&convoy.metadata.name, convoy_home, &work, role).await.map_err(ResourceError::other)
     }
 
     /// The sessions holding `role` in work `work` of `convoy`: those of the work's newest vessel
@@ -206,21 +179,6 @@ impl KeyedReads {
         .await
     }
 
-    /// The newest launch of `of` in `project` at each home this store holds, by name.
-    pub async fn newest_launches(&self, of: &str, project: &str) -> Result<Vec<String>, String> {
-        let (of, project) = (of.to_owned(), project.to_owned());
-        let homes = self.homes();
-        self.blocking(move |reads| {
-            let convoys = reads.convoys()?;
-            let mut launches = Vec::new();
-            for home in &homes {
-                launches.extend(convoys.newest(&of, &project, Some(home))?.map(|launch| launch.name));
-            }
-            Ok(launches)
-        })
-        .await
-    }
-
     /// Convoy launch `name` as framing reads it: this home's record, else the first another home
     /// holds, and whether any home's has not ended. A launch whose record cannot be read keeps its
     /// project and no workflow.
@@ -263,20 +221,6 @@ impl KeyedReads {
                 None => None,
             };
             Ok(Some(crate::framing::FramedSession { record, convoy }))
-        })
-        .await
-    }
-
-    /// This home's running agent session launches, read by key from the launches that have not
-    /// ended: the read follows the live launches, not the ended ones retained beside them.
-    pub async fn running_here(&self) -> Result<Vec<TerminalRecord>, String> {
-        let here = self.home.clone();
-        self.blocking(move |reads| {
-            let terminals = reads.terminals()?;
-            if terminals.home() != here {
-                return Err(format!("the terminal sessions are read at {}, not at this home {here}", terminals.home()));
-            }
-            Ok(terminals.live()?.into_iter().filter(|launch| launch.is_agent() && launch.is_running()).collect())
         })
         .await
     }

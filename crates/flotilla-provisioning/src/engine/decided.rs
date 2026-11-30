@@ -26,6 +26,8 @@ pub struct DecidedPorts {
     /// ChangeRequest and Issue, which the forge observers write only on change; installed beside
     /// `records`.
     pub observations: Arc<EngineObservations>,
+    /// The same records, as the keyed port their readers take.
+    pub observation_records: Arc<dyn flotilla_resources::observation_records::ObservationRecords>,
     pub observation_failures: Arc<dyn ObservationFailures>,
     /// The change requests the forge observers found on their repositories' own branches.
     pub change_request_branches: Arc<dyn ChangeRequestBranches>,
@@ -78,6 +80,7 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
     Ok(DecidedPorts {
         records,
         observation_failures: observations.clone(),
+        observation_records: observations.clone(),
         change_request_branches: observations.clone(),
         observations,
         source_observers,
