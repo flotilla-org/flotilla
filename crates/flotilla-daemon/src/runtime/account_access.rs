@@ -464,7 +464,7 @@ impl Policy for BindingPolicy {
 /// with it, for the supervisor to start again.
 pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> BoxStream<'static, Vec<String>> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
+    let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
         let accounts = daemon.account_records();
         let credentials = daemon.credential_records();
         let (account_changes, credential_changes) = match (accounts.changes(&namespace).await, credentials.changes().await) {
@@ -513,7 +513,7 @@ pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> 
                 return;
             }
         }
-    });
+    }));
     // The task runs while the stream is held.
     futures::stream::unfold((receiver, AbortOnDropHandle::new(task)), |(mut receiver, task)| async move {
         receiver.recv().await.map(|convoys| (convoys, (receiver, task)))

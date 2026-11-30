@@ -881,7 +881,7 @@ fn spawn_controller_loops(
         tokio::spawn(async move {
             tasks::supervise_controller("AccountBinding", supervision, runtime_health, move || {
                 let policy = account_access::BindingPolicy::new(Arc::clone(&daemon), namespace.clone());
-                let wakes = account_access::binding_wakes(Arc::clone(&daemon), namespace.clone());
+                let wakes = within(&reads, || account_access::binding_wakes(Arc::clone(&daemon), namespace.clone()));
                 let (clock, service) = (Arc::clone(&clock), Arc::clone(&service));
                 attributed(Arc::clone(&reads), async move {
                     let code =
@@ -1297,12 +1297,14 @@ fn spawn_repository_controller(
             let service = daemon.decided_store();
             let home = service.home().to_owned();
             let policy = RepositoryPolicy::new(observer, daemon.repository_observations(), daemon.lifecycle_reads(), home.clone());
-            let wakes = repository_wakes(
-                daemon.discovered_checkouts(),
-                daemon.forge_records(),
-                daemon.credential_records(),
-                daemon.repository_records(),
-            );
+            let wakes = within(&reads, || {
+                repository_wakes(
+                    daemon.discovered_checkouts(),
+                    daemon.forge_records(),
+                    daemon.credential_records(),
+                    daemon.repository_records(),
+                )
+            });
             let clock = daemon.clock_for_scenarios();
             attributed(Arc::clone(&reads), async move {
                 let runner = Runner::start(RepositoryPolicy::code(), home, RepositoryPolicy::followed(), clock, service)
@@ -1361,13 +1363,16 @@ fn spawn_convoy_controller(
                 evidence,
             )
             .map_err(ResourceError::other);
-            let wakes = convoy_controller::wakes(
-                Arc::clone(home.memory()),
-                daemon.host_records(),
-                daemon.crew_message_path(),
-                daemon.reconciler_wakes(namespace_string.clone()),
-                daemon.convoy_wakes(),
-            );
+            // The tasks behind its wakes count their reads for it too.
+            let wakes = within(&reads, || {
+                convoy_controller::wakes(
+                    Arc::clone(home.memory()),
+                    daemon.host_records(),
+                    daemon.crew_message_path(),
+                    daemon.reconciler_wakes(namespace_string.clone()),
+                    daemon.convoy_wakes(),
+                )
+            });
             let (clock, service) = (daemon.clock_for_scenarios(), daemon.decided_store());
             attributed(Arc::clone(&reads), async move {
                 let policy = policy?;

@@ -378,7 +378,7 @@ pub fn repository_wakes(
         }
     });
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
+    let task = tokio::spawn(flotilla_schema::reads::inherit(async move {
         let reported = |error: String| {
             warn!(%error, "a forge identity change could not be read; every repository is observed");
             RepositoryWake::Every
@@ -428,7 +428,7 @@ pub fn repository_wakes(
             }
         }
         let _ = sender.send(RepositoryWake::Lost("the forge identity changes ended".into()));
-    });
+    }));
     // The task runs while the stream is held.
     let identities =
         futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, task)| async move {

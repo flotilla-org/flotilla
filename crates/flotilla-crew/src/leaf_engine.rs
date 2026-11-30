@@ -336,13 +336,13 @@ impl LeafSubscriptionTable {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let wake = ReconcilerWake::new(self.clone());
         let (ended, end) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
+        let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
             let why = match wake.run(namespace, sender).await {
                 Ok(()) => "the leaf rows stopped".to_owned(),
                 Err(error) => error,
             };
             let _ = ended.send(why);
-        });
+        }));
         // The rows run while the stream is held.
         let names =
             futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, running)| async move {
