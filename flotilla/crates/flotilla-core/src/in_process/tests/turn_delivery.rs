@@ -1105,7 +1105,7 @@ async fn submit_pr(coder: &Coder) -> flotilla_resources::promises::Promise {
 async fn coder() -> Coder {
     use flotilla_store_testkit::VirtualClock;
 
-    let clock = Arc::new(VirtualClock::new(Utc::now() + chrono::Duration::hours(1)));
+    let clock = Arc::new(VirtualClock::new(Utc::now() - chrono::Duration::hours(1)));
     let (daemon, backend, probe) =
         super::support::resume_staging_fixture_shaped(engine_home_backend(), clock.clone(), false, |spec, snapshot| {
             spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()

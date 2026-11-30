@@ -58,6 +58,9 @@ pub const DUMMY_CREW_BINARY: &str = "flotilla-dummy-crew";
 /// `$0` of the agent exit-receipt batch script run by `flotilla_agent::process`.
 const EXIT_RECEIPT_BATCH: &str = "flotilla-agent-exits";
 
+/// `$0` of the checkout-removal script run by `flotilla_vcs::vcs::remove_checkout_tree`.
+const REMOVE_CHECKOUT_TREE: &str = "flotilla-remove-checkout";
+
 /// Registry key of the dummy provider instance.
 pub const DUMMY_ENVIRONMENT_INSTANCE: &str = "dummy";
 
@@ -873,6 +876,10 @@ impl DummyCommandRunner {
                         format!("{index}\t{value}\n")
                     });
                     succeeded(lines.collect::<String>())
+                }
+                ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
+                    self.change(DummyFileChange::Removed { path: (*path).into() });
+                    succeeded("")
                 }
                 ["-c", script, positional @ ..] => Self::script(script, positional),
                 _ => failed_with(2, format!("{cmd}: only `-c` scripts run in a dummy environment")),

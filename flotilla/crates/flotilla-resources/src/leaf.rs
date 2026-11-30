@@ -366,8 +366,8 @@ impl ChangeRequestLeafSubject<'_> {
             return true;
         }
         self.field_observed_at(field_path)
-            .and_then(|observed_at| self.now.signed_duration_since(observed_at).to_std().ok())
-            .is_some_and(|age| age <= self.stale_after)
+            // An observation stamped after `now` (the observer's clock ran ahead) is as fresh as one at `now`.
+            .is_some_and(|observed_at| self.now.signed_duration_since(observed_at).to_std().unwrap_or_default() <= self.stale_after)
     }
 }
 
@@ -553,19 +553,20 @@ mod tests {
             let demanded = Leaf { field_path: field.to_string(), literal: value, ..leaf.clone() };
             assert_eq!(evaluate_leaf(&demanded, Some(&subject), Some(subject.now)).expect("final freshness").result, ThreeValue::True);
         }
-        // Reopenable states remain known at the TTL boundary and expire just after it.
+        // Reopenable states remain known at the TTL boundary and expire just after it; one observed
+        // after `now` (another host's clock ahead) is as fresh as one observed at `now`.
         for state in
             [crate::ObservedChangeRequestState::Open, crate::ObservedChangeRequestState::Draft, crate::ObservedChangeRequestState::Closed]
         {
             let mut reopenable = object.clone();
             reopenable.status.as_mut().expect("status").state = crate::Observation::known(state, observed_at);
-            for age in [180, 181] {
+            for age in [-5, 180, 181] {
                 let subject = ChangeRequestLeafSubject {
                     change_request: &reopenable,
                     now: observed_at + chrono::Duration::seconds(age),
                     stale_after: Duration::from_secs(180),
                 };
-                assert_eq!(subject.value(".state").is_some(), age == 180);
+                assert_eq!(subject.value(".state").is_some(), age <= 180);
             }
         }
     }

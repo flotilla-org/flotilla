@@ -238,34 +238,40 @@ impl<'a> ConvoyName<'a> {
             return Ok(Some(project.to_owned()));
         }
         // A launch's name is placed by its record, read by name: no launch is read by its role.
-        if !self.may_name_role() {
-            let copies = backend
+        let mut rows = if !self.may_name_role() {
+            backend
                 .including_replicas::<flotilla_resources::Convoy>(namespace)
                 .get_all(self.name)
                 .await
                 .map_err(|error| error.to_string())?
-                .items;
-            let projects: std::collections::BTreeSet<String> = copies
-                .iter()
-                .filter_map(|copy| ConvoyIdentity::of(&copy.object).project.filter(|project| !project.is_empty()).map(str::to_owned))
-                .collect();
-            if projects.len() > 1 {
-                return Err(flotilla_resources::convoy_records::several_projects(self.name, &projects));
-            }
-            return Ok(projects.into_iter().next());
+                .items
+        } else {
+            backend.query_declared::<flotilla_resources::Convoy>(namespace, &self.query()).await.map_err(|error| error.to_string())?.items
+        };
+        rows.extend(self.newest_launch(backend, namespace).await?);
+        let identities: Vec<_> = rows.iter().map(|row| ConvoyIdentity::of(&row.object)).collect();
+        self.placed_among(&identities)
+    }
+
+    /// [`Self::placed`] over rows already read: the project this name names its role in, from the
+    /// `identities` that hold the role (or, for a launch's name, that are the record). `Err` naming
+    /// each `<name>@<project>` when several projects do.
+    pub fn placed_among(&self, identities: &[ConvoyIdentity<'_>]) -> Result<Option<String>, String> {
+        if let Some(project) = self.project {
+            return Ok(Some(project.to_owned()));
         }
-        let rows =
-            backend.query_declared::<flotilla_resources::Convoy>(namespace, &self.query()).await.map_err(|error| error.to_string())?;
-        let mut projects: std::collections::BTreeSet<String> = rows
-            .items
+        let names = |identity: &ConvoyIdentity<'_>| {
+            if self.may_name_role() {
+                identity.role == Some(self.name)
+            } else {
+                identity.record == self.name
+            }
+        };
+        let mut projects: std::collections::BTreeSet<String> = identities
             .iter()
-            .map(|row| ConvoyIdentity::of(&row.object))
-            .filter(|identity| identity.role == Some(self.name))
+            .filter(|identity| names(identity))
             .filter_map(|identity| identity.project.filter(|project| !project.is_empty()).map(str::to_owned))
             .collect();
-        if let Some(newest) = self.newest_launch(backend, namespace).await? {
-            projects.extend(ConvoyIdentity::of(&newest.object).project.filter(|project| !project.is_empty()).map(str::to_owned));
-        }
         if projects.len() > 1 {
             return Err(flotilla_resources::convoy_records::several_projects(self.name, &projects));
         }
