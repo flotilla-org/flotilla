@@ -12,7 +12,7 @@ use flotilla_agent::adapter::{
     minimum_harness_version, required_agent_adapters, CapabilityTable, CrewAssignment, CrewBriefTemplateResolver,
 };
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_agent_connector::ChosenSegments;
+use flotilla_agent_connector::{valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
 use flotilla_change_request::ChangeRequestTracker;
@@ -24,7 +24,7 @@ use flotilla_observation::sources::{ChangeRequestQueryPort, IssueQueryPort, Prov
 #[cfg(test)]
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::agent_choice::{fed_to_fearnought, resolved_shape, segments_of, FEARNOUGHT_NEED};
+use flotilla_protocol::agent_choice::{fed_to_fearnought, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::{
     CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, HostName,
@@ -2457,7 +2457,10 @@ impl AdmissionReadContext<'_> {
                         crew.needs
                             .insert(CapabilityNeed::Harness { adapter: requirement.adapter.clone(), minimum_version: minimum.to_string() });
                     }
-                    if resolved_shape(&requirement.adapter, selector.shape.as_deref())
+                    let chosen = ChosenSegments { model: None, shape: selector.shape.clone() };
+                    if chosen
+                        .filled(&segments_of(&requirement.adapter))
+                        .shape
                         .is_some_and(|shape| fed_to_fearnought(&requirement.adapter, &shape))
                     {
                         crew.needs.insert(CapabilityNeed::Capability(FEARNOUGHT_NEED.to_owned()));
@@ -4463,21 +4466,17 @@ pub async fn validate_workflow_credentials_for_admission(
 /// adapter ids and model names land in fields the launch layer treats as
 /// resolver-trusted (`Arg`'s safety invariant). Constrain them to the token
 /// charset real harness and model names use before they enter the snapshot.
-pub fn valid_agent_override_token(token: &str) -> bool {
-    !token.is_empty() && token.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-}
-
 pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[flotilla_protocol::AgentOverride]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for choice in overrides {
         if !seen.insert(choice.capability.as_str()) {
             return Err(format!("duplicate --agent override for capability `{}`", choice.capability));
         }
-        if !valid_agent_override_token(&choice.adapter) {
+        if !valid_token(&choice.adapter) {
             return Err(format!("agent adapter `{}` may only contain alphanumerics, `.`, `_`, and `-`", choice.adapter));
         }
         if let Some(model) = &choice.model {
-            if !valid_agent_override_token(model) {
+            if !valid_token(model) {
                 return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, and `-`"));
             }
         }
