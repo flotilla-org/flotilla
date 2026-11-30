@@ -826,9 +826,53 @@ fn a_tables_subject_is_in_its_description_and_names_each_rows_subject() {
         s.status().synced
     });
     let name = source.column_key("name").unwrap();
-    assert_eq!(source.subject(), Some(("crew", name)));
+    assert_eq!(source.subject(), Some((Some("crew"), name)));
     let alpha = source.row_key(&[Wire::Text("alpha".into())]).unwrap();
     assert_eq!(source.row_subject(alpha), Some("alpha"));
+}
+
+#[test]
+fn a_mixed_subject_is_described_without_a_kind_and_each_rows_kind_is_its_addresses() {
+    let schema = binnacle_described::Schema {
+        fields: vec![
+            Field::new("id", FieldType::Integer),
+            Field::new("subject", FieldType::String),
+        ],
+        primary_key: vec!["id".into()],
+        foreign_keys: Vec::new(),
+        subject: None,
+        facets: Vec::new(),
+    };
+    let row = |id: i64, subject: &str| {
+        [
+            ("id".to_owned(), Wire::Int(id.into())),
+            ("subject".to_owned(), Wire::Text(subject.into())),
+        ]
+        .into()
+    };
+    let table = FakeTable::new("convoy_subjects", schema)
+        .with_rows(vec![
+            row(1, "project:p/issue:o%2Fr%2F7"),
+            row(2, "project:p/change-request:o%2Fr%2F8"),
+        ])
+        .with_mixed_subject("subject");
+    let fake = FakeTables::new().table(table).start().unwrap();
+    let described = fetch(fake.addr(), "/tables/convoy_subjects", &[]).unwrap();
+    let schema: Json = serde_json::from_slice(&described.body).unwrap();
+    assert_eq!(schema["subject"], json!({"field": "subject"}));
+    let mut source = DescribedSource::new("convoy_subjects", Scope::new("flotilla"));
+    let (mut stream, mut decoder) = watch(&fake, &mut source, CBOR_SEQ);
+    feed(&mut stream, &mut decoder, &mut source, |s| {
+        s.status().synced
+    });
+    let subject = source.column_key("subject").unwrap();
+    assert_eq!(source.subject(), Some((None, subject)));
+    let kind = |id: i64| {
+        let row = source.row_key(&[Wire::Int(id.into())]).unwrap();
+        source.row_subject_kind(row)
+    };
+    assert_eq!(kind(1), Some("issue"));
+    assert_eq!(kind(2), Some("change-request"));
 }
 
 #[test]

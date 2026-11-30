@@ -61,7 +61,7 @@ What a Described Table's rows are read within: a namespace, which every request 
 _Avoid_: Namespace (for the whole), query, filter (for the `where` clauses)
 
 **Subject**:
-What each row of a Described Table is about, when its description names one: the address kind (ADR 0066) of the rows' subjects, and the field holding each row's canonical address. That field is an ordinary column, shown, sorted and filtered like any other; a row whose address is null or not text has none. A subject naming a field the table lacks is none, and the table loads as if it named none. `Subject` in `binnacle-described`, read through `DescribedSource::subject` and `DescribedSource::row_subject`.
+What each row of a Described Table is about, when its description names one: the address kind (ADR 0066) of the rows' subjects, and the field holding each row's canonical address. A table of subjects of more than one kind names no kind, and each row's kind is that of its address's last segment (`project:p/convoy:c` is a convoy). Rows with the same subject address, from one table or several, are one entity, whose parents are the union of the rows'. That field is an ordinary column, shown, sorted and filtered like any other; a row whose address is null or not text has none. A subject naming a field the table lacks is none, and the table loads as if it named none. `Subject` in `binnacle-described`, read through `DescribedSource::subject`, `DescribedSource::row_subject` and `DescribedSource::row_subject_kind`.
 _Avoid_: Row address (for the whole), target, entity
 
 **Parent**:

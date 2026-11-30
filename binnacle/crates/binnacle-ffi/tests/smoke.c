@@ -648,14 +648,19 @@ static void described_subject(void) {
   for (size_t i = 0; i < 2; i++) {
     if (binnacle_described_source_row_subject(src, keys[i], &address)) {
       CHECK(text_is(address, "wheelhouse/c1"));
+      CHECK(binnacle_described_source_row_subject_kind(src, keys[i], &kind));
+      CHECK(text_is(kind, "convoy"));
       addressed++;
     } else {
+      CHECK(!binnacle_described_source_row_subject_kind(src, keys[i], &kind));
       unaddressed++;
     }
   }
   CHECK(addressed == 1 && unaddressed == 1);
   CHECK(!binnacle_described_source_row_subject(src, keys[0], NULL));
   CHECK(!binnacle_described_source_row_subject(src, 7, &address));
+  CHECK(!binnacle_described_source_row_subject_kind(src, keys[0], NULL));
+  CHECK(!binnacle_described_source_row_subject_kind(NULL, keys[0], &kind));
 
   /* The table described again naming no subject. */
   described_line(src, grid,
@@ -665,6 +670,51 @@ static void described_subject(void) {
   CHECK(!binnacle_described_source_subject(src, &kind, &col));
   for (size_t i = 0; i < 2; i++)
     CHECK(!binnacle_described_source_row_subject(src, keys[i], &address));
+
+  binnacle_described_source_free(src);
+  binnacle_grid_free(grid);
+}
+
+/* A table of subjects of more than one kind names no kind: each row's kind
+ * is that of its address's last segment. */
+static void described_mixed_subject(void) {
+  BinnacleDescribedSource *src =
+      binnacle_described_source_new(ctext("convoy_subjects"), ctext("flotilla"), NULL, 0);
+  CHECK(src != NULL);
+  BinnacleAxisConfig rows = {.count = 0, .default_size = 1, .header = 1, .gap = 0};
+  BinnacleAxisConfig cols = {.count = 0, .default_size = 10, .header = 1, .gap = 0};
+  BinnacleGrid *grid = binnacle_grid_new(rows, cols);
+  CHECK(grid != NULL);
+  described_line(src, grid,
+                 "{\"type\":\"table\",\"table\":\"convoy_subjects\",\"schema\":{\"fields\":["
+                 "{\"name\":\"id\",\"type\":\"integer\"},"
+                 "{\"name\":\"subject\",\"type\":\"string\"}],\"primaryKey\":[\"id\"],"
+                 "\"subject\":{\"field\":\"subject\"}}}");
+  described_line(src, grid,
+                 "{\"type\":\"rows\",\"rows\":["
+                 "{\"id\":1,\"subject\":\"project:p/convoy:c\"},"
+                 "{\"id\":2,\"subject\":\"host:h/convoy:c/role:r/session:s\"},"
+                 "{\"id\":3,\"subject\":\"no-kind\"}]}");
+  described_line(src, grid, "{\"type\":\"synced\"}");
+
+  BinnacleText kind;
+  uint64_t col;
+  CHECK(binnacle_described_source_subject(src, &kind, &col));
+  CHECK(kind.len == 0);
+  BinnacleSnapshot snap;
+  CHECK(binnacle_grid_snapshot(grid, &snap));
+  const BinnacleAxisSnapshot *r = &snap.axes[BINNACLE_ROWS];
+  CHECK(r->strip_len == 3);
+  int convoys = 0, sessions = 0, none = 0;
+  for (size_t i = 0; i < 3; i++) {
+    if (!binnacle_described_source_row_subject_kind(src, r->strip[i].key, &kind))
+      none++;
+    else if (text_is(kind, "convoy"))
+      convoys++;
+    else if (text_is(kind, "session"))
+      sessions++;
+  }
+  CHECK(convoys == 1 && sessions == 1 && none == 1);
 
   binnacle_described_source_free(src);
   binnacle_grid_free(grid);
@@ -1277,6 +1327,7 @@ int main(int argc, char **argv) {
   described(argv[1]);
   described_zone();
   described_subject();
+  described_mixed_subject();
   printf("ok\n");
   return 0;
 }

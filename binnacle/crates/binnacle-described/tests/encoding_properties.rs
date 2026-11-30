@@ -145,7 +145,7 @@ fn message(tc: &TestCase, cbor: bool) -> Message {
             };
             let subject = match names.last() {
                 Some(last) if tc.draw(gs::booleans()) => Some(Subject {
-                    kind: tc.draw(gs::text().max_size(4)),
+                    kind: tc.draw(gs::optional(gs::text().min_size(1).max_size(4))),
                     field: last.clone(),
                 }),
                 _ => None,

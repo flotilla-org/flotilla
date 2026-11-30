@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 26u
+#define BINNACLE_ABI_VERSION 27u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -2337,8 +2337,11 @@ int binnacle_described_property(BinnacleDescribedSource *src, uint64_t col, Binn
 
 /* What each row is about, if the table's description names it: the address
  * kind of its subject into *kind_out, and the Key of the column holding each
- * row's canonical address into *col_out. That column is an ordinary one. 0
- * if the description names no subject, or a field the table lacks. */
+ * row's canonical address into *col_out. That column is an ordinary one. An
+ * empty kind means none (a description's empty kind is read as none), and
+ * each row's kind is its address's: read it per row with
+ * binnacle_described_source_row_subject_kind. 0 if the description names no
+ * subject, or a field the table lacks. */
 int binnacle_described_source_subject(BinnacleDescribedSource *src, BinnacleText *kind_out,
                                       uint64_t *col_out);
 
@@ -2347,6 +2350,14 @@ int binnacle_described_source_subject(BinnacleDescribedSource *src, BinnacleText
  * or not text. */
 int binnacle_described_source_row_subject(BinnacleDescribedSource *src, uint64_t row,
                                           BinnacleText *out);
+
+/* The address kind of the subject of the row with Key row, into *out: the
+ * kind the description names, else that of the last segment of the row's
+ * address (project:p/convoy:c is a convoy). 0 if the row has no subject
+ * address, or the description names no kind and the address's last segment
+ * names none. */
+int binnacle_described_source_row_subject_kind(BinnacleDescribedSource *src, uint64_t row,
+                                               BinnacleText *out);
 
 /* Column col's Distinct Values, for a one-of filter, into out: at most limit
  * of them, those containing search ignoring case (all when it is empty, and

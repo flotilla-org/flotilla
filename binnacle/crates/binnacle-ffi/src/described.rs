@@ -1076,7 +1076,7 @@ pub unsafe extern "C" fn binnacle_described_source_subject(
                 return None;
             }
             let (kind, col) = h.source.subject()?;
-            let kind = kind.to_owned();
+            let kind = kind.unwrap_or_default().to_owned();
             h.clear();
             let kind = h.keep(kind);
             write_out(col_out, col.0)?;
@@ -1103,6 +1103,28 @@ pub unsafe extern "C" fn binnacle_described_source_row_subject(
             h.clear();
             let address = h.keep(address);
             write_out(out, address)
+        })
+    }
+}
+
+/// # Safety
+/// `src` is NULL or a live handle; `out` is NULL or valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_row_subject_kind(
+    src: *mut BinnacleDescribedSource,
+    row: u64,
+    out: *mut BinnacleText,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_source(src, |h| {
+            if out.is_null() {
+                return None;
+            }
+            let kind = h.source.row_subject_kind(Key(row))?.to_owned();
+            h.clear();
+            let kind = h.keep(kind);
+            write_out(out, kind)
         })
     }
 }
@@ -1303,6 +1325,13 @@ mod tests {
                 Box::new(|s, _| unsafe {
                     let row = (*s).source().row_keys()[0].0;
                     binnacle_described_source_row_subject(s, row, &mut BinnacleText::default())
+                }),
+            ),
+            (
+                "row_subject_kind",
+                Box::new(|s, _| unsafe {
+                    let row = (*s).source().row_keys()[0].0;
+                    binnacle_described_source_row_subject_kind(s, row, &mut BinnacleText::default())
                 }),
             ),
             (

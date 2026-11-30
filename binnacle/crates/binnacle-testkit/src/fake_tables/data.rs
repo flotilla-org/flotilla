@@ -50,7 +50,18 @@ impl FakeTable {
     /// kind `kind`, in its description: a field the table lacks too.
     pub fn with_subject(mut self, kind: impl Into<String>, field: impl Into<String>) -> FakeTable {
         self.schema.subject = Some(Subject {
-            kind: kind.into(),
+            kind: Some(kind.into()),
+            field: field.into(),
+        });
+        self
+    }
+
+    /// Names `field` as holding each row's subject address with no kind in
+    /// its description, so each row's kind is its address's last segment's:
+    /// a table of subjects of more than one kind.
+    pub fn with_mixed_subject(mut self, field: impl Into<String>) -> FakeTable {
+        self.schema.subject = Some(Subject {
+            kind: None,
             field: field.into(),
         });
         self

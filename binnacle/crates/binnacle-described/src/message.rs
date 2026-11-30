@@ -98,8 +98,22 @@ pub struct Schema {
 /// about, and the field that holds its canonical address.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Subject {
-    pub kind: String,
+    /// The kind of every row's subject; `None` for a table of more than
+    /// one kind, whose row's kind is its address's ([`address_kind`]).
+    /// Never `Some("")`: a description's empty kind reads as `None`, so one
+    /// built by hand would not survive `to_json` and `from_json`.
+    pub kind: Option<String>,
     pub field: String,
+}
+
+/// The kind of an ADR 0066 address: that of its last segment, the text
+/// before the segment's first `:` (`project:p/convoy:c` is a `convoy`).
+/// `None` when the last segment names no kind. An encoded `/` (`%2F`) is
+/// no segment boundary.
+pub fn address_kind(address: &str) -> Option<&str> {
+    let last = address.rsplit('/').next()?;
+    let (kind, _) = last.split_once(':')?;
+    (!kind.is_empty()).then_some(kind)
 }
 
 /// The type a field declares for its values.
@@ -323,10 +337,17 @@ impl Schema {
             }
         })
         .collect();
-        // A subject naming a field the table lacks is none.
+        // A subject naming a field the table lacks, or a `kind` that is not
+        // text, is none; one without a `kind` (or with an empty one) reads
+        // it from each address.
         let subject = (object.get("subject")).and_then(|subject| {
-            let text = |name: &str| subject.get(name).and_then(Json::as_str).map(String::from);
-            let (kind, field) = (text("kind")?, text("field")?);
+            let field = subject.get("field").and_then(Json::as_str)?.to_owned();
+            let kind = match subject.get("kind") {
+                None => None,
+                Some(kind) => Some(kind.as_str()?)
+                    .filter(|k| !k.is_empty())
+                    .map(String::from),
+            };
             (fields.iter().any(|f| f.name == field)).then_some(Subject { kind, field })
         });
         let facets = (object.get("facets").and_then(Json::as_array).into_iter())
@@ -371,8 +392,11 @@ impl Schema {
         object.insert("primaryKey".into(), texts(&self.primary_key));
         object.insert("foreignKeys".into(), Json::Array(foreign_keys));
         if let Some(subject) = &self.subject {
-            let subject = serde_json::json!({"kind": subject.kind, "field": subject.field});
-            object.insert("subject".into(), subject);
+            let mut written = serde_json::json!({"field": subject.field});
+            if let Some(kind) = &subject.kind {
+                written["kind"] = Json::String(kind.clone());
+            }
+            object.insert("subject".into(), written);
         }
         if !self.facets.is_empty() {
             let facets = self.facets.iter().map(Facet::to_json).collect();

@@ -19,6 +19,7 @@
 
 ### Added
 
+- **described:** a Subject may name no kind, for a table of subjects of more than one kind ([#422](https://github.com/flotilla-org/binnacle/issues/422)): `Subject::kind` is an `Option`, a description's `subject` without `kind` (or with an empty one) reads as `None` and `to_json` writes it without the key. `DescribedSource::row_subject_kind` gives a row's kind either way: the one named, else that of its address's last segment (`address_kind`: `host:h/convoy:c/role:r/session:s` is a `session`). Rows with the same subject, from one table or several, are one entity whose parents are the union, as `ListedKind::subjects` and CONTEXT.md now say. **C API:** `binnacle_described_source_row_subject_kind`; `binnacle_described_source_subject` gives an empty kind for a kind-less subject. **testkit:** `FakeTable::with_mixed_subject`.
 - **memory/ratatui:** `binnacle_memory::copy` holds the copy rules every host follows, as `web/src/copy.ts` does: `gather` resolves a `CopyRequested`'s runs through the source's Windows (nothing past `COPY_LIMIT` cells), and `copy_text` writes the cells a `CopyText` draws as tab-separated lines; `binnacle_ratatui::copy_text` wraps it over `Content`, and `binnacle-shipments` copies an open Group Item whose Subtotal is placed without figures, as the web does ([#416](https://github.com/flotilla-org/binnacle/issues/416)).
 - **described:** Parents, Facets and the listing's marks, so a surface builds its tree, cards and opens from described tables alone ([flotilla#4438](https://github.com/flotilla-org/flotilla/issues/4438)).
   - **Card roles:** `Schema::role_fields` gives the fields with a role, in order: `caption` for a card's title (the first one), `badge` for what shows beside it.
@@ -43,6 +44,7 @@
 
 ### Breaking
 
+- **described/C API:** `Subject::kind` is `Option<String>` and `DescribedSource::subject` returns `Option<(Option<&str>, Key)>`, `None` for the kind where the description names none; `BINNACLE_ABI_VERSION` is 27, for `binnacle_described_source_row_subject_kind` ([#422](https://github.com/flotilla-org/binnacle/issues/422)).
 - **described:** `Schema` gains `facets` and `ForeignKey` gains `relation`, so a struct literal of either names them ([flotilla#4438](https://github.com/flotilla-org/flotilla/issues/4438)).
 - **described/testkit/C API:** `Schema` gains `subject` and the fake's `Request` gains `body`, so a struct literal of either names them; `BINNACLE_ABI_VERSION` is 26, for `binnacle_described_source_subject` and `binnacle_described_source_row_subject` ([#415](https://github.com/flotilla-org/binnacle/issues/415)).
 - **ratatui/cli:** `FlagArgs` no longer takes `--format`: its `format` field is `#[arg(skip)]`, so `host --format tsv` fails with clap's "unexpected argument" where the host flattens `FlagArgs` and leaves `--format` to it, and a `FlagArgs` built by hand prints aligned. A flattening host declares `#[arg(long, value_enum)] format: Format` and sets `Flags::format` from it ([#365](https://github.com/flotilla-org/binnacle/issues/365)).

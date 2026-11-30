@@ -628,10 +628,24 @@ impl DescribedSource {
     }
 
     /// What each row is about: the subject's address kind and the Key of
-    /// the column holding each row's address, if the schema names one.
-    pub fn subject(&self) -> Option<(&str, Key)> {
+    /// the column holding each row's address, if the schema names one. The
+    /// kind is `None` where each row's is its address's
+    /// ([`DescribedSource::row_subject_kind`]).
+    pub fn subject(&self) -> Option<(Option<&str>, Key)> {
         let subject = self.schema.as_ref()?.subject.as_ref()?;
-        Some((&subject.kind, self.column_key(&subject.field)?))
+        Some((subject.kind.as_deref(), self.column_key(&subject.field)?))
+    }
+
+    /// The kind of row `row`'s subject: the one the schema names, else its
+    /// address's last segment's ([`crate::address_kind`]). `None` where the
+    /// row has no subject address, or a kind-less schema's address names
+    /// no kind.
+    pub fn row_subject_kind(&self, row: Key) -> Option<&str> {
+        let address = self.row_subject(row)?;
+        match self.subject()? {
+            (Some(kind), _) => Some(kind),
+            (None, _) => crate::address_kind(address),
+        }
     }
 
     /// Row `row`'s subject address, as it came: `None` if the schema names

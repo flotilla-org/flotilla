@@ -21,7 +21,10 @@ pub struct ListedKind {
     /// The kind's root table, if the listing names one.
     pub root: Option<String>,
     pub tables: Vec<String>,
-    /// Those of `tables` that are subject tables.
+    /// Those of `tables` that are subject tables. A subject table listed
+    /// under one kind may hold subjects of others, where its description
+    /// names no kind. Rows with the same subject address, from one table or
+    /// several, are one entity: their parents are the union of the rows'.
     pub subjects: Vec<String>,
     /// Those of `tables` that are facet tables.
     pub facets: Vec<String>,

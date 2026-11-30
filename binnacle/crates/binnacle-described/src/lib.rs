@@ -26,8 +26,8 @@ pub use facet::{Endpoint, Facet, Relation};
 pub use listing::{ListedKind, Listing};
 pub use message::{
     Category, DEFAULT_MAX_ITEM, DecodeError, Decoder, Encoding, Field, FieldType, ForeignKey,
-    Message, Row, RowsMessage, Schema, Subject, TableMessage, decode_cbor_item, decode_json_line,
-    encode_cbor_item, encode_json_line,
+    Message, Row, RowsMessage, Schema, Subject, TableMessage, address_kind, decode_cbor_item,
+    decode_json_line, encode_cbor_item, encode_json_line,
 };
 pub use scope::{HostRequest, ROW_CAP, Scope, WatchRequest};
 pub use source::{
