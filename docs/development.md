@@ -35,6 +35,38 @@ selection:
 Rust source outside every package that no literal reaches selects the whole
 workspace, since a computed path may still compile it.
 
+## Load benchmarks
+
+Nine `#[ignore]`d tests measure the engine at its 10,000-convoy ceiling. The Nightly workflow
+(`.github/workflows/coverage.yml`, job `Load benchmarks`) runs each at a reduced load as a
+pass/fail check, so they cannot rot unnoticed; PR CI does not run them. Run one at full load, in
+release, with `--ignored --nocapture`:
+
+```bash
+cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
+cargo test -p flotilla-provisioning --release --locked --test provisioning_bench -- --ignored --nocapture
+cargo test -p flotilla-schema-sqlite --release --locked --test integration bench_message_events -- --ignored --nocapture
+cargo test -p flotilla-schema-sqlite --release --locked --test integration workload_ceiling_resource_frames -- --ignored --nocapture
+cargo test -p flotilla-core --release --locked --test awaiting_bench --test crew_bench -- --ignored --nocapture
+cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
+cargo test -p flotilla-daemon --release --locked --test dummy_fleet_load -- --ignored --nocapture --test-threads=1
+```
+
+| Test | Load variable (full load) | Nightly |
+|---|---|---|
+| `convoy_bench` | `CONVOY_BENCH_CONVOYS` (10,000) | 500 |
+| `provisioning_bench` | `PROVISIONING_BENCH_CONVOYS` (10,000) | 500 |
+| `bench_message_events` | `MESSAGE_BENCH_MESSAGES` (10,000) | 1,000 |
+| `awaiting_bench` | `FLOTILLA_AWAITING_BENCH_N` (10,000) | 500 |
+| `crew_bench` | `CREW_BENCH_CONVOYS` (10,000) | 500 |
+| `convoy_write_bench` | `FLOTILLA_CONVOY_BENCH_N` (10,000) | 500 |
+| `workload_ceiling_resource_frames` | none; fixed 10,000 resources | full |
+| `dummy_fleet_load` | `FLOTILLA_LOAD_*`, see the file's header (100 running, 30 min window) | 10 running, 30 s window |
+
+The store benchmarks drive the engine's own write path (`Home`, `Write::apply_edge`, replication
+through `record_change` and `apply`) on a temp-file store, and keep the real clock to the
+measurement itself. `dummy_fleet_load` starts a whole in-process fleet and runs in real time.
+
 ## Git boundary check
 
 Install `uv` and Python 3.9+ on your desk or CI runner; the crew image already
