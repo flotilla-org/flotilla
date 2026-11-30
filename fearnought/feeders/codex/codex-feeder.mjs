@@ -3,12 +3,17 @@
 // its subagents' threads go out as contract events on stdout, with controls
 // in on stdin. Diagnostics go to stderr.
 //
-//   node feeders/codex/codex-feeder.mjs --url ws://127.0.0.1:PORT (--new [--cwd DIR] | --thread ID)
-//     [--approval untrusted|on-request|never]
+//   node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT | --spawn [--codex PATH])
+//     (--new [--cwd DIR] | --thread ID) [--approval untrusted|on-request|never]
+import { spawn } from 'node:child_process';
+import { connect, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const args = process.argv.slice(2);
 const fail = (why) => { process.stderr.write(`codex-feeder: ${why}\n`); process.exit(2); };
+// The server stops a feeder with TERM; exiting runs the handlers that end what it started.
+process.on('SIGTERM', () => process.exit(143));
 const opt = (name) => {
   const i = args.indexOf(name);
   if (i < 0) return undefined;
@@ -16,11 +21,44 @@ const opt = (name) => {
   return args[i + 1];
 };
 // The app-server is trusted, so --url should stay on loopback.
-const url = opt('--url') ?? fail('--url names the app-server, as ws://127.0.0.1:PORT');
+const own = args.includes('--spawn');
+if (own === args.includes('--url')) fail('--url names an app-server started elsewhere, and --spawn starts one: give one of them');
+if (!own && args.includes('--codex')) fail('--codex is the program --spawn starts');
+const url = own ? await startAppServer(opt('--codex') ?? 'codex') : opt('--url');
 const cwd = opt('--cwd') ?? process.cwd();
 // Codex's approval policy for the turns it starts.
 const approvalPolicy = opt('--approval');
 if (approvalPolicy && !['untrusted', 'on-request', 'never'].includes(approvalPolicy)) fail('--approval takes untrusted, on-request or never');
+
+// Starts `codex app-server` on a loopback port picked here, and returns its
+// URL once it accepts connections. It lives and dies with this feeder, so one
+// feeder is one process tree: stdin closing and TERM end the feeder, and the
+// feeder's exit ends the app-server. Its stdout is the feeder's stderr, as
+// this feeder's own stdout is the protocol's. Codex gives no readiness
+// signal, so the port is tried until it accepts.
+async function startAppServer(codex) {
+  // Another process can take the port between the probe closing and codex
+  // binding it, and the feeder would then reach that process; loopback only
+  // narrows that.
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  const child = spawn(codex, ['app-server', '--listen', `ws://127.0.0.1:${port}`], { stdio: ['ignore', 2, 'inherit'] });
+  let died = null;
+  child.on('error', (err) => { died = `didn't start: ${err.message}`; });
+  child.on('exit', (code, signal) => { died = `exited: ${signal ?? code}`; });
+  process.on('exit', () => child.kill());
+  const accepting = () => new Promise((resolve) => {
+    const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); });
+    socket.on('error', () => resolve(false));
+  });
+  while (!(await accepting())) {
+    if (died) fail(`${codex} app-server ${died}`);
+    await sleep(25);
+  }
+  return `ws://127.0.0.1:${port}`;
+}
 
 const write = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 // The declaration comes first: this feeder takes controls.
@@ -614,7 +652,8 @@ async function control(c) {
 }
 
 function controls() {
-  createInterface({ input: process.stdin }).on('line', async (line) => {
+  // The server closes stdin to stop a feeder, which a platform without TERM has no other way to hear.
+  createInterface({ input: process.stdin }).on('close', () => process.exit(0)).on('line', async (line) => {
     let c;
     try { c = JSON.parse(line); } catch { return say(`\n[not a control] ${line}\n`); }
     let answer;

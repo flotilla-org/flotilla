@@ -6,6 +6,7 @@ mod listen;
 mod routes;
 mod server;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -29,7 +30,7 @@ pub async fn serve(
     let listening = Endpoint::bind(endpoint).await?;
     let server = Arc::new(Server::new(options));
     for argv in feeders {
-        Feeder::spawn(&server, argv.clone(), None)
+        Feeder::spawn(&server, argv.clone(), None, HashMap::new())
             .map_err(|error| io::Error::new(error.kind(), format!("feeder {argv:?} didn't start: {error}")))?;
     }
     ready();

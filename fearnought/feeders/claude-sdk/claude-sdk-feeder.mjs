@@ -4,7 +4,7 @@
 // Diagnostics go to stderr.
 //
 //   npm ci --prefix feeders/claude-sdk
-//   node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--cwd DIR] | --session ID)
+//   node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] | --session ID)
 //     [--permission-mode default|acceptEdits|plan|...] [--settings user,project,local] [--model M] [--trace FILE]
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +27,18 @@ const permissionMode = opt('--permission-mode') ?? 'default';
 // approvals this is here to show.
 const settingSources = (opt('--settings') ?? '').split(',').filter(Boolean);
 const resumed = opt('--session');
-const threadId = resumed ?? randomUUID();
+const chosen = opt('--session-id');
+// The caller fixes a new session's id before launch, so it knows the thread
+// without waiting to be told. A resumed session already has its own.
+if (chosen && (resumed || !args.includes('--new'))) {
+  console.error('--session-id names a new session: use it with --new, not --session');
+  process.exit(2);
+}
+if (chosen && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chosen)) {
+  console.error(`--session-id is not a UUID: ${chosen}`);
+  process.exit(2);
+}
+const threadId = resumed ?? chosen ?? randomUUID();
 
 const write = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 // The declaration comes first: this feeder takes controls.

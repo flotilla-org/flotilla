@@ -13,8 +13,17 @@ fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
 
 The server starts only the feeders it is given, with `--feeder` or
 `POST /feeders` (`{"argv": [...]}` or `{"command": "<line>"}`, and an optional
-`cwd`). `GET /feeders` lists them and their state. A feeder inherits the
-server's environment, and is killed when the server goes.
+`cwd`, and an optional `env`). `GET /feeders` lists them and their state. A
+feeder inherits the server's environment, with `env`, a map of variables,
+added for that feeder only; it is killed when the server goes.
+
+Each entry of `GET /feeders` (and the reply to `POST`) lists `threads`: the
+threads the feeder has declared with a `Hello`, each `{"threadId", "parent"}`
+(`parent` only when the `Hello` named one), in the order first declared. A
+thread declared again keeps its place. The reply to `POST` comes as the
+feeder starts, so it lists what is declared by then, which may be nothing;
+`GET` has the rest. This is how a caller learns a thread id only the harness
+knows.
 
 ## stdout
 
@@ -80,6 +89,14 @@ a command: a Unix socket at mode 0600 in a directory only its owner can
 reach, or a named pipe whose default DACL lets only its creator, SYSTEM and
 Administrators write.
 
+## Stopping a feeder
+
+`DELETE /feeders/{id}` closes the feeder's stdin, sends it TERM (Windows has
+none), and kills it if it hasn't exited after a second. The reply, the
+feeder's entry, comes once it has exited and its threads are settled as
+below; stopping one that has exited again answers the same. So a feeder that
+reads stdin to its end should exit when it ends.
+
 ## When a feeder exits
 
 So does one that closes its stdout: it is given a second to exit, and is
@@ -99,15 +116,27 @@ latest of each state document. Pages back stop at the oldest kept event.
 
 | Feeder | Harness | Run it |
 |---|---|---|
-| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs --url ws://127.0.0.1:PORT (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
-| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M]` |
+| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
+| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M]` |
 | [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
-The Codex feeder needs Node 22 or later, for its WebSocket. It trusts the
+The Codex feeder needs Node 22 or later, for its WebSocket. With `--url` it
+reaches an app-server started elsewhere. With `--spawn` it starts
+`codex app-server` itself (`--codex PATH` names the program, `codex` by
+default), listening on a loopback port it picks, and ends it when it exits,
+whether its stdin closed, it was sent TERM or the app-server went first; one
+feeder is then one process tree, unless the feeder is killed outright (as
+after a stop that outlasts its grace), which leaves the app-server running.
+Run by hand, it exits as soon as its stdin ends. Codex says nothing when it is ready, so the
+feeder tries the port until it accepts. It trusts the
 app-server it is pointed at, so `--url` should stay on loopback, and it stops
 background terminals through the app-server's experimental API, which it
 asks for. `--approval` sets Codex's policy for the turns it starts:
 `untrusted`, `on-request` or `never`.
+
+`--new` makes up the session's id; with `--session-id UUID` it starts the new
+session with that id, so a caller knows the thread before launch. The id is
+refused with `--session`, which resumes a session under its own.
 
 The Claude SDK feeder's test loads a scripted stand-in for the SDK, which
 `FEARNOUGHT_CLAUDE_SDK` names; unset, the feeder imports the SDK itself.

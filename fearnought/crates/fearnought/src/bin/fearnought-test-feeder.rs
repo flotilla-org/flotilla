@@ -2,18 +2,24 @@
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
+//!   [--title-env VAR] [--ignore-term]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
-//! `task`, which starts task `k1`; `flood`, which writes thousands of events;
-//! and `exit`, which exits mid-run. An answer of `slow` is refused after a
-//! second, and task `cut`'s output fails after its first part.
+//! `task`, which starts task `k1`; `hang`, which leaves its run open;
+//! `spawn`, which declares a subagent's thread; `flood`, which writes
+//! thousands of events; and `exit`, which exits mid-run. An answer of `slow`
+//! is refused after a second, and task `cut`'s output fails after its first
+//! part.
 use std::collections::HashSet;
+use std::env::{args, var};
 use std::io::{stdin, stdout, BufRead, Write};
 use std::process::exit;
 use std::thread::sleep;
 use std::time::Duration;
 
 use fearnought::feeder::{Control, ControlKind, RefusalKind, Reply};
+#[cfg(unix)]
+use libc::{signal, SIGTERM, SIG_IGN};
 use serde::Serialize;
 use serde_json::{json, to_writer, Value};
 
@@ -144,6 +150,17 @@ impl Feeder {
                 write(&Reply::ok(id, json!({})));
                 exit(3);
             }
+            "hang" => {}
+            "spawn" => {
+                let child = format!("{thread}-sub");
+                emit(
+                    &child,
+                    "Hello",
+                    json!({"contract": 2, "parent": {"threadId": thread, "toolCallId": "c1"}, "capabilities": {"input": false}}),
+                );
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
+            }
             "task" => {
                 let output = json!({"url": format!("/threads/{thread}/tasks/k1/output"), "mediaType": "text/x-ansi"});
                 let task = json!({"id": "k1", "kind": "shell", "title": "make test", "status": "running", "startedAt": 1, "awaited": false, "output": output});
@@ -165,18 +182,36 @@ impl Feeder {
     }
 }
 
+fn title(thread: &str, env: Option<&str>) -> String {
+    match env {
+        Some(name) => var(name).unwrap_or_else(|_| format!("{name} unset")),
+        None => format!("Thread {thread}"),
+    }
+}
+
 fn main() {
-    let (mut threads, mut history, mut watch_only) = (vec![], 0, false);
-    let mut args = std::env::args().skip(1);
+    let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
+    let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--thread" => threads.extend(args.next()),
             "--history" => history = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--watch-only" => watch_only = true,
+            // Titles the threads with this variable's value, to show what the feeder inherited.
+            "--title-env" => title_env = args.next(),
+            "--ignore-term" => ignore_term = true,
             _ => {
                 eprintln!("test feeder: unknown argument {arg}");
                 exit(2);
             }
+        }
+    }
+    if ignore_term {
+        // A feeder that outlives its stdin and TERM, so only the kill ends it.
+        #[cfg(unix)]
+        // SAFETY: signal takes integers and SIG_IGN, and installs no handler code.
+        unsafe {
+            signal(SIGTERM, SIG_IGN);
         }
     }
     if threads.is_empty() {
@@ -192,7 +227,7 @@ fn main() {
         );
     }
     for thread in &threads {
-        emit(thread, "Hello", json!({"contract": 2, "title": format!("Thread {thread}"), "cwd": "/w"}));
+        emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
         for turn in 1..=history {
             emit(thread, "RunStarted", json!({"runId": format!("h{turn}")}));
             message(thread, &format!("h{turn}-u"), "user", &format!("question {turn}"));
@@ -212,6 +247,11 @@ fn main() {
             Ok(control) => write(&feeder.answer(control)),
             // A control this feeder doesn't know is answered all the same.
             Err(_) => write(&Reply::refused(value["id"].as_str().unwrap_or_default(), RefusalKind::NotFound, "no such control")),
+        }
+    }
+    if ignore_term {
+        loop {
+            sleep(Duration::from_secs(60));
         }
     }
 }

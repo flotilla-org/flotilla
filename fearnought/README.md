@@ -12,6 +12,10 @@ No harness is reached in only one way. Several routes (SDK, TUI, app-server, fol
 
 Decisions so far: [placement](https://github.com/flotilla-org/wheelhouse/issues/733) and [transport across machines (Tender)](https://github.com/flotilla-org/flotilla/issues/3995#issuecomment-6953784738).
 
+## The server
+
+`fearnought serve --socket PATH` starts nothing on its own. Feeders are added with `--feeder 'COMMAND LINE'` or `POST /feeders`, which takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials. `GET /feeders` lists each feeder's state and the threads it has declared. `DELETE /feeders/{id}` stops one, leaving its threads served read-only. See [docs/feeders.md](docs/feeders.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

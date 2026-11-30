@@ -54,7 +54,7 @@ export function fakeAppServer(handlers, onResponse = () => {}) {
     notify: (method, params) => send({ method, params }),
     // A request from the app-server, as an approval is; its answer goes to onResponse.
     ask: (method, params) => { const id = nextId++; send({ id, method, params }); return id; },
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    listen: (port = 0) => new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server.address().port))),
     close: () => { client?.destroy(); server.close(); },
   };
 }
@@ -62,7 +62,7 @@ export function fakeAppServer(handlers, onResponse = () => {}) {
 // The compatibility script: a new thread `th-main` whose prompts are echoed,
 // except `ask`, which waits on a command approval, and `task`, which leaves
 // a terminal running in the background.
-function script() {
+export function script(port) {
   const MAIN = 'th-main';
   let turns = 0;
   const approvals = new Map();
@@ -102,7 +102,7 @@ function script() {
     app.notify('item/completed', { threadId: MAIN, turnId: turn, item: { type: 'agentMessage', id: `${turn}-a`, text: `answered: ${response.result?.decision}` } });
     app.notify('turn/completed', { threadId: MAIN, turn: { id: turn, items: [], status: 'completed' } });
   });
-  app.listen().then((port) => process.stdout.write(`ws://127.0.0.1:${port}\n`));
+  app.listen(port).then((bound) => process.stdout.write(`ws://127.0.0.1:${bound}\n`));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) script();

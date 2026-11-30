@@ -245,6 +245,7 @@ dependencies = [
  "fearnought-client",
  "futures-util",
  "hegeltest",
+ "libc",
  "reqwest",
  "rigging-http-client",
  "rigging-http-serve",

@@ -81,6 +81,64 @@ fn a_feeder_added_to_a_running_server_is_served() {
 }
 
 #[test]
+fn a_feeder_sees_the_env_it_was_added_with_and_another_does_not() {
+    let served = Served::start(&[], &[]);
+    let feeder = |thread: &str, env: Value| {
+        let argv = [test_feeder_path(), "--thread".into(), thread.into(), "--title-env".into(), "FN_TEST_AGENT_HOME".into()];
+        let (status, added) = served.post("/feeders", json!({"argv": argv, "env": env}));
+        assert_eq!(status, 201, "{added}");
+    };
+    feeder("a", json!({"FN_TEST_AGENT_HOME": "/homes/a"}));
+    feeder("b", json!({}));
+    let threads = served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let title = |id: &str| threads.as_array().unwrap().iter().find(|t| t["threadId"] == id).unwrap()["title"].clone();
+    assert_eq!(title("a"), "/homes/a");
+    assert_eq!(title("b"), "FN_TEST_AGENT_HOME unset");
+}
+
+#[test]
+fn a_feeders_threads_are_listed_as_they_are_declared() {
+    let served = Served::start(&[test_feeder("--thread a --thread b")], &[]);
+    let threads = |feeders: &Value| feeders[0]["threads"].clone();
+    let listed = served.until("/feeders", "both threads", |v| threads(v).as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(threads(&listed), json!([{"threadId": "a"}, {"threadId": "b"}]));
+    let endpoint = served.endpoint();
+    assert_eq!(prompt(&endpoint, "b", "spawn"), PostStatus::Accepted);
+    let listed = served.until("/feeders", "the subagent", |v| threads(v).as_array().is_some_and(|t| t.len() == 3));
+    assert_eq!(threads(&listed)[2], json!({"threadId": "b-sub", "parent": {"threadId": "b", "toolCallId": "c1"}}));
+}
+
+#[test]
+fn a_stopped_feeder_ends_its_open_run_and_its_threads_stay_readable() {
+    let served = Served::start(&[test_feeder("--thread t1 --history 1"), test_feeder("--thread t2")], &[]);
+    served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "t1");
+    assert_eq!(prompt(&endpoint, "t1", "hang"), PostStatus::Accepted);
+    watcher.until_event("the run open", |e| e["type"] == "RunStarted" && e["runId"] == "r1");
+    let (status, stopped) = served.delete("/feeders/1");
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "exited");
+    let error = watcher.until_event("the run's error", |e| e["type"] == "RunError");
+    assert_eq!(error["code"], "feeder_exited");
+    let mut late = Watcher::open(&endpoint, "t1");
+    late.until_event("its history", is_text("answer 1"));
+    assert_eq!(served.get("/feeders").1[1]["state"], "running");
+    assert_eq!(served.delete("/feeders/9").0, 404);
+    assert_eq!(served.delete("/feeders/1").0, 200);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_feeder_that_ignores_term_is_killed_after_the_grace() {
+    let served = Served::start(&[test_feeder("--thread t1 --ignore-term")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    let (status, stopped) = served.delete("/feeders/1");
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "exited");
+}
+
+#[test]
 fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
     let served = Served::start(&[test_feeder("--thread t1")], &["--page", "1"]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));

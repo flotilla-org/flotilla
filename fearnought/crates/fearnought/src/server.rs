@@ -130,6 +130,7 @@ impl Server {
             if let Some(parent) = event.get("parent") {
                 thread.parent = Some(parent.clone());
             }
+            feeder.declare(&thread.id, event.get("parent"));
             thread.declared = event;
             return Ok(());
         }
