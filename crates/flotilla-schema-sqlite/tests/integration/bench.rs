@@ -9,12 +9,12 @@
 //! engine's `deliver` (Pending to Awaiting, with its receiver) and then its `settle` (Awaiting to
 //! Settled, on the reply), each computed by the engine's home before the timed loop. An edge moves
 //! the message's state (the label, its `since` and the label's data, with the version, in the state
-//! field's one statement) and appends its event to the `log`: the entry's payload holds the edge's
+//! field's one statement) and appends its event to the `log`: the entry's arguments hold the edge's
 //! arguments and the gate's one read, and its effect the state as one unit (#3392 G8). That is the
 //! root row and the log row (plus the `home_sequence` counter and the identity's sequence): two rows
 //! fewer than WORKLOAD.md's ~4 row writes per event, which counted the gate read and the edge's
 //! history row. Events are committed in batches of 1, 10, 100 and 1000 per transaction, and each run
-//! reports the mean stored size of an edge's log entry (effect and payload).
+//! reports the mean stored size of an edge's log entry (effect and arguments).
 
 use std::{env, fs, path::PathBuf, process, time::Instant};
 
@@ -28,7 +28,11 @@ use rusqlite::Connection;
 
 use crate::fixtures::{addr, engine::NAME, message, origin, registry, LOCAL};
 
-const MESSAGES: usize = 10_000;
+/// The ceiling: 10,000 messages, unless `MESSAGE_BENCH_MESSAGES` stages a smaller run, which scales
+/// each batch size's event count with it.
+fn messages() -> usize {
+    env::var("MESSAGE_BENCH_MESSAGES").ok().map_or(10_000, |n| n.parse().expect("MESSAGE_BENCH_MESSAGES is a count"))
+}
 const INBOXES: usize = 100;
 const ROWS_PER_EVENT: f64 = 2.0;
 
@@ -59,11 +63,11 @@ fn value(n: usize) -> Resource<Message> {
 }
 
 /// The messages' stamps.
-fn seed(store: &mut Store) -> Vec<Stamp> {
-    let mut stamps = Vec::with_capacity(MESSAGES);
-    for chunk in 0..MESSAGES / 1_000 {
+fn seed(store: &mut Store, messages: usize) -> Vec<Stamp> {
+    let mut stamps = Vec::with_capacity(messages);
+    for chunk in (0..messages).collect::<Vec<_>>().chunks(1_000) {
         let mut write = store.write().expect("write");
-        for n in chunk * 1_000..(chunk + 1) * 1_000 {
+        for &n in chunk {
             stamps.push(write.insert(&format!("message-{n}"), &value(n), &origin()).expect("insert"));
         }
         write.commit().expect("commit");
@@ -97,12 +101,12 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-fn run(batch: usize, events: usize) -> String {
+fn run(batch: usize, events: usize, count: usize) -> String {
     let (_database, mut store) = open(batch);
-    let mut messages = seed(&mut store);
-    assert!(events <= 2 * MESSAGES, "each message takes two events");
+    let mut messages = seed(&mut store, count);
+    assert!(events <= 2 * count, "each message takes two events");
     let mut pending: Vec<std::vec::IntoIter<Edge<Resource<Message>>>> =
-        (0..MESSAGES).map(|n| Vec::from(self::events(n)).into_iter()).collect();
+        (0..count).map(|n| Vec::from(self::events(n)).into_iter()).collect();
     let mut transactions = Vec::new();
     let mut commits = Vec::new();
     let start = Instant::now();
@@ -111,8 +115,8 @@ fn run(batch: usize, events: usize) -> String {
         let began = Instant::now();
         let mut write = store.write().expect("write");
         for _ in 0..batch {
-            let edge = pending[n % MESSAGES].next().expect("an event left");
-            let stamp = &mut messages[n % MESSAGES];
+            let edge = pending[n % count].next().expect("an event left");
+            let stamp = &mut messages[n % count];
             *stamp = write.apply_edge(*stamp, edge.clone(), &flotilla_schema::NewChange::new("test", edge.at())).expect("edge");
             n += 1;
         }
@@ -127,7 +131,7 @@ fn run(batch: usize, events: usize) -> String {
     let rate = n as f64 / seconds;
     let conn = store.into_connection();
     let entry: f64 = conn
-        .query_row("SELECT avg(length(effect) + coalesce(length(payload), 0)) FROM log WHERE cause = 'edge'", [], |row| row.get(0))
+        .query_row("SELECT avg(length(effect) + coalesce(length(arguments), 0)) FROM log WHERE cause = 'edge'", [], |row| row.get(0))
         .expect("entry size");
     format!(
         "| {batch:>5} | {n:>6} | {rate:>9.0} | {:>9.0} | {:>8.3} | {:>8.3} | {:>8.3} | {:>8.3} | {entry:>6.0} |",
@@ -145,13 +149,16 @@ fn run(batch: usize, events: usize) -> String {
 #[test]
 #[ignore = "load benchmark: run in release with --ignored --nocapture"]
 fn bench_message_events() {
+    let count = messages();
     let mut lines = vec![
-        format!("{MESSAGES} messages over {INBOXES} inboxes; each event, one engine edge through apply_edge: state move + log entry (one gate read in its payload)"),
+        format!("{count} messages over {INBOXES} inboxes; each event, one engine edge through apply_edge: state move + log entry (one gate read in its arguments)"),
         "| batch | events | events/s |    rows/s | txn p50 ms | txn p99 ms | commit p50 ms | commit p99 ms | entry bytes |".to_owned(),
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|".to_owned(),
     ];
     for (batch, events) in [(1, 5_000), (10, 20_000), (100, 20_000), (1_000, 20_000)] {
-        lines.push(run(batch, events));
+        // A batch never outgrows the messages, nor does a run outlast their two events each.
+        let batch = batch.min(count);
+        lines.push(run(batch, (events * count / 10_000).max(batch), count));
     }
     eprintln!("{}", lines.join("\n"));
 }
