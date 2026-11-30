@@ -1464,6 +1464,9 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
     let backend = engine_home_backend();
     backend.serve_engine_in("default");
+    let definitions =
+        flotilla_provisioning::engine::definitions::EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap();
+    backend.install_engine_records(Arc::new(definitions));
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, clock, engine.reads());
     let mut launched = vec![];
