@@ -4,7 +4,7 @@
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only] [--title-env VAR]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
-//! `task`, which starts task `k1`; `spawn`, which declares a subagent's thread; `flood`, which writes thousands of events;
+//! `task`, which starts task `k1`; `hang`, which leaves its run open; `spawn`, which declares a subagent's thread; `flood`, which writes thousands of events;
 //! and `exit`, which exits mid-run. An answer of `slow` is refused after a
 //! second, and task `cut`'s output fails after its first part.
 use std::collections::HashSet;
@@ -144,6 +144,7 @@ impl Feeder {
                 write(&Reply::ok(id, json!({})));
                 exit(3);
             }
+            "hang" => {}
             "spawn" => {
                 let child = format!("{thread}-sub");
                 emit(

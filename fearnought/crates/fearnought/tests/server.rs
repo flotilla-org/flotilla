@@ -109,6 +109,26 @@ fn a_feeders_threads_are_listed_as_they_are_declared() {
 }
 
 #[test]
+fn a_stopped_feeder_ends_its_open_run_and_its_threads_stay_readable() {
+    let served = Served::start(&[test_feeder("--thread t1 --history 1"), test_feeder("--thread t2")], &[]);
+    served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "t1");
+    assert_eq!(prompt(&endpoint, "t1", "hang"), PostStatus::Accepted);
+    watcher.until_event("the run open", |e| e["type"] == "RunStarted" && e["runId"] == "r1");
+    let (status, stopped) = served.delete("/feeders/1");
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "exited");
+    let error = watcher.until_event("the run's error", |e| e["type"] == "RunError");
+    assert_eq!(error["code"], "feeder_exited");
+    let mut late = Watcher::open(&endpoint, "t1");
+    late.until_event("its history", is_text("answer 1"));
+    assert_eq!(served.get("/feeders").1[1]["state"], "running");
+    assert_eq!(served.delete("/feeders/9").0, 404);
+    assert_eq!(served.delete("/feeders/1").0, 200);
+}
+
+#[test]
 fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
     let served = Served::start(&[test_feeder("--thread t1")], &["--page", "1"]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));

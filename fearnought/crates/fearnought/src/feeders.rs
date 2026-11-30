@@ -12,7 +12,7 @@ use serde_json::{from_str, from_value, json, to_string, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::select;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::timeout;
 
 use crate::feeder::{Control, ControlKind, Reply};
@@ -28,7 +28,11 @@ const GRACE: Duration = Duration::from_secs(1);
 pub struct Feeder {
     pub id: u64,
     pub argv: Vec<String>,
-    controls: mpsc::UnboundedSender<String>,
+    /// Dropped to close the feeder's stdin.
+    controls: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    stop: Notify,
+    /// True once the feeder has exited and its threads are settled.
+    done: watch::Sender<bool>,
     /// Controls awaiting their replies, by id. Dropped as the feeder exits,
     /// which ends every wait.
     pending: Mutex<HashMap<String, mpsc::UnboundedSender<Reply>>>,
@@ -86,7 +90,9 @@ impl Feeder {
         let feeder = Arc::new(Feeder {
             id: server.next_feeder_id(),
             argv,
-            controls,
+            controls: Mutex::new(Some(controls)),
+            stop: Notify::new(),
+            done: watch::channel(false).0,
             pending: Mutex::default(),
             next_control: AtomicU64::new(1),
             state: Mutex::new(FeederState::Starting),
@@ -114,6 +120,7 @@ impl Feeder {
             *serving.state.lock().unwrap() = FeederState::Exited { why: why.clone() };
             serving.pending.lock().unwrap().clear();
             server.feeder_exited(&serving, &why);
+            serving.done.send_replace(true);
         });
         Ok(feeder)
     }
@@ -125,6 +132,17 @@ impl Feeder {
         tokio::pin!(reading);
         let refusal = select! {
             refusal = &mut reading => refusal,
+            // Its stdin closed, it is asked to end and then made to. What it
+            // wrote before is still read, as when it exits by itself.
+            () = self.stop.notified() => {
+                self.close_stdin();
+                terminate(child);
+                if timeout(GRACE, child.wait()).await.is_err() {
+                    let _ = child.start_kill();
+                }
+                timeout(GRACE, &mut reading).await.ok();
+                return Some("it was stopped".into());
+            }
             // What it wrote before it exited is still read, unless a process
             // it started holds its stdout open.
             _ = child.wait() => timeout(GRACE, &mut reading).await.unwrap_or(None),
@@ -260,11 +278,24 @@ impl Feeder {
             }
             self.pending.lock().unwrap().insert(id.clone(), sender);
         }
-        if self.controls.send(line).is_err() {
+        let sent = self.controls.lock().unwrap().as_ref().map(|controls| controls.send(line));
+        if !matches!(sent, Some(Ok(()))) {
             self.pending.lock().unwrap().remove(&id);
             return Err("its stdin is closed".into());
         }
         Ok((id, replies))
+    }
+
+    /// Ends the feeder: closes its stdin, asks it to terminate, and kills it
+    /// if it doesn't within the grace. Returns once it has exited and its
+    /// threads are settled.
+    pub async fn stop(&self) {
+        self.stop.notify_one();
+        let _ = self.done.subscribe().wait_for(|done| *done).await;
+    }
+
+    fn close_stdin(&self) {
+        self.controls.lock().unwrap().take();
     }
 
     /// Stops waiting for replies to `id`, as when they come too late.
@@ -272,6 +303,18 @@ impl Feeder {
         self.pending.lock().unwrap().remove(id);
     }
 }
+
+#[cfg(unix)]
+fn terminate(child: &Child) {
+    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: kill takes only integers, and a pid that has gone is an error it returns.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+/// Windows has no TERM: the feeder gets only its closed stdin and then the kill.
+#[cfg(not(unix))]
+fn terminate(_: &Child) {}
 
 fn describe(status: io::Result<ExitStatus>) -> String {
     match status {

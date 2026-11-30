@@ -89,6 +89,14 @@ a command: a Unix socket at mode 0600 in a directory only its owner can
 reach, or a named pipe whose default DACL lets only its creator, SYSTEM and
 Administrators write.
 
+## Stopping a feeder
+
+`DELETE /feeders/{id}` closes the feeder's stdin, sends it TERM (Windows has
+none), and kills it if it hasn't exited after a second. The reply, the
+feeder's entry, comes once it has exited and its threads are settled as
+below; stopping one that has exited again answers the same. So a feeder that
+reads stdin to its end should exit when it ends.
+
 ## When a feeder exits
 
 So does one that closes its stdout: it is given a second to exit, and is

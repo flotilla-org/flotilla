@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use conversation_events::Event;
 use futures_util::stream::{self, StreamExt};
@@ -42,6 +42,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/threads/{id}/tasks/{task}/stop", post(stop_task))
         .route("/threads/{id}/tasks/{task}/output", get(output))
         .route("/feeders", get(feeders).post(add_feeder))
+        .route("/feeders/{id}", delete(stop_feeder))
         .with_state(server)
 }
 
@@ -279,4 +280,12 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
         Ok(feeder) => (StatusCode::CREATED, Json(feeder.entry())).into_response(),
         Err(error) => refuse(StatusCode::BAD_REQUEST, format!("the feeder didn't start: {error}")),
     }
+}
+
+async fn stop_feeder(State(server): State<Arc<Server>>, Path(id): Path<u64>) -> Response {
+    let Some(feeder) = server.feeders().into_iter().find(|feeder| feeder.id == id) else {
+        return refuse(StatusCode::NOT_FOUND, format!("no feeder {id}"));
+    };
+    feeder.stop().await;
+    Json(feeder.entry()).into_response()
 }

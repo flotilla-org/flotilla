@@ -101,6 +101,10 @@ impl Served {
         self.send(Method::POST, path, Some(body), Some(within))
     }
 
+    pub fn delete(&self, path: &str) -> (u16, Value) {
+        self.call(Method::DELETE, path, None)
+    }
+
     fn call(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
         self.send(method, path, body, None).unwrap()
     }
