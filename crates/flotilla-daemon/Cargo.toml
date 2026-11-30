@@ -48,6 +48,8 @@ rigging-http-serve = { workspace = true }
 rigging-http-wire = { workspace = true }
 tender-types = { workspace = true }
 flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+fearnought-client = { workspace = true }
+conversation-events = { workspace = true }
 rigging-process = { workspace = true }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 flotilla-store = { path = "../flotilla-store" }
@@ -135,6 +137,7 @@ flotilla-client = { path = "../flotilla-client" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-test-support = { path = "../flotilla-test-support" }
+flotilla-connector-codex = { path = "../flotilla-connector-codex" }
 hegeltest = { workspace = true }
 http = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }

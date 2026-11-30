@@ -13,6 +13,7 @@ mod discovery;
 mod docker;
 mod environments;
 mod fearnought;
+mod feeder_activity;
 mod front_door_publication;
 mod health;
 mod ports;
@@ -847,6 +848,7 @@ fn spawn_controller_loops(
     controllers.extend(checkout);
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
+    controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
@@ -1555,7 +1557,7 @@ async fn open_provisioning_lifecycles(
             Arc::new(LifecycleHome::new(&home, open_home_with(&log(), LaunchLog::new(log(), terminal_facts.clone()))?));
         let terminal_records = Arc::new(EngineTerminals::over(Arc::clone(&terminal_sessions), Arc::clone(&service)));
         let processes: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, open_home(log())?));
-        let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), &service, sessions));
+        let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), Arc::clone(&service), sessions));
         let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, open_home(log())?));
         let image_build_records = Arc::new(EngineImageBuilds::over(Arc::clone(&image_builds), service));
         Ok::<_, String>(ProvisioningLifecycles {

@@ -1505,6 +1505,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearnought-client"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#666ce9eabd4817b65da2be1c3578a2a535fc28a1"
+dependencies = [
+ "conversation-events",
+ "flotilla-cbor",
+ "reqwest 0.13.2",
+ "rigging-http-client",
+ "rigging-http-wire",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2540,11 +2555,13 @@ dependencies = [
  "bon",
  "bytes",
  "chrono",
+ "conversation-events",
  "drydock",
  "drydock-agent",
  "drydock-host",
  "drydock-protocol",
  "drydock-transport",
+ "fearnought-client",
  "flate2",
  "flotilla-address",
  "flotilla-admission",
@@ -2569,6 +2586,7 @@ dependencies = [
  "flotilla-charter",
  "flotilla-client",
  "flotilla-config",
+ "flotilla-connector-codex",
  "flotilla-core",
  "flotilla-credentials",
  "flotilla-credentials-testkit",
