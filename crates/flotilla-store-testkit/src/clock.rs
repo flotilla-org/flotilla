@@ -39,9 +39,9 @@ pub struct PausedClock {
 }
 
 impl PausedClock {
-    /// Starts at the wall time now.
+    /// Starts at the runtime's wall time now ([`flotilla_resources::clock::now`]).
     pub fn start() -> Self {
-        Self { origin: Utc::now(), started: tokio::time::Instant::now() }
+        Self { origin: flotilla_resources::clock::now(), started: tokio::time::Instant::now() }
     }
 }
 
