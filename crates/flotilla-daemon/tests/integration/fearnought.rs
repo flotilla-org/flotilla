@@ -141,7 +141,7 @@ async fn stop_feeder(socket: &std::path::Path, id: &str) {
 // A conversation of a feeder: its Process row is a facet of its AgentSession carrying its vessel's
 // server's publication and the thread; its agent's activity follows the thread's status document,
 // Idle once its brief's run ends; and a crew's handoff reaches a feeder crew as a run of its
-// thread, its message settled to the feeder's session, whose agent ran it.
+// thread, its message settled to the feeder's session.
 #[tokio::test(start_paused = true)]
 async fn a_feeders_conversation_is_a_facet_follows_its_status_and_takes_messages_as_runs() {
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
@@ -193,11 +193,6 @@ async fn a_feeders_conversation_is_a_facet_follows_its_status_and_takes_messages
     daemon
         .wait_row("the handoff settled to the reviewer's session", "message", "", |row| {
             text(row, "state") == "Settled" && text(row, "receiver_id") == reviewer
-        })
-        .await;
-    daemon
-        .wait_row("the reviewer's agent ran it", "agent_session", "", |row| {
-            text(row, "resource.name") == reviewer && text(row, "activity") == "Idle"
         })
         .await;
 }

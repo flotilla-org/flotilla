@@ -2096,7 +2096,18 @@ impl CrewService {
         if let Some(choice) = feeder_choice(process)? {
             let feeders = self.lifecycle_reads.feeders()?;
             let name = feeder_name(&context.vessel_ref, target);
-            let running = feeders.get(&name)?.is_some_and(|launch| !launch.has_ended());
+            let newest = feeders.get(&name)?;
+            // A launch it gave up is not revived by a handoff, as a terminal's is not.
+            if newest.as_ref().is_some_and(|launch| {
+                matches!(
+                    launch.reading,
+                    flotilla_protocol::LifecycleReading::Failed { .. } | flotilla_protocol::LifecycleReading::GaveUp { .. }
+                )
+            }) {
+                let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
+                return Err(self.refuse_undeliverable(&refused, reason).await);
+            }
+            let running = newest.is_some_and(|launch| !launch.has_ended());
             let launch = if running {
                 None
             } else {

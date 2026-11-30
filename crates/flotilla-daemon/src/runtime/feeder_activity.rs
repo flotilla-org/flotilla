@@ -63,11 +63,13 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
         };
         let (woken, mut wakes) = mpsc::unbounded_channel::<String>();
         let mut watched = BTreeMap::<String, Watched>::new();
+        follow(&state, &mut watched, &woken).await;
         loop {
-            follow(&state, &mut watched, &woken).await;
             tokio::select! {
                 change = changes.recv() => match change {
-                    Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => {}
+                    Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => {
+                        follow(&state, &mut watched, &woken).await;
+                    }
                     Err(RecvError::Closed) => return,
                 },
                 Some(feeder) = wakes.recv() => {
