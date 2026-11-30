@@ -1,9 +1,7 @@
 use super::*;
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_resources::{CredentialGrant, CredentialGrantSelector, CredentialGrantSpec};
-use flotilla_store::controller::WorkQueueSender;
-use tokio::sync::mpsc::UnboundedReceiver;
-use tokio_util::task::AbortOnDropHandle;
+use futures::{stream::BoxStream, StreamExt};
 
 /// A daemon whose convoy launches are its engine's, with `credential-0` bound to `claude-max`.
 async fn binding_daemon(temp: &Path) -> (Arc<InProcessDaemon>, String) {
@@ -34,20 +32,27 @@ async fn grant(daemon: &InProcessDaemon, name: &str, credential: &str) {
     grants.create(&InputMeta::builder().name(name.into()).build(), &spec).await.expect("grant");
 }
 
-/// Grants `credential` under fresh names until a convoy is queued, and returns it.
-async fn queued_by_grants(daemon: &InProcessDaemon, queued: &mut UnboundedReceiver<String>, prefix: &str, credential: &str) -> String {
+/// Grants `credential` under fresh names until the wakes name a convoy, and returns those named.
+async fn woken_by_grants(
+    daemon: &InProcessDaemon,
+    wakes: &mut BoxStream<'static, Vec<String>>,
+    prefix: &str,
+    credential: &str,
+) -> Vec<String> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut n = 0;
         loop {
             grant(daemon, &format!("{prefix}-{n}"), credential).await;
-            if let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(100), queued.recv()).await {
-                return name;
+            if let Ok(Some(names)) = tokio::time::timeout(Duration::from_millis(100), wakes.next()).await {
+                if !names.is_empty() {
+                    return names;
+                }
             }
             n += 1;
         }
     })
     .await
-    .expect("a grant queues a convoy")
+    .expect("a grant wakes a convoy")
 }
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
@@ -64,25 +69,15 @@ async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
 async fn a_grant_reaches_the_open_unbound_convoys_as_they_are_when_it_comes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let (daemon, bound) = binding_daemon(temp.path()).await;
-    let (watches, _reconciler) = super::super::account_access::binding_controller(Arc::clone(&daemon), NAMESPACE.to_string());
-    let (sender, mut queued) = WorkQueueSender::channel();
-    let _watching: Vec<_> = watches
-        .into_iter()
-        .map(|watch| AbortOnDropHandle::new(tokio::spawn(watch.spawn(daemon.resource_backend(), NAMESPACE.to_string(), sender.clone()))))
-        .collect();
+    let mut wakes = super::super::account_access::binding_wakes(Arc::clone(&daemon), NAMESPACE.to_string());
 
     // The bound convoy's credential reaches it, and no other convoy is open.
-    assert_eq!(queued_by_grants(&daemon, &mut queued, "warm", "claude-max").await, bound);
+    assert_eq!(woken_by_grants(&daemon, &mut wakes, "warm", "claude-max").await, vec![bound.clone()]);
 
     let waiting = admit(&daemon, "credential-1").await;
     let ended = admit(&daemon, "credential-2").await;
     end_convoy(&daemon, &ended).await;
-    // A queued name is not sent again until the controller takes it, which this test never does,
-    // so each name is heard once at most.
-    let heard = queued_by_grants(&daemon, &mut queued, "unused", "unused-credential").await;
-    assert_eq!(heard, waiting, "the convoy admitted since is waiting for a binding");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    grant(&daemon, "unused-last", "unused-credential").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(queued.try_recv().is_err(), "the ended convoy is not reached");
+    let heard = woken_by_grants(&daemon, &mut wakes, "unused", "unused-credential").await;
+    assert!(heard.contains(&waiting), "the convoy admitted since is waiting for a binding: {heard:?}");
+    assert!(!heard.contains(&ended), "the ended convoy is not reached: {heard:?}");
 }

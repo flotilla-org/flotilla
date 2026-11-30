@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures::stream::BoxStream;
 
-use crate::{engine_records::Record, Repository, RepositorySpec};
+use crate::{
+    engine_records::{Record, WriteError},
+    Repository, RepositorySpec, RepositoryStatus,
+};
 
 /// The Repository port. A key several homes hold reads as this home's record, else the
 /// lexically first home's.
@@ -48,4 +51,16 @@ pub trait RepositoryRecords: Send + Sync {
         }
         Ok(peers.into_values().collect())
     }
+}
+
+/// What the Repository controller reads and writes of the repositories this home holds: each
+/// record's observations are its own home's to write.
+pub trait RepositoryObservations: Send + Sync {
+    /// The names of the repositories this home holds, read from the index of its records.
+    fn held_here(&self) -> Result<Vec<String>, String>;
+    /// This home's record `name`.
+    fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String>;
+    /// Records what was observed of `name` read at `version`; refused as stale once it moved, and
+    /// nothing is written when the observations are unchanged.
+    fn observe(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<(), WriteError>;
 }

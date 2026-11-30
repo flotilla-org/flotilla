@@ -768,6 +768,8 @@ pub struct InProcessDaemon {
     repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
+    credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
@@ -898,6 +900,8 @@ pub struct ComposedEngine {
     pub repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     pub artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     pub projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    pub repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
+    pub credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     pub manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     pub standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// Host, which the planners read through its port alone (#4413).
@@ -1459,6 +1463,8 @@ impl InProcessDaemon {
         let repositories = Arc::clone(&engine.repositories);
         let artifacts = Arc::clone(&engine.artifacts);
         let projects = Arc::clone(&engine.projects);
+        let repository_observations = Arc::clone(&engine.repository_observations);
+        let credentials = Arc::clone(&engine.credentials);
         let manifest_roots = Arc::clone(&engine.manifest_roots);
         let standing_roles = Arc::clone(&engine.standing_roles);
         let crew = Arc::new(
@@ -1578,6 +1584,8 @@ impl InProcessDaemon {
             repositories,
             artifacts,
             projects,
+            repository_observations,
+            credentials,
             manifest_roots,
             standing_roles,
             hosts,
@@ -2470,6 +2478,16 @@ impl InProcessDaemon {
     /// The Repository port: keyed and indexed reads, with no listing.
     pub fn repository_records(&self) -> Arc<dyn flotilla_resources::repository_records::RepositoryRecords> {
         self.repositories.clone()
+    }
+
+    /// What the Repository controller reads and writes of the repositories this home holds.
+    pub fn repository_observations(&self) -> Arc<dyn flotilla_resources::repository_records::RepositoryObservations> {
+        self.repository_observations.clone()
+    }
+
+    /// The credential declarations' and grants' changes.
+    pub fn credential_records(&self) -> Arc<dyn flotilla_resources::credential_records::CredentialRecords> {
+        self.credentials.clone()
     }
 
     /// The account kinds' records: the engine's.

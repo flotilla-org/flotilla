@@ -491,6 +491,8 @@ pub(super) async fn daemon_with_decided_store(
                 repositories,
                 artifacts,
                 projects,
+                repository_observations,
+                credentials,
                 manifest_roots,
                 standing_roles,
                 hosts,
@@ -509,6 +511,8 @@ pub(super) async fn daemon_with_decided_store(
                 repositories,
                 artifacts,
                 projects,
+                repository_observations,
+                credentials,
                 manifest_roots,
             })
         }) as futures::future::BoxFuture<'static, _>
