@@ -168,6 +168,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('as', 'log:edge', 'at', 'Attach'),
   ('as', 'log:edge', 'de', 'Detach'),
   ('as', 'log:edge', 'en', 'End'),
+  ('as', 'log:edge', 'id', 'Identify'),
   ('as', 'log:edge', 'ob', 'Observe'),
   ('as', 'log:edge', 'rv', 'Receive'),
   ('as', 'log:label', 'en', 'Ended'),

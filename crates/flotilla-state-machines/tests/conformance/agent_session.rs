@@ -8,7 +8,8 @@
 //! - `Receive{message, transport}`: the receive edge for message `m<message>`
 //!   by that transport (`turn`, `notify` or `mute`); it reads nothing.
 //!
-//! Observe maps the native cause and model time to the current observation.
+//! Observe maps the native cause and model time to the current observation; Identify maps
+//! `thread` to the edge's thread id.
 //! Live and Ended retain the same lifecycle labels, carrying that observation
 //! as data alongside their channel or reason.
 
@@ -36,6 +37,7 @@ fn outcome<T>(result: Result<T, WriteError<AgentSession>>) -> Step {
         Err(WriteError::Refused(AgentSessionRefusal::WrongChannel)) => refusal("WrongChannel"),
         Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity)) => refusal("UnchangedActivity"),
         Err(WriteError::Refused(AgentSessionRefusal::MissingEvidence)) => refusal("MissingEvidence"),
+        Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified)) => refusal("AlreadyIdentified"),
         Err(other) => refusal(&format!("{other:?}")),
     }
 }
@@ -96,6 +98,11 @@ impl Conformance for SessionConformance {
                 };
                 let message = format!("m{}", number(&o["message"]));
                 outcome(home.apply(NAME, Receive { message, transport }, &world, at))
+            }
+            "Identify" => {
+                use flotilla_state_machines::machines::agent_session::Identify;
+                let edge = Identify { harness: text(&o["harness"]).into(), thread_id: text(&o["thread"]).into() };
+                outcome(home.apply(NAME, edge, &world, at))
             }
             other => panic!("agent session event {other}"),
         }

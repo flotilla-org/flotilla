@@ -258,6 +258,22 @@ impl Sessions {
         }
     }
 
+    /// Records the session's harness and its thread id once observed; a later observation writes
+    /// nothing.
+    pub fn identify(&self, name: &str, harness: &str, thread_id: &str, now: Timestamp) -> Result<bool, String> {
+        use flotilla_state_machines::{
+            machines::agent_session::{AgentSessionRefusal, Identify},
+            WriteError,
+        };
+        let mut home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
+        let edge = Identify { harness: harness.to_owned(), thread_id: thread_id.to_owned() };
+        match home.apply(name, edge, &MemoryAgentSessionWorld::default(), now) {
+            Ok(_) => Ok(true),
+            Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
+            Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
+        }
+    }
+
     /// Records activity read from the agent's screen, with cause [`SCREEN_CAUSE`].
     /// A hook reports the agent itself, so its observation stands over a screen
     /// read while it is younger than [`HOOK_STANDS_FOR`]; a screen read still

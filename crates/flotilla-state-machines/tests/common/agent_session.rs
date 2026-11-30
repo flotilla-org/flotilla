@@ -12,12 +12,17 @@ pub fn session_value(state: &AgentSessionState) -> Value {
             "cause": o.activity_cause,
         }))
     });
+    let identity = state.identity().map_or_else(
+        || variant("Unidentified", serde_json::json!({"#tup":[]})),
+        |(harness, thread)| variant("Identified", serde_json::json!({"harness": harness, "thread": thread})),
+    );
     match state {
         AgentSessionState::Live { channel, .. } => variant(
             "Live",
             serde_json::json!({
                 "channel": variant(match channel { Channel::Detached => "Detached", Channel::Attached => "Attached" }, serde_json::json!({"#tup":[]})),
                 "observation": observation,
+                "identity": identity,
             }),
         ),
         AgentSessionState::Ended { reason, .. } => variant(
@@ -25,6 +30,7 @@ pub fn session_value(state: &AgentSessionState) -> Value {
             serde_json::json!({
                 "reason": variant(match reason { EndReason::Completed => "Completed", EndReason::Lost => "Lost" }, serde_json::json!({"#tup":[]})),
                 "observation": observation,
+                "identity": identity,
             }),
         ),
     }
