@@ -3,7 +3,6 @@ use flotilla_store_testkit::cr_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
@@ -18,7 +17,7 @@ use crate::testkits::discovery::fake_discovery;
 
 // A fresh turn is durable intent independent of the boot brief; it waits for
 // the replacement holder's readiness and transport acceptance evidence.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fresh_turn_stores_intent_independently_of_boot_brief() {
     let (daemon, backend, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -52,7 +51,7 @@ async fn fresh_turn_stores_intent_independently_of_boot_brief() {
     assert_eq!(session.status.expect("status").phase, ResourceTerminalSessionPhase::Starting);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery() {
     let (daemon, backend, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -68,7 +67,7 @@ async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery()
         .build();
     daemon.deliver_standing_turn(&request).await.expect("first intent");
     let message = crew_messages(&daemon, "flotilla").await.remove(0);
-    receive_turn(&daemon, &message.spec.receiver, &message.metadata.name, "old-session", Utc::now()).await;
+    receive_turn(&daemon, &message.spec.receiver, &message.metadata.name, "old-session", flotilla_resources::clock::now()).await;
     let sessions = backend.using::<ResourceTerminalSession>("flotilla");
     let terminals = &probe.engine.terminals;
     let lost = terminals.record("resume-staging-session").name;
@@ -84,7 +83,7 @@ async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery()
     assert_eq!(terminals.record("resume-staging-session").name, lost, "no next launch was started");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_rung() {
     for phase in [ResourceTerminalSessionPhase::Running, ResourceTerminalSessionPhase::Starting, ResourceTerminalSessionPhase::Stopped] {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -183,7 +182,7 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
 
 // Idle episodes stage credentials before delivery, stop at the declared nudge
 // ceiling (including zero), and clear their stall when the convoy lands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn idle_crew_nudges_are_bounded_and_credential_staged() {
     use super::support::resume_staging_fixture_shaped;
     use flotilla_resources::{Clock, StallRung};
@@ -191,7 +190,7 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
     use flotilla_store_testkit::VirtualClock;
 
     for limit in [0, 2] {
-        let clock = Arc::new(VirtualClock::new(Utc::now() + chrono::Duration::hours(1)));
+        let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now() + chrono::Duration::hours(1)));
         // The coder's work is open, its convoy Active, under the standard exit table and the nudge ceiling.
         let (daemon, backend, probe) = resume_staging_fixture_shaped(engine_home_backend(), clock.clone(), false, |_, snapshot| {
             snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
@@ -273,7 +272,7 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
 // F4 (run 3): an idle seat whose every open promise is submitted owes nothing it can do: its PR
 // waits on the forge's merge or close. It is not nudged to submit what it has submitted. Once the
 // forge rejects the submission the promise is open again, and the idle seat is nudged.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_idle_seat_whose_open_promises_are_all_submitted_is_not_nudged() {
     use flotilla_resources::{
         convoy::engine::Actor,
@@ -330,7 +329,7 @@ async fn an_idle_seat_whose_open_promises_are_all_submitted_is_not_nudged() {
 
 // F4 (run 3): a submitted PR does not excuse a turn delivered after it. A coder a review rule hands
 // a fix while its PR is submitted owes that work, and is nudged when it goes idle.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_idle_seat_given_a_turn_after_its_submission_is_nudged() {
     use flotilla_resources::{
         promises::{owned, PromiseState},
@@ -364,7 +363,7 @@ async fn an_idle_seat_given_a_turn_after_its_submission_is_nudged() {
 // submission, by the time the convoy's log records. A coder handed a review fix that pushes it
 // and submits its PR again has handed over all it owes, and is not nudged when it goes idle. The
 // promise was Submitted throughout, so its record's state time is the first submission's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_seat_that_resubmits_after_a_review_fix_is_not_nudged() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
@@ -407,7 +406,7 @@ async fn a_seat_that_resubmits_after_a_review_fix_is_not_nudged() {
 
 // Run 4: a turn that only informs asks nothing of a seat that has submitted its PR. The checks
 // turn that follows a PR's submission when its checks pass does not arm the idle coder.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_checks_passed_turn_after_submission_does_not_nudge_the_idle_seat() {
     let coder = coder().await;
     submit_pr(&coder).await;
@@ -432,7 +431,7 @@ async fn a_checks_passed_turn_after_submission_does_not_nudge_the_idle_seat() {
 // and the nudge names that turn rather than telling it to submit the PR it has submitted. Run 5
 // R5-2: it states what is known, the turn and the revision it was delivered for, and does not
 // claim the turn went unanswered, which the judge does not know.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_checks_failed_turn_after_submission_nudges_the_idle_seat_naming_the_turn() {
     use flotilla_resources::StallRung;
 
@@ -466,7 +465,7 @@ async fn a_checks_failed_turn_after_submission_nudges_the_idle_seat_naming_the_t
 // PR's rows (its merge or close) are then able to move the convoy, yet the seat still owes the
 // checks-failed turn: the observer's ability does not answer what the idle seat was asked to do,
 // so the seat is nudged. Run 5's nudge came only because its PR's observation had gone stale.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_checks_failed_turn_nudges_the_idle_seat_while_its_pr_is_observed_current() {
     use flotilla_resources::{Clock, StallRung};
 
@@ -497,7 +496,7 @@ async fn a_checks_failed_turn_nudges_the_idle_seat_while_its_pr_is_observed_curr
 
 // GitHub run GH2-1: a coder handed a review fix pushes it and submits its PR again with the same
 // reference and no commit. It has answered the turn, and is not nudged when it goes idle.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_answered_by_a_push_and_a_resubmission_does_not_nudge_the_idle_seat() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
@@ -510,7 +509,7 @@ async fn a_turn_answered_by_a_push_and_a_resubmission_does_not_nudge_the_idle_se
 
 // GH2-1: submitting the PR again after a turn answers it, even when the submission changes nothing
 // else (same reference, no commit) and the head has not moved: the crew acted after the turn.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resubmission_after_a_turn_answers_it_with_the_head_unchanged() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
@@ -525,7 +524,7 @@ async fn a_resubmission_after_a_turn_answers_it_with_the_head_unchanged() {
 }
 
 // GH2-1: a new head on the PR after a turn answers it, without a resubmission.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_push_after_a_turn_answers_it() {
     let coder = coder().await;
     submit_pr(&coder).await;
@@ -537,7 +536,7 @@ async fn a_push_after_a_turn_answers_it() {
 
 // GH2-1: an actionable-review turn superseded in the same instant by a checks-passed turn about the
 // same head was never typed. The seat does not owe it; the turn that superseded it only informed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_superseded_turn_never_typed_is_not_owed() {
     let coder = coder().await;
     submit_pr(&coder).await;
@@ -561,7 +560,7 @@ async fn a_superseded_turn_never_typed_is_not_owed() {
 // GitHub run GH2-2: the home's notes, which hold turn delivery's episodes, are in memory and empty
 // after a restart. A turn the coder owed when the daemon restarted is owed after it, from what is
 // durable: the turn's Message, the PR's observation and the promises. The idle coder is nudged.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_owed_at_a_restart_still_nudges_the_idle_seat_after_it() {
     use flotilla_resources::StallRung;
 
@@ -587,7 +586,7 @@ async fn a_turn_owed_at_a_restart_still_nudges_the_idle_seat_after_it() {
 }
 
 // GH2-2: a turn the coder answered (it submitted again) before the restart is not owed after it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_answered_before_a_restart_does_not_nudge_after_it() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
@@ -602,7 +601,7 @@ async fn a_turn_answered_before_a_restart_does_not_nudge_after_it() {
 // stands at the new head, so the rule fires again there; the coder has nothing more to change and
 // does not submit again. The reviewer approves at that head: the rule no longer asks the coder to
 // act, so the world has answered the turn, and the idle coder is not nudged, nor after the merge.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_review_turn_approved_at_its_head_does_not_nudge_the_idle_seat() {
     use flotilla_resources::ObservedChangeRequestState::{Merged, Open};
 
@@ -623,7 +622,7 @@ async fn a_review_turn_approved_at_its_head_does_not_nudge_the_idle_seat() {
 
 // GS-1: a merged PR owes no turn. A review turn still standing when the PR merges is not owed
 // after the merge, whether the home's notes hold it or it is rebuilt after a restart (GH2-2).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_merged_pr_owes_no_turn() {
     use flotilla_resources::ObservedChangeRequestState::{Merged, Open};
 
@@ -642,7 +641,7 @@ async fn a_merged_pr_owes_no_turn() {
 // leave the PR as it was, and the judge nudged it 58 ms later from an idle that predated the
 // resume. A resume holds supervision for its grace. A turn delivered after the resume is owed as
 // usual: once the coder idles after it and the grace has passed, it is nudged about that turn.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resumed_seat_that_owes_a_turn_is_not_nudged_inside_the_resume_grace() {
     use flotilla_resources::StallRung;
 
@@ -689,7 +688,7 @@ async fn a_resumed_seat_that_owes_a_turn_is_not_nudged_inside_the_resume_grace()
 // GitHub run N3-4 (ruled): an operator's resume answers the turns its seat owed before it; the
 // operator is the authority. The coder told to leave its PR as it is idles after the resume and
 // past its grace, and is neither nudged nor escalated, across a restart too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resume_answers_the_turns_owed_before_it() {
     let coder = owing_coder_resumed_from_its_stall().await;
     coder.clock.advance(chrono::Duration::minutes(3));
@@ -703,7 +702,7 @@ async fn a_resume_answers_the_turns_owed_before_it() {
 // nudges already sent for the idle episode are durable Messages, so the ladder continues from them
 // after a restart: the coder nudged once before it is nudged once more after it, then escalated to
 // the operator, rather than nudged from the first rung again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_nudge_ladder_continues_after_a_restart() {
     use flotilla_resources::{Clock, StallRung};
 
@@ -1020,7 +1019,7 @@ async fn admit_rule_turn(coder: &Coder, source: &str, brief: &str, revision: &st
 
 // F4 (run 3): a nudge is not a turn the seat owes after its submission. A coder nudged while its
 // ledger was open, which then submits its PR and keeps its ledger, is not nudged again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_seat_nudged_before_its_submission_is_not_nudged_after_it() {
     use flotilla_resources::{Clock, StallRung};
 
@@ -1105,7 +1104,7 @@ async fn submit_pr(coder: &Coder) -> flotilla_resources::promises::Promise {
 async fn coder() -> Coder {
     use flotilla_store_testkit::VirtualClock;
 
-    let clock = Arc::new(VirtualClock::new(Utc::now() - chrono::Duration::hours(1)));
+    let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now() - chrono::Duration::hours(1)));
     let (daemon, backend, probe) =
         super::support::resume_staging_fixture_shaped(engine_home_backend(), clock.clone(), false, |spec, snapshot| {
             spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
@@ -1187,7 +1186,7 @@ fn crew_inbox(convoy: &str) -> String {
 
 // A system reply to a controller's turn is correlated with its receiver intent and has a
 // creatable home on this daemon.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn controller_turn_has_a_creatable_system_reply() {
     use flotilla_resources::Message;
 
@@ -1263,7 +1262,7 @@ async fn read_by_routing_a_reply(count: usize) -> (u64, u64) {
 
 // Behaviour: routing a reply to a fleet role reads the original by its identity without
 // converting it, whatever else its receiver holds (#3108).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn routing_a_reply_reads_its_original_without_converting_it() {
     assert_eq!(read_by_routing_a_reply(5).await, (1, 0), "five other messages");
     assert_eq!(read_by_routing_a_reply(60).await, (1, 0), "sixty other messages");

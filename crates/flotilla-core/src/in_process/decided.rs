@@ -128,7 +128,9 @@ mod tests {
         let identity = EngineIdentity {
             node_id: flotilla_protocol::NodeId::new("node"),
             host_id: flotilla_protocol::qualified_path::HostId::new("host"),
-            clock: Arc::new(flotilla_resources::SystemClock),
+            clock: Arc::new(flotilla_store_testkit::VirtualClock::new(
+                chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp"),
+            )),
         };
         let Err(error) = open(dir.path(), identity) else { panic!("an old dictionary is refused") };
         assert!(error.contains(&path.display().to_string()), "{error}");
@@ -140,14 +142,14 @@ mod tests {
         EngineIdentity {
             node_id: flotilla_protocol::NodeId::new(node),
             host_id: flotilla_protocol::qualified_path::HostId::new(node),
-            clock: Arc::new(flotilla_resources::SystemClock),
+            clock: Arc::new(flotilla_store_testkit::PausedClock::start()),
         }
     }
 
     // Behaviour (#3108): the decided store declares what a Convoy snapshot carries as it opens, so
     // a home opened afresh, with no convoy path installed over it, snapshots a retired launch with
     // its end entry, and its replica reads how the launch ended.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_freshly_opened_home_snapshots_a_retired_launch_with_its_end() {
         use flotilla_engine_convoys::{convoy_records::EngineConvoyRecords, convoys::Retirement};
         use flotilla_resources::{convoy_records::ConvoyRecords, ConvoyPhase, ConvoySpec, ConvoyStatus};
@@ -156,7 +158,7 @@ mod tests {
             let composed = open(dir_b.path(), identity("home-b")).expect("open");
             let backend = flotilla_store_memory::engine_home_backend();
             let reads = flotilla_provisioning_testkit::EngineFixture::over_service(&composed.service).reads();
-            let clock = Arc::new(flotilla_resources::SystemClock);
+            let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
             let home = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&composed.service, "flotilla", &backend, clock, reads);
             let status = ConvoyStatus { phase: ConvoyPhase::Failed, ..flotilla_engine_convoys_testkit::single_agent("coder") };
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review".into()).build();

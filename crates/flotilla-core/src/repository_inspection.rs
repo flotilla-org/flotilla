@@ -433,6 +433,7 @@ mod tests {
         inspector.charter_snapshot(&charter).await.expect("first read");
         assert!(inspector.retire_unused_charter_caches().await.expect("recent use").is_empty());
         let directory = std::fs::read_dir(cache.path()).expect("cache").next().expect("one cache").expect("entry").path();
+        // File mtimes are the real clock, so the age is measured from it.
         let aged = std::time::SystemTime::now() - flotilla_charter::charter_store::CHARTER_CACHE_RETENTION;
         std::fs::File::options().write(true).open(directory.join("FETCH_HEAD")).expect("FETCH_HEAD").set_modified(aged).expect("age");
         assert_eq!(inspector.retire_unused_charter_caches().await.expect("retire"), std::slice::from_ref(&directory));

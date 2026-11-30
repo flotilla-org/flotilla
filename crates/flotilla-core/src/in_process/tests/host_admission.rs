@@ -2,7 +2,6 @@ use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
@@ -15,7 +14,7 @@ use super::support::{create_docker_placement, host_direct_kind, put_host, read_h
 use crate::in_process::{placement_target_host, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"canonical-admission-test\"\n").expect("daemon config");
@@ -46,11 +45,11 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
                 )]
                 .into_iter()
                 .collect(),
-                heartbeat_at: Some(Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 ready: true,
                 fulfilment_facts: BTreeMap::from([(
                     "udder-kind".into(),
-                    FulfilmentFacts { gui_session_logged_in: true, observed_at: Utc::now(), ..Default::default() },
+                    FulfilmentFacts { gui_session_logged_in: true, observed_at: flotilla_resources::clock::now(), ..Default::default() },
                 )]),
                 ..Default::default()
             },
@@ -106,7 +105,7 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
     assert!(allocation.candidates[0].host_ready);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"fulfilment-join\"\n").expect("daemon config");
@@ -160,7 +159,7 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
                 )]
                 .into_iter()
                 .collect(),
-                heartbeat_at: Some(Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 ready: true,
                 fulfilment_facts: BTreeMap::from([(
                     "local-kind".to_string(),
@@ -189,7 +188,7 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
 }
 
 // The local Host is written only here, its home, so no other copy of it can be stale.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn self_targeted_admission_uses_live_local_host() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
@@ -255,7 +254,7 @@ async fn self_targeted_admission_uses_live_local_host() {
         .expect("healthy authoritative local capacity should admit self-targeted placement");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_host_routing_refuses_unresolved_host_ref() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
@@ -277,7 +276,7 @@ async fn resource_host_routing_refuses_unresolved_host_ref() {
     assert_eq!(error, "references unknown host `unregistered-host-id`");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
@@ -342,7 +341,7 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
         .expect("healthy authoritative local capacity should admit self-targeted placement");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"ssh-host-owner\"\n").expect("daemon config");
@@ -374,11 +373,11 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
             )]
             .into_iter()
             .collect(),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             fulfilment_facts: BTreeMap::from([(
                 "host-direct-ssh-host".into(),
-                FulfilmentFacts { observed_at: Utc::now(), ..Default::default() },
+                FulfilmentFacts { observed_at: flotilla_resources::clock::now(), ..Default::default() },
             )]),
             ..Default::default()
         },
@@ -441,7 +440,7 @@ impl flotilla_provider_runtime::available_space::AvailableSpaceProbe for NearlyF
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"nearly-full-admitter\"\n").expect("daemon config");
@@ -479,7 +478,7 @@ async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
 
 // Health uses the event-maintained Aggregator projection, never Convoy bodies.
 // Background watchers are excluded: this counts this request's reads only.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_does_not_materialize_convoy_inventory() {
     use flotilla_store::load_metrics::measure;
     let temp = tempfile::tempdir().unwrap();
@@ -519,7 +518,7 @@ async fn fleet_health_does_not_materialize_convoy_inventory() {
 // Independent in-process daemon harnesses must not compete for the production
 // process-wide eight-call admission budget. Hold nine real checks in-flight
 // until every injected measurement has started, then release them together.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_daemons_have_independent_free_space_probe_capacity() {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
@@ -622,9 +621,12 @@ async fn ssh_host(daemon: &InProcessDaemon, name: &str, max_vessels: Option<u32>
             )]
             .into_iter()
             .collect(),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
-            fulfilment_facts: BTreeMap::from([(kind.clone(), FulfilmentFacts { observed_at: Utc::now(), ..Default::default() })]),
+            fulfilment_facts: BTreeMap::from([(
+                kind.clone(),
+                FulfilmentFacts { observed_at: flotilla_resources::clock::now(), ..Default::default() },
+            )]),
             ..Default::default()
         },
     )
@@ -674,7 +676,7 @@ async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementD
 // take unpinned convoys, one per host. A fourth waits with "no free vessel
 // slots", and only a finished teardown of a vessel on its host lets it start:
 // a vessel still tearing down keeps its slot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -765,7 +767,7 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
 
 // #3793: a host without `max_vessels` keeps the pin-only rule, even beside a
 // capped host that takes the unpinned convoy.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn uncapped_ssh_host_still_refuses_unpinned_convoys() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -785,7 +787,7 @@ async fn uncapped_ssh_host_still_refuses_unpinned_convoys() {
 
 // #3793: among otherwise equal hosts, placement prefers the one with the most
 // free slots, so two convoys on two hosts of cap 2 land one on each.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_prefers_the_capped_host_with_most_free_slots() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -822,7 +824,7 @@ async fn placement_prefers_the_capped_host_with_most_free_slots() {
 // #3793: a convoy waits until all its vessels on a host fit, so a host whose
 // cap is smaller than the vessels it would hold is refused rather than left
 // to wait forever.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capped_ssh_host_refuses_a_convoy_with_more_vessels_than_its_cap() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -842,7 +844,7 @@ async fn capped_ssh_host_refuses_a_convoy_with_more_vessels_than_its_cap() {
 // can both pick the one free slot on a host. Both are admitted; the gate lets
 // the older provision and holds the newer until that slot frees, so the cap
 // holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_admissions_onto_one_free_slot_provision_in_admission_order() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -964,7 +966,7 @@ fn allocation_candidate<'a>(decision: &'a PlacementDecision, kind: &str) -> &'a 
 // #4002: a box declared single-tenant ranks as contained, so it is a minimal
 // alternative beside the Docker kind. An undeclared box keeps its honest host
 // reach and stays a strict superset.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declared_single_tenant_box_is_a_minimal_alternative_and_an_undeclared_one_is_not() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -985,7 +987,7 @@ async fn declared_single_tenant_box_is_a_minimal_alternative_and_an_undeclared_o
 
 // #4002: at its cap, a capped Docker host overflows unpinned work to a
 // single-tenant box with a free slot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capped_docker_host_at_its_cap_overflows_to_a_box() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();
@@ -1002,7 +1004,7 @@ async fn capped_docker_host_at_its_cap_overflows_to_a_box() {
 
 // #4002: when every contained candidate is at its cap, the convoy is still
 // admitted and waits at the capacity gate, as for a full SSH host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn all_candidates_full_means_the_convoy_waits() {
     let temp = tempfile::tempdir().expect("tempdir");
     let backend = engine_home_backend();

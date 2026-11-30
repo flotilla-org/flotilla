@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use chrono::Utc;
 use flotilla_resources::{Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewWorkPhase};
 
 use super::observation_support::{rest_admission_fixture, RestAdmissionLookup, RestAdmissionReply};
@@ -10,7 +9,7 @@ use super::support::{admit, claim_crew, ensure_vessel, stall_test_daemon, stall_
 // #2202, #3108: the forge observer's branch probe is the only forge read. Each
 // repository's probe records what it finds; a failed probe records nothing.
 // Subject discovery then reads those records and never reaches the forge.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_branch_discovery_reads_only_the_probes_records() {
     // Every pair of found, absent, ordinary failure, and classified limit, with
     // and without repositories.
@@ -65,7 +64,7 @@ async fn convoy_branch_discovery_case(outcomes: [RestAdmissionReply; 2], empty: 
 
 // #3586: a PR-less role settles its ledger promise from its own artifact without
 // a completion claim. Another crew's artifact never keeps that promise.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prless_decision_ledger_promise_settles_without_a_claim() {
     let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
     let convoys = backend.using::<ResourceConvoy>("flotilla");
@@ -105,7 +104,7 @@ async fn prless_decision_ledger_promise_settles_without_a_claim() {
             &BTreeMap::new(),
             &observed,
             &[],
-            Utc::now(),
+            flotilla_resources::clock::now(),
             std::time::Duration::from_secs(30)
         )
         .is_none());
@@ -121,7 +120,7 @@ async fn prless_decision_ledger_promise_settles_without_a_claim() {
                     .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
                     .size(1)
                     .media_type("text/markdown".into())
-                    .expires_at(Utc::now() + chrono::Duration::days(1))
+                    .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                     .build(),
             )
             .await
@@ -135,13 +134,13 @@ async fn prless_decision_ledger_promise_settles_without_a_claim() {
         &BTreeMap::new(),
         &observed,
         &[],
-        Utc::now(),
+        flotilla_resources::clock::now(),
         std::time::Duration::from_secs(30),
     ) {
         patch.apply(&mut status);
     }
     assert!(flotilla_resources::promises::pending(&status, "work", "coder").is_empty());
-    flotilla_resources::promises::next_completion(&status, Utc::now()).unwrap().apply(&mut status);
+    flotilla_resources::promises::next_completion(&status, flotilla_resources::clock::now()).unwrap().apply(&mut status);
     let done = &status.crew_work["work"]["coder"];
     assert_eq!(done.phase, CrewWorkPhase::Done);
     assert_eq!(done.completion_authority, flotilla_resources::WorkCompletionAuthority::Promises);

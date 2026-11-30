@@ -39,7 +39,7 @@ mod tests {
     use flotilla_resources::{
         ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ConvoyPhase, ConvoySpec, CrewWorkState, DeclaredSubject,
         DispatchQueueEntry, FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
-        ObservedMergeability, ObservedReviewDecision, ProjectSpec, ProjectStatus, SystemClock,
+        ObservedMergeability, ObservedReviewDecision, ProjectSpec, ProjectStatus,
     };
     use hegel::generators as gs;
 
@@ -71,7 +71,7 @@ mod tests {
             let home = flotilla_engine_convoys_testkit::EngineHome::open("home");
             let backend = home.backend().clone();
             let path = home.convoys.path();
-            let now = Utc::now();
+            let now = flotilla_resources::clock::now();
             let began_at = now + ChronoDuration::seconds(if future { 10 } else { -300 });
             backend
                 .using::<Project>("flotilla")
@@ -186,7 +186,7 @@ mod tests {
     }
 
     // #2498: a stalled crew remains listed after its noted condition ends while its record holds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn crew_stalls_retains_crew_without_current_condition() {
         let home = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
         let snapshot = flotilla_resources::WorkflowSnapshot {
@@ -214,7 +214,7 @@ mod tests {
                 launch.clone(),
                 "work".into(),
                 role.into(),
-                Utc::now(),
+                flotilla_resources::clock::now(),
                 flotilla_protocol::StallReason::Infra,
                 None,
                 report.into(),
@@ -247,7 +247,7 @@ mod tests {
         flotilla_store::note_convoy(&path, &convoys, &launch, &declare("reviewer", "needs a review")).await.expect("the reviewer declares");
         let end = flotilla_resources::ConvoyStatusPatch::EndStall { seat: Some(("work".into(), "coder".into())) };
         flotilla_store::note_convoy(&path, &convoys, &launch, &end).await.expect("the coder's note ends");
-        let response = ReadProjections::crew_stalls(home.backend(), false, Utc::now()).await.expect("stalls");
+        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         let row = response.rows.iter().find(|row| row.role == "coder").expect("the coder stays listed");
         assert_eq!(row.rung, None);
@@ -258,7 +258,7 @@ mod tests {
 
     // Two seats' declared stalls are each listed with their own condition: a later declaration
     // replaces neither.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn crew_stalls_lists_each_seats_own_condition() {
         let home = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
         let snapshot = flotilla_resources::WorkflowSnapshot {
@@ -286,14 +286,14 @@ mod tests {
                 launch.clone(),
                 "work".into(),
                 role.into(),
-                Utc::now(),
+                flotilla_resources::clock::now(),
                 flotilla_protocol::StallReason::Infra,
                 None,
                 report.into(),
             );
             flotilla_store::note_convoy(&path, &convoys, &launch, &declare).await.expect("the seat declares");
         }
-        let response = ReadProjections::crew_stalls(home.backend(), false, Utc::now()).await.expect("stalls");
+        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
             let row = response.rows.iter().find(|row| row.role == role).expect("the seat is listed");
@@ -307,7 +307,7 @@ mod tests {
     // A seat's stall is listed at another home with the evidence its crew declared (#3108): the
     // stall note stays at the launch's home, and its stall record carries the report, reason and
     // proposed disposition, so the row groups with the home's own row of the same stall.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn crew_stalls_show_another_homes_stall_with_its_evidence() {
         let (home_a, home_b) =
             (flotilla_engine_convoys_testkit::EngineHome::open("home-a"), flotilla_engine_convoys_testkit::EngineHome::open("home-b"));
@@ -323,7 +323,7 @@ mod tests {
             launch.clone(),
             "work".into(),
             "coder".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             flotilla_protocol::StallReason::Scope,
             Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
             "needs scope".into(),
@@ -356,8 +356,12 @@ mod tests {
             assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
             response.rows.into_iter().next().expect("the coder's row")
         };
-        let here = row_at(ReadProjections::crew_stalls(home_a.backend(), false, Utc::now()).await.expect("stalls at home-a"));
-        let there = row_at(ReadProjections::crew_stalls(home_b.backend(), false, Utc::now()).await.expect("stalls at home-b"));
+        let here = row_at(
+            ReadProjections::crew_stalls(home_a.backend(), false, flotilla_resources::clock::now()).await.expect("stalls at home-a"),
+        );
+        let there = row_at(
+            ReadProjections::crew_stalls(home_b.backend(), false, flotilla_resources::clock::now()).await.expect("stalls at home-b"),
+        );
         assert_eq!((there.convoy.as_str(), there.vessel.as_deref(), there.role.as_str()), (launch.as_str(), Some("work"), "coder"));
         assert_eq!(there.evidence.as_deref(), Some("needs scope"));
         assert_eq!(there.proposed_disposition, Some(flotilla_protocol::StallProposedDisposition::ReduceScope));
@@ -370,7 +374,7 @@ mod tests {
     // Behaviour (#3587 ruling 6353447431): until the operator has an inbox at a home (#3457), a stall
     // escalated to the operator has no engine stall record, so the engine reads the seat as not
     // stalled; the stall view reads the old stall status for it and still lists it as stalled.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_operator_level_stall_shows_as_stalled_without_an_engine_record() {
         let home = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
         let launch = home
@@ -386,7 +390,7 @@ mod tests {
             evidence: "no supervisor answered".into(),
             source: flotilla_resources::StallEvidenceSource::LeafEngine,
             cause: None,
-            began_at: Utc::now(),
+            began_at: flotilla_resources::clock::now(),
             rung: flotilla_resources::StallRung::Operator,
             supervisor: None,
             supervision_message: None,
@@ -405,7 +409,7 @@ mod tests {
         let records = AwaitingReplies::open("home-a", home.service()).expect("records");
         let seat: flotilla_address::Address = "project:flotilla/convoy:demo/role:coder".parse().expect("seat");
         assert!(!records.stalled(&seat).expect("read"), "no engine stall record at the operator rung");
-        let response = ReadProjections::crew_stalls(home.backend(), false, Utc::now()).await.expect("stalls");
+        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
         assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
         assert_eq!((response.rows[0].vessel.as_deref(), response.rows[0].role.as_str()), (Some("work"), "coder"));
         assert_eq!(response.rows[0].rung, Some(flotilla_resources::StallRung::Operator));
@@ -443,7 +447,7 @@ mod tests {
     }
     impl ProjectionFixture {
         fn new() -> Self {
-            Self::with_clock(Arc::new(SystemClock))
+            Self::with_clock(Arc::new(flotilla_store_testkit::PausedClock::start()))
         }
 
         /// The fixture with its engine and its explanations on one `clock`.
@@ -545,7 +549,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_list_summarizes_resolved_issue_bindings() {
         let fixture = ProjectionFixture::new();
         let excluded = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "old/repo".into() };
@@ -573,7 +577,7 @@ mod tests {
         assert_eq!(response.projects[0].issue_sources, vec![active, second]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fulfilment_projection_joins_kind_with_host_facts() {
         let fixture = ProjectionFixture::new();
         let kinds = fixture.backend.clone().using::<FulfilmentKind>("flotilla");
@@ -595,7 +599,7 @@ mod tests {
                 "local-id",
                 &HostSpec { display_name: "local".to_string(), connection: Default::default(), ..HostSpec::default() },
                 Some(&ResourceHostStatus {
-                    heartbeat_at: Some(Utc::now()),
+                    heartbeat_at: Some(flotilla_resources::clock::now()),
                     ready: true,
                     fulfilment_facts: BTreeMap::from([(
                         "linux-cleat".to_string(),
@@ -615,20 +619,20 @@ mod tests {
 
     // Behaviour: fleet health that cannot read the daemon's configuration fails with why, rather
     // than judging credential expiry against a default warning window.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_health_reports_an_unreadable_daemon_config() {
         let fixture = ProjectionFixture::new();
         std::fs::write(fixture.temp.path().join("daemon.toml"), "credentials = \"not a table\"\n").expect("daemon config");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let error = fixture
             .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), None, Utc::now())
+            .fleet_health("flotilla", host_list, Vec::new(), None, flotilla_resources::clock::now())
             .await
             .expect_err("the configuration does not read");
         assert!(error.contains("read daemon config"), "{error}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_health_projection_includes_local_fulfilment() {
         let fixture = ProjectionFixture::new();
         // A host is homed at its own daemon: the local host is the one this home's node names.
@@ -661,7 +665,7 @@ mod tests {
                 &host_id,
                 &host.metadata.resource_version,
                 &ResourceHostStatus {
-                    heartbeat_at: Some(Utc::now()),
+                    heartbeat_at: Some(flotilla_resources::clock::now()),
                     ready: true,
                     protocol_fingerprint: Some("local-wire".to_string()),
                     ..Default::default()
@@ -670,8 +674,11 @@ mod tests {
             .await
             .expect("host status");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let response =
-            fixture.projections().fleet_health("flotilla", host_list, Vec::new(), Some(host_id), Utc::now()).await.expect("fleet health");
+        let response = fixture
+            .projections()
+            .fleet_health("flotilla", host_list, Vec::new(), Some(host_id), flotilla_resources::clock::now())
+            .await
+            .expect("fleet health");
         let local = response.hosts.iter().find(|host| host.host == HostName::new("local")).expect("local host");
         // Local fleet health uses the fingerprint from its own persisted heartbeat.
         assert_eq!(local.protocol_fingerprint.as_deref(), Some("local-wire"));
@@ -679,11 +686,12 @@ mod tests {
         assert_eq!(local.fulfilments[0].name, "local-kind");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_list_projection_reports_configured_unsynced_remote() {
         let fixture = ProjectionFixture::new();
         std::fs::write(fixture.temp.path().join("hosts.toml"), "[hosts.remote]\nhostname = 'remote.example'\n").expect("host config");
-        let response = fixture.projections().fleet_list("flotilla", Vec::new(), Utc::now()).await.expect("fleet list");
+        let response =
+            fixture.projections().fleet_list("flotilla", Vec::new(), flotilla_resources::clock::now()).await.expect("fleet list");
         assert!(response.rows.is_empty());
         assert_eq!(response.replicas.len(), 1);
         assert_eq!(response.replicas[0].host, HostName::new("remote"));
@@ -691,10 +699,10 @@ mod tests {
         assert!(response.replicas[0].message.as_deref().is_some_and(|message| message.contains("not synced yet")));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_list_marks_remote_rows_unreachable_after_replication_failure() {
         let fixture = ProjectionFixture::new();
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let last_sync = now - chrono::Duration::seconds(10);
         fixture.register_remote_host("remote-node", "remote", "remote-id").await;
         let remote = fixture.home.engine.other_home("remote-node");
@@ -756,7 +764,7 @@ mod tests {
         assert!(status.change_stream.unwrap().last_error.unwrap().contains("local/rs/large"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn host_status_shows_each_peer_homes_change_stream() {
         use flotilla_projections::fleet::ChangeStreamUpdate;
         let fixture = ProjectionFixture::new();
@@ -764,7 +772,7 @@ mod tests {
         fixture.register_remote_host("routed-node", "routed", "routed-id").await;
         fixture.register_remote_host("degraded-node", "degraded", "degraded-id").await;
         fixture.register_remote_host("failing-node", "failing", "failing-id").await;
-        let healthy_at = Utc::now();
+        let healthy_at = flotilla_resources::clock::now();
         let failing_since = healthy_at - chrono::Duration::minutes(5);
         let relay = NodeId::new("healthy-node");
         let failure = |message: &str| ChangeStreamUpdate::Failure { watermark: None, message: message.into() };
@@ -851,10 +859,10 @@ mod tests {
         assert_eq!((direct.followed_at, direct.consecutive_failures), (Some(failing_since), 2));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_list_marks_remote_rows_unreachable_when_sync_is_stale_without_error() {
         let fixture = ProjectionFixture::new();
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let last_sync = now - chrono::Duration::hours(1);
         fixture.register_remote_host("remote-node", "remote", "remote-id").await;
         let remote = fixture.home.engine.other_home("remote-node");
@@ -884,10 +892,10 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_views_trust_only_host_self_reports_and_merge_configured_hosts() {
         let fixture = ProjectionFixture::new();
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         std::fs::write(
             fixture.temp.path().join("hosts.toml"),
             "[hosts.remote]\nhostname = 'remote.example'\n[hosts.missing]\nhostname = 'missing.example'\n",
@@ -983,13 +991,13 @@ mod tests {
         assert_eq!(remote.protocol_fingerprint.as_deref(), Some("newer-sync-wire"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_rows_skip_unmapped_origins_and_keep_local_snapshot_local() {
         let fixture = ProjectionFixture::new();
         fixture.register_remote_host("remote-node", "remote", "remote-id").await;
         // The same session launched at a mapped home and at a home no host maps to, each heard
         // two minutes ago.
-        let stale_sync = Utc::now() - chrono::Duration::minutes(2);
+        let stale_sync = flotilla_resources::clock::now() - chrono::Duration::minutes(2);
         for node in ["remote-node", "unmapped-node"] {
             let home = fixture.home.engine.other_home(node);
             let engine = flotilla_provisioning_testkit::EngineFixture::over_service(home.service());
@@ -1111,7 +1119,7 @@ mod tests {
 
     // A change request this home observes is confirmed as it is read, so explain ages it against a
     // clock read after that read: just confirmed is fresh, never missing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_reports_a_just_confirmed_change_request_fresh() {
         let fixture = ProjectionFixture::with_clock(Arc::new(TickingClock(Default::default())));
         let subject = Subject {
@@ -1161,7 +1169,7 @@ mod tests {
 
     // Run 4 R4-4: a change request whose checks are running and whose mergeability the forge has
     // not told explains as exactly that, naming no review that does not exist.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_names_pending_checks_and_unknown_mergeability_not_a_review() {
         let fixture = ProjectionFixture::with_clock(Arc::new(TickingClock(Default::default())));
         let subject = Subject {
@@ -1223,7 +1231,7 @@ mod tests {
 
     // Behaviour: subjects alone determine explain identities, even across repositories;
     // an unrelated observed request must not appear and an unobserved subject stays visible.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_joins_plural_subjects_to_observations() {
         let now = Utc.with_ymd_and_hms(2026, 10, 2, 12, 0, 0).single().expect("time");
         let mut fixture = ProjectionFixture::new();
@@ -1318,7 +1326,7 @@ mod tests {
         assert!(explanation.subject_observations.iter().all(|row| row.subject.source.scope != "owner/unrelated"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_projection_reports_terminal_record() {
         let fixture = ProjectionFixture::new();
         let launch = fixture
@@ -1335,7 +1343,7 @@ mod tests {
 
     // Behaviour (#3108 retirement): a convoy that failed at its start, and has retired, is still
     // explained by its plain name, with how it ended; its role's address names no convoy.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_retired_convoy_is_explained_by_its_plain_name() {
         use flotilla_protocol::commands::ExplainedHolds;
 
@@ -1354,7 +1362,7 @@ mod tests {
                     ConvoyStatus { phase, ..flotilla_engine_convoys_testkit::single_agent("coder") },
                 )
                 .await;
-            let now = flotilla_schema::Timestamp::from_datetime(&Utc::now());
+            let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
             let retired = fixture.home.convoys.convoys().retire(&newest, now).expect("retire");
             assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         }
@@ -1379,7 +1387,7 @@ mod tests {
 
     // Behaviour (#3108 retirement): explain says what holds a launch from retiring, by kind and
     // what it names, while it is open and once it ends; then that it retired.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_says_what_holds_it_from_retiring() {
         use flotilla_protocol::commands::ExplainedHolds;
         use flotilla_resources::{
@@ -1387,7 +1395,7 @@ mod tests {
             promises::{PromiseKind, PromiseOperation, PromiseSource, Submission},
         };
 
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let fixture = ProjectionFixture::new();
         let launch = fixture
             .admit(
@@ -1425,7 +1433,7 @@ mod tests {
 
     // Convoy explanation uses typed health evidence, so operators can distinguish
     // provider retry from confirmed loss and see when recovery clears the issue.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_explanation_reports_terminal_provider_loss_and_recovery() {
         use flotilla_protocol::ExplainedTerminalCondition;
 
@@ -1482,13 +1490,13 @@ mod tests {
     }
 
     // #2677: a ledger artifact attributed to the claiming crew is evidence even without a PR comment.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn prless_decision_ledger_artifact_explains_as_present() {
         decision_ledger_explanation_case(false, false, false).await;
     }
 
     // #2677: a bound PR with a failed projection reports the artifact as present and flags the projection.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn bound_decision_ledger_artifact_flags_failed_projection() {
         decision_ledger_explanation_case(true, true, false).await;
     }
@@ -1582,7 +1590,7 @@ mod tests {
                         .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
                         .size(1)
                         .media_type("text/markdown".into())
-                        .expires_at(Utc::now() + ChronoDuration::days(1))
+                        .expires_at(flotilla_resources::clock::now() + ChronoDuration::days(1))
                         .build(),
                 )
                 .await
@@ -1683,11 +1691,11 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_and_dispatch_queries_project_in_memory_records() {
         let backend = flotilla_provisioning_testkit::EngineBackend::open("home");
         let projects = backend.clone().definitions::<Project>("flotilla");
-        let earlier = Utc::now() - ChronoDuration::minutes(3);
+        let earlier = flotilla_resources::clock::now() - ChronoDuration::minutes(3);
         let observed_at = earlier + ChronoDuration::minutes(2);
         let issue = flotilla_protocol::IssueRef {
             source: flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "acme/app".into() },
@@ -1723,7 +1731,7 @@ mod tests {
             .await
             .expect("publish dispatch status");
 
-        let listed = ReadProjections::list_projects(&backend, "flotilla", Utc::now()).await.expect("project list");
+        let listed = ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("project list");
         assert_eq!(listed.projects.len(), 1);
         assert_eq!(listed.projects[0].name, "app");
         assert_eq!(listed.projects[0].display_name, "App");
@@ -1740,7 +1748,7 @@ mod tests {
     }
     // Listing a fixed project or crew scope reads and decodes the same as unrelated convoys,
     // sessions and messages grow.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn scoped_listing_reads_and_decodes_are_bounded() {
         use flotilla_resources::{
             terminal_records::{AgentLaunch, TerminalLaunchFacts},
@@ -1801,7 +1809,7 @@ mod tests {
 
     // #3005: unrelated message history adds no reads to explain; its messages are exactly the
     // target's, including a standing-role alias.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn explain_message_reads_are_bounded() {
         use flotilla_resources::MessageRelation;
         use flotilla_store::load_metrics::{measure, ReadCounts};
@@ -1877,7 +1885,7 @@ mod tests {
 
     // Both crew and convoy surfaces share the durable projection. Waiting
     // reasons survive reads, and delivery identity comes only from evidence.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn message_views_preserve_waiting_reasons_and_delivery_identity() {
         use flotilla_resources::MessageRelation;
         let engine = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
@@ -1903,7 +1911,7 @@ mod tests {
 
     // Explain's message list, read with no Message evidence, answers with the engine's open
     // messages alone: one delivered and settled is not listed.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn message_views_without_evidence_list_only_open_engine_messages() {
         use flotilla_resources::MessageRelation;
 
@@ -1930,7 +1938,7 @@ mod project_hierarchy_projection_tests {
 
     // #2718: project list marks the designated fleet and resolves omitted
     // parent to it; the fleet's own parent remains absent.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_list_marks_fleet_and_resolved_parent() {
         let backend = EngineBackend::open("home");
         for name in ["root", "product"] {
@@ -1951,7 +1959,7 @@ mod project_hierarchy_projection_tests {
             )
             .await
             .expect("fleet");
-        let response = ReadProjections::list_projects(&backend, "flotilla", chrono::Utc::now()).await.expect("list");
+        let response = ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("list");
         let root = response.projects.iter().find(|project| project.name == "root").expect("root");
         let product = response.projects.iter().find(|project| project.name == "product").expect("product");
         assert!(root.is_fleet);
@@ -1982,7 +1990,8 @@ mod project_hierarchy_projection_tests {
             .expect("incoming record");
         replicate_home(&remote.service, remote.home(), &backend.service);
         assert!(backend.definitions::<Project>("flotilla").get("missing").await.is_err(), "the parent is not heard here");
-        let response = ReadProjections::list_projects(&backend, "flotilla", chrono::Utc::now()).await.expect("repairable list");
+        let response =
+            ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("repairable list");
         assert_eq!(response.projects.len(), 3);
         assert_eq!(response.projects.iter().find(|project| project.name == "broken").unwrap().parent.as_deref(), Some("missing"));
     }

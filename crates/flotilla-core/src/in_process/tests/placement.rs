@@ -3,7 +3,6 @@ use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_provisioning_testkit::EngineBackend;
@@ -58,7 +57,7 @@ async fn put_kind_at_home(daemon: &InProcessDaemon, home: &str, name: &str, spec
     home.replicate_to(&target);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_placement_resolves_replicated_credentials_before_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
@@ -143,7 +142,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
             ]
             .into_iter()
             .collect(),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             fulfilment_facts: BTreeMap::from([(
                 "docker-udder-id".to_string(),
@@ -152,7 +151,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
                         "claude-code".to_string(),
                         HarnessFacts { version: "2.0.0".to_string(), models: BTreeMap::new() },
                     )]),
-                    observed_at: Utc::now(),
+                    observed_at: flotilla_resources::clock::now(),
                     ..Default::default()
                 },
             )]),
@@ -213,13 +212,13 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
     assert!(matches!(backend.using::<ResourceConvoy>("flotilla").list().await, Ok(list) if list.items.is_empty()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_candidates_and_refusals_agree_across_roots() {
     let (kiwi, _kiwi_dir) = placement_daemon("kiwi-root").await;
     let (feta, _feta_dir) = placement_daemon("feta-root").await;
     host_direct_kind(&kiwi.resource_backend(), "kiwi-kind", "kiwi").await;
     host_direct_kind(&feta.resource_backend(), "feta-kind", "feta").await;
-    let synced_at = Utc::now();
+    let synced_at = flotilla_resources::clock::now();
     for (destination, source) in [(&kiwi, &feta), (&feta, &kiwi)] {
         flotilla_provisioning_testkit::replicate_home_at(
             &source.decided_store(),
@@ -246,7 +245,7 @@ async fn placement_candidates_and_refusals_agree_across_roots() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_decision_prefers_local_home_copy_over_same_name_replica() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
     create_host_direct_placement(&daemon, "shared-kind", "local-host", BTreeSet::new()).await;
@@ -261,7 +260,7 @@ async fn placement_decision_prefers_local_home_copy_over_same_name_replica() {
     assert!(resolution.viable_not_selected.is_empty(), "same-name replica must not remain as a second candidate");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_target_host_rejects_unknown_display_name() {
     let backend = EngineBackend::open("home");
     let policy = host_direct_kind(&backend, "unknown-host", "missing-host").await;
@@ -269,7 +268,7 @@ async fn placement_target_host_rejects_unknown_display_name() {
     assert_eq!(error, "placement `unknown-host` references unknown host `missing-host`");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_target_host_rejects_ambiguous_display_name() {
     let backend = EngineBackend::open("home");
     for host_id in ["host-id-a", "host-id-b"] {
@@ -281,7 +280,7 @@ async fn placement_target_host_rejects_ambiguous_display_name() {
     assert_eq!(error, "placement `ambiguous-host` host reference `shared-name` is ambiguous");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
     let backend = daemon.resource_backend();
@@ -309,7 +308,7 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
                 ("placement".to_string(), serde_json::json!("host_direct_only")),
                 ("owning_daemon".to_string(), serde_json::json!("owner-host")),
             ]),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             ..HostStatus::default()
         },
@@ -349,7 +348,7 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
             .value(ConditionValue::False)
             .reason("Unreachable")
             .message("ssh probe failed")
-            .observed_at(Utc::now())
+            .observed_at(flotilla_resources::clock::now())
             .blocks_forge_observation(false)
             .build(),
     );
@@ -362,7 +361,7 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
 // publishes a central Codex login, and refused with that reason while it publishes none.
 // #4093: the host has neither harness on its PATH; its crews run the delivered pins, so
 // Claude crews place there too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_login() {
     for central_login in [None, Some(false), Some(true)] {
         // The SSH host is homed at its owning daemon.
@@ -383,7 +382,8 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
         ]);
         capabilities
             .extend(central_login.map(|held| (flotilla_resources::CODEX_CENTRAL_LOGIN_CAPABILITY.to_string(), serde_json::json!(held))));
-        let status = HostStatus { capabilities, heartbeat_at: Some(Utc::now()), ready: true, ..HostStatus::default() };
+        let status =
+            HostStatus { capabilities, heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() };
         hosts.update_status(&host.metadata.name, &host.metadata.resource_version, &status).await.expect("SSH observation");
         let policy = host_direct_kind(&backend, "host-direct-ssh-host", "ssh-host").await;
 
@@ -419,7 +419,7 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_refuses_unknown_host_without_blocking_tool_workflow() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
     host_direct_kind(&daemon.resource_backend(), "a-unknown-host", "deleted-host").await;
@@ -439,7 +439,7 @@ async fn placement_refuses_unknown_host_without_blocking_tool_workflow() {
     assert_eq!(resolution.refused_candidates[0].kind, "a-unknown-host");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn placement_error_lists_each_refusal_and_failed_host_condition_reason() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
     for (policy_name, host_name, condition_reason, condition_message) in [
@@ -455,14 +455,14 @@ async fn placement_error_lists_each_refusal_and_failed_host_condition_reason() {
             &HostStatus {
                 capabilities: host.status.expect("host status").capabilities,
                 daemon_generation: Some(format!("{host_name}-generation")),
-                heartbeat_at: Some(Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 ready: false,
                 conditions: vec![HostCondition::builder()
                     .condition_type("test")
                     .value(ConditionValue::False)
                     .reason(condition_reason)
                     .message(condition_message)
-                    .observed_at(Utc::now())
+                    .observed_at(flotilla_resources::clock::now())
                     // This test admission condition does not disable forge reads.
                     .blocks_forge_observation(false)
                     .build()],
@@ -485,7 +485,7 @@ RestartBudgetExhausted: resource controller stopped after repeated failures",
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fleet_list_falls_back_per_row_for_an_ambiguous_host_alias() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
@@ -516,7 +516,7 @@ async fn fleet_list_falls_back_per_row_for_an_ambiguous_host_alias() {
     assert_eq!(hosts_by_convoy.get("convoy-local"), Some(&daemon.host_name));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fleet_list_scopes_rows_to_the_live_convoy_project() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
