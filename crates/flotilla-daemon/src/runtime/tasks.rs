@@ -4,7 +4,7 @@
 pub(super) const AGGREGATOR_CONTROLLER: &str = "aggregator";
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, PoisonError},
@@ -61,6 +61,106 @@ use crate::{
 };
 
 pub(super) const MANIFEST_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the heads of the charter sources this host reads are fetched: the provider edge
+/// charter reconciliation wakes on.
+pub(super) const CHARTER_HEAD_POLL: Duration = Duration::from_secs(5);
+
+/// Fetches the followed charter heads every [`CHARTER_HEAD_POLL`].
+pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
+    spawn_periodic_task("charter heads", CHARTER_HEAD_POLL, PeriodicTaskStart::AfterInterval, move || {
+        let daemon = Arc::clone(&daemon);
+        async move { daemon.observe_charter_heads().await }
+    })
+}
+
+/// Reconciles bound project charters, their image layers and cache retention at the start, then
+/// whenever a charter source's head moves, a Project's spec changes or a Repository changes. A
+/// watch that fails or ends is made again on [`LOCAL_RETRY_BACKOFF`], and the pass runs again then.
+pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("charter manifests"), async move {
+        let mut moved = daemon.charter_heads_moved();
+        let mut lost = 0;
+        loop {
+            if lost > 0 {
+                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
+            }
+            let backend = daemon.resource_backend();
+            let watches = async {
+                let projects = backend.including_replicas::<flotilla_resources::Project>(&namespace).watch().await?;
+                let repositories = backend.including_replicas::<flotilla_resources::Repository>(&namespace).watch().await?;
+                Ok::<_, ResourceError>((projects, repositories))
+            };
+            let (mut projects, mut repositories) = match watches.await {
+                Ok(watches) => watches,
+                Err(error) => {
+                    lost += 1;
+                    warn!(%error, lost, "watch charter inputs failed");
+                    continue;
+                }
+            };
+            // Each Project's spec as last seen: its status is the pass's own write.
+            let mut specs = BTreeMap::<String, String>::new();
+            loop {
+                if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
+                    warn!(%error, "bound project charter reconciliation failed");
+                }
+                let woken = loop {
+                    tokio::select! {
+                        _ = moved.recv() => break true,
+                        event = projects.next() => match event {
+                            Some(Ok(event)) => {
+                                if project_spec_changed(&mut specs, &event) {
+                                    break true;
+                                }
+                            }
+                            Some(Err(error)) => {
+                                warn!(%error, "project watch failed; resubscribing");
+                                break false;
+                            }
+                            None => break false,
+                        },
+                        event = repositories.next() => match event {
+                            Some(Ok(_)) => break true,
+                            Some(Err(error)) => {
+                                warn!(%error, "repository watch failed; resubscribing");
+                                break false;
+                            }
+                            None => break false,
+                        },
+                    }
+                };
+                if !woken {
+                    break;
+                }
+                lost = 0;
+            }
+            lost += 1;
+        }
+    }))
+}
+
+/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording it.
+fn project_spec_changed(
+    specs: &mut BTreeMap<String, String>,
+    event: &flotilla_resources::ReadWatchEvent<flotilla_resources::Project>,
+) -> bool {
+    use flotilla_resources::ReadWatchEvent;
+    match event {
+        ReadWatchEvent::Added(object) | ReadWatchEvent::Modified(object) => {
+            let spec = serde_json::to_string(&object.object.spec).unwrap_or_default();
+            specs.insert(object.object.metadata.name.clone(), spec.clone()) != Some(spec)
+        }
+        ReadWatchEvent::Deleted(object) => {
+            specs.remove(&object.object.metadata.name);
+            true
+        }
+        ReadWatchEvent::DeletedByName { tombstone, .. } => {
+            specs.remove(&tombstone.name);
+            true
+        }
+    }
+}
 
 pub(super) const CONVOY_ENSURE_CONDITION_TYPE: &str = "Controller/standing_convoy_ensure";
 

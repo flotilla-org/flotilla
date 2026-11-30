@@ -65,12 +65,12 @@ use self::ports::{
 use self::seed::register_startup_resources;
 use self::state::ControllerRuntimeState;
 use self::tasks::{
-    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task,
-    spawn_environment_orphan_sweep_task, spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task,
-    spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task,
-    spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
-    spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep, PeriodicTaskStart,
-    MANIFEST_RECONCILE_INTERVAL,
+    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
+    spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task, spawn_environment_orphan_sweep_task,
+    spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task, spawn_local_fulfilment_probe_task,
+    spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task, spawn_provisioned_environment_reconciliation_task,
+    spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot,
+    CheckoutArchiveSweep, PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::environment_sockets::EnvironmentSocketService;
@@ -453,15 +453,8 @@ impl DaemonRuntime {
                 result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await?;
             }
         }
-        let charter_daemon = Arc::clone(&daemon);
-        tasks.push(spawn_periodic_task("charter manifests", MANIFEST_RECONCILE_INTERVAL, PeriodicTaskStart::Immediate, move || {
-            let daemon = Arc::clone(&charter_daemon);
-            async move {
-                if let Err(error) = daemon.reconcile_bound_project_charters().await {
-                    warn!(%error, "bound project charter reconciliation failed");
-                }
-            }
-        }));
+        tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
+        tasks.push(spawn_charter_head_observer_task(Arc::clone(&daemon)));
         if let Some(manifests) = manifests.clone() {
             if manifest_reconciler_enabled(&manifests.reconciler_root, &profile.host_id) {
                 tasks.push(spawn_manifest_reconciler_task(

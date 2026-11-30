@@ -848,6 +848,8 @@ pub struct InProcessDaemon {
     checkout_namespace_changes: tokio::sync::watch::Sender<()>,
     fleet: Arc<FleetService>,
     repository_inspector: RwLock<Option<Arc<dyn RepositoryInspector>>>,
+    /// The heads of the charter sources this host's reconciliation reads.
+    charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
     operator_reconciler: RwLock<Option<Arc<dyn OperatorReconciler>>>,
     /// The convoy launches an operator asks the Convoy controller to reconcile now: a launch is
     /// admitted on the engine, not written, so the wake is its name, sent here (#3108).
@@ -1580,6 +1582,7 @@ impl InProcessDaemon {
                 Some(CanonicalHostId::resolved(environment_manager.local_host_id().as_str())),
             )),
             repository_inspector: RwLock::new(None),
+            charter_heads: Arc::default(),
             operator_reconciler: RwLock::new(None),
             convoy_wakes: Default::default(),
             ssh_host_vessels: std::sync::RwLock::new(None),
@@ -1800,7 +1803,8 @@ impl InProcessDaemon {
                 host_ref.to_string(),
             )
             .with_forges(forges.into_iter().map(|forge| forge.spec).collect())
-            .with_charter_cache(self.config.state_dir().join("charter-stores").into_path_buf())
+            .with_charter_cache(self.charter_cache())
+            .with_charter_heads(Arc::clone(&self.charter_heads))
             .with_probe(self.discovery.blocking_probe.clone()),
         ))
     }
@@ -4033,11 +4037,34 @@ impl InProcessDaemon {
         self.project_service().project_register(target).await
     }
 
+    fn charter_cache(&self) -> PathBuf {
+        self.config.state_dir().join("charter-stores").into_path_buf()
+    }
+
+    /// Each charter source head this host's reconciliation follows that moved.
+    pub fn charter_heads_moved(&self) -> tokio::sync::broadcast::Receiver<flotilla_charter::charter_heads::Head> {
+        self.charter_heads.subscribe()
+    }
+
+    /// Fetches each followed charter source's head once, telling each one that moved: the
+    /// provider edge charter reconciliation wakes on.
+    pub async fn observe_charter_heads(&self) {
+        let Some(runner) = self.local_command_runner() else { return };
+        let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner);
+        for (head, error) in self.charter_heads.observe(&self.charter_cache(), &vcs).await {
+            warn!(%head, %error, "a charter source's head could not be observed");
+        }
+    }
+
     pub async fn reconcile_bound_project_charters(&self) -> Result<(), String> {
         let charters = self.project_service().reconcile_bound_charters().await;
-        // Project image layers ride the same periodic charter reconciliation.
-        if let Err(error) = self.project_service().reconcile_project_image_layers().await {
+        let layers = self.project_service().reconcile_project_image_layers().await;
+        if let Err(error) = &layers {
             warn!(%error, "project image layer reconciliation failed");
+        }
+        // A pass that read everything says which heads are still read.
+        if charters.is_ok() && layers.is_ok() {
+            self.charter_heads.settle();
         }
         // Cache retention is housekeeping and never fails the sweep.
         match ProjectOperations::repository_inspector(self).await {
