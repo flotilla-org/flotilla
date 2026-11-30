@@ -156,9 +156,9 @@ fn bench_message_events() {
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|".to_owned(),
     ];
     for (batch, events) in [(1, 5_000), (10, 20_000), (100, 20_000), (1_000, 20_000)] {
-        // A batch never outgrows the messages, nor does a run outlast their two events each.
+        // A batch never outgrows the messages, and a run is whole batches within their two events each.
         let batch = batch.min(count);
-        lines.push(run(batch, (events * count / 10_000).max(batch), count));
+        lines.push(run(batch, (events * count / 10_000 / batch).max(1) * batch, count));
     }
     eprintln!("{}", lines.join("\n"));
 }
