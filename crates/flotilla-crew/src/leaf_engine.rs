@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::Leaf;
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::{Convoy, HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
-use flotilla_store::{controller::SecondaryWatch, ResourceBackend};
+use flotilla_resources::{HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
+use flotilla_store::ResourceBackend;
 use tokio::{
     sync::{broadcast, Mutex},
     task::JoinHandle,
@@ -184,7 +184,6 @@ struct LeafSubscriptionTableInner {
     change_requests: ChangeRequestRefresher,
     issues: IssueRefresher,
     reconciler_tx: broadcast::Sender<String>,
-    controller_queues: Mutex<HashMap<String, flotilla_store::controller::WorkQueueSender>>,
     turn_delivery: Mutex<Arc<dyn TurnDeliveryActuator>>,
     episode_limit: u32,
     /// Turn-delivery failures awaiting their convoy's single status write (#3455).
@@ -300,7 +299,6 @@ impl LeafSubscriptionTable {
                 change_requests,
                 issues,
                 reconciler_tx,
-                controller_queues: Mutex::new(HashMap::new()),
                 turn_delivery: Mutex::new(Arc::new(UnavailableTurnDeliveryActuator)),
                 episode_limit,
                 pending_failures: Default::default(),
@@ -330,8 +328,28 @@ impl LeafSubscriptionTable {
         *self.inner.turn_delivery.lock().await = actuator;
     }
 
-    pub fn reconciler_wake_watch(&self) -> Box<dyn SecondaryWatch<Primary = Convoy>> {
-        Box::new(ReconcilerWake::new(self.clone()))
+    /// The convoys the leaf rows wake, for their controller: the rows follow their inputs and the
+    /// stall judge judges them while the stream is held. The stream ends, with why, when they
+    /// stop.
+    pub fn reconciler_wakes(&self, namespace: String) -> futures::stream::BoxStream<'static, Result<String, String>> {
+        use futures::StreamExt;
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let wake = ReconcilerWake::new(self.clone());
+        let (ended, end) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
+            let why = match wake.run(namespace, sender).await {
+                Ok(()) => "the leaf rows stopped".to_owned(),
+                Err(error) => error,
+            };
+            let _ = ended.send(why);
+        }));
+        // The rows run while the stream is held.
+        let names =
+            futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, running)| async move {
+                receiver.recv().await.map(|name| (Ok(name), (receiver, running)))
+            });
+        let end = futures::stream::once(async move { Err(end.await.unwrap_or_else(|_| "the leaf rows stopped".to_owned())) });
+        names.chain(end).boxed()
     }
 
     pub fn change_request_stale_after(&self) -> Duration {

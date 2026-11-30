@@ -79,7 +79,7 @@ use flotilla_resources::{
     WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, ROLE_LABEL,
 };
 use flotilla_store::off_frame;
-use flotilla_store::{controller::ControllerLoop, ResourceBackend};
+use flotilla_store::ResourceBackend;
 use hegel::generators as gs;
 
 // A convoy's checkouts are the engine's, released at their home when the convoy ends (#3108):
@@ -2068,7 +2068,6 @@ async fn artifact_environment_reference_contract() {
         assert_eq!(tokio::fs::read(destination).await.expect("ledger destination"), ledger);
         // Automatic reconciliation is deliberately gated in this transport
         // contract. Drive the real convoy reconciler after transferring evidence.
-        use flotilla_store::controller::Reconciler;
         let backend = leader.resource_backend();
         let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
             leader.lifecycle_reads(),
@@ -2083,7 +2082,7 @@ async fn artifact_environment_reference_contract() {
             if current.status.as_ref().is_some_and(|status| status.crew_work["work"]["coder"].phase == CrewWorkPhase::Done) {
                 break;
             }
-            reconciler.prepare(&current).await.unwrap();
+            reconciler.pass(&current).await.unwrap();
         }
         let status = convoys.get(convoy).await.unwrap().status.unwrap();
         assert!(status.promises["work"]["coder"].iter().any(|p| p.kind == flotilla_resources::promises::PromiseKind::DecisionLedger
@@ -2563,11 +2562,7 @@ async fn convoy_reconcile_now_reaches_the_home_controller(mistargeted: bool) {
     let namespace = "flotilla";
     let launch = admit(&topology.follower, "remote-wake", "remote-wake").await;
     apply_convoy_replica_feed(&topology.leader, namespace, &launch, topology.follower_host.clone()).await;
-    let queue = |daemon: &Arc<InProcessDaemon>| {
-        let (sender, queue) = flotilla_store::controller::WorkQueueSender::channel();
-        tokio::spawn(daemon.convoy_wake_watch().spawn(daemon.resource_backend(), namespace.to_owned(), sender));
-        queue
-    };
+    let queue = |daemon: &Arc<InProcessDaemon>| daemon.convoy_wakes();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the follower's convoy should replicate to the leader", || async {
         topology.leader.resource_backend().including_replicas::<Convoy>(namespace).get(&launch).await.is_ok()
     })
@@ -2934,19 +2929,14 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
 
     // The daemon's lifecycle reads, which serve its convoys, as the composition root wires them.
     let reads = topology.follower.lifecycle_reads();
-    let controller = ControllerLoop {
-        primary: placement.using::<Convoy>(namespace),
-        secondaries: Vec::new(),
-        reconciler: ConvoyReconciler::new(
-            topology.follower.lifecycle_reads(),
-            topology.follower.host_records(),
-            topology.follower.convoy_engine_path(),
-            topology.follower.crew_message_path(),
-        )
-        .with_vessels(placement.including_replicas::<Vessel>(namespace)),
-        backend: placement.clone(),
-    };
-    let controller_task = tokio::spawn(controller.run());
+    let reconciler = ConvoyReconciler::new(
+        topology.follower.lifecycle_reads(),
+        topology.follower.host_records(),
+        topology.follower.convoy_engine_path(),
+        topology.follower.crew_message_path(),
+    )
+    .with_vessels(placement.including_replicas::<Vessel>(namespace));
+    let controller_task = tokio::spawn(pass_convoys(placement.using::<Convoy>(namespace), reconciler));
     // Feta serves the placed host, so its vessel requests launch the work there.
     use flotilla_resources::vessel_records::VesselRecords;
     struct Kept;
@@ -4812,5 +4802,16 @@ async fn router_change_stream_admission_scenario_rows() {
             .await
             .unwrap_err();
         assert!(error.contains("peer replication transport"), "{name}: {error}");
+    }
+}
+
+/// Passes each convoy `convoys` holds through `reconciler`, again and again, as the daemon's Convoy
+/// controller passes them on their changes.
+async fn pass_convoys(convoys: flotilla_store::TypedResolver<Convoy>, reconciler: ConvoyReconciler) {
+    loop {
+        for convoy in convoys.list().await.map(|listed| listed.items).unwrap_or_default() {
+            let _ = reconciler.pass(&convoy).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

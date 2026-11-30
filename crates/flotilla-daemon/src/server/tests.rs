@@ -33,7 +33,6 @@ use flotilla_resources::{
     ObservedCheckoutSpec as ResourceObservedCheckoutSpec, ResourceError, Selector, TerminalAttentionState, TerminalBrief,
     TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec, Vessel,
 };
-use flotilla_store::controller::ControllerLoop;
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{message_session_pair, MessageSession};
 use tokio::{
@@ -491,6 +490,8 @@ pub(super) async fn daemon_with_decided_store(
                 repositories,
                 artifacts,
                 projects,
+                repository_observations,
+                credentials,
                 manifest_roots,
                 standing_roles,
                 hosts,
@@ -509,6 +510,8 @@ pub(super) async fn daemon_with_decided_store(
                 repositories,
                 artifacts,
                 projects,
+                repository_observations,
+                credentials,
                 manifest_roots,
             })
         }) as futures::future::BoxFuture<'static, _>
@@ -1846,19 +1849,23 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
     // The convoy's controller readies the placed work; the actuation host then requests its
     // launch, and the dispatcher requests none.
     let remote_engine = install_engine(&remote_daemon);
-    let controller = ControllerLoop {
-        primary: placed.using::<Convoy>("flotilla"),
-        secondaries: Vec::new(),
-        reconciler: flotilla_crew::convoy::ConvoyReconciler::new(
-            remote_daemon.lifecycle_reads(),
-            remote_daemon.host_records(),
-            remote_daemon.convoy_engine_path(),
-            remote_daemon.crew_message_path(),
-        )
-        .with_vessels(placed.including_replicas::<Vessel>("flotilla")),
-        backend: placed.clone(),
-    };
-    let controller_task = tokio::spawn(controller.run());
+    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
+        remote_daemon.lifecycle_reads(),
+        remote_daemon.host_records(),
+        remote_daemon.convoy_engine_path(),
+        remote_daemon.crew_message_path(),
+    )
+    .with_vessels(placed.including_replicas::<Vessel>("flotilla"));
+    let convoys = placed.using::<Convoy>("flotilla");
+    // Passes each placed convoy again and again, as the daemon's Convoy controller passes it on its changes.
+    let controller_task = tokio::spawn(async move {
+        loop {
+            for convoy in convoys.list().await.map(|listed| listed.items).unwrap_or_default() {
+                let _ = reconciler.pass(&convoy).await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
     let requests = flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
         std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
             remote_daemon.lifecycle_reads(),
@@ -1917,7 +1924,6 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
         Arc::clone(&install_engine(&remote_daemon).vessels.lifecycles),
         remote_daemon.lifecycle_reads(),
         remote_daemon.decided_store(),
-        remote_daemon.convoy_engine_path(),
     );
     // Stands in for the placement's TerminalSession controller, whose own tests cover it: each
     // session its vessel requested is realised.

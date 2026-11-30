@@ -1,21 +1,23 @@
 //! The Convoy controller (#4412): the convoy reconciler's passes run as their own policy on the
-//! engine's shared [`Runner`], not on the old ControllerLoop.
+//! engine's shared [`Runner`].
 //!
 //! It never lists the kind and has no resync tick. A convoy is passed:
 //!
-//! - at the start, and at a rescan of this home's log or a wake asking for every convoy: each
-//!   launch homed here that has not retired, read from the Convoy home's memory;
+//! - at the start, and at a rescan of this home's log: each launch homed here that has not
+//!   retired, read from the Convoy home's memory;
 //! - at a commit of its own record here;
-//! - at a commit, followed in the same log, of one of its vessels' launches or of a session
-//!   launch held for one of its crews ([`Policy::touches`]); every unretired launch here when
-//!   another home's records are read afresh;
-//! - when a wake names it: its checkouts' changes, the evidence its promises are observed from,
-//!   the capacity it waits on, an operator's reconcile-now;
+//! - at a commit, followed in the same log ([`Policy::touches`]), of one of its vessels' launches,
+//!   of a session launch held for one of its crews, or of a checkout held for it; every unretired
+//!   launch here when another home's records are read afresh;
+//! - at a commit of a record its home notes it reads: a change request or artifact its promises
+//!   are observed from, and, while it waits for capacity, a vessel, environment or convoy on a
+//!   host it waits on;
+//! - when a wake from outside the log names it: a host it waits on changing, a message commit
+//!   while it holds delivery on a crew turn, its leaf rows, an operator's reconcile-now;
 //! - at the time its last pass asked to look again, and after a failed pass at a backoff that
 //!   doubles from a second to a minute.
 //!
-//! Each pass's span names its cause: the first wake since its last pass began, a watch by its
-//! type's name.
+//! Each pass's span names its cause: the first wake since its last pass began.
 //!
 //! A convoy is read by its key for each pass, and at most one pass of it runs at a time: a wake
 //! during a pass passes it once more when it ends. At most [`PASSES`] passes run at once; the
@@ -34,22 +36,26 @@ use flotilla_crew::convoy::{session_launch_convoy, ConvoyReconciler};
 use flotilla_engine_convoys::convoys::Convoys;
 use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
-use flotilla_resources::{lifecycle_reads::LifecycleReads, Convoy, ResourceError};
-use flotilla_schema::{Identity, KindCode, Timestamp};
-use flotilla_store::load_metrics::{attributed, CallerReads};
-use flotilla_store::{
-    controller::{Reconciler, SecondaryWatch, WorkQueueSender},
-    ResourceBackend, TypedResolver,
+use flotilla_resources::{
+    convoy_records::{ConvoyMemory, ConvoyNotes},
+    host_records::{HostChange, HostRecords},
+    lifecycle_reads::LifecycleReads,
+    Host, Resource, ResourceError,
 };
+use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
 use futures::{stream::BoxStream, StreamExt};
+use tokio::sync::broadcast::error::RecvError;
 use tracing::{info_span, warn, Instrument};
 
 /// What reaches the Convoy controller from outside the log.
 pub(super) enum ConvoyWake {
-    /// A watch, named here, named a convoy.
-    Named(String, &'static str),
-    /// A watch, named here, asked for every convoy.
+    /// These convoys, for this cause.
+    Named(Vec<String>, &'static str),
+    /// Every convoy: a follower missed what changed.
     Every(&'static str),
+    /// A source of wakes stopped, for this reason: the controller ends, for its supervisor to
+    /// start again.
+    Lost(String),
 }
 
 /// How many convoy passes run at once.
@@ -59,15 +65,26 @@ const PASSES: usize = 4;
 /// convoy is no longer held.
 type Pass = Result<Option<Option<Duration>>, ResourceError>;
 
+/// The kinds a convoy reads, followed beside the convoys.
+pub(super) struct FollowedKinds {
+    pub terminals: Vec<KindCode>,
+    pub vessels: Vec<KindCode>,
+    pub environments: Vec<KindCode>,
+    pub checkouts: Vec<KindCode>,
+    /// The kinds a convoy's promises are observed from, each with the kind its home notes the
+    /// records it reads under.
+    pub evidence: Vec<(KindCode, &'static str)>,
+}
+
 pub(super) struct ConvoyPolicy {
     reconciler: Arc<ConvoyReconciler>,
-    convoys: TypedResolver<Convoy>,
+    namespace: String,
     home: Arc<Convoys>,
-    /// What a followed session or vessel launch is read through.
+    /// What a followed launch is read through.
     reads: Arc<dyn LifecycleReads>,
-    /// The session launches' and vessel launches' kinds, followed beside the convoys.
-    terminals: Vec<KindCode>,
-    vessels: Vec<KindCode>,
+    codes: FollowedKinds,
+    /// Why a source of wakes stopped, once one does.
+    lost: Arc<std::sync::Mutex<Option<String>>>,
     /// Each convoy's failed passes in a row.
     failures: BTreeMap<String, u32>,
     /// The convoys woken while a pass of them ran: passed once more when it ends.
@@ -83,18 +100,25 @@ pub(super) struct ConvoyPolicy {
 impl ConvoyPolicy {
     pub(super) fn new(
         reconciler: ConvoyReconciler,
-        convoys: TypedResolver<Convoy>,
+        namespace: String,
         home: Arc<Convoys>,
         reads: Arc<dyn LifecycleReads>,
+        evidence: Vec<(KindCode, &'static str)>,
     ) -> Result<Self, String> {
-        let (terminals, vessels) = (reads.terminals()?.codes(), reads.vessels()?.codes());
+        let codes = FollowedKinds {
+            terminals: reads.terminals()?.codes(),
+            vessels: reads.vessels()?.codes(),
+            environments: reads.environments()?.codes(),
+            checkouts: reads.checkouts()?.codes(),
+            evidence,
+        };
         Ok(Self {
             reconciler: Arc::new(reconciler),
-            convoys,
+            namespace,
             home,
             reads,
-            terminals,
-            vessels,
+            codes,
+            lost: Arc::default(),
             failures: BTreeMap::new(),
             again: BTreeSet::new(),
             waiting: BTreeSet::new(),
@@ -105,42 +129,107 @@ impl ConvoyPolicy {
 
     /// The kinds the runner follows beside the convoys.
     pub(super) fn followed(&self) -> Vec<KindCode> {
-        self.terminals.iter().chain(&self.vessels).copied().collect()
+        let FollowedKinds { terminals, vessels, environments, checkouts, evidence } = &self.codes;
+        terminals
+            .iter()
+            .chain(vessels)
+            .chain(environments)
+            .chain(checkouts)
+            .copied()
+            .chain(evidence.iter().map(|(code, _)| *code))
+            .collect()
     }
 
-    /// The convoy homed here that changed launch `identity`, a session's or a vessel's, is held for.
-    fn holder(&self, identity: &Identity) -> Result<Option<String>, String> {
+    /// Where why the controller ended is told, once a source of its wakes stopped.
+    pub(super) fn lost(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        Arc::clone(&self.lost)
+    }
+
+    fn memory(&self) -> &ConvoyMemory {
+        self.home.memory()
+    }
+
+    /// The convoys homed here that changed record `identity` wakes.
+    fn woken_by(&self, identity: &Identity) -> Result<BTreeSet<String>, String> {
         let here = self.home.home();
-        if self.terminals.contains(&identity.kind) {
-            return session_launch_convoy(self.reads.as_ref(), &identity.name, &identity.home, here);
+        let codes = &self.codes;
+        let mut woken = BTreeSet::new();
+        if let Some((_, kind)) = codes.evidence.iter().find(|(code, _)| *code == identity.kind) {
+            woken.extend(self.memory().reading(kind, &identity.name));
+            return Ok(woken);
         }
-        let vessel = self.reads.vessels()?.get(&identity.name, Some(&identity.home))?;
-        Ok(vessel.filter(|record| record.convoy_home == here).map(|record| record.convoy))
+        if codes.terminals.contains(&identity.kind) {
+            woken.extend(session_launch_convoy(self.reads.as_ref(), &identity.name, &identity.home, here)?);
+            return Ok(woken);
+        }
+        if codes.checkouts.contains(&identity.kind) {
+            let checkout = self.reads.checkouts()?.get(&identity.name, Some(&identity.home))?;
+            woken.extend(
+                checkout
+                    .and_then(|checkout| checkout.holder)
+                    .map(|flotilla_resources::checkout_records::CheckoutHolder::Convoy(launch)| launch),
+            );
+            return Ok(woken);
+        }
+        // Capacity: what is on a host is read only while some convoy waits on one.
+        let waits = !self.memory().readers(Host::API_PATHS.kind).is_empty();
+        let mut hosts = BTreeSet::new();
+        if codes.vessels.contains(&identity.kind) {
+            if let Some(vessel) = self.reads.vessels()?.get(&identity.name, Some(&identity.home))? {
+                hosts.insert(vessel.host.clone());
+                if vessel.convoy_home == here {
+                    woken.insert(vessel.convoy);
+                }
+            }
+        } else if codes.environments.contains(&identity.kind) {
+            if waits {
+                let environment = self.reads.environments()?.get(&identity.name, Some(&identity.home))?;
+                hosts.extend(environment.and_then(|environment| environment.spec.host_ref().map(str::to_owned)));
+            }
+        } else if waits {
+            // A convoy, at any home: what admission placed it on.
+            if let Some(convoy) = self.reads.convoys()?.get(&identity.name, Some(&identity.home))? {
+                let admission = &convoy.admission;
+                hosts.extend(
+                    admission
+                        .placement_decision
+                        .iter()
+                        .chain(admission.vessel_placements.values().map(|pin| &pin.decision))
+                        .map(|decision| decision.target_host.reference.as_str().to_owned()),
+                );
+            }
+        }
+        if waits {
+            for host in hosts {
+                woken.extend(self.memory().reading(Host::API_PATHS.kind, &host));
+            }
+        }
+        Ok(woken)
     }
 
     fn pass(&mut self, runner: &mut Runner<Pass>, name: &str) {
         self.running += 1;
-        let (reconciler, convoys, owned) = (Arc::clone(&self.reconciler), self.convoys.clone(), name.to_owned());
-        let clock = Arc::clone(runner.clock());
+        let (reconciler, reads, namespace, owned) =
+            (Arc::clone(&self.reconciler), Arc::clone(&self.reads), self.namespace.clone(), name.to_owned());
         let cause = self.causes.remove(name).unwrap_or("unknown");
         let span = info_span!("engine_controller.pass", kind = "Convoy", name, cause);
         runner.spawn(
             name,
             async move {
-                let convoy = match convoys.get(&owned).await {
-                    Ok(convoy) => convoy,
-                    Err(ResourceError::NotFound { .. }) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
-                let prepared = reconciler.prepare(&convoy).await?;
-                Ok(Some(reconciler.reconcile(&convoy, &prepared, clock.now()).requeue_after))
+                // This home's launch, composed from its records by key.
+                let read = tokio::task::spawn_blocking(carry(move || {
+                    flotilla_resources::convoy_compose::compose(reads.as_ref(), &namespace, &owned, None)
+                }))
+                .await
+                .map_err(|error| ResourceError::other(error.to_string()))?
+                .map_err(ResourceError::other)?;
+                let Some(convoy) = read else { return Ok(None) };
+                Ok(Some(reconciler.pass(&convoy.object).await?.requeue_after()))
             }
             .instrument(span),
         );
     }
-}
 
-impl ConvoyPolicy {
     /// Passes each of `names` now, once its running pass ends, or when a pass is free.
     fn wake(&mut self, runner: &mut Runner<Pass>, names: impl IntoIterator<Item = String>) {
         for name in names {
@@ -167,28 +256,6 @@ fn trigger_cause(trigger: Trigger) -> &'static str {
         Trigger::Start => "start",
         Trigger::Recheck => "recheck",
     }
-}
-
-/// A watch's type name without its paths: `CapacityWake<Vessel>`.
-fn short(name: &'static str) -> &'static str {
-    let mut out = String::new();
-    let mut ident = String::new();
-    let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == ':' && chars.peek() == Some(&':') {
-            chars.next();
-            ident.clear();
-        } else if c.is_alphanumeric() || c == '_' {
-            ident.push(c);
-        } else {
-            out.push_str(&ident);
-            ident.clear();
-            out.push(c);
-        }
-    }
-    out.push_str(&ident);
-    // A handful of watches, named once each as the controller starts.
-    Box::leak(out.into_boxed_str())
 }
 
 /// The wait before passing a convoy again after `failures` failed passes in a row.
@@ -221,18 +288,15 @@ impl Policy for ConvoyPolicy {
 
     fn touches(&self, followed: &Followed) -> Vec<String> {
         match followed {
-            Followed::Changed(identity) if self.terminals.contains(&identity.kind) || self.vessels.contains(&identity.kind) => {
-                match self.holder(identity) {
-                    Ok(convoy) => convoy.into_iter().collect(),
-                    Err(error) => {
-                        warn!(launch = %identity.name, %error, "a changed launch's convoy could not be read; every convoy is passed");
-                        self.home.unretired_launches()
-                    }
+            Followed::Changed(identity) => match self.woken_by(identity) {
+                Ok(convoys) => convoys.into_iter().collect(),
+                Err(error) => {
+                    warn!(record = %identity.name, %error, "a changed record's convoys could not be read; every convoy is passed");
+                    self.home.unretired_launches()
                 }
-            }
-            Followed::Changed(_) => Vec::new(),
-            // Another home's sessions and vessels were read afresh, unseen one by one; this
-            // home's rescan already passes every unretired launch.
+            },
+            // Another home's records were read afresh, unseen one by one; this home's rescan
+            // already passes every unretired launch.
             Followed::Rescan(home) if home != self.home.home() => self.home.unretired_launches(),
             Followed::Rescan(_) => Vec::new(),
         }
@@ -278,8 +342,13 @@ impl Policy for ConvoyPolicy {
 
     async fn woken(&mut self, runner: &mut Runner<Pass>, wake: ConvoyWake) -> ControlFlow<()> {
         let (touched, cause) = match wake {
-            ConvoyWake::Named(name, watch) => (vec![name], watch),
-            ConvoyWake::Every(watch) => (self.home.unretired_launches(), watch),
+            // Another home's convoy is its home's to judge.
+            ConvoyWake::Named(names, cause) => (names.into_iter().filter(|name| self.home.launch(name).is_some()).collect(), cause),
+            ConvoyWake::Every(cause) => (self.home.unretired_launches(), cause),
+            ConvoyWake::Lost(why) => {
+                *self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+                return ControlFlow::Break(());
+            }
         };
         for name in &touched {
             self.causes.entry(name.clone()).or_insert(cause);
@@ -289,52 +358,50 @@ impl Policy for ConvoyPolicy {
     }
 }
 
-/// The wakes `watches` send, each named by its watch, each watch run again a second after it
-/// ends.
+/// The wakes from outside the log: a host a convoy waits on changing, a message commit while a
+/// convoy holds delivery on a crew turn, the convoys the leaf rows wake, and operators'
+/// reconcile-now. Each source's changes are heard from when this is called.
 pub(super) fn wakes(
-    watches: Vec<Box<dyn SecondaryWatch<Primary = Convoy>>>,
-    backend: ResourceBackend,
-    namespace: String,
-    reads: Arc<CallerReads>,
+    memory: Arc<ConvoyMemory>,
+    hosts: Arc<dyn HostRecords>,
+    messages: flotilla_crew::ports::MessagePath,
+    rows: BoxStream<'static, Result<String, String>>,
+    reconcile_now: tokio::sync::broadcast::Receiver<String>,
 ) -> BoxStream<'static, ConvoyWake> {
-    let streams = watches.into_iter().map(|watch| {
-        let source = short(watch.name());
-        let (sender, names) = WorkQueueSender::channel();
-        let (backend, namespace, restart) = (backend.clone(), namespace.clone(), sender.clone());
-        // A watch's reads count for the controller it wakes.
-        let running = Running(vec![tokio::spawn(attributed(Arc::clone(&reads), async move {
-            loop {
-                if let Err(error) = watch.clone_box().spawn(backend.clone(), namespace.clone(), restart.clone()).await {
-                    warn!(%error, watch = source, "a convoy wake watch ended; it starts again");
-                }
-                // The changes it missed meanwhile ask for every convoy.
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                restart.send_every();
-            }
-        }))]);
-        let taker = sender.clone();
-        // The watch runs while the stream is held.
-        let named = futures::stream::unfold((names, running), |(mut names, running)| async move {
-            names.recv().await.map(|name| (name, (names, running)))
-        })
-        .map(move |name| {
-            taker.take(&name);
-            ConvoyWake::Named(name, source)
-        });
-        let every = futures::stream::unfold(sender, move |sender| async move {
-            sender.every_requested().await;
-            Some((ConvoyWake::Every(source), sender))
-        });
-        futures::stream::select(named, every).boxed()
+    let host = Host::API_PATHS.kind;
+    let host_memory = Arc::clone(&memory);
+    let hosts = futures::stream::unfold(hosts.changes(), move |mut changes| {
+        let memory = Arc::clone(&host_memory);
+        async move {
+            let woken = match changes.recv().await {
+                Ok(HostChange::Changed { name }) => memory.reading(host, &name),
+                // A follower that lagged missed which hosts changed.
+                Ok(HostChange::Rescanned) | Err(RecvError::Lagged(_)) => memory.readers(host).into_iter().collect(),
+                Err(RecvError::Closed) => return Some((ConvoyWake::Lost("the host changes closed".into()), changes)),
+            };
+            Some((ConvoyWake::Named(woken, "host capacity"), changes))
+        }
     });
-    futures::stream::select_all(streams).boxed()
-}
-
-/// The wake watches' tasks, stopped with the stream that holds them.
-struct Running(Vec<tokio::task::JoinHandle<()>>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.iter().for_each(tokio::task::JoinHandle::abort);
-    }
+    let messages = match messages.changes() {
+        Ok(changes) => changes
+            .map(move |()| ConvoyWake::Named(memory.waiting(ConvoyNotes::holds_delivery), "message commit"))
+            .chain(futures::stream::once(async { ConvoyWake::Lost("the message commits closed".into()) }))
+            .boxed(),
+        Err(error) => {
+            futures::stream::once(async move { ConvoyWake::Lost(format!("the message commits could not be followed: {error}")) }).boxed()
+        }
+    };
+    let rows = rows.map(|wake| match wake {
+        Ok(name) => ConvoyWake::Named(vec![name], "leaf rows"),
+        Err(why) => ConvoyWake::Lost(why),
+    });
+    let reconcile_now = futures::stream::unfold(reconcile_now, |mut names| async move {
+        let wake = match names.recv().await {
+            Ok(name) => ConvoyWake::Named(vec![name], "reconcile-now"),
+            Err(RecvError::Lagged(_)) => ConvoyWake::Every("reconcile-now"),
+            Err(RecvError::Closed) => return None,
+        };
+        Some((wake, names))
+    });
+    futures::stream::select_all([hosts.boxed(), messages, rows.boxed(), reconcile_now.boxed()]).boxed()
 }

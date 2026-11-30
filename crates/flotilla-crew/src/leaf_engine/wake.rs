@@ -1,8 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    future::Future,
     marker::PhantomData,
-    pin::Pin,
     sync::Arc,
 };
 
@@ -21,11 +19,7 @@ use flotilla_resources::{
     Convoy, ConvoyPhase, CrewWorkPhase, Forge, InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, StatusPatch,
     TerminalAttentionSource, TerminalSession, TurnDeliveryOutcome, Vessel, WorkPhase,
 };
-use flotilla_store::{
-    controller::{SecondaryWatch, WorkQueueSender},
-    load_metrics::carry,
-    ResourceBackend, StoreQuery, WatchView,
-};
+use flotilla_store::{load_metrics::carry, ResourceBackend, StoreQuery, WatchView};
 use futures::StreamExt;
 use tokio::sync::{broadcast, OnceCell};
 
@@ -144,23 +138,6 @@ impl LeafViews {
     }
 }
 
-impl SecondaryWatch for ReconcilerWake {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: ResourceBackend,
-        namespace: String,
-        sender: WorkQueueSender,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move { self.run(namespace, sender).await.map_err(ResourceError::other) })
-    }
-}
-
 impl ReconcilerWake {
     pub(super) fn new(subscriptions: LeafSubscriptionTable) -> Self {
         Self { subscriptions, _marker: PhantomData }
@@ -266,8 +243,9 @@ impl ReconcilerWake {
         Ok(())
     }
 
-    pub(super) async fn run(&self, namespace: String, sender: WorkQueueSender) -> Result<(), String> {
-        self.subscriptions.inner.controller_queues.lock().await.insert(namespace.clone(), sender.clone());
+    /// Follows the rows' inputs and judges their stalls, sending each convoy a row wakes to its
+    /// controller through `sender`; ends with why it stopped.
+    pub(super) async fn run(&self, namespace: String, sender: tokio::sync::mpsc::UnboundedSender<String>) -> Result<(), String> {
         let cell = self.views(&namespace).await?;
         let views = cell.get().expect("initialized views");
         let mut convoy_watch = views.convoys.subscribe_local_keys();
@@ -469,14 +447,14 @@ impl ReconcilerWake {
                 // A woken convoy's controller row is judged by the queue's progress.
                 wake = wake_rx.recv() => match wake {
                     Ok(convoy) => {
-                        sender.send(convoy.clone()).await.map_err(|_| "convoy controller queue closed".to_string())?;
+                        sender.send(convoy.clone()).map_err(|_| "convoy controller queue closed".to_string())?;
                         schedule.changed(Some(&HashSet::from([convoy])));
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         for convoy in convoy_objects.values().filter(|convoy| {
                             convoy.status.as_ref().is_some_and(|status| matches!(status.phase, ConvoyPhase::Landing))
                         }) {
-                            sender.send(convoy.metadata.name.clone()).await.map_err(|_| "convoy controller queue closed".to_string())?;
+                            sender.send(convoy.metadata.name.clone()).map_err(|_| "convoy controller queue closed".to_string())?;
                         }
                         schedule.changed(None);
                     }

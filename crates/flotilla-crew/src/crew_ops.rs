@@ -523,8 +523,8 @@ impl CrewService {
         self.leaf_subscriptions.unsubscribe_connection(connection_id).await;
     }
 
-    pub fn reconciler_wake_watch(&self) -> Box<dyn flotilla_store::controller::SecondaryWatch<Primary = ResourceConvoy>> {
-        self.leaf_subscriptions.reconciler_wake_watch()
+    pub fn reconciler_wakes(&self, namespace: String) -> futures::stream::BoxStream<'static, Result<String, String>> {
+        self.leaf_subscriptions.reconciler_wakes(namespace)
     }
 
     pub fn change_request_stale_after(&self) -> Duration {

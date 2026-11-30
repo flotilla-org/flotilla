@@ -245,10 +245,6 @@ pub(crate) fn supervision_message_source(convoy: &str, seat: Option<(&str, &str)
 }
 // Bound silent turns, not their total runtime: long tool-using turns stay able.
 pub(super) const TURN_INACTIVITY_BOUND: chrono::Duration = chrono::Duration::minutes(15);
-// Bound missing loop progress, including a single long reconciliation. A
-// legitimate reconcile exceeding this bound is deliberately surfaced for
-// supervision; queue residence while other reconciliations progress is not.
-const CONVOY_CONTROLLER_PROGRESS_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// When a working turn's silence exceeds the turn inactivity bound unless it shows activity first:
 /// its last tool or output activity, or its obligation's latest reply, plus the bound.
@@ -602,7 +598,6 @@ struct StallTick<'a> {
     inputs: &'a StallInputs,
     progress_observations: &'a HashMap<&'a str, &'a ResourceObject<flotilla_resources::ChangeRequest>>,
     rows: &'a [LeafSubscriptionRow],
-    controller_queue: Option<&'a flotilla_store::controller::WorkQueueSender>,
     waits: &'a std::sync::Mutex<Waits>,
     /// The sessions' readings held between passes, and those read in this one.
     readings: &'a std::sync::Mutex<HashMap<SessionKey, Option<AgentActivityView>>>,
@@ -915,8 +910,6 @@ impl ReconcilerWake {
             .filter(|current| current.provenance == flotilla_resources::ResourceProvenance::Local)
             .map(|current| (&current.object.metadata.name, &current.object.metadata.resource_version))
             .collect::<HashMap<_, _>>();
-        // The handle is shared with the loop; one lookup per tick is enough.
-        let controller_queue = self.subscriptions.inner.controller_queues.lock().await.get(namespace).cloned();
         self.subscriptions
             .inner
             .pending_launches
@@ -934,7 +927,6 @@ impl ReconcilerWake {
             inputs: &inputs,
             progress_observations: &progress_observations,
             rows: &rows,
-            controller_queue: controller_queue.as_ref(),
             waits: &namespace_waits,
             readings: &readings,
             first: false,
@@ -1356,16 +1348,11 @@ impl ReconcilerWake {
                     self.judge_supervisor_row(tick, row, supervisor_convoy, vessel, role).await
                 }
                 LeafMaker::Observed { .. } => self.judge_observed_row(tick, row).await,
-                LeafMaker::Controller { resource_kind, name, retry, ceiling } => {
-                    let controller_queue = tick.controller_queue;
+                LeafMaker::Controller { resource_kind, retry, ceiling, .. } => {
+                    // The convoy runner passes each convoy it is woken for and tries a failed pass
+                    // again on its backoff: nothing it holds says it stopped.
                     let reason = if resource_kind == "Convoy" {
-                        if let Some(due) = controller_queue.and_then(|queue| queue.stall_due(CONVOY_CONTROLLER_PROGRESS_BOUND)) {
-                            tick.due(due);
-                        }
-                        controller_queue
-                            .as_ref()
-                            .and_then(|queue| queue.stall_reason(now, CONVOY_CONTROLLER_PROGRESS_BOUND))
-                            .map(|reason| format!("Convoy controller for {}: {reason}", name.as_deref().unwrap_or("unknown")))
+                        None
                     } else {
                         if let Some(due) = retry.stall_due(*ceiling) {
                             tick.due(due);

@@ -46,6 +46,11 @@ use crate::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
 const CHANGE_REQUEST: &str = "ChangeRequest";
 const ISSUE: &str = "Issue";
 const CHANGE_REQUEST_CODE: KindCode = <ChangeRequestRecord as Kind>::CODE;
+
+/// The stored kind a change request is read from: its commits are its changes.
+pub fn change_request_code() -> KindCode {
+    CHANGE_REQUEST_CODE
+}
 const ISSUE_CODE: KindCode = <IssueRecord as Kind>::CODE;
 
 /// How many index rows one page of a branch read holds.

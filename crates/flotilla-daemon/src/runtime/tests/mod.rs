@@ -83,7 +83,7 @@ use flotilla_resources::{
     Vessel, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec, ACTUATOR_HOST_REF_ANNOTATION, CREDENTIAL_REFS_ENV,
     CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
 };
-use flotilla_store::{controller::Reconciler, watch_resource_kind_including_replicas, ResourceBackend};
+use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend};
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession as ProviderTerminalSession, TerminalSessionLiveness, TerminalSessionTag,
 };

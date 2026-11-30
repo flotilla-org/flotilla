@@ -1,7 +1,7 @@
 use flotilla_resources::account_access::{AccountChange, AccountRecords};
+use flotilla_resources::artifact_records::{ArtifactChange, ArtifactChanges};
 use flotilla_resources::checkout_path::checkout_path_component;
 use flotilla_resources::checkout_records::{CheckoutRecords, HOLDER_ENDED, HOLDER_NOT_OPEN};
-use flotilla_resources::convoy::engine::EngineConvoyPath;
 use flotilla_resources::environment_records::{EnvironmentRecord, EnvironmentRecords};
 use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads};
 use flotilla_resources::vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner};
@@ -22,9 +22,9 @@ use flotilla_resources::{
     terminal_records::{TerminalRecord, TerminalRecords},
     Artifact, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, Convoy, CrewSource, DockerEnvironmentSpec, EnvironmentMount,
     EnvironmentMountMode, EnvironmentSpec, FreshCloneCheckoutSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
-    PlacementImageSource, ReadWatchEvent, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, VesselImage, ACTUATOR_SOURCE_ROOT_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV,
-    CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
+    PlacementImageSource, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel,
+    VesselImage, ACTUATOR_SOURCE_ROOT_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV,
+    PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_resources::{
     checkout_path::{checkout_name, checkout_placement_scope, vessel_launch_slug},
@@ -306,17 +306,17 @@ impl VesselPlanning {
         let Some(federated) = federated else {
             return Err(ResourceError::not_found(name));
         };
+        // Every home's copy of the name, by its key; the origin's is the one read.
         federated
-            .list()
+            .get_all(name)
             .await?
             .items
             .into_iter()
             .find(|source| {
-                source.object.metadata.name == name
-                    && matches!(
-                        &source.provenance,
-                        ResourceProvenance::Replica { origin_root, .. } if origin_root.as_str() == origin
-                    )
+                matches!(
+                    &source.provenance,
+                    ResourceProvenance::Replica { origin_root, .. } if origin_root.as_str() == origin
+                )
             })
             .map(|source| source.object)
             .ok_or_else(|| ResourceError::not_found(name))
@@ -1351,18 +1351,24 @@ fn legible_waiting_for(mut waiting_for: String, placement_decision: Option<&Plac
 
 /// What woke [`ConvoyVesselWake`].
 enum ConvoyWoken {
-    /// A brief artifact of convoy `0` replicated, or one of its crews' account bindings changed:
+    /// A brief artifact of convoy `0` was written, or one of its crews' account bindings changed:
     /// its vessels plan, and seat their crews, again.
     Convoy(String),
-    /// Convoy `0` changed, as read then: its vessels plan again if what their plans read of it
-    /// did; none when it was deleted.
-    Changed(String, Option<Box<PlanningFacts>>),
-    /// Convoy `0`'s engine record changed: read to judge as [`ConvoyWoken::Changed`].
-    Engine(String),
+    /// Launch `0` held at home `1`, or a record its view is composed from (a vessel launch of its
+    /// works, a session of its crews), changed: read to judge whether what its vessels' plans read
+    /// of it moved.
+    Launch(Composed),
     /// What changed is unknown: every vessel plans again.
     Every,
-    /// A watch failed or ended: the wakes are followed again, then every vessel plans again.
+    /// A source of wakes ended: the wakes are followed again, then every vessel plans again.
     Lost,
+}
+
+/// A record a convoy's view is composed from, as a change names it.
+enum Composed {
+    Convoy { name: String, home: String },
+    Vessel { name: String, home: String },
+    Session { name: String, home: String },
 }
 
 /// What a vessel's plan reads of its convoy to decide what to do next: its spec, its phase, its
@@ -1406,73 +1412,97 @@ impl PlanningFacts {
 }
 
 /// Wakes a convoy's vessel launches at this home when what their planning reads beside the
-/// engine's records changes: the convoy (its snapshot, placement and phase), its engine record
-/// (its checkouts wait for it to open), its crews' account bindings, and, for seating their
-/// crews, the brief artifacts a crew waits to replicate (#3108). Its wakes are the Vessel
-/// controller's rechecks; it sets no timers.
+/// engine's records changes: the convoy (its snapshot, placement and phase, read from its launch,
+/// its works' vessel launches and its crews' sessions), its crews' account bindings, and, for
+/// seating their crews, the brief artifacts a crew waits for (#3108). It follows the engine's
+/// changes of each and reads what changed by key. Its wakes are the Vessel controller's rechecks;
+/// it sets no timers.
 #[derive(Clone)]
 pub struct ConvoyVesselWake {
-    convoys: ReplicaReadResolver<Convoy>,
-    artifacts: ReplicaReadResolver<Artifact>,
+    namespace: String,
     reads: Arc<dyn LifecycleReads>,
-    engine: EngineConvoyPath,
+    artifacts: Arc<dyn ArtifactChanges>,
     accounts: Arc<dyn AccountRecords>,
+}
+
+/// A change broadcast as wakes: each change mapped by `named`, a lag or rescan as every vessel,
+/// and the channel's close as the loss that follows the wakes again.
+fn broadcast_wakes<T: Clone + Send + 'static>(
+    receiver: tokio::sync::broadcast::Receiver<T>,
+    named: impl Fn(T) -> Option<ConvoyWoken> + Clone + Send + Sync + 'static,
+) -> futures::stream::BoxStream<'static, ConvoyWoken> {
+    use futures::StreamExt;
+    futures::stream::unfold(Some(receiver), move |receiver| {
+        let named = named.clone();
+        async move {
+            let mut receiver = receiver?;
+            loop {
+                match receiver.recv().await {
+                    Ok(change) => match named(change) {
+                        Some(woken) => return Some((woken, Some(receiver))),
+                        None => continue,
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return Some((ConvoyWoken::Every, Some(receiver))),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return Some((ConvoyWoken::Lost, None)),
+                }
+            }
+        }
+    })
+    .boxed()
 }
 
 impl ConvoyVesselWake {
     pub fn new(
-        backend: &ResourceBackend,
         namespace: &str,
         reads: Arc<dyn LifecycleReads>,
-        engine: EngineConvoyPath,
+        artifacts: Arc<dyn ArtifactChanges>,
         accounts: Arc<dyn AccountRecords>,
     ) -> Self {
-        Self {
-            convoys: backend.including_replicas::<Convoy>(namespace),
-            artifacts: backend.including_replicas::<Artifact>(namespace),
-            reads,
-            engine,
-            accounts,
-        }
+        Self { namespace: namespace.to_owned(), reads, artifacts, accounts }
     }
 
     /// Every source of wakes, merged.
     async fn woken(&self, namespace: &str) -> Result<futures::stream::BoxStream<'static, ConvoyWoken>, ResourceError> {
+        use flotilla_resources::{convoy_records::ConvoyChange, terminal_records::TerminalChange, vessel_records::VesselChange};
         use futures::StreamExt;
 
-        let convoys = self
-            .convoys
-            .watch()
-            .await?
-            .map(|event| match event {
-                Ok(ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read)) => {
-                    let facts = PlanningFacts::of(&read.object);
-                    ConvoyWoken::Changed(read.object.metadata.name, Some(facts))
-                }
-                Ok(ReadWatchEvent::Deleted(read)) => ConvoyWoken::Changed(read.object.metadata.name, None),
-                Ok(ReadWatchEvent::DeletedByName { tombstone, .. }) => ConvoyWoken::Changed(tombstone.name, None),
-                Err(error) => {
-                    warn!(%error, "the vessels' convoy watch failed");
-                    ConvoyWoken::Lost
-                }
+        let records = self.reads.convoys().map_err(ResourceError::other)?;
+        // This home's notes on its launches are composed into their views too, and are logged nowhere.
+        let here = records.home().to_owned();
+        let notes = broadcast_wakes(records.memory().subscribe(), move |name| {
+            Some(ConvoyWoken::Launch(Composed::Convoy { name, home: here.clone() }))
+        });
+        let convoys = broadcast_wakes(records.changes(), |change| {
+            Some(match change {
+                ConvoyChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Convoy { name, home }),
+                ConvoyChange::Rescanned => ConvoyWoken::Every,
             })
-            .chain(futures::stream::once(async { ConvoyWoken::Lost }))
-            .boxed();
-        // An artifact wakes the vessels of the convoy it belongs to: a crew's brief it waits to
-        // replicate. One deleted by name names no convoy, and its absence seats no crew.
+        });
+        let vessels = broadcast_wakes(self.reads.vessels().map_err(ResourceError::other)?.changes(), |change| {
+            Some(match change {
+                VesselChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Vessel { name, home }),
+                VesselChange::Rescanned => ConvoyWoken::Every,
+            })
+        });
+        let sessions = broadcast_wakes(self.reads.terminals().map_err(ResourceError::other)?.changes(), |change| {
+            Some(match change {
+                TerminalChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Session { name, home }),
+                TerminalChange::Rescanned => ConvoyWoken::Every,
+            })
+        });
+        // An artifact wakes the vessels of the convoy it belongs to: a crew's brief it waits for.
         let artifacts = self
             .artifacts
-            .watch()
-            .await?
-            .filter_map(|event| async move {
-                match event {
-                    Ok(ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read)) => {
-                        Some(ConvoyWoken::Convoy(read.object.spec.convoy))
-                    }
-                    Ok(ReadWatchEvent::DeletedByName { .. }) => None,
+            .changes()
+            .map_err(ResourceError::other)?
+            .filter_map(|change| async move {
+                match change {
+                    Ok(ArtifactChange::Convoy(convoy)) => Some(ConvoyWoken::Convoy(convoy)),
+                    Ok(ArtifactChange::Rescanned) => Some(ConvoyWoken::Every),
+                    // The next write is read again.
                     Err(error) => {
-                        warn!(%error, "the vessels' brief artifact watch failed");
-                        Some(ConvoyWoken::Lost)
+                        warn!(%error, "the vessels' brief artifacts could not be read");
+                        None
                     }
                 }
             })
@@ -1494,24 +1524,43 @@ impl ConvoyVesselWake {
             })
             .chain(futures::stream::once(async { ConvoyWoken::Lost }))
             .boxed();
-        let engine = futures::stream::unfold(self.engine.changes(), |mut changes| async move {
-            match changes.recv().await {
-                Ok(name) => Some((ConvoyWoken::Engine(name), changes)),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((ConvoyWoken::Every, changes)),
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-            }
-        })
-        .chain(futures::stream::once(async { ConvoyWoken::Lost }))
-        .boxed();
-        Ok(futures::stream::select_all([convoys, artifacts, accounts, engine]).boxed())
+        Ok(futures::stream::select_all([convoys, notes, vessels, sessions, artifacts, accounts]).boxed())
+    }
+
+    /// The convoy, and what its vessels' plans read of it now, that changed record `composed`
+    /// names; none when it names no convoy, and no facts when the convoy is gone.
+    async fn planning(&self, composed: Composed) -> Result<Option<(String, Option<Box<PlanningFacts>>)>, String> {
+        let (reads, namespace) = (Arc::clone(&self.reads), self.namespace.clone());
+        tokio::task::spawn_blocking(carry(move || {
+            let (convoy, home) = match composed {
+                Composed::Convoy { name, home } => (name, home),
+                Composed::Vessel { name, home } => match reads.vessels()?.get(&name, Some(&home))? {
+                    Some(vessel) => (vessel.convoy, vessel.convoy_home),
+                    None => return Ok(None),
+                },
+                Composed::Session { name, home } => {
+                    let Some(vessel) = reads.terminals()?.get(&name, Some(&home))?.and_then(|session| session.vessel) else {
+                        return Ok(None);
+                    };
+                    match reads.vessels()?.get(&vessel, Some(&home))? {
+                        Some(vessel) => (vessel.convoy, vessel.convoy_home),
+                        None => return Ok(None),
+                    }
+                }
+            };
+            let view = flotilla_resources::convoy_compose::compose(reads.as_ref(), &namespace, &convoy, Some(&home))?;
+            Ok(Some((convoy, view.map(|view| PlanningFacts::of(&view.object)))))
+        }))
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// This home's live vessel launches `woken` names.
     async fn launches(&self, woken: &ConvoyWoken) -> Result<Vec<String>, String> {
         let reads = Arc::clone(&self.reads);
         let woken = match woken {
-            ConvoyWoken::Convoy(convoy) | ConvoyWoken::Changed(convoy, _) | ConvoyWoken::Engine(convoy) => Some(convoy.clone()),
-            ConvoyWoken::Every | ConvoyWoken::Lost => None,
+            ConvoyWoken::Convoy(convoy) => Some(convoy.clone()),
+            ConvoyWoken::Launch(_) | ConvoyWoken::Every | ConvoyWoken::Lost => None,
         };
         tokio::task::spawn_blocking(carry(move || {
             let vessels = reads.vessels()?;
@@ -1582,21 +1631,18 @@ impl ConvoyVesselWake {
                 };
                 let (woken, moved) = match woken {
                     ConvoyWoken::Lost => break,
-                    ConvoyWoken::Changed(name, facts) => {
-                        let moved = Self::moved(&mut seen, &name, facts);
-                        (ConvoyWoken::Convoy(name), moved)
-                    }
-                    ConvoyWoken::Engine(name) => {
-                        let moved = match self.convoys.get(&name).await {
-                            Ok(read) => Self::moved(&mut seen, &name, Some(PlanningFacts::of(&read.object))),
-                            Err(ResourceError::NotFound { .. }) => Self::moved(&mut seen, &name, None),
-                            Err(error) => {
-                                warn!(%error, convoy = name, "the vessels' convoy could not be read; its vessels plan again");
-                                true
-                            }
-                        };
-                        (ConvoyWoken::Convoy(name), moved)
-                    }
+                    ConvoyWoken::Launch(composed) => match self.planning(composed).await {
+                        Ok(Some((name, facts))) => {
+                            let moved = Self::moved(&mut seen, &name, facts);
+                            (ConvoyWoken::Convoy(name), moved)
+                        }
+                        Ok(None) => continue,
+                        Err(error) => {
+                            warn!(%error, "a changed convoy could not be read; every vessel plans again");
+                            seen.clear();
+                            (ConvoyWoken::Every, true)
+                        }
+                    },
                     ConvoyWoken::Every => {
                         seen.clear();
                         (ConvoyWoken::Every, true)
@@ -1936,82 +1982,6 @@ mod tests {
             assert_eq!((placement.kind.spec.pool.as_str(), placement.instance.as_deref()), ("passthrough", Some("decided")));
             assert!(matches!(resolve("ordinary-kind", None).await, Err(ResourceError::NotFound { .. })));
         }
-    }
-
-    // #4137: a vessel reading its convoy from a replica that lacks the frozen snapshot
-    // waits for it, leaving the vessel untouched; a snapshot without the vessel fails it.
-    #[tokio::test]
-    async fn a_vessel_waits_for_a_replicated_convoy_snapshot() {
-        use flotilla_resources::vessel_planning::{VesselPlan, VesselPlanner as _};
-        let author = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("author"));
-        let driver = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("driver"));
-        let kind =
-            FulfilmentKindSpec::builder().host_ref("h".into()).pool("cleat".into()).realisation(FulfilmentRealisation::HostDirect).build();
-        let kinds = author.using::<FulfilmentKind>("flotilla");
-        kinds.create(&InputMeta::builder().name("kind".into()).build(), &kind).await.expect("kind");
-        driver
-            .replica_writer::<FulfilmentKind>(NodeId::new("author"), "flotilla")
-            .replace(&kinds.list().await.expect("author kinds"), chrono::Utc::now())
-            .await
-            .expect("replicate kinds");
-        let convoys = author.using::<Convoy>("flotilla");
-        let convoy = convoys
-            .create(
-                &InputMeta::builder().name("convoy".into()).build(),
-                &ConvoySpec::builder()
-                    .project_ref("flotilla".into())
-                    .workflow_ref("workflow".into())
-                    .placement_policy("kind".into())
-                    .build(),
-            )
-            .await
-            .expect("convoy");
-        let replicate = || async {
-            driver
-                .replica_writer::<Convoy>(NodeId::new("author"), "flotilla")
-                .replace(&convoys.list().await.expect("author convoys"), chrono::Utc::now())
-                .await
-                .expect("replicate convoys")
-        };
-        replicate().await;
-        // The work of the convoy homed at author is launched here, at driver.
-        let vessels = flotilla_provisioning_testkit::VesselsFixture::at("driver");
-        let launch = vessels.request_for(&flotilla_resources::vessel_records::VesselLaunchRequest {
-            convoy: "convoy".into(),
-            convoy_home: "author".into(),
-            work: "work".into(),
-            host: "driver-host".into(),
-        });
-        driver.install_engine_records(Arc::new(flotilla_store::VesselViews::new(driver.clone(), "flotilla", vessels.reads.clone())));
-        let reconciler = VesselPlanning::new(driver.clone(), "flotilla", accounts(&driver), repositories(&driver, "flotilla"))
-            .with_federated_dependencies(&driver, flotilla_protocol::CanonicalHostId::resolved("driver-host"))
-            .with_lifecycle_reads(vessels.reads.clone());
-        let vessel = driver.using::<Vessel>("flotilla").get(&launch).await.expect("vessel");
-        assert_eq!(vessel.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION).map(String::as_str), Some("author"));
-        use flotilla_resources::vessel_records::VesselRecords as _;
-        let reading = || vessels.vessels.get(&launch, None).expect("read").expect("launch").reading;
-
-        // Waiting spends no try: its controller is told of the convoy's change by a recheck.
-        let plan = reconciler.plan(&launch).await.expect("plan");
-        assert!(matches!(plan, VesselPlan::Waiting { .. }), "{plan:?}");
-        assert_eq!(reading(), flotilla_protocol::LifecycleReading::InProgress, "planning leaves the launch untouched");
-
-        let mut status = flotilla_store_testkit::fixtures::convoy_status(flotilla_resources::ConvoyPhase::Active);
-        status.workflow_snapshot = Some(flotilla_resources::WorkflowSnapshot {
-            cascade: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-            vessels: Vec::new(),
-        });
-        convoys.update_status("convoy", &convoy.metadata.resource_version, &status).await.expect("freeze snapshot");
-        replicate().await;
-        // A frozen snapshot without its work fails the launch for good.
-        assert_eq!(
-            reconciler.plan(&launch).await.expect("plan"),
-            VesselPlan::Failed { cause: "vessel work missing from convoy snapshot".into(), retryable: false }
-        );
     }
 
     #[tokio::test]

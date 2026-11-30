@@ -28,8 +28,7 @@ async fn reconcile_now_queues_the_launch_at_the_convoy_controller() {
     .await;
     let convoys = daemon.resource_backend().using::<Convoy>(NAMESPACE);
     let admitted = convoys.get(&launch).await.expect("admitted convoy");
-    let (sender, mut queue) = flotilla_store::controller::WorkQueueSender::channel();
-    let _watch = tokio::spawn(daemon.convoy_wake_watch().spawn(daemon.resource_backend(), NAMESPACE.to_owned(), sender));
+    let mut queue = daemon.convoy_wakes();
 
     assert_eq!(daemon.reconcile_now(NAMESPACE, "Convoy", &launch).await.expect("wake convoy"), format!("Convoy/{launch} woken"));
     let queued = tokio::time::timeout(Duration::from_secs(5), queue.recv()).await.expect("queued in time").expect("queue open");

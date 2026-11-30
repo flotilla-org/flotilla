@@ -16,13 +16,10 @@ use flotilla_protocol::{LeafAddress, Subject};
 use flotilla_resources::address::record_name;
 use flotilla_resources::convoy::engine::{deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence};
 use flotilla_resources::convoy::reconcile::*;
-use flotilla_resources::host_records::{HostChange, HostRecords};
+use flotilla_resources::host_records::HostRecords;
 use flotilla_resources::*;
 use flotilla_store::{
-    controller::{ReconcileOutcome as ControllerReconcileOutcome, Reconciler, SecondaryWatch},
-    load_metrics::carry,
-    occupancy::host_occupancy,
-    PreparedSnapshotGarbageCollector, ReplicaReadResolver, ResourceBackend, TypedResolver,
+    load_metrics::carry, occupancy::host_occupancy, PreparedSnapshotGarbageCollector, ReplicaReadResolver, ResourceBackend,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,6 +53,13 @@ pub struct ConvoyReconciler {
 #[derive(Debug, Clone, Default)]
 pub struct ConvoyPass {
     requeue_after: Option<std::time::Duration>,
+}
+
+impl ConvoyPass {
+    /// When the convoy must be passed again without a change.
+    pub fn requeue_after(&self) -> Option<std::time::Duration> {
+        self.requeue_after
+    }
 }
 
 impl ConvoyReconciler {
@@ -126,45 +130,6 @@ impl ConvoyReconciler {
     pub fn with_prepared_snapshot_gc(mut self, collector: PreparedSnapshotGarbageCollector) -> Self {
         self.prepared_snapshot_gc = Some(collector);
         self
-    }
-
-    /// What wakes a convoy besides its engine records and its sessions' launches (those the
-    /// controller follows in the engine's log, [`session_launch_convoy`]): the evidence its
-    /// promises are observed from, and, for a convoy its home notes as
-    /// waiting, what it waits on: capacity on a host (changes of that Host, or of a Vessel,
-    /// Environment or Convoy on it) or a crew turn's delivery (commits to `messages`).
-    pub fn secondary_watches(
-        backend: &flotilla_store::ResourceBackend,
-        namespace: &str,
-        hosts: Arc<dyn HostRecords>,
-        engine: EngineConvoyPath,
-        messages: crate::ports::MessagePath,
-    ) -> Vec<Box<dyn SecondaryWatch<Primary = Convoy>>> {
-        vec![
-            Box::new(HostCapacityWake { hosts, engine: Arc::clone(&engine) }),
-            Box::new(CapacityWake {
-                changes: WakeOn::Replicas(backend.including_replicas::<Vessel>(namespace)),
-                engine: Arc::clone(&engine),
-                hosts: vessel_hosts,
-            }),
-            Box::new(CapacityWake {
-                changes: WakeOn::Engine(backend.clone().using::<Environment>(namespace)),
-                engine: Arc::clone(&engine),
-                hosts: environment_hosts,
-            }),
-            Box::new(CapacityWake {
-                changes: WakeOn::Replicas(backend.including_replicas::<Convoy>(namespace)),
-                engine: Arc::clone(&engine),
-                hosts: convoy_hosts,
-            }),
-            Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(namespace), engine: Arc::clone(&engine) }),
-            Box::new(EvidenceWake { evidence: backend.including_replicas::<Artifact>(namespace), engine: Arc::clone(&engine) }),
-            Box::new(NoteWake::<Message> {
-                changes: WakeOn::MessageCommits(messages),
-                engine,
-                waiting: flotilla_resources::convoy_records::ConvoyNotes::holds_delivery,
-            }),
-        ]
     }
 
     /// A crew's inbox, and until when a turn in it not yet delivered to the crew's live session
@@ -547,320 +512,6 @@ fn chosen_candidates(obj: &ResourceObject<Convoy>) -> Vec<flotilla_protocol::Ful
         .collect()
 }
 
-/// The hosts a convoy's placement decisions target, by their recorded references: what a
-/// convoy holds against a host's capacity.
-pub fn convoy_hosts(convoy: &ResourceObject<Convoy>) -> BTreeSet<String> {
-    flotilla_resources::convoy::placement_decisions(convoy)
-        .into_iter()
-        .map(|decision| decision.target_host.reference.as_str().to_owned())
-        .collect()
-}
-
-/// The host a vessel's placement targets, the one it holds against that host's capacity.
-pub fn vessel_hosts(vessel: &ResourceObject<Vessel>) -> BTreeSet<String> {
-    vessel
-        .status
-        .as_ref()
-        .and_then(|status| status.placement_decision.as_ref())
-        .map(|decision| decision.target_host.reference.as_str().to_owned())
-        .into_iter()
-        .collect()
-}
-
-/// The host an environment runs on, if it runs on one.
-pub fn environment_hosts(environment: &ResourceObject<Environment>) -> BTreeSet<String> {
-    environment.spec.host_ref().map(str::to_owned).into_iter().collect()
-}
-
-/// Wakes the convoys whose home notes `waiting` selects when a `W` changes: one holding delivery
-/// on a crew turn when a message changes. A change wakes only the convoys noted as waiting, and
-/// each reads again whether it still waits.
-pub struct NoteWake<W: Resource> {
-    pub changes: WakeOn<W>,
-    pub engine: EngineConvoyPath,
-    pub waiting: fn(&flotilla_resources::convoy_records::ConvoyNotes) -> bool,
-}
-
-/// Where a wake hears a kind's changes: the replicas of a kind that replicates, the engine of a
-/// kind it alone serves, such as Environment, which streams every home's changes, or the Message
-/// path's commits, which list no message.
-pub enum WakeOn<W: Resource> {
-    Replicas(ReplicaReadResolver<W>),
-    Engine(TypedResolver<W>),
-    MessageCommits(crate::ports::MessagePath),
-}
-
-impl<W: Resource> std::clone::Clone for WakeOn<W> {
-    fn clone(&self) -> Self {
-        match self {
-            WakeOn::Replicas(resolver) => WakeOn::Replicas(resolver.clone()),
-            WakeOn::Engine(resolver) => WakeOn::Engine(resolver.clone()),
-            WakeOn::MessageCommits(path) => WakeOn::MessageCommits(Arc::clone(path)),
-        }
-    }
-}
-
-impl<W: Resource> WakeOn<W> {
-    /// The kind's changes, each read as nothing more than that one happened.
-    async fn watch(&self) -> Result<futures::stream::BoxStream<'static, Result<(), ResourceError>>, ResourceError> {
-        use futures::StreamExt;
-        Ok(self.objects().await?.map(|event| event.map(drop)).boxed())
-    }
-
-    /// The kind's changes, each the changed object, or None for one that names no object: a
-    /// deletion known only by its name, a Message commit.
-    async fn objects(
-        &self,
-    ) -> Result<futures::stream::BoxStream<'static, Result<Option<ResourceObject<W>>, ResourceError>>, ResourceError> {
-        use futures::StreamExt;
-        Ok(match self {
-            WakeOn::Replicas(resolver) => resolver
-                .watch()
-                .await?
-                .map(|event| {
-                    event.map(|event| match event {
-                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read) => Some(read.object),
-                        ReadWatchEvent::DeletedByName { .. } => None,
-                    })
-                })
-                .boxed(),
-            WakeOn::Engine(resolver) => resolver
-                .watch(WatchStart::Now)
-                .await?
-                .map(|event| {
-                    event.map(|event| match event {
-                        WatchEvent::Added(object) | WatchEvent::Modified(object) | WatchEvent::Deleted(object) => Some(object),
-                        WatchEvent::DeletedByName(_) => None,
-                    })
-                })
-                .boxed(),
-            WakeOn::MessageCommits(path) => path.changes()?.map(|()| Ok(None)).boxed(),
-        })
-    }
-}
-
-impl<W: Resource> std::clone::Clone for NoteWake<W> {
-    fn clone(&self) -> Self {
-        Self { changes: self.changes.clone(), engine: Arc::clone(&self.engine), waiting: self.waiting }
-    }
-}
-
-impl<W: Resource> SecondaryWatch for NoteWake<W> {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: flotilla_store::ResourceBackend,
-        _namespace: String,
-        sender: flotilla_store::controller::WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let engine = Arc::clone(&self.engine);
-            let mut watch = self.changes.watch().await?;
-            loop {
-                match futures::StreamExt::next(&mut watch).await {
-                    Some(Ok(_)) => {
-                        for name in engine.memory().waiting(self.waiting) {
-                            if sender.send(name).await.is_err() {
-                                return Ok(());
-                            }
-                        }
-                    }
-                    Some(Err(error)) => {
-                        tracing::warn!(%error, kind = W::API_PATHS.kind, "a convoy note wake's watch failed");
-                        return Err(error);
-                    }
-                    None => return Ok(()),
-                }
-            }
-        })
-    }
-}
-
-/// Wakes the convoys waiting for capacity on a host when something on that host changes: a vessel
-/// or convoy placed on it, an environment on it ([`HostCapacityWake`] wakes them for the host
-/// itself). Each pass notes in the home's
-/// memory the hosts it waits on, so a change wakes only those hosts' waiters. A change naming no
-/// object, a deletion known only by its name, wakes every convoy waiting on any host. Placement
-/// decisions are fixed at admission, so a changed vessel or convoy names the host it held.
-pub struct CapacityWake<W: Resource> {
-    pub changes: WakeOn<W>,
-    pub engine: EngineConvoyPath,
-    /// The references of the hosts a `W` is on.
-    pub hosts: fn(&ResourceObject<W>) -> BTreeSet<String>,
-}
-
-impl<W: Resource> std::clone::Clone for CapacityWake<W> {
-    fn clone(&self) -> Self {
-        Self { changes: self.changes.clone(), engine: Arc::clone(&self.engine), hosts: self.hosts }
-    }
-}
-
-impl<W: Resource> SecondaryWatch for CapacityWake<W> {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: flotilla_store::ResourceBackend,
-        _namespace: String,
-        sender: flotilla_store::controller::WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let engine = Arc::clone(&self.engine);
-            let memory = engine.memory();
-            let host = Host::API_PATHS.kind;
-            // As EvidenceWake: a convoy noted before the watch opened takes one more pass.
-            let mut watch = self.changes.objects().await?;
-            for name in memory.readers(host) {
-                if sender.send(name).await.is_err() {
-                    return Ok(());
-                }
-            }
-            loop {
-                let woken = match futures::StreamExt::next(&mut watch).await {
-                    Some(Ok(Some(object))) => {
-                        (self.hosts)(&object).iter().flat_map(|reference| memory.reading(host, reference)).collect::<BTreeSet<_>>()
-                    }
-                    Some(Ok(None)) => memory.readers(host),
-                    Some(Err(error)) => {
-                        tracing::warn!(%error, kind = W::API_PATHS.kind, "a convoy capacity wake's watch failed");
-                        return Err(error);
-                    }
-                    None => return Ok(()),
-                };
-                for name in woken {
-                    if sender.send(name).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-        })
-    }
-}
-
-/// Wakes the convoys waiting for capacity on a host when the host changes, as [`CapacityWake`]
-/// does for what is placed on it. A change names its host, so it wakes only the convoys noted as
-/// waiting on that host; a rescan wakes every convoy waiting on any host.
-#[derive(Clone)]
-pub struct HostCapacityWake {
-    pub hosts: Arc<dyn HostRecords>,
-    pub engine: EngineConvoyPath,
-}
-
-impl SecondaryWatch for HostCapacityWake {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: flotilla_store::ResourceBackend,
-        _namespace: String,
-        sender: flotilla_store::controller::WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let memory = self.engine.memory();
-            let host = Host::API_PATHS.kind;
-            // As EvidenceWake: a convoy noted before the watch opened takes one more pass.
-            let mut changes = self.hosts.changes();
-            for name in memory.readers(host) {
-                if sender.send(name).await.is_err() {
-                    return Ok(());
-                }
-            }
-            loop {
-                let woken = match changes.recv().await {
-                    Ok(HostChange::Changed { name }) => memory.reading(host, &name).into_iter().collect::<BTreeSet<_>>(),
-                    // A follower that lagged missed which hosts changed.
-                    Ok(HostChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => memory.readers(host),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-                };
-                for name in woken {
-                    if sender.send(name).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-        })
-    }
-}
-
-/// Wakes the convoys that read a record their promises are observed from when it changes: a
-/// ChangeRequest (a submission, its landing) or an Artifact (a decision ledger). Neither names
-/// its convoy, so each pass notes in the home's memory which records it reads, and a change
-/// wakes only those convoys. Freshness rides on the same events: an observer that sees the
-/// record again writes it again.
-pub struct EvidenceWake<W: Resource> {
-    pub evidence: ReplicaReadResolver<W>,
-    pub engine: EngineConvoyPath,
-}
-
-impl<W: Resource> std::clone::Clone for EvidenceWake<W> {
-    fn clone(&self) -> Self {
-        Self { evidence: self.evidence.clone(), engine: Arc::clone(&self.engine) }
-    }
-}
-
-impl<W: Resource> SecondaryWatch for EvidenceWake<W> {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: flotilla_store::ResourceBackend,
-        _namespace: String,
-        sender: flotilla_store::controller::WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let engine = Arc::clone(&self.engine);
-            // The watch hears changes from when it opens. A pass notes its names before it reads,
-            // so a convoy noted by now may have read before the watch opened and missed a change
-            // in between: it takes one more pass. Every later pass notes after the watch opened.
-            let mut watch = self.evidence.watch().await?;
-            for name in engine.memory().readers(W::API_PATHS.kind) {
-                if sender.send(name).await.is_err() {
-                    return Ok(());
-                }
-            }
-            loop {
-                match futures::StreamExt::next(&mut watch).await {
-                    Some(Ok(event)) => {
-                        let record = match event {
-                            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read) => {
-                                read.object.metadata.name
-                            }
-                            ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name,
-                        };
-                        for name in engine.memory().reading(W::API_PATHS.kind, &record) {
-                            if sender.send(name).await.is_err() {
-                                return Ok(());
-                            }
-                        }
-                    }
-                    Some(Err(error)) => {
-                        tracing::warn!(%error, kind = W::API_PATHS.kind, "a convoy evidence watch failed");
-                        return Err(error);
-                    }
-                    None => return Ok(()),
-                }
-            }
-        })
-    }
-}
-
 /// The convoy, homed at `here`, that session launch `name` at `home` is held for, if it is a
 /// crew's: mapped through the vessel the launch is held for. A commit of the launch wakes that
 /// convoy (a turn's delivery holds its landing); what its agent does in the session commits no
@@ -881,52 +532,10 @@ pub fn session_launch_convoy(
     Ok(record.filter(|record| record.convoy_home == here).map(|record| record.convoy))
 }
 
-/// Wakes the convoy reconciler for each convoy whose engine record changed
-/// (#3587 layer 8): with the engine deciding, an engine edge writes no old
-/// record, so the reconciler's own watch would not see it.
-#[derive(Clone)]
-pub struct EngineConvoyWake {
-    pub engine: EngineConvoyPath,
-}
-
-impl SecondaryWatch for EngineConvoyWake {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: flotilla_store::ResourceBackend,
-        _namespace: String,
-        sender: flotilla_store::controller::WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let mut changes = self.engine.changes();
-            loop {
-                match changes.recv().await {
-                    Ok(name) => {
-                        if sender.send(name).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-                    // Missed names are covered by the reconciler's resync.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                        tracing::warn!(missed, "the convoy reconciler fell behind the engine's changes");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-                }
-            }
-        })
-    }
-}
-
-impl Reconciler for ConvoyReconciler {
-    type Resource = Convoy;
-    type Prepared = ConvoyPass;
-
-    async fn prepare(&self, obj: &ResourceObject<Self::Resource>) -> Result<Self::Prepared, ResourceError> {
+impl ConvoyReconciler {
+    /// One pass over launch `obj`, as its view reads now: its edges written and its home's notes
+    /// made, and when it must look again without a change.
+    pub async fn pass(&self, obj: &ResourceObject<Convoy>) -> Result<ConvoyPass, ResourceError> {
         // Another home's convoy is its home's to judge.
         let Some(engine) = deciding(&self.engine, obj) else { return Ok(ConvoyPass::default()) };
         let Some(status) = obj.status.as_ref() else { return Ok(ConvoyPass::default()) };
@@ -1120,23 +729,5 @@ impl Reconciler for ConvoyReconciler {
             note(&self.engine, obj, &patch).map_err(ResourceError::other)?;
         }
         Ok(pass)
-    }
-
-    fn reconcile(
-        &self,
-        _obj: &ResourceObject<Self::Resource>,
-        prepared: &Self::Prepared,
-        _now: DateTime<Utc>,
-    ) -> ControllerReconcileOutcome<Self::Resource> {
-        ControllerReconcileOutcome { patch: None, actuations: Vec::new(), requeue_after: prepared.requeue_after }
-    }
-
-    async fn run_finalizer(&self, _obj: &ResourceObject<Self::Resource>) -> Result<(), ResourceError> {
-        Ok(())
-    }
-
-    /// A launch is torn down once it has ended, not by deletion: there is no finalizer.
-    fn finalizer_name(&self) -> Option<&'static str> {
-        None
     }
 }

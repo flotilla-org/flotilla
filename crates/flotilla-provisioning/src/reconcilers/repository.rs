@@ -1,29 +1,39 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
+    sync::Arc,
+    time::Duration,
+};
 
-use crate::engine::{checkouts::CheckoutRepositoryWake, clones::CloneRepositoryWake};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use flotilla_engine_store::follow::Followed;
 use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::{
-    discovered_checkouts::DiscoveredCheckouts, lifecycle_reads::LifecycleReads, resolve_default_branch, CheckoutSpec, CredentialConsumer,
-    CredentialSpec, DefaultBranchObservation, DefaultBranchProvenance, ForgeIdentity, ForgeSpec, LifecycleAuthority, ReadWatchEvent,
-    Repository, RepositoryCheckoutRef, RepositoryKey, RepositoryStatus, RepositoryStatusPatch, ResourceError, ResourceObject,
+    credential_records::{CredentialChange, CredentialRecords},
+    discovered_checkouts::DiscoveredCheckouts,
+    forge_records::ForgeRecords,
+    lifecycle_reads::LifecycleReads,
+    repository_records::{RepositoryObservations, RepositoryRecords},
+    resolve_default_branch, CheckoutSpec, CredentialConsumer, DefaultBranchObservation, DefaultBranchProvenance, ForgeIdentity,
+    LifecycleAuthority, RepositoryCheckoutRef, RepositoryKey, RepositorySpec, RepositoryStatus, ResourceError,
 };
-use flotilla_resources::{forge_records::ForgeRecords, repository_records::RepositoryRecords};
-use flotilla_schema::reads::carry;
-use flotilla_store::{
-    controller::{ReconcileOutcome, Reconciler, SecondaryWatch, WorkQueueSender},
-    ResourceBackend,
-};
-use futures::StreamExt;
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
+use flotilla_state_machines::Resource;
+use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::broadcast::error::RecvError;
+use tracing::warn;
+
+use crate::engine::controller::{homed_here, Policy, Runner, Trigger};
+use crate::stored::{checkout::Checkout, clone::Clone as EngineClone, repository::RepositoryRecord};
 
 #[async_trait]
 pub trait ForgeDefaultBranchResolver: Send + Sync {
     async fn default_branch(&self, forge: &ForgeIdentity) -> Result<Option<String>, String>;
 }
 
-pub struct RepositoryReconciler {
+/// What a repository's observations are read from: the checkouts this host's refresh discovered,
+/// the engine's checkouts and clones, and its forge.
+pub struct RepositoryObserver {
     /// The checkouts the host's refresh discovered.
     discovered: DiscoveredCheckouts,
     /// The engine's environments, clones and checkouts, through its readings: a checkout's host is
@@ -32,7 +42,7 @@ pub struct RepositoryReconciler {
     forge_default_branch_resolver: Option<Arc<dyn ForgeDefaultBranchResolver>>,
 }
 
-impl RepositoryReconciler {
+impl RepositoryObserver {
     pub fn new(discovered: DiscoveredCheckouts, lifecycle_reads: Arc<dyn LifecycleReads>) -> Self {
         Self { discovered, lifecycle_reads, forge_default_branch_resolver: None }
     }
@@ -42,170 +52,14 @@ impl RepositoryReconciler {
         self
     }
 
-    /// What a repository follows: its discovered checkouts, and in the engine's `service` its
-    /// checkouts and clones.
-    pub fn secondary_watches(
-        discovered: DiscoveredCheckouts,
-        service: Arc<flotilla_schema_sqlite::stream::Service>,
-        forges: Arc<dyn ForgeRecords>,
-        repositories: Arc<dyn RepositoryRecords>,
-    ) -> Vec<Box<dyn SecondaryWatch<Primary = Repository>>> {
-        vec![
-            Box::new(DiscoveredRepositoryWake(discovered)),
-            Box::new(ForgeIdentityRepositoryWake { forges, repositories }),
-            Box::new(CheckoutRepositoryWake::new(Arc::clone(&service))),
-            Box::new(CloneRepositoryWake::new(service)),
-        ]
-    }
-
-    async fn checkout_host(&self, checkout: &CheckoutSpec) -> Result<String, String> {
-        match checkout {
-            CheckoutSpec::Observed(spec) => Ok(spec.host_ref.clone()),
-            CheckoutSpec::Worktree(spec) => self.environment_host(&spec.env_ref).await,
-            CheckoutSpec::FreshClone(spec) => self.environment_host(&spec.env_ref).await,
-        }
-    }
-
-    async fn environment_host(&self, environment_ref: &str) -> Result<String, String> {
-        let environment = self
-            .lifecycle_reads
-            .environments()
-            .and_then(|environments| environments.find(environment_ref))
-            .and_then(|environment| environment.ok_or_else(|| "not found".to_owned()))
-            .map_err(|error| format!("cannot resolve host for environment {environment_ref}: {error}"))?;
-        environment
-            .spec
-            .host_direct
-            .as_ref()
-            .map(|spec| spec.host_ref.clone())
-            .or_else(|| environment.spec.docker.as_ref().map(|spec| spec.host_ref.clone()))
-            .ok_or_else(|| format!("environment {environment_ref} has no host association"))
-    }
-}
-
-/// Wakes a Repository's reconciler when the checkouts discovered for it change.
-#[derive(Clone)]
-struct DiscoveredRepositoryWake(DiscoveredCheckouts);
-
-impl SecondaryWatch for DiscoveredRepositoryWake {
-    type Primary = Repository;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: ResourceBackend,
-        _namespace: String,
-        sender: WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        let mut changes = self.0.changes();
-        Box::pin(async move {
-            loop {
-                match changes.recv().await {
-                    Ok(repository) => {
-                        if sender.send(repository.0).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => sender.send_every(),
-                    Err(RecvError::Closed) => return Ok(()),
-                }
-            }
-        })
-    }
-}
-
-/// Wakes the Repositories on a forge when the forge, or a Forgejo credential on it, changes: a
-/// repository's forge lookup runs as the daemon's identity there, which those declare.
-#[derive(Clone)]
-struct ForgeIdentityRepositoryWake {
-    forges: Arc<dyn ForgeRecords>,
-    repositories: Arc<dyn RepositoryRecords>,
-}
-
-impl ForgeIdentityRepositoryWake {
-    /// The URL of the forge `event` changes the daemon's identity on, if any.
-    async fn forge_url(&self, event: ForgeIdentityEvent) -> Result<Option<String>, ResourceError> {
-        match event {
-            ForgeIdentityEvent::Forge(spec) => Ok(Some(spec.https_url)),
-            // An undeclared forge has no repositories to wake; its declaration wakes them.
-            ForgeIdentityEvent::Credential(CredentialConsumer::Forgejo { forge_ref, .. }) => {
-                Ok(self.forges.forge(&forge_ref).await.map_err(ResourceError::other)?.map(|forge| forge.https_url))
-            }
-            // Other consumers are no forge's daemon identity.
-            ForgeIdentityEvent::Credential(_) => Ok(None),
-        }
-    }
-}
-
-/// What a Forge or CredentialSpec change says about the daemon's forge identities.
-enum ForgeIdentityEvent {
-    Forge(ForgeSpec),
-    Credential(CredentialConsumer),
-}
-
-impl SecondaryWatch for ForgeIdentityRepositoryWake {
-    type Primary = Repository;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Self::Primary>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        backend: ResourceBackend,
-        namespace: String,
-        sender: WorkQueueSender,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ResourceError>> + Send>> {
-        // A withdrawn forge arrives with the declaration it had, so it wakes the repositories it
-        // served. A credential's deletion by name carries no spec, so no forge, and wakes nothing;
-        // it comes only from resuming a watch at an earlier position, which this never does.
-        Box::pin(async move {
-            let forges = self
-                .forges
-                .changes()
-                .await
-                .map_err(ResourceError::other)?
-                .map(|spec| spec.map(ForgeIdentityEvent::Forge).map_err(ResourceError::other));
-            let credentials = backend.including_replicas::<CredentialSpec>(&namespace).watch().await?.filter_map(|event| {
-                futures::future::ready(match event {
-                    Ok(ReadWatchEvent::Added(spec) | ReadWatchEvent::Modified(spec) | ReadWatchEvent::Deleted(spec)) => {
-                        Some(Ok(ForgeIdentityEvent::Credential(spec.object.spec.consumer)))
-                    }
-                    Ok(ReadWatchEvent::DeletedByName { .. }) => None,
-                    Err(error) => Some(Err(error)),
-                })
-            });
-            let mut events = std::pin::pin!(futures::stream::select(forges, credentials));
-            while let Some(event) = events.next().await {
-                let Some(url) = self.forge_url(event?).await? else { continue };
-                // The Repositories on that forge, through the index of their forge's service URL;
-                // every home's copy, since each names the one Repository this controller reconciles.
-                let on_forge: BTreeSet<String> =
-                    self.repositories.on_forge(&url).await.map_err(ResourceError::other)?.into_iter().map(|record| record.name).collect();
-                for name in on_forge {
-                    if sender.send(name).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-            Ok(())
-        })
-    }
-}
-
-impl Reconciler for RepositoryReconciler {
-    type Resource = Repository;
-    type Prepared = RepositoryStatus;
-
-    async fn prepare(&self, obj: &ResourceObject<Self::Resource>) -> Result<Self::Prepared, ResourceError> {
-        let repository_key = RepositoryKey(obj.metadata.name.clone());
-        obj.spec.verify_key(&repository_key).map_err(ResourceError::invalid)?;
+    /// What this home observes of repository `name`, declared as `spec`: its checkouts by host and
+    /// the default branch each source reports.
+    pub async fn observe(&self, name: &str, spec: &RepositorySpec) -> Result<RepositoryStatus, ResourceError> {
+        let repository_key = RepositoryKey(name.to_owned());
+        spec.verify_key(&repository_key).map_err(ResourceError::invalid)?;
         let mut status = RepositoryStatus::default();
 
-        if let (Some(forge), Some(resolver)) = (obj.spec.forge(), &self.forge_default_branch_resolver) {
+        if let (Some(forge), Some(resolver)) = (spec.forge(), &self.forge_default_branch_resolver) {
             match resolver.default_branch(forge).await {
                 Ok(Some(branch)) => {
                     status.default_branch_observations.push(DefaultBranchObservation { branch, provenance: DefaultBranchProvenance::Forge })
@@ -283,20 +137,309 @@ impl Reconciler for RepositoryReconciler {
         Ok(status)
     }
 
-    fn reconcile(
-        &self,
-        _obj: &ResourceObject<Self::Resource>,
-        prepared: &Self::Prepared,
-        _now: DateTime<Utc>,
-    ) -> ReconcileOutcome<Self::Resource> {
-        ReconcileOutcome::new(Some(RepositoryStatusPatch::Replace(prepared.clone())))
+    async fn checkout_host(&self, checkout: &CheckoutSpec) -> Result<String, String> {
+        match checkout {
+            CheckoutSpec::Observed(spec) => Ok(spec.host_ref.clone()),
+            CheckoutSpec::Worktree(spec) => self.environment_host(&spec.env_ref).await,
+            CheckoutSpec::FreshClone(spec) => self.environment_host(&spec.env_ref).await,
+        }
     }
 
-    async fn run_finalizer(&self, _obj: &ResourceObject<Self::Resource>) -> Result<(), ResourceError> {
-        Ok(())
+    async fn environment_host(&self, environment_ref: &str) -> Result<String, String> {
+        let environment = self
+            .lifecycle_reads
+            .environments()
+            .and_then(|environments| environments.find(environment_ref))
+            .and_then(|environment| environment.ok_or_else(|| "not found".to_owned()))
+            .map_err(|error| format!("cannot resolve host for environment {environment_ref}: {error}"))?;
+        environment
+            .spec
+            .host_direct
+            .as_ref()
+            .map(|spec| spec.host_ref.clone())
+            .or_else(|| environment.spec.docker.as_ref().map(|spec| spec.host_ref.clone()))
+            .ok_or_else(|| format!("environment {environment_ref} has no host association"))
+    }
+}
+
+/// The Repository controller: the single writer of what this home observes of the repositories it
+/// holds, on the engine's shared [`Runner`].
+///
+/// It never lists the kind and has no resync tick. A repository is observed:
+///
+/// - at the start, and at a rescan of this home's log: each repository this home holds, read from
+///   the index of its records;
+/// - at a commit of its own record here;
+/// - at a commit of one of its checkouts or clones, at any home ([`Policy::touches`]);
+/// - when the checkouts this host discovered for it change;
+/// - when its forge's declaration, or a Forgejo credential on that forge, changes: its forge
+///   lookup runs as the daemon's identity there;
+/// - after a failed observation, at a backoff that doubles from a second to a minute.
+///
+/// At most one observation of a repository runs at a time: a wake during one observes it once more
+/// when it ends.
+pub struct RepositoryPolicy {
+    observer: Arc<RepositoryObserver>,
+    records: Arc<dyn RepositoryObservations>,
+    reads: Arc<dyn LifecycleReads>,
+    /// The home whose records it observes.
+    home: String,
+    /// Why a source of wakes stopped, once one does.
+    lost: Arc<std::sync::Mutex<Option<String>>>,
+    /// Each repository's failed observations in a row.
+    failures: BTreeMap<String, u32>,
+    /// The repositories woken while an observation of them ran.
+    again: BTreeSet<String>,
+}
+
+/// What reaches the Repository controller from outside the log.
+pub enum RepositoryWake {
+    Named(String),
+    /// A follower missed which repositories changed.
+    Every,
+    /// A source of wakes stopped, for this reason: the controller ends, for its supervisor to
+    /// start again.
+    Lost(String),
+}
+
+/// What one observation found: none when the repository is no longer held here.
+type Observed = Result<Option<()>, String>;
+
+const CHECKOUT: KindCode = <Resource<Checkout> as Kind>::CODE;
+const CLONE: KindCode = <Resource<EngineClone> as Kind>::CODE;
+
+impl RepositoryPolicy {
+    pub fn new(
+        observer: RepositoryObserver,
+        records: Arc<dyn RepositoryObservations>,
+        reads: Arc<dyn LifecycleReads>,
+        home: String,
+    ) -> Self {
+        Self { observer: Arc::new(observer), records, reads, home, lost: Arc::default(), failures: BTreeMap::new(), again: BTreeSet::new() }
     }
 
-    fn finalizer_name(&self) -> Option<&'static str> {
-        None
+    /// Where why the controller ended is told, once a source of its wakes stopped.
+    pub fn lost(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        Arc::clone(&self.lost)
     }
+
+    /// The kind the runner follows, and the kinds it follows beside it.
+    pub fn code() -> KindCode {
+        RepositoryRecord::CODE
+    }
+
+    pub fn followed() -> Vec<KindCode> {
+        vec![CHECKOUT, CLONE]
+    }
+
+    /// The repository changed launch `identity`, a checkout's or a clone's, is of.
+    fn repository_of(&self, identity: &Identity) -> Result<Option<String>, String> {
+        let home = Some(identity.home.as_str());
+        if identity.kind == CHECKOUT {
+            return Ok(self.reads.checkouts()?.get(&identity.name, home)?.map(|record| record.spec.repo_ref().0.clone()));
+        }
+        Ok(self.reads.clones()?.get(&identity.name, home)?.map(|record| record.spec.repo_ref.0))
+    }
+
+    fn observe(&mut self, runner: &mut Runner<Observed>, names: impl IntoIterator<Item = String>) {
+        for name in names {
+            if runner.flying(&name) {
+                self.again.insert(name);
+                continue;
+            }
+            runner.unschedule(&name);
+            let (observer, records, owned) = (Arc::clone(&self.observer), Arc::clone(&self.records), name.clone());
+            let span = tracing::info_span!("engine_controller.pass", kind = "Repository", name = %name);
+            runner.spawn(
+                &name,
+                tracing::Instrument::instrument(
+                    async move {
+                        let read = Arc::clone(&records);
+                        let held = owned.clone();
+                        let Some(record) =
+                            tokio::task::spawn_blocking(carry(move || read.here(&held))).await.map_err(|error| error.to_string())??
+                        else {
+                            return Ok(None);
+                        };
+                        let status = observer.observe(&owned, &record.spec).await.map_err(|error| error.to_string())?;
+                        tokio::task::spawn_blocking(carry(move || records.observe(&owned, record.version, &status)))
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .map_err(|error| error.to_string())?;
+                        Ok(Some(()))
+                    },
+                    span,
+                ),
+            );
+        }
+    }
+}
+
+/// The wait before observing a repository again after `failures` failed observations in a row.
+fn backoff(failures: u32) -> Duration {
+    Duration::from_secs(1).saturating_mul(1_u32 << failures.saturating_sub(1).min(6)).min(Duration::from_secs(60))
+}
+
+#[async_trait]
+impl Policy for RepositoryPolicy {
+    type Done = Observed;
+    type Wake = RepositoryWake;
+    type Name = String;
+
+    fn kind(&self) -> &'static str {
+        "Repository"
+    }
+
+    fn live(&self) -> Result<Vec<String>, String> {
+        self.records.held_here()
+    }
+
+    fn own(&self, identity: &Identity, home: &str) -> Option<String> {
+        homed_here(identity, home)
+    }
+
+    fn touches(&self, followed: &Followed) -> Vec<String> {
+        match followed {
+            Followed::Changed(identity) if identity.kind == CHECKOUT || identity.kind == CLONE => match self.repository_of(identity) {
+                Ok(repository) => repository.into_iter().collect(),
+                Err(error) => {
+                    warn!(launch = %identity.name, %error, "a changed launch's repository could not be read; every repository is observed");
+                    self.live().unwrap_or_default()
+                }
+            },
+            Followed::Changed(_) => Vec::new(),
+            // Another home's checkouts and clones were read afresh, unseen one by one; this home's
+            // rescan already observes every repository.
+            Followed::Rescan(home) if *home != self.home => self.live().unwrap_or_default(),
+            Followed::Rescan(_) => Vec::new(),
+        }
+    }
+
+    async fn evaluate(&mut self, runner: &mut Runner<Observed>, touched: BTreeMap<String, Trigger>) {
+        self.observe(runner, touched.into_keys());
+    }
+
+    async fn landed(&mut self, runner: &mut Runner<Observed>, name: String, observed: Observed) {
+        match observed {
+            Ok(None) => {
+                self.failures.remove(&name);
+                runner.forget(&name);
+            }
+            Ok(Some(())) => {
+                self.failures.remove(&name);
+            }
+            Err(error) => {
+                let failures = self.failures.entry(name.clone()).or_default();
+                *failures += 1;
+                warn!(repository = %name, failures = *failures, %error, "repository observation failed");
+                let at = runner.clock().now() + chrono::Duration::from_std(backoff(*failures)).unwrap_or(chrono::Duration::MAX);
+                runner.retry_at(&name, Timestamp::from_datetime(&at));
+            }
+        }
+        if self.again.remove(&name) {
+            self.observe(runner, [name]);
+        }
+    }
+
+    async fn woken(&mut self, runner: &mut Runner<Observed>, wake: RepositoryWake) -> ControlFlow<()> {
+        let names = match wake {
+            RepositoryWake::Named(name) => vec![name],
+            RepositoryWake::Lost(why) => {
+                *self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+                return ControlFlow::Break(());
+            }
+            RepositoryWake::Every => match self.live() {
+                Ok(live) => live,
+                Err(error) => {
+                    warn!(%error, "the repositories held here could not be read");
+                    Vec::new()
+                }
+            },
+        };
+        self.observe(runner, names);
+        ControlFlow::Continue(())
+    }
+}
+
+/// The wakes from outside the log: the checkouts this host discovered for a repository, and the
+/// repositories on a forge whose declaration, or a Forgejo credential on it, changed. A withdrawn
+/// forge or credential arrives with the declaration it had, so it wakes what it served.
+pub fn repository_wakes(
+    discovered: DiscoveredCheckouts,
+    forges: Arc<dyn ForgeRecords>,
+    credentials: Arc<dyn CredentialRecords>,
+    repositories: Arc<dyn RepositoryRecords>,
+) -> BoxStream<'static, RepositoryWake> {
+    let discovered = futures::stream::unfold(discovered.changes(), |mut changes| async move {
+        match changes.recv().await {
+            Ok(repository) => Some((RepositoryWake::Named(repository.0), changes)),
+            Err(RecvError::Lagged(_)) => Some((RepositoryWake::Every, changes)),
+            Err(RecvError::Closed) => None,
+        }
+    });
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(flotilla_schema::reads::inherit(async move {
+        let reported = |error: String| {
+            warn!(%error, "a forge identity change could not be read; every repository is observed");
+            RepositoryWake::Every
+        };
+        let (forge_changes, credential_changes) = match (forges.changes().await, credentials.changes().await) {
+            (Ok(forge_changes), Ok(credential_changes)) => (forge_changes, credential_changes),
+            (Err(error), _) | (_, Err(error)) => {
+                let _ = sender.send(RepositoryWake::Lost(format!("the forge identity changes could not be followed: {error}")));
+                return;
+            }
+        };
+        let urls = futures::stream::select(
+            forge_changes.map(|change| change.map(|spec| ForgeEvent::Url(spec.https_url))),
+            credential_changes.map(|change| {
+                change.map(|change| match change {
+                    CredentialChange::Spec { spec, .. } => match spec.consumer {
+                        CredentialConsumer::Forgejo { forge_ref, .. } => ForgeEvent::Named(forge_ref),
+                        // Other consumers are no forge's daemon identity.
+                        _ => ForgeEvent::None,
+                    },
+                    CredentialChange::Grant { .. } => ForgeEvent::None,
+                })
+            }),
+        );
+        let mut urls = std::pin::pin!(urls);
+        while let Some(event) = urls.next().await {
+            let names = async {
+                let url = match event? {
+                    ForgeEvent::Url(url) => url,
+                    // An undeclared forge has no repositories to wake; its declaration wakes them.
+                    ForgeEvent::Named(forge) => match forges.forge(&forge).await? {
+                        Some(forge) => forge.https_url,
+                        None => return Ok(Vec::new()),
+                    },
+                    ForgeEvent::None => return Ok(Vec::new()),
+                };
+                // The repositories on that forge, through the index of their forge's service URL;
+                // every home's copy, since each names the one repository observed here.
+                let on_forge: BTreeSet<String> = repositories.on_forge(&url).await?.into_iter().map(|record| record.name).collect();
+                Ok::<_, String>(on_forge.into_iter().map(RepositoryWake::Named).collect::<Vec<_>>())
+            };
+            let wakes = names.await.unwrap_or_else(|error| vec![reported(error)]);
+            for wake in wakes {
+                if sender.send(wake).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = sender.send(RepositoryWake::Lost("the forge identity changes ended".into()));
+    }));
+    // The task runs while the stream is held.
+    let identities =
+        futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, task)| async move {
+            receiver.recv().await.map(|wake| (wake, (receiver, task)))
+        });
+    futures::stream::select(discovered, identities).boxed()
+}
+
+/// What a forge or credential change names of a forge.
+enum ForgeEvent {
+    Url(String),
+    Named(String),
+    None,
 }
