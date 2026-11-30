@@ -499,7 +499,7 @@ fn governor() -> CrewSpec {
     CrewSpec::builder()
         .role("governor".to_string())
         .source(CrewSource::Agent {
-            selector: Selector { capability: "governor".to_string(), adapter: Some("codex".to_string()), model: None },
+            selector: Selector { capability: "governor".to_string(), adapter: Some("codex".to_string()), model: None, shape: None },
             prompt: None,
             brief_template: None,
         })

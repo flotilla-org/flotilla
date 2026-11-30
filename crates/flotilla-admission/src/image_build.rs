@@ -461,7 +461,12 @@ mod tests {
         let crew = flotilla_resources::CrewSpec::builder()
             .role("coder".into())
             .source(CrewSource::Agent {
-                selector: flotilla_resources::Selector { capability: "code".into(), adapter: Some("codex".into()), model: None },
+                selector: flotilla_resources::Selector {
+                    capability: "code".into(),
+                    adapter: Some("codex".into()),
+                    model: None,
+                    shape: None,
+                },
                 prompt: None,
                 brief_template: None,
             })

@@ -283,7 +283,12 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
             .crew(vec![CrewSpec::builder()
                 .role("coder".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                    selector: Selector {
+                        capability: "code".to_string(),
+                        adapter: Some("claude-code".to_string()),
+                        model: None,
+                        shape: None,
+                    },
                     prompt: None,
                     brief_template: None,
                 })
@@ -371,7 +376,7 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
             .crew(vec![CrewSpec::builder()
                 .role("coder".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some(adapter.to_string()), model: None },
+                    selector: Selector { capability: "code".to_string(), adapter: Some(adapter.to_string()), model: None, shape: None },
                     prompt: None,
                     brief_template: None,
                 })
@@ -578,7 +583,12 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
             .crew(vec![CrewSpec::builder()
                 .role("coder".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                    selector: Selector {
+                        capability: "code".to_string(),
+                        adapter: Some("claude-code".to_string()),
+                        model: None,
+                        shape: None,
+                    },
                     prompt: None,
                     brief_template: None,
                 })
@@ -654,7 +664,12 @@ async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_a
             .crew(vec![CrewSpec::builder()
                 .role("coder".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                    selector: Selector {
+                        capability: "code".to_string(),
+                        adapter: Some("claude-code".to_string()),
+                        model: None,
+                        shape: None,
+                    },
                     prompt: None,
                     brief_template: None,
                 })

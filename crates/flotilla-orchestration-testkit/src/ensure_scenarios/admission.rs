@@ -246,8 +246,12 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
     changed.workflow_ref = "missing-workflow".into();
     changed.placement_policy = Some("missing-policy".into());
     changed.repositories.push(RepositoryKey("missing-repository".into()));
-    changed.agent_overrides =
-        vec![flotilla_protocol::AgentOverride { capability: "governor".into(), adapter: "codex".into(), model: Some("new-model".into()) }];
+    changed.agent_overrides = vec![flotilla_protocol::AgentOverride {
+        capability: "governor".into(),
+        adapter: "codex".into(),
+        model: Some("new-model".into()),
+        shape: None,
+    }];
     ensures.apply(&InputMeta::from(&first.metadata), &changed).await.expect("change declaration");
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("report drift while keeping running work");
     let changes = quartermaster(&daemon).await.last_failure.expect("drift");
@@ -269,6 +273,7 @@ pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_sn
             capability: "governor".to_string(),
             adapter: "codex".to_string(),
             model: Some("fable".to_string()),
+            shape: None,
         }],
     )
     .await;

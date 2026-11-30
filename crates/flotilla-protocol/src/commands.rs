@@ -817,6 +817,8 @@ pub struct AgentOverride {
     pub adapter: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
 }
 
 impl std::str::FromStr for AgentOverride {
@@ -834,7 +836,7 @@ impl std::str::FromStr for AgentOverride {
         if !valid_token(capability) || !valid_token(adapter) || model.is_some_and(|model| !valid_token(model)) {
             return Err(format!("agent override must be [capability=]adapter[:model] using alphanumerics, `.`, `_`, and `-`: {raw}"));
         }
-        Ok(Self { capability: capability.to_string(), adapter: adapter.to_string(), model: model.map(str::to_string) })
+        Ok(Self { capability: capability.to_string(), adapter: adapter.to_string(), model: model.map(str::to_string), shape: None })
     }
 }
 

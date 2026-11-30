@@ -1060,8 +1060,8 @@ mod tests {
         assert_eq!(
             intent.agent_overrides,
             vec![
-                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()) },
-                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None },
+                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()), shape: None },
+                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None, shape: None },
             ]
         );
 
