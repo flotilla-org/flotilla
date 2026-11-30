@@ -5,7 +5,7 @@ async fn standard_landing(backend: &ResourceBackend, home: &EngineHome, name: &s
     landing_launch(backend, home, name, spec, ExitDeclaration::standard_table()).await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
@@ -43,7 +43,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
             if table.rows().await.iter().any(|row| matches!(row.watcher, LeafWatcher::ReconcilerWake { .. })) {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -60,7 +60,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
             if let Ok(record) = change_requests.get(&record_name).await {
                 break record;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -73,7 +73,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
             if convoys.get(&launch).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -81,7 +81,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
     controller.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn merged_unclaimed_crew_delivers_once() {
     for unknown_head in [false, true] {
         merged_unclaimed_scenario(2, unknown_head, false, false).await;
@@ -100,15 +100,15 @@ fn generated_merged_unclaimed_delivery_is_idempotent(tc: hegel::TestCase) {
     let unknown_head = tc.draw(hegel::generators::booleans());
     let stalled = tc.draw(hegel::generators::booleans());
     let open_ledger = tc.draw(hegel::generators::booleans());
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(merged_unclaimed_scenario(
-        repeats,
-        unknown_head,
-        stalled,
-        open_ledger,
-    ));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(merged_unclaimed_scenario(repeats, unknown_head, stalled, open_ledger));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_produced_pr_checks_settle_to_pass_or_fail_once_per_head() {
     for role in ["coder", "reviewer"] {
         for pass in [false, true] {
@@ -128,12 +128,13 @@ fn generated_active_checks_settlement_deduplicates_heads(tc: hegel::TestCase) {
     let outcomes = (0..count).map(|_| tc.draw(hegel::generators::booleans())).collect::<Vec<_>>();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .start_paused(true)
         .build()
         .expect("runtime")
         .block_on(active_checks_scenario(&outcomes, false, role));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
@@ -167,7 +168,7 @@ async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
     controller.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn change_request_bound_after_claims_instantiates_and_settles() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
@@ -253,7 +254,7 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
 
 // #3140: a stalled crew must resume once per merged PR even with another
 // promise open; the brief identifies the remaining ledger by its promise ID.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_merged_unclaimed_crew_resumes_with_open_promises() {
     for open_ledger in [false, true] {
         for unknown_head in [false, true] {
@@ -292,7 +293,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
                 submission: Submission {
                     reference: "cr/github.com/flotilla-org/rigging/70".into(),
                     metadata: BTreeMap::new(),
-                    submitted_at: Some(Utc::now()),
+                    submitted_at: Some(flotilla_resources::clock::now()),
                     verdict: None,
                 },
             }),
@@ -333,7 +334,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
             .origin("fleet".into())
             .relationship(flotilla_protocol::Relationship::Produces)
             .role("coder".into())
-            .last_seen(Utc::now())
+            .last_seen(flotilla_resources::clock::now())
             .build()];
         if other_holder {
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build();
@@ -392,7 +393,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
 
 // A change request subject whose forge is not declared names no record to follow: its convoy's
 // rows stand as one that stalls it with why, not as no rows at all.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -425,6 +426,6 @@ async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
             _ => None,
         })
         .expect("the convoy's subjects row");
-    let reason = retry.stall_reason(Utc::now(), RetryCeiling::default()).expect("a reason");
+    let reason = retry.stall_reason(flotilla_resources::clock::now(), RetryCeiling::default()).expect("a reason");
     assert!(reason.contains("forge.invalid"), "{reason}");
 }

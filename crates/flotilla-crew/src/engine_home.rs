@@ -15,7 +15,7 @@ use flotilla_resources::{
     convoy::engine::{set_notes, EngineConvoyPath, EngineConvoys, VerdictScope},
     lifecycle_reads::LifecycleReads,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
-    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, ResourceObject, SystemClock,
+    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, ResourceObject,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
@@ -44,7 +44,8 @@ impl EngineHome {
         let engine = EngineFixture::over_service(&service);
         backend.install_engine_records(Arc::new(flotilla_store::VesselViews::new(backend.clone(), namespace, engine.reads())));
         backend.install_engine_records(Arc::new(flotilla_store::TerminalViews::new(namespace, engine.reads())));
-        let convoys = EngineConvoysHome::over(&service, namespace, backend, Arc::new(SystemClock), engine.reads());
+        let convoys =
+            EngineConvoysHome::over(&service, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()), engine.reads());
         let agents = Arc::new(AgentSessionsFixture::new(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH));
         crate::serve_agents(Arc::clone(&agents));
         let message_clock = Arc::new(MessageClock::default());

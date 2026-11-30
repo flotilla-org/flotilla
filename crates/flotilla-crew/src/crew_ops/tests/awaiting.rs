@@ -156,7 +156,11 @@ impl EngineMessages for RecordingMessages {
             .collect())
     }
     async fn admit(&self, name: &str, intent: &Intent) -> Result<flotilla_messaging::Admitted, ResourceError> {
-        self.admitted.lock().expect("admitted").entry(name.to_owned()).or_insert_with(|| (intent.clone(), Utc::now()));
+        self.admitted
+            .lock()
+            .expect("admitted")
+            .entry(name.to_owned())
+            .or_insert_with(|| (intent.clone(), flotilla_resources::clock::now()));
         Ok(flotilla_messaging::Admitted { record: name.to_owned(), home: self.home() })
     }
     async fn resolve_in_reply_to(&self, intent: &Intent) -> flotilla_messaging::MessageResolution {
@@ -251,7 +255,7 @@ fn wired(messages: &Arc<RecordingMessages>) -> Option<MessagePath> {
 // Behaviour (#3587 ruling 6353439323): a send whose awaiting-reply record fails to write is not
 // finished, so it reports the failure; the producer's repeat finds its message admitted and writes
 // the record, without admitting the message again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_first_record_write_is_written_by_the_repeat() {
     let messages = RecordingMessages::new(1);
     let (crew, _backend, probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Done, wired(&messages)).await;
@@ -283,7 +287,7 @@ async fn a_failed_first_record_write_is_written_by_the_repeat() {
 }
 
 // Operator stalls have no engine records: cleanup includes both the convoy and its crew.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_stall_reconciler_ends_records_of_subjects_not_stalled() {
     let messages = RecordingMessages::new(0);
     let (crew, _backend, _probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Working, wired(&messages)).await;

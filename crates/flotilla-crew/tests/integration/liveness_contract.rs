@@ -242,7 +242,7 @@ fn convoy_enrollment(trust_observation_forever: bool) -> LivenessEnrollment<Conv
         .with_staleness_edges([LANDING_TTL])
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_landing_satisfies_supported_liveness_battery() {
     let enrollment = convoy_enrollment(false);
     assert_bounded_convergence(&enrollment).await;
@@ -251,7 +251,7 @@ async fn convoy_landing_satisfies_supported_liveness_battery() {
     assert_degradation_not_wedging(&enrollment).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[should_panic(expected = "did not re-probe stale state")]
 async fn convoy_staleness_property_bites_a_rebroken_trust_forever_edge() {
     assert_staleness_edges(&convoy_enrollment(true)).await;

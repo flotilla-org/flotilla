@@ -28,12 +28,12 @@ fn team_one_request(number: u64) -> flotilla_protocol::Subject {
 // One stale episode consults the observer schedule only once. Lag evidence is
 // stable across ticks, so unchanged lag does not write the convoy every second;
 // a fresh observation clears it and allows a new episode to read a schedule.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
     let lag = landing_launch(&backend, &home, "lag", convoy_spec(), ExitDeclaration::standard_table()).await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     let id = uuid::Uuid::new_v4();
     wake.subscriptions.inner.rows.lock().await.insert(
         id,
@@ -101,7 +101,7 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
 
 // A remote event must not materialize the replica inventory in the leaf engine.
 // 320 bodies carry a 30 KB workflow/brief-sized payload; setup is outside timing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_event_work_measurement() {
     use flotilla_resources::convoy::engine::Actor;
     use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource};
@@ -128,7 +128,6 @@ async fn replica_event_work_measurement() {
     let view = &cell.get().unwrap().convoys;
     let before = view.materialized_objects();
     let reads = counted.read_snapshot();
-    let started = std::time::Instant::now();
     let other = team_one_request(1);
     for index in 0..20 {
         // Each event is an edge on the remote's first launch: its coder declares a promise, or an
@@ -161,7 +160,6 @@ async fn replica_event_work_measurement() {
         assert!(wake.local_convoys("flotilla").await.unwrap().is_empty());
     }
     let copied = view.materialized_objects() - before;
-    eprintln!("replica leaf: bodies/event={}, elapsed/event={:?}", copied / 20, started.elapsed() / 20);
     counted.read_snapshot().since(&reads).assert_zero("replica leaf event");
     assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
     let listed = replicas.list().await.unwrap().items;
@@ -171,7 +169,7 @@ async fn replica_event_work_measurement() {
 
 // A keyed change derives only that Convoy's standing rows. An empty selection
 // does nothing, and a deleted key prunes without re-evaluating other parents.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn row_sync_evaluates_only_selected_convoys() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);

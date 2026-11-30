@@ -111,7 +111,7 @@ impl TurnDeliveryActuator for RecordingTurnDelivery {
 #[async_trait]
 impl observation::ChangeRequestObservationSource for ControlledChangeRequests {
     async fn observe(&self, _subject: &observation::ChangeRequestKey) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
-        let observed_at = Utc::now();
+        let observed_at = flotilla_resources::clock::now();
         let state = if self.merged.load(Ordering::SeqCst) {
             flotilla_resources::ObservedChangeRequestState::Merged
         } else {
@@ -137,7 +137,7 @@ impl observation::ChangeRequestObservationSource for ControlledChangeRequests {
 impl observation::ChangeRequestObservationSource for CountingChangeRequests {
     async fn observe(&self, _subject: &observation::ChangeRequestKey) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let observed_at = Utc::now();
+        let observed_at = flotilla_resources::clock::now();
         Ok(flotilla_resources::ChangeRequestStatus {
             title: Default::default(),
             author: Default::default(),
@@ -163,7 +163,7 @@ fn overload_row(connection_id: uuid::Uuid, launch: &str) -> LeafSubscriptionRow 
         watcher: LeafWatcher::WaitCaller { connection_id },
         maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
         freshness_demand: None,
-        created_at: Utc::now(),
+        created_at: flotilla_resources::clock::now(),
         episode_key: EpisodeKeyFields::default(),
     }
 }
@@ -214,7 +214,9 @@ async fn overload_store(backend: &ResourceBackend) {
 
 /// Changes launch `launch` as its view reads, through a note no leaf reads: an event on it.
 async fn touch(backend: &ResourceBackend, home: &EngineHome, launch: &str) {
-    home.note(backend, launch, |status| status.branch_subject_scan_at = Some(Utc::now())).await;
+    // A touch is a change only when its stamp differs from the last.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    home.note(backend, launch, |status| status.branch_subject_scan_at = Some(flotilla_resources::clock::now())).await;
 }
 
 fn convoy_spec() -> ConvoySpec {
@@ -402,7 +404,7 @@ async fn supervised_case(workflow: WorkflowSnapshot, governors: &[(&str, u64, Co
         }
         case.governors.insert((*name).to_owned(), launch);
     }
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     case.note(|status| {
         external_patches::mark_crew_stalled(
             case.work.clone(),
@@ -432,7 +434,7 @@ async fn supervised_case(workflow: WorkflowSnapshot, governors: &[(&str, u64, Co
             watcher: LeafWatcher::ReconcilerWake { convoy: case.work.clone() },
             maker: LeafMaker::Actor { vessel: "work".into(), role: "coder".into() },
             freshness_demand: None,
-            created_at: Utc::now(),
+            created_at: flotilla_resources::clock::now(),
             episode_key: EpisodeKeyFields::default(),
         },
     );
@@ -566,7 +568,7 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
         }
         GovernorUnavailable::CrewMissing => {}
     }
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     for restart in restarts {
         if *restart {
             wake = case.restarted_wake().await;
@@ -683,13 +685,13 @@ async fn coder_beside_governor(declared: bool, governor: Option<TerminalAttentio
 // its own evidence. Neither the supervisor's unjudged row (running, no attention
 // yet) nor its unable row (needs input), in either row order, holds the stall
 // at the operator rung.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_declared_crew_stall_reaches_its_supervisor_beside_other_rows() {
     for governor in [None, Some(TerminalAttentionState::NeedsInput)] {
         // Rows are judged in the subscription table's hash order, which a test
         // cannot fix; 16 runs miss an order with probability about 3e-5.
         for _ in 0..16 {
-            let now = Utc::now();
+            let now = flotilla_resources::clock::now();
             let case = coder_beside_governor(true, governor, now).await;
             case.wake.judge_stalls_at("flotilla", &case.objects().await, now).await.expect("judge");
             let stalled = case.status().await.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
@@ -704,10 +706,10 @@ async fn a_declared_crew_stall_reaches_its_supervisor_beside_other_rows() {
 // #3893: only the crew's own declaration overrides its neighbours. A coder
 // unable on its session's evidence (needs input), beside a working supervisor,
 // is still held: no stall is raised and nothing is escalated.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_undeclared_unable_row_beside_an_able_row_still_holds() {
     for _ in 0..4 {
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let case = coder_beside_governor(false, Some(TerminalAttentionState::Working), now).await;
         observe_actor_source(&case, &case.wake, TerminalAttentionState::NeedsInput, TerminalAttentionSource::Hook, now).await;
         let status = case.status().await;
@@ -718,7 +720,7 @@ async fn an_undeclared_unable_row_beside_an_able_row_still_holds() {
 
 // A crew's own stall remains actionable across judge ticks even when its
 // workflow declares no claims. Settling the crew's seat removes that obligation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn promise_less_crew_stall_survives_judge_ticks() {
     for resolved in [CrewWorkPhase::Failed, CrewWorkPhase::HandedBack] {
         let mut workflow = supervised_workflow();
@@ -727,7 +729,7 @@ async fn promise_less_crew_stall_survives_judge_ticks() {
         member.completion_conditions.clear();
         let case = supervised_case(workflow, &[]).await;
         case.wake.subscriptions.inner.rows.lock().await.clear();
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         for tick in 0..4 {
             let objects = case.objects().await;
             case.wake.sync_rows("flotilla", &objects).await.expect("sync actor rows");
@@ -816,7 +818,7 @@ async fn assert_leaf_subscription_contract(backend: ResourceBackend) {
     let immediate_id = table.subscribe_wait(connection_id, immediate).await.expect("subscribe immediate OR-set");
     assert_eq!(receive_fire(&mut events, immediate_id).await.leaf.address, LeafAddress::Convoy { name: demo.clone() });
 
-    let recorded_at = Utc::now();
+    let recorded_at = flotilla_resources::clock::now();
     let artifact_address = LeafAddress::Artifact {
         convoy: demo.clone(),
         producer: "reviewer".to_string(),
@@ -869,7 +871,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     let actuator = Arc::new(RecordingTurnDelivery::default());
     table.set_turn_delivery_actuator(actuator.clone()).await;
     let convoys = backend.using::<Convoy>("flotilla");
-    let base = Utc::now() - chrono::Duration::seconds(2);
+    let base = flotilla_resources::clock::now() - chrono::Duration::seconds(2);
     let records = backend.using::<ChangeRequest>("flotilla");
     let name = cr_name("github.com", "flotilla-org/flotilla", 2596);
     // The home's Host is the forge's only observer, so the record is its own: a foreign
@@ -948,13 +950,17 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         assert_eq!(status.stalled.as_ref().expect("crew stall").rung, StallRung::Operator);
     }
     let observed = flotilla_resources::ChangeRequestStatus {
-        state: Observation::known(ObservedChangeRequestState::Merged, Utc::now()),
-        head_sha: if unknown_head { Observation::unknown(Utc::now()) } else { Observation::known("merged-head".into(), Utc::now()) },
+        state: Observation::known(ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
+        head_sha: if unknown_head {
+            Observation::unknown(flotilla_resources::clock::now())
+        } else {
+            Observation::known("merged-head".into(), flotilla_resources::clock::now())
+        },
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),
         review_requested_from_owner: Default::default(),
-        checks: Observation::known(ObservedChecks::Pass, Utc::now()),
+        checks: Observation::known(ObservedChecks::Pass, flotilla_resources::clock::now()),
         mergeable: Default::default(),
         review: flotilla_resources::ChangeRequestReviewObservation { actionable_at_head: Default::default() },
     };
@@ -1089,7 +1095,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
                         .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
                         .size(1)
                         .media_type("text/markdown".into())
-                        .expires_at(Utc::now() + chrono::Duration::days(1))
+                        .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                         .build(),
                 )
                 .await
@@ -1189,7 +1195,7 @@ async fn observe_promise(
         change_requests,
         artifacts,
         &[],
-        Utc::now(),
+        flotilla_resources::clock::now(),
         Duration::from_secs(60),
     );
     let Some(flotilla_resources::ConvoyStatusPatch::ObservePromise { vessel, role, operation }) = observation else {
@@ -1474,8 +1480,8 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
                 review_decision: Default::default(),
                 review_requested_from_owner: Default::default(),
                 state: Default::default(),
-                head_sha: Observation::known(format!("head-{index}"), Utc::now()),
-                checks: Observation { value: checks, observed_at: Utc::now() },
+                head_sha: Observation::known(format!("head-{index}"), flotilla_resources::clock::now()),
+                checks: Observation { value: checks, observed_at: flotilla_resources::clock::now() },
                 review: flotilla_resources::ChangeRequestReviewObservation { actionable_at_head: Default::default() },
                 mergeable: Default::default(),
             };
@@ -1558,8 +1564,8 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     loop {
         let current = records.get(&name).await.expect("record");
         let mut observed = current.status.expect("observation");
-        observed.head_sha = Observation::known("inactive-head".into(), Utc::now());
-        observed.checks = Observation::known(ObservedChecks::Pass, Utc::now());
+        observed.head_sha = Observation::known("inactive-head".into(), flotilla_resources::clock::now());
+        observed.checks = Observation::known(ObservedChecks::Pass, flotilla_resources::clock::now());
         match records.update_status(&name, &current.metadata.resource_version, &observed).await {
             Ok(_) => break,
             Err(ResourceError::Conflict { .. }) => continue,
@@ -1581,8 +1587,8 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     loop {
         let current = records.get(&name).await.expect("record");
         let mut observed = current.status.expect("observation");
-        observed.review.actionable_at_head = Observation::known(true, Utc::now());
-        observed.mergeable = Observation::known(flotilla_resources::ObservedMergeability::Conflicting, Utc::now());
+        observed.review.actionable_at_head = Observation::known(true, flotilla_resources::clock::now());
+        observed.mergeable = Observation::known(flotilla_resources::ObservedMergeability::Conflicting, flotilla_resources::clock::now());
         match records.update_status(&name, &current.metadata.resource_version, &observed).await {
             Ok(_) => break,
             Err(ResourceError::Conflict { .. }) => continue,
@@ -1665,7 +1671,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
         .change_request(BoundChangeRequest::builder().id("1392".to_string()).repository_ref(repo_ref).title("wake".to_string()).build())
         .build();
     let convoys = backend.clone().using::<Convoy>("flotilla");
-    let base = Utc::now();
+    let base = flotilla_resources::clock::now();
     // The coder's work is done: it kept the decision ledger it owed, and the launch is landing.
     let mut status = single_agent("coder");
     let snapshot = status.workflow_snapshot.as_mut().expect("workflow");
@@ -1677,6 +1683,8 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     let vessel = home.vessel(launch, "work", "env");
     home.seat(&backend, launch, (&vessel, "work"), ("coder", "wake-turn-coder"), CrewWorkPhase::Working).await;
     submit_ledger(&home, &backend, launch, "https://github.com/flotilla-org/flotilla/pull/1392#issuecomment-1", base).await;
+    // The claim lands after the submission, as it does in a running daemon.
+    tokio::time::advance(Duration::from_secs(1)).await;
     home.keep(&backend, launch, "work", "coder").await;
     assert_eq!(convoys.get(launch).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Landing);
     let cr_name = cr_name("github.com", "flotilla-org/flotilla", 1392);

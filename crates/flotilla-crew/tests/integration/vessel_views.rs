@@ -1,11 +1,12 @@
 //! The vessel listing served from the engine's records.
 
+use flotilla_store_testkit::PausedClock;
 use std::{sync::Arc, time::Duration};
 
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome};
 use flotilla_resources::{
-    engine_records::KindRecords, vessel_records::VesselStep, Convoy, ConvoySpec, SystemClock, Vessel, VesselPhase, WatchEvent, WatchStart,
+    engine_records::KindRecords, vessel_records::VesselStep, Convoy, ConvoySpec, Vessel, VesselPhase, WatchEvent, WatchStart,
 };
 use flotilla_store::{ResourceBackend, VesselViews};
 use flotilla_store_memory::InMemoryBackend;
@@ -16,12 +17,12 @@ const NAMESPACE: &str = "flotilla";
 // Behaviour (#3108): a watched vessel listing reads a convoy's end already in the log, though the
 // convoys' watch has not told it yet. A table's position, read before its rows, counts the convoy
 // entries a vessel's view joins, so the rows must have applied every entry it counts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_watched_listing_reads_a_convoy_end_its_watch_has_not_told() {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let views = Arc::new(VesselViews::new(backend.clone(), NAMESPACE, Arc::clone(convoys.reads())));
     backend.install_engine_records(Arc::clone(&views) as _);
     backend.serve_engine_in(NAMESPACE);
@@ -44,13 +45,13 @@ async fn a_watched_listing_reads_a_convoy_end_its_watch_has_not_told() {
 // Behaviour (#3108): a watcher is told a released launch is gone, as its listing leaves it out,
 // though a read by name still finds it. A watcher told it changed would hold it forever: the
 // sleep inhibitor would keep the host awake for a vessel long released.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_watcher_is_told_a_released_launch_is_gone() {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let followed = engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow the vessels");
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let views = Arc::new(VesselViews::new(backend.clone(), NAMESPACE, Arc::clone(convoys.reads())));
     backend.install_engine_records(Arc::clone(&views) as _);
     backend.serve_engine_in(NAMESPACE);

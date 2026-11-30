@@ -122,7 +122,10 @@ mod tests {
             let provenance = if origin == 0 {
                 ResourceProvenance::Local
             } else {
-                ResourceProvenance::Replica { origin_root: NodeId::new(format!("root-{origin}")), last_synced_at: chrono::Utc::now() }
+                ResourceProvenance::Replica {
+                    origin_root: NodeId::new(format!("root-{origin}")),
+                    last_synced_at: "2026-01-04T00:00:00Z".parse().expect("sync instant"),
+                }
             };
             // A view holds one object per identity and supplies canonical order.
             inventory.insert((name, origin), ReadResourceObject { object, provenance });

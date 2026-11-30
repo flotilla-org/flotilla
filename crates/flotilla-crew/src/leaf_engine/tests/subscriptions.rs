@@ -26,20 +26,22 @@ async fn active_launch(backend: &ResourceBackend, home: &EngineHome, name: &str)
     launch_at(backend, home, name, ledger_owed(), ConvoyPhase::Active).await
 }
 
-/// Yields until `ready` holds, for at most two seconds of real time. Engine reads run on blocking
-/// threads, which neither a yield nor paused time waits for. A wait polled by hand is polled in
-/// `ready` until it parks on its changes: one left inside a read holds the engine's Convoy views.
+/// Yields until `ready` holds. Engine reads run on blocking threads, which neither a yield nor
+/// paused time waits for. A wait polled by hand is polled in `ready` until it parks on its
+/// changes: one left inside a read holds the engine's Convoy views.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while !ready().await {
-        assert!(std::time::Instant::now() < deadline, "{what} within two seconds");
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !ready().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} within two seconds"));
 }
 
 // A live wait must survive queue overflow and evaluate the current state
 // after relisting, with its original subscription identity intact.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaf_wait_recovers_after_watch_overflow() {
     use futures::FutureExt;
     let (backend, home) = engine_backend().await;
@@ -53,7 +55,7 @@ async fn leaf_wait_recovers_after_watch_overflow() {
         watcher: LeafWatcher::WaitCaller { connection_id: uuid::Uuid::new_v4() },
         maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
         freshness_demand: None,
-        created_at: Utc::now(),
+        created_at: flotilla_resources::clock::now(),
         episode_key: EpisodeKeyFields::default(),
     };
     table.inner.rows.lock().await.insert(id, row.clone());
@@ -85,9 +87,9 @@ async fn leaf_sustained_overload_bounds_snapshot_work_and_recovers() {
     let id = row.id;
     table.inner.last_firings.lock().await.insert(
         (id, row.leaves[0].clone()),
-        LeafFiringRecord { leaf: row.leaves[0].clone(), value: "Active".into(), fired_at: Utc::now() },
+        LeafFiringRecord { leaf: row.leaves[0].clone(), value: "Active".into(), fired_at: flotilla_resources::clock::now() },
     );
-    table.inner.unable_since.lock().await.insert(id, (UnableEvidenceKey::Absent, Utc::now()));
+    table.inner.unable_since.lock().await.insert(id, (UnableEvidenceKey::Absent, flotilla_resources::clock::now()));
     table.inner.stale_attention_reported.lock().await.insert(id);
     overload_demand(&table, id).await;
     table.inner.rows.lock().await.insert(id, row.clone());
@@ -229,20 +231,20 @@ fn leaf_recovery_budget_resets_after_healthy_watch(tc: hegel::TestCase) {
 /// coder is unable.
 fn coder_needs_input(case: &Case) {
     resume_coder(case);
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let attention = TerminalAttention { state: TerminalAttentionState::NeedsInput, as_of: now, source: TerminalAttentionSource::Hook };
     observe_session(&case.home, "resumed-coder", Some(attention));
     observe_agent(&case.home, "resumed-coder", TerminalAttentionState::NeedsInput, TerminalAttentionSource::Hook, now);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_resumed_session_does_not_suppress_supervision_forever() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     case.note(|status| {
         flotilla_resources::external_patches::resume_crew_work(
             "work".into(),
             "coder".into(),
-            Utc::now() - chrono::Duration::minutes(3),
+            flotilla_resources::clock::now() - chrono::Duration::minutes(3),
             "Continue with the operator's guidance".into(),
             Some("lost-resume-brief".into()),
             ResumeIntent::Reopen,
@@ -274,7 +276,7 @@ async fn missing_resumed_session_does_not_suppress_supervision_forever() {
 
 // Deliberate operator-only or empty policies consume the ladder. Routine
 // reconciles must not rewrite the condition or repeatedly retry that decision.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn operator_only_supervision_is_consumed_once() {
     for policy in [Vec::new(), vec![SupervisionTarget::Operator]] {
         // The policy is the work's workflow's, frozen at admission.
@@ -304,12 +306,12 @@ async fn operator_only_supervision_is_consumed_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn in_memory_leaf_subscription_contract() {
     assert_leaf_subscription_contract(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn diagnostics_retain_the_last_firing_for_an_armed_reconciler_row() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(4);
@@ -331,7 +333,7 @@ async fn diagnostics_retain_the_last_firing_for_an_armed_reconciler_row() {
             watcher: LeafWatcher::ReconcilerWake { convoy: "held".to_string() },
             maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
             freshness_demand: None,
-            created_at: Utc::now(),
+            created_at: flotilla_resources::clock::now(),
             episode_key: EpisodeKeyFields::default(),
         },
     );
@@ -353,7 +355,7 @@ async fn diagnostics_retain_the_last_firing_for_an_armed_reconciler_row() {
 fn unchanged_subscription_decisions_log_once() {
     let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::DEBUG);
     tracing::dispatcher::with_default(&logging, || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tracing scenario").block_on(async {
+        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("tracing scenario").block_on(async {
             let (backend, home) = engine_backend().await;
             let wake = supervision_wake(&backend, &home);
             let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
@@ -388,7 +390,7 @@ fn unchanged_subscription_decisions_log_once() {
     assert!(decisions[1].contains("arm_eligible_active_crew_and_subject"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
@@ -428,7 +430,7 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
             if !table.rows().await.is_empty() {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -442,7 +444,7 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
             if status.phase == ConvoyPhase::Landed {
                 break status;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -459,7 +461,7 @@ fn leaf_object_routing_counts_only_addressed_rows(tc: hegel::TestCase) {
     use hegel::generators as gs;
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
     let changes: Vec<usize> = (0..steps).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(63))).collect();
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         routing_count_contract(ResourceBackend::new(InMemoryBackend::default()), &changes).await;
     });
 }
@@ -555,7 +557,7 @@ async fn router_processed(table: &LeafSubscriptionTable, previous: usize) {
 
 // Absent records remain Unknown until creation; Work leaves route via their
 // parent convoy, and re-arming after restart evaluates current evidence once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaf_routing_missing_work_and_restart() {
     use futures::FutureExt;
     let (backend, home) = engine_backend().await;
@@ -593,7 +595,7 @@ async fn leaf_routing_missing_work_and_restart() {
 
 // Watch loss must resync every live row exactly once, even when the overflow
 // comes from an unrelated object. Subsequent unrelated events stay unrouted.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaf_resync_evaluates_each_row_once_then_routes_again() {
     use futures::FutureExt;
     let (backend, home) = engine_backend().await;
@@ -655,7 +657,7 @@ async fn leaf_resync_evaluates_each_row_once_then_routes_again() {
 
 // A namespace awaiting its store opener must not block another namespace's
 // events or cancellation. The pending future stands in for stalled store I/O.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
     use futures::FutureExt;
     let (backend, home) = engine_backend().await;
@@ -691,7 +693,7 @@ async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
 
 // Racing openers must join the same live namespace router. Removing a row
 // releases only its dependency entries, leaves its sibling live, and is idempotent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn racing_leaf_openers_share_router_and_remove_only_their_addresses() {
     use futures::FutureExt;
     let (backend, home) = engine_backend().await;

@@ -31,7 +31,7 @@ async fn interrupted_launch(armed: &[&str]) -> Case {
                 watcher: LeafWatcher::ReconcilerWake { convoy: case.work.clone() },
                 maker: LeafMaker::Actor { vessel: "work".into(), role: (*role).into() },
                 freshness_demand: None,
-                created_at: Utc::now(),
+                created_at: flotilla_resources::clock::now(),
                 episode_key: EpisodeKeyFields::default(),
             },
         );
@@ -48,10 +48,10 @@ async fn coder_reads(case: &Case, state: TerminalAttentionState, now: DateTime<U
 
 // #3108: a crew that is still live in an Interrupted launch is judged as in an Active one: a
 // silent crew is a stall, whatever happened to another seat's session.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn live_seat_of_interrupted_launch_stalls() {
     let case = interrupted_launch(&["coder", "reviewer"]).await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -64,10 +64,10 @@ async fn live_seat_of_interrupted_launch_stalls() {
 
 // #3108: the seat whose session stopped is interrupted, and its relaunch is its path: the judge
 // does not read it Stalled.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interrupted_seat_does_not_read_stalled() {
     let case = interrupted_launch(&["reviewer"]).await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -79,7 +79,7 @@ async fn interrupted_seat_does_not_read_stalled() {
 
 // #3108: a seat whose session failed is interrupted as a lost one is, and the judge skips it the
 // same way.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_session_seat_is_interrupted_not_stalled() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -105,11 +105,11 @@ async fn failed_session_seat_is_interrupted_not_stalled() {
             watcher: LeafWatcher::ReconcilerWake { convoy: case.work.clone() },
             maker: LeafMaker::Actor { vessel: "work".into(), role: "reviewer".into() },
             freshness_demand: None,
-            created_at: Utc::now(),
+            created_at: flotilla_resources::clock::now(),
             episode_key: EpisodeKeyFields::default(),
         },
     );
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
