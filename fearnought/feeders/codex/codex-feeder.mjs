@@ -4,7 +4,7 @@
 // in on stdin. Diagnostics go to stderr.
 //
 //   node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT | --spawn [--codex PATH])
-//     (--new [--cwd DIR] | --thread ID) [--approval untrusted|on-request|never]
+//     (--new [--cwd DIR] | --thread ID) [--approval untrusted|on-request|never] [--model M]
 import { spawn } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -29,6 +29,8 @@ const cwd = opt('--cwd') ?? process.cwd();
 // Codex's approval policy for the turns it starts.
 const approvalPolicy = opt('--approval');
 if (approvalPolicy && !['untrusted', 'on-request', 'never'].includes(approvalPolicy)) fail('--approval takes untrusted, on-request or never');
+// The model the thread runs on, for its caller to know rather than Codex's default.
+const model = opt('--model');
 
 // Starts `codex app-server` on a loopback port picked here, and returns its
 // URL once it accepts connections. It lives and dies with this feeder, so one
@@ -709,11 +711,11 @@ ws.addEventListener('open', async () => {
   notify('initialized');
   let turns = 0;
   if (!opt('--thread')) {
-    const r = await request('thread/start', { cwd });
+    const r = await request('thread/start', { cwd, ...(model ? { model } : {}) });
     main = addThread(r.thread.id, null);
     setStatus(main, 'idle');
   } else {
-    await request('thread/resume', { threadId: opt('--thread'), excludeTurns: true });
+    await request('thread/resume', { threadId: opt('--thread'), excludeTurns: true, ...(model ? { model } : {}) });
     main = addThread(opt('--thread'), null);
     // A new thread has no history until its first prompt.
     turns = await history(main);

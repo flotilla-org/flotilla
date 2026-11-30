@@ -116,7 +116,7 @@ latest of each state document. Pages back stop at the oldest kept event.
 
 | Feeder | Harness | Run it |
 |---|---|---|
-| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY]` |
+| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY] [--model M]` |
 | [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M]` |
 | [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
@@ -132,7 +132,8 @@ feeder tries the port until it accepts. It trusts the
 app-server it is pointed at, so `--url` should stay on loopback, and it stops
 background terminals through the app-server's experimental API, which it
 asks for. `--approval` sets Codex's policy for the turns it starts:
-`untrusted`, `on-request` or `never`.
+`untrusted`, `on-request` or `never`. `--model` names the model the thread
+starts or resumes on, so its caller knows it rather than Codex's default.
 
 `--new` makes up the session's id; with `--session-id UUID` it starts the new
 session with that id, so a caller knows the thread before launch. The id is
