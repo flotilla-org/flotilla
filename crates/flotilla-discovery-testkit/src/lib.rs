@@ -1424,7 +1424,7 @@ pub use provider_contract::assert_provider_contract;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Utc};
+    use chrono::Duration;
     use flotilla_discovery::run_host_detectors;
     use flotilla_discovery_api::EnvironmentAssertion;
 
@@ -1447,12 +1447,13 @@ mod tests {
         let provider = FakeIssueProvider::new();
         let source = IssueSource { service: "fake".into(), scope: "owner/repo".into() };
         let mut older = flotilla_protocol_testkit::TestIssue::new("Older").id("opaque-A").build();
-        older.as_of = Utc::now() - Duration::minutes(2);
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid timestamp");
+        older.as_of = now - Duration::minutes(2);
         let mut newer = flotilla_protocol_testkit::TestIssue::new("Newer").id("opaque-B").build();
-        newer.as_of = Utc::now() - Duration::minutes(1);
+        newer.as_of = now - Duration::minutes(1);
         let mut closed = flotilla_protocol_testkit::TestIssue::new("Closed").id("opaque-C").build();
         closed.state = IssueState::Closed;
-        closed.as_of = Utc::now();
+        closed.as_of = now;
         let cutoff = older.as_of.to_rfc3339();
         provider.add_issues(vec![("opaque-A".into(), older), ("opaque-B".into(), newer), ("opaque-C".into(), closed)]).await;
 

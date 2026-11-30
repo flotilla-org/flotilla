@@ -326,7 +326,6 @@ pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&Age
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, CrewAttention};
 
     use super::{crew_attention, home_current, AgentActivityView, HOME_HEARD_WITHIN};
@@ -339,7 +338,7 @@ mod tests {
             reading: AgentSessionReading {
                 ended: None,
                 activity: Some(activity),
-                activity_since: Some(Utc::now()),
+                activity_since: Some(crate::clock::fixed()),
                 activity_cause: Some("Stop".into()),
                 stale: false,
             },
@@ -357,7 +356,7 @@ mod tests {
     // is heard from, and any reading from a home gone quiet is unobservable.
     #[test]
     fn freshness_is_the_homes_not_the_readings() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let mut old = agent(AgentActivity::Working, true);
         old.reading.activity_since = Some(now - chrono::Duration::hours(1));
         assert_eq!(crew_attention(Some(&running()), Some(&old)), Some(CrewAttention::Working));
@@ -385,13 +384,13 @@ mod tests {
     fn holds_and_obstructions_come_first_and_absence_is_none() {
         let working = agent(AgentActivity::Working, true);
         let mut status = running();
-        status.delivery_unconfirmed_since = Some(Utc::now());
+        status.delivery_unconfirmed_since = Some(crate::clock::fixed());
         assert_eq!(crew_attention(Some(&status), Some(&working)), Some(CrewAttention::DeliveryUnconfirmed));
 
         let mut status = running();
         status.attention = Some(TerminalAttention {
             state: TerminalAttentionState::Unobservable,
-            as_of: Utc::now(),
+            as_of: crate::clock::fixed(),
             source: TerminalAttentionSource::Screen,
         });
         status.screen_obstruction = Some(ScreenObstruction::ComposerText { reply: None, chars: 3 });

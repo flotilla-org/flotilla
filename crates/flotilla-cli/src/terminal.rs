@@ -437,6 +437,7 @@ mod tests {
             .collect(),
         )]);
         let waiting_for = ready.clone();
+        // The child is a real subprocess; poll its marker file on a real thread.
         std::thread::spawn(move || {
             // Signal only once the child has its trap in place.
             while !waiting_for.exists() {

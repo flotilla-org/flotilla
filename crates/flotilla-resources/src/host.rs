@@ -888,7 +888,7 @@ mod tests {
             .value(ConditionValue::False)
             .reason("AgentAdaptersMissing")
             .message("missing adapter")
-            .observed_at(Utc::now())
+            .observed_at(crate::clock::fixed())
             .blocks_forge_observation(false)
             .build();
         let encoded = serde_json::to_value(&current).expect("new condition");
@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn failed_host_condition_makes_fresh_heartbeat_not_ready() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let mut status = HostStatus {
             heartbeat_at: Some(now),
             ready: true,
@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn advisory_host_condition_keeps_fresh_heartbeat_ready() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let mut status = HostStatus {
             heartbeat_at: Some(now),
             ready: true,
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn credential_expiry_round_trips_through_the_capability_family() {
-        let expires_at = Utc::now();
+        let expires_at = crate::clock::fixed();
         let refresh_expires_at = expires_at + chrono::Duration::days(30);
         let expiry = CredentialExpiry::builder().expires_at(expires_at).refresh_expires_at(refresh_expires_at).build();
         let status = HostStatus {
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn credential_expiry_is_bounded_by_the_refresh_chain_where_one_exists() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let window = chrono::Duration::days(7);
         let refreshable = CredentialExpiry::builder()
             .expires_at(now - chrono::Duration::hours(1))

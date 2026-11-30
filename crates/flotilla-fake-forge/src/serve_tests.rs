@@ -9,7 +9,7 @@ use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch};
 
 use super::{auto_merge, build_forge, start, AUTO_MERGE_TICK};
 use crate::{
-    model::{Clock, SystemClock},
+    model::{Clock, FixedClock},
     Config, FakeForge, ForgeSettings, NewPull, RepoRef,
 };
 
@@ -54,7 +54,7 @@ fn config() -> Config {
 #[tokio::test]
 async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
     let config = config();
-    let forge = build_forge(&config, Arc::new(SystemClock)).expect("forge");
+    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
     let running = start(&config, Arc::clone(&forge)).await.expect("start");
     let client = client();
     let api = format!("https://localhost:{}", running.api_addr().port());
@@ -95,6 +95,7 @@ async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
     assert_eq!(crossed.status(), reqwest::StatusCode::NOT_FOUND);
 
     let addr = running.api_addr();
+    // Real sockets: a virtual bound would fire while the drain is still in flight.
     tokio::time::timeout(Duration::from_secs(15), running.shutdown()).await.expect("shutdown completes");
     assert!(TcpStream::connect(addr).await.is_err(), "the listener is closed after shutdown");
 }
@@ -105,11 +106,11 @@ async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
 async fn bad_tls_material_fails_startup() {
     let mut config = config();
     config.tls_key = fixture("ca.pem");
-    let forge = build_forge(&config, Arc::new(SystemClock)).expect("forge");
+    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("ca.pem"), "{error}");
     config.tls_cert = fixture("absent.pem");
-    let forge = build_forge(&config, Arc::new(SystemClock)).expect("forge");
+    let forge = build_forge(&config, Arc::new(FixedClock(chrono::DateTime::UNIX_EPOCH))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("absent.pem"), "{error}");
 }

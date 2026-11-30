@@ -615,6 +615,7 @@ mod tests {
         {
             let mut cache = agent.auth_cache.lock().expect("auth cache lock");
             cache.auth = Some(CodexAuth { bearer_token: "expired-token".into(), account_id: None });
+            // The cache's TTL is measured on the real monotonic clock, so a fresh entry is stamped from it.
             cache.loaded_at = Some(Instant::now());
         }
 

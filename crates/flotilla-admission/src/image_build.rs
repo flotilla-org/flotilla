@@ -361,7 +361,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: chrono::Utc::now(),
+                creation_timestamp: flotilla_store_testkit::fixed_now(),
                 merge: None,
             },
             spec: HostSpec { image_build_capacity: capacity, ..HostSpec::default() },
@@ -372,7 +372,7 @@ mod tests {
     // A definition every home stores a copy of (a project layer each home syncs) reads as one
     // definition, not as a clash of its copies: admission refused the governor's placement with
     // "image layer `wheelhouse` version `1.1.0` is defined twice".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn layer_stored_by_two_homes_reads_once() {
         use flotilla_resources::{ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier, InputMeta};
         let backend = flotilla_provisioning_testkit::EngineBackend::open("kiwi");

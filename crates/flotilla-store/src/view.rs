@@ -740,7 +740,7 @@ mod tests {
     }
     // A failed event application invalidates the cached state just like a lost
     // transport event. Reads wait for a successful replacement, not stale data.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn event_application_failure_resyncs_before_read() {
         let source = Arc::new(ApplyFailureSource(std::sync::atomic::AtomicUsize::new(0)));
         let view = WatchView::from_source(source.clone(), Some(NodeId::new("root"))).await.unwrap();
@@ -761,7 +761,7 @@ mod tests {
             Ok((listed, futures::stream::empty().boxed()))
         }
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn flush_returns_snapshot_when_replacement_watch_ends() {
         let source = Arc::new(EndedSource(ApplyFailureSource(std::sync::atomic::AtomicUsize::new(1))));
         let view = WatchView::from_source(source, Some(NodeId::new("root"))).await.unwrap();
@@ -833,7 +833,10 @@ mod tests {
             let provenance = if origin == 0 {
                 ResourceProvenance::Local
             } else {
-                ResourceProvenance::Replica { origin_root: NodeId::new(format!("root-{origin}")), last_synced_at: chrono::Utc::now() }
+                ResourceProvenance::Replica {
+                    origin_root: NodeId::new(format!("root-{origin}")),
+                    last_synced_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("fixed instant"),
+                }
             };
             let mut value = serde_json::json!({
                 "apiVersion": "flotilla.work/v1", "kind": "Convoy",

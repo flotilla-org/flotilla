@@ -2833,7 +2833,7 @@ mod tests {
             OWN_HOME,
             "flotilla",
             &engine_backend,
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
         );
         (aggregator.with_convoy_engine(home.path(), "flotilla"), home)
@@ -2854,7 +2854,7 @@ mod tests {
         assert!(!agent_surface_state(AgentActivity::Working).needs_attention());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_surface_states_keep_available_and_handled_stalls_out_of_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -2869,7 +2869,7 @@ mod tests {
                     evidence: "idle at turn end".into(),
                     source: flotilla_resources::StallEvidenceSource::Hook,
                     cause: None,
-                    began_at: Utc::now(),
+                    began_at: flotilla_resources::clock::now(),
                     rung: if name == "crew" { StallRung::Nudge } else { StallRung::Operator },
                     supervisor: None,
                     supervision_message: None,
@@ -2885,7 +2885,14 @@ mod tests {
                 let mut session = session_object(&format!("terminal-{name}")).await;
                 session.metadata.labels =
                     BTreeMap::from([(CONVOY_LABEL.to_string(), name.to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
-                agent_reports(&mut aggregator, None, &format!("terminal-{name}"), flotilla_protocol::AgentActivity::Idle, Utc::now()).await;
+                agent_reports(
+                    &mut aggregator,
+                    None,
+                    &format!("terminal-{name}"),
+                    flotilla_protocol::AgentActivity::Idle,
+                    flotilla_resources::clock::now(),
+                )
+                .await;
                 aggregator.apply_session_event_from(LocalSource::Durable, WatchEvent::Added(session)).await;
             }
         }
@@ -2909,7 +2916,7 @@ mod tests {
             evidence: "awaiting supervisor".into(),
             source: flotilla_resources::StallEvidenceSource::Hook,
             cause: None,
-            began_at: Utc::now(),
+            began_at: flotilla_resources::clock::now(),
             rung: StallRung::Supervisor,
             supervisor: None,
             supervision_message: None,
@@ -2934,7 +2941,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state, HostName::new("local"), event_tx);
-        let now = Utc::now();
+        let now = flotilla_store_testkit::fixed_now();
         let open = |sender, subject, minutes| OpenAttention {
             sender,
             subject,
@@ -2951,7 +2958,7 @@ mod tests {
         assert_eq!(aggregator.next_escalation_delay(now + chrono::Duration::minutes(10)), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn credential_refresh_attention_marks_convoy_and_vessel_until_cleared() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -2992,7 +2999,7 @@ mod tests {
     // Behaviour (stale needs_you on landed convoys): a convoy's teardown releases its vessel
     // before the convoy's Landed event reaches the listing. A released vessel ended on purpose:
     // neither it nor its convoy needs anyone, before the Landed event or after.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_released_vessel_needs_no_one() {
         use flotilla_provisioning_testkit::{object, VesselsFixture};
         use flotilla_resources::{vessel_records::VesselStep, VesselSpec, VesselStatus};
@@ -3041,7 +3048,7 @@ mod tests {
     // #3460: an idle crew whose composer holds a stray reply is not "working":
     // the vessel and convoy need an operator, and the vessel names the
     // condition and the exact recovery command.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn idle_crew_with_composer_text_names_itself_in_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -3055,7 +3062,7 @@ mod tests {
         let status = session.status.as_mut().expect("running status");
         status.attention = Some(TerminalAttention {
             state: TerminalAttentionState::Unobservable,
-            as_of: Utc::now(),
+            as_of: flotilla_resources::clock::now(),
             source: TerminalAttentionSource::Screen,
         });
         status.screen_obstruction = Some(flotilla_resources::ScreenObstruction::ComposerText { reply: Some("6;24;9t".into()), chars: 7 });
@@ -3089,7 +3096,7 @@ mod tests {
 
     // #3455: an open attention about a crew's role names itself at the top of
     // the convoy's attention instead of a generic "needs you", and clears with it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_open_crew_attention_names_itself_in_convoy_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -3132,7 +3139,7 @@ mod tests {
         assert_ne!(convoy.message.as_deref(), Some(description));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn attention_projection_is_namespace_scoped_and_tracks_idle_unsettled_sessions() {
         let state = AggregatorProjectionState::new();
         let (event_tx, mut event_rx) = broadcast::channel(4);
@@ -3144,7 +3151,14 @@ mod tests {
         let mut session = session_object("terminal-convoy-a-implement").await;
         session.metadata.labels =
             BTreeMap::from([(CONVOY_LABEL.to_string(), "convoy-a".to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
-        agent_reports(&mut aggregator, None, "terminal-convoy-a-implement", flotilla_protocol::AgentActivity::Idle, Utc::now()).await;
+        agent_reports(
+            &mut aggregator,
+            None,
+            "terminal-convoy-a-implement",
+            flotilla_protocol::AgentActivity::Idle,
+            flotilla_resources::clock::now(),
+        )
+        .await;
 
         let mut foreign_session = session.clone();
         foreign_session.metadata.namespace = "other".to_string();
@@ -3175,7 +3189,7 @@ mod tests {
         assert!(changed.iter().any(|convoy| convoy.name == "convoy-a" && convoy.surface_state == SurfaceState::Available));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn adopted_change_request_claim_does_not_raise_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -3195,7 +3209,7 @@ mod tests {
         let status = convoy.status.as_mut().expect("status");
         status.phase = ResourceConvoyPhase::Landed;
         for source in [flotilla_resources::SubjectDiscoverySource::Branch, flotilla_resources::SubjectDiscoverySource::Claim] {
-            status.discover_subject(subject.clone(), flotilla_protocol::Relationship::Produces, source, Utc::now());
+            status.discover_subject(subject.clone(), flotilla_protocol::Relationship::Produces, source, flotilla_resources::clock::now());
         }
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
         let result = state.result_set().await;
@@ -3204,13 +3218,13 @@ mod tests {
         assert!(!row.message.as_deref().is_some_and(|message| message.contains("conflicting relationships")));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn multiple_produced_subjects_do_not_raise_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
         let mut convoy = convoy_with_vessel("convoy-a").await;
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         for number in [281, 282] {
             convoy.status.as_mut().expect("status").discover_subject(
                 flotilla_protocol::Subject {
@@ -3248,7 +3262,7 @@ mod tests {
 
     // The TUI vessel message exposes an unreachable daemon and confirmed loss;
     // neither is hidden behind raw-resource inspection, and recovery clears it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_projection_surfaces_terminal_degradation_loss_and_recovery() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -3285,7 +3299,7 @@ mod tests {
             .is_some_and(|message| message.contains("provider unavailable") || message.contains("session lost")));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_needs_you_overrides_a_different_handled_stall() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
@@ -3305,7 +3319,7 @@ mod tests {
             evidence: "idle at turn end".into(),
             source: flotilla_resources::StallEvidenceSource::Hook,
             cause: None,
-            began_at: Utc::now(),
+            began_at: flotilla_resources::clock::now(),
             rung: StallRung::Nudge,
             supervisor: None,
             supervision_message: None,
@@ -3324,7 +3338,7 @@ mod tests {
         let status = session.status.as_mut().expect("session status");
         status.attention = Some(TerminalAttention {
             state: TerminalAttentionState::Unobservable,
-            as_of: Utc::now(),
+            as_of: flotilla_resources::clock::now(),
             source: TerminalAttentionSource::Screen,
         });
         status.screen_obstruction = Some(flotilla_resources::ScreenObstruction::ComposerText { reply: None, chars: 3 });
@@ -3343,7 +3357,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replicated_session_materializes_remote_vessel_and_federates_attention() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -3354,7 +3368,7 @@ mod tests {
         convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
 
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let mut session = session_object("terminal-convoy-a-implement-coder").await;
         session.metadata.labels =
             BTreeMap::from([(CONVOY_LABEL.to_string(), "convoy-a".to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
@@ -3393,7 +3407,7 @@ mod tests {
         assert!(convoy.surface_state.needs_attention());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replicated_idle_agent_stays_stable_across_refreshes_and_unrelated_rebuilds() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -3404,7 +3418,7 @@ mod tests {
         convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
 
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let mut session = session_object("terminal-convoy-a-implement-coder").await;
         session.metadata.labels =
             BTreeMap::from([(CONVOY_LABEL.to_string(), "convoy-a".to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
@@ -3440,14 +3454,14 @@ mod tests {
 
     // A home gone quiet: its crew's readings stop being current once, at the moment
     // HOME_HEARD_WITHIN after it was last heard, and hearing from it again restores them.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_quiet_homes_agents_become_unobservable_once_at_its_deadline() {
         use flotilla_resources::Clock as _;
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let named = named_host("feta-node-id", "feta");
         // The daemon's clock, which the test moves: the deadline is judged against it.
-        let clock = Arc::new(ManualClock(std::sync::Mutex::new(Utc::now())));
+        let clock = Arc::new(ManualClock(std::sync::Mutex::new(flotilla_resources::clock::now())));
         let (mut aggregator, _engine) = with_convoy_engine(
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx)
                 .with_hosts([named])
@@ -3522,7 +3536,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn same_named_local_session_does_not_make_remote_replica_attachable() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -3549,7 +3563,7 @@ mod tests {
                 object: remote_session,
                 provenance: ResourceProvenance::Replica {
                     origin_root: flotilla_protocol::NodeId::new("feta-node-id"),
-                    last_synced_at: Utc::now(),
+                    last_synced_at: flotilla_resources::clock::now(),
                 },
             }])
             .await;
@@ -3560,14 +3574,14 @@ mod tests {
         assert_eq!(vessel.materialize, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replicated_convoy_appears_origin_tagged_in_fleet_awareness() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]),
         );
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         aggregator
             .replace_replica_convoys(vec![ReadResourceObject {
                 object: convoy_with_vessel("feta-convoy").await,
@@ -3594,14 +3608,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn remote_homed_idle_governor_remains_in_project_awareness() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let (mut aggregator, _engine) = with_convoy_engine(
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("udder-node-id", "udder")]),
         );
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let provenance = ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("udder-node-id"), last_synced_at: now };
         let mut convoy = convoy_with_vessel("governor-andamento-01234567").await;
         convoy.spec.role = "governor".to_string();
@@ -3649,7 +3663,7 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn subscribed_fleet_awareness_emits_when_project_catalog_changes() {
         let state = AggregatorProjectionState::new();
         let (event_tx, mut event_rx) = broadcast::channel(8);
@@ -3678,7 +3692,7 @@ mod tests {
         assert_eq!(result_set.rows.as_awareness().expect("awareness rows")[0].label, "widgets");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn run_bootstraps_materialization_and_subscribed_fleet_awareness() {
         let durable = ResourceBackend::new(InMemoryBackend::default());
         let mut convoy = convoy_with_vessel("convoy-a").await;
@@ -3700,7 +3714,7 @@ mod tests {
             .replica_writer::<TerminalSession>(flotilla_protocol::NodeId::new("feta-node-id"), "flotilla")
             .replace(
                 &ResourceList { items: vec![session], resource_version: "1".to_string(), generation: Some("feta-generation".to_string()) },
-                Utc::now(),
+                flotilla_resources::clock::now(),
             )
             .await
             .expect("seed remote session replica");
@@ -3728,7 +3742,7 @@ mod tests {
                     resource_version: "1".to_string(),
                     generation: Some("feta-generation".to_string()),
                 },
-                Utc::now(),
+                flotilla_resources::clock::now(),
             )
             .await
             .expect("seed the remote daemon's Host");
@@ -3768,7 +3782,7 @@ mod tests {
     // Deltas computed while bootstrapping are withheld, so a subscriber that
     // took its snapshot before they landed catches up from the full sets
     // published when bootstrap ends.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn subscriber_joining_during_bootstrap_receives_every_materialized_family() {
         let durable = ResourceBackend::new(InMemoryBackend::default());
         let ensure = convoy_ensure_object("governor").await;
@@ -3822,7 +3836,7 @@ mod tests {
 
     // A role another home declares is seeded under that home, as its events name it (#3108): when
     // its home deletes it, the role is withdrawn here too.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_role_another_home_declares_is_withdrawn_when_that_home_deletes_it() {
         let durable = flotilla_provisioning_testkit::EngineBackend::open("kiwi-root");
         let feta = durable.other_home("feta-root");
@@ -3834,7 +3848,7 @@ mod tests {
             &durable.service,
             "flotilla",
             &durable.backend,
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
             durable.reads(),
         );
 
@@ -3883,14 +3897,14 @@ mod tests {
     // #3045: after bootstrap the Aggregator maintains result sets from watch
     // events alone. Convoy/session changes publish deltas without durable-store
     // reads, on any task; warm subscriptions also read their resident result set.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn steady_state_emits_deltas_without_store_reads() {
         steady_state_delta_read_contract(false).await;
     }
 
     // #3141 / #3120: definition watches resolve their winning source with gets.
     // Do not hide that work behind the zero-read convoy/session guard.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[should_panic(expected = "zero durable-store read budget exceeded")]
     async fn aggregator_definition_deltas_zero_reads_pending_3120() {
         steady_state_delta_read_contract(true).await;
@@ -3983,7 +3997,7 @@ mod tests {
         let _ = run.await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_repository_query_follows_definition_without_activity() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -4054,7 +4068,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn standing_roles_show_the_reading_their_generations_give_and_unknown_until_it_reads() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -4065,7 +4079,10 @@ mod tests {
 
         // Every root may hold a copy of the declaration; none carries the role's state.
         for provenance in [
-            ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("feta-node-id"), last_synced_at: Utc::now() },
+            ResourceProvenance::Replica {
+                origin_root: flotilla_protocol::NodeId::new("feta-node-id"),
+                last_synced_at: flotilla_resources::clock::now(),
+            },
             ResourceProvenance::Local,
         ] {
             let object = convoy_ensure_object("governor").await;
@@ -4110,7 +4127,10 @@ mod tests {
 
         for provenance in [
             ResourceProvenance::Local,
-            ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("feta-node-id"), last_synced_at: Utc::now() },
+            ResourceProvenance::Replica {
+                origin_root: flotilla_protocol::NodeId::new("feta-node-id"),
+                last_synced_at: flotilla_resources::clock::now(),
+            },
         ] {
             let tombstone = flotilla_resources::ResourceTombstone {
                 name: "ensure-governor".to_string(),
@@ -4124,7 +4144,7 @@ mod tests {
         assert!(set.rows.is_empty(), "a removed declaration retracts its role");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_projection_carries_dispatching_principal_ref() {
         let principal = PrincipalRef::implicit_for_namespace("people");
         let state = AggregatorProjectionState::new();
@@ -4140,7 +4160,7 @@ mod tests {
         assert_eq!(row.dispatching_principal_ref, principal);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn awareness_salience_recomputes_on_agent_activity_and_open_attention_changes() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(16);
@@ -4156,7 +4176,7 @@ mod tests {
         state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: query.clone(), since: None }]);
         aggregator.apply_convoy_event(WatchEvent::Added(convoy_with_vessel("convoy-a").await)).await;
 
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let mut session = session_object("terminal-convoy-a-implement").await;
         session.metadata.labels =
             BTreeMap::from([(CONVOY_LABEL.to_string(), "convoy-a".to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
@@ -4223,7 +4243,7 @@ mod tests {
     }
 
     fn open_attention(sender: Sender, subject: AttentionSubject, reason: &str) -> OpenAttention {
-        OpenAttention { sender, subject, reason: reason.into(), raised_at: Utc::now() }
+        OpenAttention { sender, subject, reason: reason.into(), raised_at: flotilla_resources::clock::now() }
     }
 
     /// The open attentions a test sets: the aggregator's reads of them, not their writers', are under test.
@@ -4389,7 +4409,7 @@ mod tests {
 
     // One 30 KB replica event must copy a bounded number of bodies even with
     // hundreds of unrelated replicas. The real event and projection path runs.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replica_convoy_event_work_measurement() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(1024);
@@ -4404,14 +4424,14 @@ mod tests {
                 object,
                 provenance: ResourceProvenance::Replica {
                     origin_root: flotilla_protocol::NodeId::new("remote"),
-                    last_synced_at: chrono::Utc::now(),
+                    last_synced_at: flotilla_resources::clock::now(),
                 },
             });
         }
         aggregator.replace_replica_convoys(records.clone()).await;
         let before = aggregator.copied_convoys.load(std::sync::atomic::Ordering::Relaxed);
         let summarized = aggregator.summarized_convoys.load(std::sync::atomic::Ordering::Relaxed);
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         for index in 0..20 {
             let mut event = records[0].clone();
             event.object.status.as_mut().unwrap().message = Some(format!("progress-{index:02}"));
@@ -4434,7 +4454,7 @@ mod tests {
     // Behaviour: rows from an origin no Host names wait for one, and progress meanwhile projects
     // nothing. The Host naming it projects them with their latest state, and later progress
     // events return to one-key work.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn rows_from_an_origin_appear_once_a_host_names_it() {
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(32);
@@ -4442,7 +4462,7 @@ mod tests {
         let origin = flotilla_protocol::NodeId::new("first-root");
         let mut first = ReadResourceObject {
             object: convoy_with_vessel("buffered").await,
-            provenance: ResourceProvenance::Replica { origin_root: origin.clone(), last_synced_at: Utc::now() },
+            provenance: ResourceProvenance::Replica { origin_root: origin.clone(), last_synced_at: flotilla_resources::clock::now() },
         };
         aggregator.replace_replica_convoys(vec![first.clone()]).await;
         assert!(state.result_set().await.rows.as_convoys().unwrap().is_empty());
@@ -4455,7 +4475,7 @@ mod tests {
 
         let host = ReadResourceObject {
             object: named_host("first-root", "first-host"),
-            provenance: ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() },
+            provenance: ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_resources::clock::now() },
         };
         assert!(aggregator.apply_host_event(ReadWatchEvent::Added(host)), "a Host naming a node changes the hosts");
         aggregator.hosts_changed().await.expect("rows projected");
@@ -4599,12 +4619,12 @@ mod tests {
             .expect("set scripted terminal session status")
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn repository_catalog_reads_replicas_and_retains_other_origins_after_deletion() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let repository = repository_object("https://github.com/flotilla-org/remote-only").await;
         let key = repository.spec.key();
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let writer = backend.replica_writer::<Repository>(flotilla_protocol::NodeId::new("feta-root"), "flotilla");
         writer.apply(WatchEvent::Added(repository.clone()), now).await.expect("replicate repository");
         let state = AggregatorProjectionState::new();
@@ -4745,7 +4765,7 @@ mod tests {
             .expect("create scripted checkout")
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_projection_presents_role_identity_instead_of_record_name() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(1);
@@ -4764,7 +4784,7 @@ mod tests {
         assert_eq!(row.resource.name, "convoy-0123456789abcdef");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_repo_fact_comes_from_single_repository_knowledge() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(1);
@@ -4781,7 +4801,7 @@ mod tests {
         assert_eq!(row.repo, Some(flotilla_protocol::RepoKey("flotilla-org/flotilla".to_string())));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn checkout_for_missing_convoy_is_an_attention_condition() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(1);
@@ -4814,7 +4834,7 @@ mod tests {
         assert_eq!(row.attention_reason, None);
 
         let mut deleting_convoy = convoy;
-        deleting_convoy.metadata.deletion_timestamp = Some(Utc::now());
+        deleting_convoy.metadata.deletion_timestamp = Some(flotilla_resources::clock::now());
         aggregator.apply_convoy_event(WatchEvent::Modified(deleting_convoy)).await;
 
         let result = state.result_set_for(&QueryId::Checkouts { scope: None }).await.expect("checkout result set during convoy teardown");
@@ -4823,7 +4843,7 @@ mod tests {
         assert_eq!(row.attention_reason, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_convoy_remains_projected_until_reaping_finishes() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(1);
@@ -4836,7 +4856,7 @@ mod tests {
         });
         aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
 
-        convoy.metadata.deletion_timestamp = Some(Utc::now());
+        convoy.metadata.deletion_timestamp = Some(flotilla_resources::clock::now());
         aggregator.apply_convoy_event(WatchEvent::Modified(convoy.clone())).await;
 
         let result = state.result_set().await;
@@ -4852,7 +4872,7 @@ mod tests {
         assert!(result.rows.as_convoys().expect("convoy rows").is_empty(), "a reaped convoy must leave the projection");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reclaim_refusal_attention_marks_convoy_for_attention_with_reason() {
         let state = AggregatorProjectionState::new();
         let (event_tx, mut event_rx) = broadcast::channel(8);
@@ -4886,7 +4906,7 @@ mod tests {
         assert_eq!(row.message.as_deref(), Some(reason));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn awareness_repository_groups_exclude_observed_checkouts() {
         // #1758 deliberately removes repository-keyed pseudo-groups created
         // solely from observed checkouts; only the real independent remains.
@@ -4924,7 +4944,7 @@ mod tests {
         assert_eq!(labels, ["changedirection/reticulate"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_awareness_excludes_other_hosts_checkout_repository_groups() {
         // Other hosts' adopted checkouts' repositories are observation inputs, not real
         // Projects, so they must not create awareness tree nodes.
@@ -5005,7 +5025,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_row_insert_and_removal_update_global_and_scoped_queries() {
         let state = AggregatorProjectionState::new();
         let scoped_query = QueryId::Convoys { scope: Some(QueryScope::new("flotilla", "roadmap")) };
@@ -5016,7 +5036,7 @@ mod tests {
         let mut unrelated_convoy = convoy_with_branch("convoy-b").await;
         unrelated_convoy.spec.project_ref = "other".into();
         let mut deleting_convoy = convoy.clone();
-        deleting_convoy.metadata.deletion_timestamp = Some(Utc::now());
+        deleting_convoy.metadata.deletion_timestamp = Some(flotilla_resources::clock::now());
         let durable_convoys = ScriptedSource::new(
             vec![empty_list()],
             vec![Ok(WatchStream::new(
@@ -5082,12 +5102,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn soft_deleting_convoy_remains_in_rows_and_salience() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let (mut aggregator, _engine) = with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Landed).work_phase(ResourceWorkPhase::Complete).call();
         convoy.metadata.deletion_timestamp = Some(now);
         aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
@@ -5138,7 +5158,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: Utc::now(),
+                creation_timestamp: flotilla_resources::clock::now(),
                 merge: None,
             },
             spec: ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
@@ -5207,7 +5227,7 @@ mod tests {
             let provenance = if remote {
                 let origin_root = flotilla_protocol::NodeId::new("remote-origin");
                 aggregator.origin_hosts.insert(origin_root.clone(), HostName::new("local"));
-                ResourceProvenance::Replica { origin_root, last_synced_at: Utc::now() }
+                ResourceProvenance::Replica { origin_root, last_synced_at: flotilla_resources::clock::now() }
             } else {
                 ResourceProvenance::Local
             };
@@ -5237,7 +5257,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_environment_kind_follows_observed_fulfilment_kind_and_withdraws_on_deletion() {
         for (realisation, expected) in [
             (FulfilmentRealisation::HostDirect, EnvironmentKind::Direct),
@@ -5259,12 +5279,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn landing_reason_only_describes_landing_phases() {
         for phase in [ResourceConvoyPhase::Active, ResourceConvoyPhase::Landing, ResourceConvoyPhase::Landed] {
             let mut convoy = convoy_with_work().convoy_phase(phase).call();
             convoy.status.as_mut().expect("status").landing_entry = Some(flotilla_resources::LandingEntry {
-                entered_at: Utc::now(),
+                entered_at: flotilla_resources::clock::now(),
                 claims: vec![flotilla_resources::LandingClaim::builder()
                     .vessel("work".into())
                     .role("coder".into())
@@ -5314,7 +5334,7 @@ mod tests {
     // Environment loss is recoverable and blocked, never provisioning or failed.
     // Both local and replicated vessel evidence must show the cause before the
     // convoy's asynchronous work roll-up has caught up.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn lost_vessel_readiness_is_recoverable_and_explains_the_cause() {
         use flotilla_protocol::result_set::ReadinessState;
         use flotilla_resources::{VesselPhase, VesselSpec, VesselStatus};
@@ -5330,7 +5350,7 @@ mod tests {
                 let provenance = if remote {
                     let origin = flotilla_protocol::NodeId::new("remote-origin");
                     aggregator.origin_hosts.insert(origin.clone(), HostName::new("kiwi"));
-                    ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() }
+                    ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_resources::clock::now() }
                 } else {
                     ResourceProvenance::Local
                 };
@@ -5394,7 +5414,7 @@ mod tests {
             let provenance = if remote {
                 let origin = flotilla_protocol::NodeId::new("remote-origin");
                 aggregator.origin_hosts.insert(origin.clone(), host.clone());
-                ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() }
+                ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_store_testkit::fixed_now() }
             } else {
                 ResourceProvenance::Local
             };
@@ -5453,7 +5473,7 @@ mod tests {
                 };
                 reads.set(crate::ports::ProvisioningKind::Checkout, "checkout-a", checkout);
                 let reading = match op {
-                    1 | 6 => Some(LifecycleReading::Retrying { failures: 1, next: Utc::now(), cause }),
+                    1 | 6 => Some(LifecycleReading::Retrying { failures: 1, next: flotilla_store_testkit::fixed_now(), cause }),
                     2 => Some(LifecycleReading::GaveUp { cause }),
                     3 => Some(LifecycleReading::Ready { identity: "/work/ops".into() }),
                     4 => None,
@@ -5707,7 +5727,7 @@ mod tests {
         let provenance = if remote {
             let origin = flotilla_protocol::NodeId::new("remote-origin");
             aggregator.origin_hosts.insert(origin.clone(), host.clone());
-            ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() }
+            ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_store_testkit::fixed_now() }
         } else {
             ResourceProvenance::Local
         };
@@ -5767,7 +5787,7 @@ mod tests {
     // Behaviour (#3629 layer 4, #3108): the engine's reading of a checkout it holds for the convoy
     // at the vessel's home (a replica's origin root) decides its readiness; one held at another
     // home is not the vessel's, and a read that fails blocks the vessel.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn engine_readings_decide_checkout_readiness() {
         use flotilla_protocol::{result_set::ReadinessState, LifecycleReading};
 
@@ -5809,7 +5829,7 @@ mod tests {
     // Behaviour (#3629 layer 4, #3731 review, #3108): a worktree's clone is read from the engine
     // too, at its checkout's home (here, for a local checkout); it blocks the vessel beside its
     // checkout.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn engine_readings_decide_clone_readiness() {
         use flotilla_protocol::{result_set::ReadinessState, LifecycleReading};
 
@@ -5840,7 +5860,7 @@ mod tests {
 
     // Behaviour (#3108): a vessel's change, and a change to a checkout held for one convoy, project
     // only the convoys they touch, and read the engine as much at 16 convoys as at 2.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_change_reads_the_engine_flat_as_convoys_grow() {
         use flotilla_resources::{checkout_records::CheckoutChange, VesselPhase, VesselSpec, VesselStatus};
         use flotilla_store::load_metrics::{measure, ReadCounts};
@@ -5912,7 +5932,7 @@ mod tests {
     // Behaviour (stale needs_you on landed convoys): a crew session's change, a change in the
     // environment it runs in and the fulfilment kind placing its vessel each project only the convoy they touch, so a busy fleet's convoy events are not queued
     // behind whole projections.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_convoys_own_inputs_project_it_alone() {
         use flotilla_resources::{VesselPhase, VesselSpec, VesselStatus};
         use flotilla_store::load_metrics::measure;
@@ -6143,7 +6163,7 @@ mod tests {
 
     // #1961: Active plus pending agent work must remain provisioning, even
     // when the workflow has reached Running. Dormant handoff roles are excluded.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pending_agent_readiness_clears_when_crew_starts() {
         use flotilla_protocol::result_set::ReadinessState;
         use flotilla_resources::{CrewWorkPhase, CrewWorkState, Selector};
@@ -6174,7 +6194,7 @@ mod tests {
 
     // Terminal convoys report no working crew surface, with or without a
     // frozen workflow or stale crew phases from previous-generation records.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn terminal_convoy_has_no_working_crew_surface() {
         use flotilla_resources::{CrewWorkPhase, CrewWorkState};
         for convoy_phase in [ResourceConvoyPhase::Abandoned, ResourceConvoyPhase::Landed, ResourceConvoyPhase::Failed] {
@@ -6201,7 +6221,7 @@ mod tests {
                             None,
                             "terminal-abandoned-coder",
                             flotilla_protocol::AgentActivity::Working,
-                            Utc::now(),
+                            flotilla_resources::clock::now(),
                         )
                         .await;
                         let source = ReadResourceObject { object: session, provenance: ResourceProvenance::Local };
@@ -6218,7 +6238,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn terminal_work_is_not_completable() {
         for phase in [ResourceWorkPhase::Complete, ResourceWorkPhase::Failed, ResourceWorkPhase::Cancelled] {
             let vessel = emitted_vessel(convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(phase).call()).await;
@@ -6227,7 +6247,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn work_missing_from_status_is_not_completable() {
         let vessel = emitted_vessel(convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).call()).await;
 
@@ -6236,7 +6256,7 @@ mod tests {
 
     // A vessel row's launch facts are its Vessel's: the stances, image and environment it runs
     // with, and the limits it was configured with.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_rows_read_launch_facts_from_their_vessel() {
         use flotilla_resources::{Stance, VesselPhase, VesselSpec, VesselStatus};
         let (events, _) = broadcast::channel(16);
@@ -6294,7 +6314,7 @@ mod tests {
 
     // #2650: launch facts come from the matching observed session, including
     // replicas; a configured launch model may remain unknown.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_crew_launch_facts_follow_session_provenance() {
         for remote in [false, true] {
             for model in [None, Some("gpt-6.1-sol".to_string())] {
@@ -6306,7 +6326,7 @@ mod tests {
                 let provenance = if remote {
                     let origin = flotilla_protocol::NodeId::new("remote-placement");
                     aggregator.origin_hosts.insert(origin.clone(), host.clone());
-                    ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() }
+                    ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_resources::clock::now() }
                 } else {
                     ResourceProvenance::Local
                 };
@@ -6343,7 +6363,7 @@ mod tests {
     // #4021: a vessel on an SSH host is acted on by the Host's
     // declared owning daemon, which writes every record about it. Joins use
     // that daemon; the machine the vessel runs on is information only.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_on_ssh_host_joins_records_through_its_owning_daemon() {
         use flotilla_protocol::{result_set::ReadinessState, CanonicalHostId, PlacementDecision, PlacementTargetHost};
         use flotilla_resources::{HostConnection, HostSpec, VesselPhase, VesselSpec, VesselStatus};
@@ -6361,7 +6381,7 @@ mod tests {
             );
             let origin = flotilla_protocol::NodeId::new("udder-node");
             aggregator.origin_hosts.insert(origin.clone(), HostName::new("udder"));
-            let provenance = ResourceProvenance::Replica { origin_root: origin, last_synced_at: Utc::now() };
+            let provenance = ResourceProvenance::Replica { origin_root: origin, last_synced_at: flotilla_resources::clock::now() };
             for (name, display_name, connection) in [
                 ("host-udder", "udder", HostConnection::Daemon),
                 ("host-b1", "b1", HostConnection::SshHost { owning_daemon: "host-udder".into(), destination: "b1.lan".into() }),
@@ -6413,9 +6433,15 @@ mod tests {
             session.spec.role = "coder".into();
             session.metadata.labels =
                 BTreeMap::from([(CONVOY_LABEL.into(), convoy.metadata.name.clone()), (VESSEL_LABEL.into(), "implement".into())]);
-            home_heard(&mut aggregator, "udder-node", Utc::now()).await;
-            agent_reports(&mut aggregator, Some("udder-node"), "terminal-ssh-coder", flotilla_protocol::AgentActivity::Working, Utc::now())
-                .await;
+            home_heard(&mut aggregator, "udder-node", flotilla_resources::clock::now()).await;
+            agent_reports(
+                &mut aggregator,
+                Some("udder-node"),
+                "terminal-ssh-coder",
+                flotilla_protocol::AgentActivity::Working,
+                flotilla_resources::clock::now(),
+            )
+            .await;
             let session = ReadResourceObject { object: session, provenance };
             aggregator.replace_replica_sessions(vec![session]).await;
             aggregator.apply_convoy_event(WatchEvent::Added(convoy.clone())).await;
@@ -6440,7 +6466,7 @@ mod tests {
 
     // #4021: Host heartbeats do not reproject vessel rows; a change to the
     // declared authority (display name, connection) or a removal does.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn host_events_report_authority_changes_only() {
         use flotilla_resources::{HostConnection, HostSpec, HostStatus};
         let (events, _) = broadcast::channel(8);
@@ -6460,7 +6486,7 @@ mod tests {
             .expect("host");
         assert!(aggregator.apply_host_event(ReadWatchEvent::Added(read(host.clone()))));
 
-        host.status = Some(HostStatus { heartbeat_at: Some(Utc::now()), ..Default::default() });
+        host.status = Some(HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() });
         assert!(!aggregator.apply_host_event(ReadWatchEvent::Modified(read(host.clone()))), "heartbeat");
 
         host.spec.connection = HostConnection::SshHost { owning_daemon: "host-feta".into(), destination: "b1.lan".into() };
@@ -6471,7 +6497,7 @@ mod tests {
         assert_eq!(aggregator.acting_daemon("host-b1"), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn non_terminal_work_is_completable() {
         for phase in [ResourceWorkPhase::Pending, ResourceWorkPhase::Ready, ResourceWorkPhase::Launching, ResourceWorkPhase::Running] {
             let vessel = emitted_vessel(convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(phase).call()).await;
@@ -6528,7 +6554,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn restart_relist_removes_local_rows_missing_from_stores() {
         let durable = ResourceBackend::new(InMemoryBackend::default());
         let state = AggregatorProjectionState::new();
@@ -6572,7 +6598,7 @@ mod tests {
         let _ = task.await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_convoy_watch_relists_its_source_and_removes_missed_deletion() {
         let stale = convoy_object("deleted-while-watch-expired").await;
         let durable_convoys = Arc::new(ScriptedSource::new(
@@ -6605,7 +6631,7 @@ mod tests {
         let _ = task.await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_session_watch_relists_its_source_and_removes_missed_deletion() {
         let stale = session_object("deleted-while-watch-expired").await;
         let durable_convoys = Arc::new(ScriptedSource::<Convoy>::new(vec![empty_list()], vec![Ok(pending_watch())]));
@@ -6655,7 +6681,7 @@ mod tests {
         let _ = task.await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expiry_between_list_and_watch_relists_before_publishing_source_snapshot() {
         let stale = convoy_object("deleted-before-watch-started").await;
         let durable_convoys = Arc::new(ScriptedSource::new(
@@ -6690,7 +6716,7 @@ mod tests {
         let _ = task.await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn non_expiry_watch_error_still_exits_aggregator() {
         let durable_convoys = ScriptedSource::<Convoy>::new(vec![empty_list()], vec![Ok(failing_watch("convoy watch failed"))]);
         let state = AggregatorProjectionState::new();
@@ -6772,7 +6798,7 @@ mod project_parent_tests {
 
     // #2718: a fleet designation watch projects implicit parents, and an
     // explicit intermediate Project is published using the shared resolver.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn designation_watch_rebuilds_project_parents() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         for (name, parent) in [("root", None), ("group", None), ("child", Some("group"))] {
@@ -6819,7 +6845,6 @@ mod project_parent_tests {
 
 #[cfg(test)]
 mod hold_attention_tests {
-    use chrono::Utc;
 
     use super::*;
 
@@ -6849,7 +6874,7 @@ mod hold_attention_tests {
     // #3079: terminal rows ignore delivery attention while preserving unrelated
     // attention and durable refusal history. Exhaust all terminal and non-terminal phases,
     // explicit/legacy holds, and shared delivery/unrelated/empty attention slots.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn terminal_delivery_attention_projection() {
         use flotilla_resources::ConvoyAttention;
         for phase in [
@@ -6876,7 +6901,7 @@ mod hold_attention_tests {
                     let mut convoy = super::tests::convoy_with_vessel("held").await;
                     let status = convoy.status.as_mut().expect("status");
                     status.phase = phase;
-                    let now = Utc::now();
+                    let now = flotilla_resources::clock::now();
                     let attention =
                         ConvoyAttention { source: "actionable-review".into(), reason: "three consecutive refusals".into(), raised_at: now };
                     status.attention = source.map(|source| ConvoyAttention { source: source.into(), ..attention.clone() });
@@ -6903,7 +6928,7 @@ mod hold_attention_tests {
 
     // #2758: persistent holds remain in attention views even if an unrelated
     // reconciler clears the shared attention slot; the reason survives too.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn persisted_hold_survives_attention_slot_clear() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
@@ -6917,7 +6942,7 @@ mod hold_attention_tests {
                 hold: Some(flotilla_resources::ConvoyAttention {
                     source: "checks-settled".into(),
                     reason: "episode limit".into(),
-                    raised_at: Utc::now(),
+                    raised_at: flotilla_resources::clock::now(),
                 }),
                 ..Default::default()
             },

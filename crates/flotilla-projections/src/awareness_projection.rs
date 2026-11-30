@@ -439,7 +439,7 @@ mod tests {
                 state: IssueState::Open,
                 labels: vec![],
                 assignees: vec![],
-                as_of: Utc::now(),
+                as_of: flotilla_store_testkit::fixed_now(),
                 observed_at: None,
                 provider_name: "github".into(),
                 provider_display_name: "GitHub".into(),
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn awareness_state_distinguishes_projection_truncation_from_source_pagination() {
         let source_state = ResultSetState {
-            demand: Some(flotilla_protocol::DemandBackedMetadata { as_of: Utc::now(), has_more: false }),
+            demand: Some(flotilla_protocol::DemandBackedMetadata { as_of: flotilla_store_testkit::fixed_now(), has_more: false }),
             conditions: vec![],
             truncated: false,
         };

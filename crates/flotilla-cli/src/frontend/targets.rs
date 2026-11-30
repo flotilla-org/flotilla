@@ -308,7 +308,7 @@ mod tests {
     // #1769: CLI preflight resolves aliases and slugs to the same Repository key,
     // and cwd is optional outside observed checkouts; no path is adopted by lookup.
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cli_repository_preflight_uses_durable_identity() {
         use std::sync::Arc;
 

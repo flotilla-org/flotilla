@@ -109,7 +109,7 @@ fn query_cursors_use_known_sequences() {
 
 // #3244: the socket reader repairs only the gapped query and keeps sibling
 // delta delivery alive. This peer stands in for the daemon message boundary.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn socket_gap_recovery_requests_one_query_and_keeps_sibling_deltas() {
     use flotilla_protocol::result_set::{QueryChanges, ResultDelta, ResultSet, Rows};
 

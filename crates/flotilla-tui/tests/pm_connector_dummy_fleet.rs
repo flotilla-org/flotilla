@@ -33,12 +33,14 @@ use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject, TerminalSession, T
 #[derive(Default)]
 struct Sink {
     patches: Mutex<Vec<MetadataPatch>>,
+    published: tokio::sync::Notify,
 }
 
 #[async_trait]
 impl PatchSink for Sink {
     async fn send(&self, patch: &MetadataPatch) -> Result<(), String> {
         self.patches.lock().expect("patches").push(patch.clone());
+        self.published.notify_waiters();
         Ok(())
     }
 }
@@ -80,11 +82,14 @@ impl Sink {
     ) -> BTreeMap<String, MetadataValue> {
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {
+                let published = self.published.notified();
+                tokio::pin!(published);
+                published.as_mut().enable();
                 let facts = self.facts(target);
                 if done(&facts) {
                     return facts;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                published.await;
             }
         })
         .await
@@ -127,8 +132,14 @@ async fn every_live_local_row_publishes_one_entity_under_its_hosts_address() {
     let expected: BTreeSet<String> =
         launches.iter().map(|launch| entity::convoy(fleet.host_name().as_str(), launch).expect("valid address").id).collect();
     tokio::time::timeout(Duration::from_secs(120), async {
-        while sink.entities("convoy").is_empty() || sink.entities("vessel").is_empty() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        loop {
+            let published = sink.published.notified();
+            tokio::pin!(published);
+            published.as_mut().enable();
+            if !sink.entities("convoy").is_empty() && !sink.entities("vessel").is_empty() {
+                break;
+            }
+            published.await;
         }
     })
     .await

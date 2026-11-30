@@ -80,6 +80,7 @@ async fn successful_connection_contract(stream: UnixStream, surface: SurfaceDecl
     assert!(read_message(&mut reader).await.is_none(), "dropping the client must close its stream");
 }
 
+// Real clock on purpose: the daemon-bridge and CLI are real subprocesses and sockets the paused runtime cannot see, so its bounds are real seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_and_ssh_share_hello_surface_request_and_teardown_contract() {
     for ssh in [false, true] {
@@ -117,6 +118,7 @@ async fn local_and_ssh_share_hello_surface_request_and_teardown_contract() {
     }
 }
 
+// Real clock on purpose: the daemon-bridge and CLI are real subprocesses and sockets the paused runtime cannot see, so its bounds are real seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incompatible_remote_daemon_is_one_failed_cli_attempt() {
     let directory = TestSocketDir::new();
@@ -176,6 +178,7 @@ async fn absent_remote_daemon_does_not_touch_local_daemon_state() {
 // The real installer CLI must reject an incompatible wire generation in one
 // attempt, retaining the socket and creating no daemon state. A protocol stand-in
 // occupies only the socket boundary; child-process execution exercises re-exec.
+// Real clock on purpose: the CLI is a real subprocess and sockets the paused runtime cannot see, so its bounds are real seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
     use std::sync::{

@@ -200,7 +200,7 @@ mod tests {
     }
 
     // A failed pending lookup task must surface an error to the watch consumer.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn watch_lookup_reports_task_panic() {
         let error = super::complete_watch_lookup(async {
             tokio::task::yield_now().await;

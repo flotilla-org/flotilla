@@ -335,7 +335,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn concurrent_repo_projections_share_one_account_wide_agent_fetch() {
         let http = Arc::new(CountingCursorHttp { calls: AtomicUsize::new(0) });
         let agent = CursorCodingAgent::new("cursor".into(), "test-key".into(), http.clone());

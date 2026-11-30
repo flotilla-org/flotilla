@@ -672,7 +672,7 @@ mod tests {
             std::fs::write(session.join("session.cast"), "recovery evidence").expect("recording");
             std::fs::write(session.join(".flotilla-recovered"), "").expect("retention marker");
         }
-        let old = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         for id in ["expired", "live"] {
             std::fs::File::open(daemon.join("sessions").join(id).join(".flotilla-recovered"))
                 .expect("open marker")
@@ -1237,6 +1237,7 @@ mod tests {
         use flotilla_provider_runtime::CommandOutput;
         let draft = "--keep my 'draft'\nwith \\ and spaces ";
         for (recent, clear_matches) in [(true, false), (false, false), (false, true)] {
+            // The predicate under test compares the stamp with the system clock, so a recent input is stamped from it.
             let inspection = serde_json::json!({"last_controller_input_at": if recent { Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64) } else { None }, "recognizer":{"observation":{"roles":[{"role":"composer","value":draft}]}}});
             let mut outputs = vec![Ok(CommandOutput { stdout: inspection.to_string(), stderr: String::new(), exit_code: Some(0) })];
             if !recent {

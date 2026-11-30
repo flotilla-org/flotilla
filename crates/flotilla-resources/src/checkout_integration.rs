@@ -91,7 +91,6 @@ pub fn remote_ref_for_branch(branch: &str) -> String {
 mod tests {
     use super::*;
     use crate::{ConvoyRepositorySpec, ConvoySpec, ConvoyStatus};
-    use chrono::Utc;
     fn lab_forge() -> crate::ForgeSpec {
         crate::ForgeSpec::builder()
             .forge_id("lab".into())
@@ -113,7 +112,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: Utc::now(),
+                creation_timestamp: crate::clock::fixed(),
                 merge: None,
             },
             spec,
@@ -168,7 +167,7 @@ mod tests {
             },
             flotilla_protocol::Relationship::Produces,
             crate::SubjectDiscoverySource::Claim,
-            Utc::now(),
+            crate::clock::fixed(),
         );
         convoy.status = Some(status);
         let forge = lab_forge();

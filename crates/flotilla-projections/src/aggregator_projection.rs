@@ -560,7 +560,6 @@ fn merged_issue_state(issue_sets: &[(QueryScope, ResultSet)]) -> ResultSetState 
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use flotilla_protocol::{
         AwarenessKind, DemandBackedMetadata, Issue, IssueRef, IssueSource, IssueState, QueryCursor, ResultSetState, Rows,
     };
@@ -598,7 +597,7 @@ mod tests {
                 state: IssueState::Open,
                 labels: vec![],
                 assignees: vec![],
-                as_of: Utc::now(),
+                as_of: flotilla_store_testkit::fixed_now(),
                 observed_at: None,
                 provider_name: "github".into(),
                 provider_display_name: "GitHub".into(),
@@ -606,7 +605,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_awareness_subscription_demands_project_issue_windows() {
         let state = AggregatorProjectionState::new();
         let project = scope("roadmap");
@@ -627,7 +626,7 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_awareness_subscription_retracts_removed_project_issue_windows_but_preserves_explicit_demand() {
         let state = AggregatorProjectionState::new();
         let retained = scope("retained");
@@ -656,7 +655,7 @@ mod tests {
         assert_eq!(state.subscribe_demand().borrow().keys().cloned().collect::<HashSet<_>>(), HashSet::from([removed_issues]));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_awareness_groups_loaded_project_issues_under_projects() {
         let state = AggregatorProjectionState::new();
         let project = scope("roadmap");
@@ -674,7 +673,7 @@ mod tests {
             generation,
             vec![issue_row("flotilla-org/flotilla", "862")],
             ResultSetState {
-                demand: Some(DemandBackedMetadata { as_of: Utc::now(), has_more: false }),
+                demand: Some(DemandBackedMetadata { as_of: flotilla_resources::clock::now(), has_more: false }),
                 conditions: vec![],
                 truncated: false,
             },
@@ -690,7 +689,7 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn awareness_omits_observed_checkouts_while_scoped_checkout_queries_remain_available() {
         let state = AggregatorProjectionState::new();
         let project = scope("roadmap");
@@ -721,7 +720,7 @@ mod tests {
         assert_eq!(scoped.rows.as_checkouts().expect("checkout rows"), &[checkout]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_awareness_emits_every_catalogued_project_including_empty_projects() {
         let state = AggregatorProjectionState::new();
         let active = scope("active");
@@ -748,7 +747,7 @@ mod tests {
         assert!(empty_node.entries.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn awareness_result_set_keeps_live_convoy_when_terminal_history_exceeds_entry_limit() {
         let state = AggregatorProjectionState::new();
         let mut rows = (0..4)
@@ -773,7 +772,7 @@ mod tests {
         assert!(rows[0].entries.iter().any(|entry| entry.label == "live"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_result_sets_filter_by_optional_project_scope_without_changing_the_global_set() {
         let state = AggregatorProjectionState::new();
         let roadmap = convoy_row("flotilla", "roadmap-work", "roadmap");
@@ -793,7 +792,7 @@ mod tests {
         assert_eq!(global.rows.as_convoys().expect("global convoy rows").len(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn scoped_convoy_snapshots_advance_only_when_projected_rows_change() {
         let state = AggregatorProjectionState::new();
         let query = QueryId::Convoys { scope: Some(scope("roadmap")) };
@@ -910,7 +909,7 @@ mod tests {
     // #2775: one project change must not evaluate unrelated presentation scopes.
     // Fixed load: 32 scopes, two presentation subscribers per scope, 512 convoys,
     // and 100 sequential updates. Cache sequence advancement measures evaluations.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn scoped_convoy_subscription_load() {
         let state = AggregatorProjectionState::new();
         {
@@ -928,7 +927,7 @@ mod tests {
             }
             state.result_set_for(&query).await.expect("initial scoped snapshot");
         }
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let mut evaluations = 0;
         for update in 0..100 {
             {
@@ -946,7 +945,7 @@ mod tests {
         assert_eq!(evaluations, 100, "only the affected scope should be evaluated");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_result_set_includes_terminal_records_until_they_are_deleted() {
         let state = AggregatorProjectionState::new();
         let active = convoy_row("flotilla", "active", "roadmap");
@@ -969,7 +968,7 @@ mod tests {
         assert_eq!(result.rows.as_convoys().expect("convoy rows"), &[active, failed, landed, landing]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn empty_project_catalog_changes_advance_awareness_sequence() {
         let state = AggregatorProjectionState::new();
         state.write().await.seq = 10;
@@ -982,7 +981,7 @@ mod tests {
         assert_eq!(after.rows.as_awareness().expect("awareness rows").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn scoped_awareness_filters_convoys_by_project_namespace() {
         let state = AggregatorProjectionState::new();
         let project = scope_in("team-a", "roadmap");
@@ -1004,7 +1003,7 @@ mod tests {
         assert!(rows[0].refs.contains(&matching.resource));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn salience_only_changes_advance_awareness_sequence() {
         let state = AggregatorProjectionState::new();
         let query_scope = Some(scope("roadmap"));
@@ -1016,7 +1015,7 @@ mod tests {
                     raised: vec![RaisedFact {
                         target: ResourceRef::new("flotilla.work/v1", "Project", "flotilla", "roadmap"),
                         escalated: false,
-                        as_of: Utc::now(),
+                        as_of: flotilla_resources::clock::now(),
                     }],
                     ..SalienceFacts::default()
                 })

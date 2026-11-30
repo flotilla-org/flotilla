@@ -1,4 +1,5 @@
 //! Bounded subprocess ownership shared by opt-in terminal acceptance fixtures.
+//! Real clock throughout: the deadlines bound real child processes, which no virtual time reaches.
 use std::{
     io::{Read, Seek, SeekFrom},
     process::{Child, Command, Output},

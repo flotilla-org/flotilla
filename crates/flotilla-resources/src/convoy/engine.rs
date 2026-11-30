@@ -404,8 +404,6 @@ pub fn engine_name(convoy: &ResourceObject<Convoy>) -> Result<String, String> {
 mod tests {
     use std::sync::Mutex;
 
-    use chrono::Utc;
-
     use super::*;
     use crate::{
         promises::{Promise, PromiseKind, PromiseSource, PromiseState},
@@ -561,7 +559,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: Utc::now(),
+                creation_timestamp: crate::clock::fixed(),
                 merge: None,
             },
             spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("flotilla".to_string()).build(),
@@ -582,7 +580,10 @@ mod tests {
 
         let replica = ReadResourceObject {
             object: convoy("c"),
-            provenance: ResourceProvenance::Replica { origin_root: flotilla_protocol::NodeId::new("home-b"), last_synced_at: Utc::now() },
+            provenance: ResourceProvenance::Replica {
+                origin_root: flotilla_protocol::NodeId::new("home-b"),
+                last_synced_at: crate::clock::fixed(),
+            },
         };
         assert_eq!(viewed_read(&on, &replica).expect("read").status.expect("status").promises, kept());
         assert_eq!(*engine.asked.lock().expect("asked"), vec![None, None, Some("home-b".to_owned())]);

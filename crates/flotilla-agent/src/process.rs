@@ -285,7 +285,6 @@ mod tests {
                 std::fs::write(path, "42\n").expect("receipt");
             }
             let runner = CountingRunner::default();
-            let baseline = Instant::now();
             for path in &paths {
                 assert_eq!(
                     runner
@@ -301,18 +300,13 @@ mod tests {
                     "42"
                 );
             }
-            let baseline_time = baseline.elapsed();
             assert_eq!(runner.calls.swap(0, Ordering::SeqCst), count);
             let observer = ExitReceiptObserver::default();
-            let batched = Instant::now();
             for path in &paths {
                 assert_eq!(observer.observe("env", &runner, path.clone(), || async { Ok(paths.clone()) }).await.expect("batch"), Some(42));
             }
             let calls = runner.calls.load(Ordering::SeqCst);
-            eprintln!(
-                "sessions={count} baseline_calls={count} baseline={baseline_time:?} batch_calls={calls} batch={:?}",
-                batched.elapsed()
-            );
+            eprintln!("sessions={count} baseline_calls={count} batch_calls={calls}");
             assert_eq!(calls, count.div_ceil(128));
         }
     }

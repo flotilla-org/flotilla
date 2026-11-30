@@ -46,7 +46,7 @@ use flotilla_resources::{
     GENERATION_LABEL, PLACEMENT_SNAPSHOT_KIND, PROJECT_LABEL, ROLE_LABEL,
 };
 #[cfg(test)]
-use flotilla_resources::{HoldAct, InputMeta, RepositorySpec, SystemClock};
+use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
 use flotilla_store::{resolve_project_issue_sources, PlacementImageSourceStoreExt, ResolvedCascadeStoreExt, ResourceBackend, StoreQuery};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
@@ -4794,7 +4794,7 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     let repository_change_requests = Arc::new(RwLock::new(HashMap::new()));
     let brief_artifact_writer = Arc::new(RwLock::new(None));
     let admission_free_space_path = Arc::new(std::sync::RwLock::new(temp.path().to_path_buf()));
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
     let host_name = HostName::new("host");
     let admission = ConvoyAdmission::builder()
         .backend(resource_backend.clone())
@@ -4848,7 +4848,7 @@ pub async fn register_host_direct_kind(backend: &ResourceBackend, host: &str) {
     }];
     let status = flotilla_resources::HostStatus {
         capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers))].into_iter().collect(),
-        heartbeat_at: Some(chrono::Utc::now()),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
         ready: true,
         disk_free_bytes: Some(u64::MAX),
         admission_free_space_floor_bytes: Some(0),
@@ -5034,7 +5034,7 @@ mod tests {
 
     // Repository and cached request joins are one inventory read each; a missing
     // observation on the first repository must not cause point reads per member.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn observed_request_reads_are_bounded_across_repositories() {
         use flotilla_resources::{ChangeRequestSpec, RepositorySpec};
         let mut outcomes = Vec::new();
@@ -5092,7 +5092,7 @@ mod tests {
         assert_eq!(outcomes[0], outcomes[1]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn admission_brief_reads_are_bounded_across_vessels() {
         let mut outcomes = Vec::new();
         for (reuse, n) in [(false, 2), (false, 200), (true, 2), (true, 200)] {
@@ -5201,7 +5201,7 @@ mod tests {
 
     // Preparation captures capacity evidence; later native writes cannot silently
     // replace that evidence or add reads during the per-vessel capacity check.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn prepared_capacity_uses_captured_evidence() {
         use flotilla_resources::{HostSpec, HostStatus};
         for (captured, current) in [(100, 0), (0, 100)] {
@@ -5253,7 +5253,7 @@ mod tests {
 
     // Admission's frozen snapshot kinds live beside the live kinds but are never
     // candidates, even when one would be the minimal choice, nor pinnable.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn placement_snapshot_kinds_are_never_candidates() {
         let fixture = handler_contract_fixture().await;
         register_host_direct_kind(&fixture.backend, "host").await;
@@ -5291,7 +5291,7 @@ mod tests {
     }
 
     // A host whose Docker provider is not ready names why in the refusal of its Docker kinds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unready_docker_provider_refuses_its_kinds_with_the_reason() {
         use flotilla_protocol::provider::{
             CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
@@ -5416,7 +5416,7 @@ mod tests {
 
     // Admission prepares multiple vessels from one selected inventory per kind;
     // unrelated convoys/messages cannot add reads or decoded objects.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn admission_reads_and_decodes_stay_bounded() {
         use flotilla_resources::{ProjectRepositoryRole, ProjectRepositorySpec, RepositorySpec};
         let mut outcomes = Vec::new();
@@ -5552,7 +5552,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn observed_change_request_uses_injected_repository_query() {
         let engine = flotilla_engine_convoys_testkit::EngineHome::open("host");
         let backend = engine.backend().clone();
@@ -5639,7 +5639,7 @@ mod tests {
     // ADR 0062: a composed placement costs Held when the host inventory holds
     // the identity's built digest, RegistryPull when the build was pushed,
     // and Build while the build is absent, unfinished or lost.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn composed_image_cost_follows_the_identity_build() {
         use flotilla_provisioning_testkit::{image_build::ImageBuildFixture, Ending};
         use flotilla_resources::{ImageAcquisitionCost, ImageDelivery, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
@@ -5715,7 +5715,7 @@ mod tests {
 
     #[test]
     fn placement_tiebreak_orders_live_minimal_candidates_by_availability_then_cost() {
-        let now = chrono::Utc::now();
+        let now = flotilla_store_testkit::fixed_now();
         let needs = BTreeSet::new();
         let placement_tiebreak = PlacementTieBreak { needs: &needs, now };
         let candidate = |name: &str, cost_class, ready, sleeping_until, slots| {
@@ -5834,7 +5834,7 @@ mod tests {
 
     // Issue #3645: tracker labels are untrusted hints; malformed needs must
     // leave placement unchanged, while the same explicit --need is refused.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn invalid_issue_need_does_not_refuse_admission() {
         let fixture = handler_contract_fixture().await;
         let project = ProjectSpec::builder().display_name("Example".into()).build();
@@ -5860,7 +5860,7 @@ mod tests {
                 body: None,
                 state: flotilla_protocol::IssueState::Open,
                 labels: vec!["needs:multi-host".into()],
-                as_of: chrono::Utc::now(),
+                as_of: flotilla_resources::clock::now(),
             },
         };
         let mut composed = workflow.clone();
@@ -5885,7 +5885,7 @@ mod tests {
 
     // Placement matches every vessel's crew needs and policy independently.
     // Reversing vessel order cannot lend one vessel's provider to another.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn distinct_vessel_needs_freeze_distinct_provider_instances() {
         use flotilla_protocol::provider::{
             CheckoutStrategy, EgressEnforcement, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind,
@@ -5916,7 +5916,7 @@ mod tests {
                             capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers))]
                                 .into_iter()
                                 .collect(),
-                            heartbeat_at: Some(Utc::now()),
+                            heartbeat_at: Some(flotilla_resources::clock::now()),
                             ready: true,
                             ..Default::default()
                         }),
@@ -6189,7 +6189,7 @@ mod naming_tests {
     }
 
     // Explicit refers to the convoy name, even when its missing branch uses the fallback.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn explicit_name_with_failed_branch_generation_remains_explicit() {
         let environment = EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", "/bin/claude"));
         let ((names, source), logs) =
@@ -6238,7 +6238,7 @@ mod naming_tests {
     }
 
     // Missing admission collaborators report the specific availability reason and use fallback naming.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unavailable_environment_and_runner_keep_their_reasons() {
         let environment = EnvironmentBag::new();
         let config = ConfigStore::new(DaemonHostPath::new("/unused"), DaemonHostPath::new("/unused-state"));
@@ -6265,7 +6265,7 @@ mod naming_tests {
     }
 
     // Contract: missing API key and binary retain every factory's unmet requirements.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn missing_requirements_keep_all_probe_outcomes() {
         let ((names, source), logs) = capture_logs(tracing::Level::WARN, naming(EnvironmentBag::new(), Ok(String::new()), false)).await;
         assert!(logs.contains("WARN") && logs.contains("deterministic fallback used"), "{logs}");
@@ -6278,7 +6278,7 @@ mod naming_tests {
     }
 
     // Contract: CLI failures and invalid responses keep the utility and diagnostic; success and explicit names keep their source.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cli_generation_records_failures_and_sources() {
         let environment = EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", "/bin/claude"));
         for (response, expected) in [
