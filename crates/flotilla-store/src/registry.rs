@@ -13,7 +13,7 @@ use crate::{
     CredentialGrant, CredentialSpec, CrewDefaults, Environment, FleetDesignation, Forge, FulfilmentKind, Host, ImageBuild, ImageLayer,
     InputMeta, Issue, ManifestRoot, Message, ObjectMeta, OwnerReference, Project, ReadWatchEvent, ReplicaCursor, ReplicationClass,
     Repository, Resource, ResourceBackend, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel, WatchEvent,
-    WatchStart, WatchStream, WorkflowTemplate, WriterIdentity,
+    WatchStart, WorkflowTemplate, WriterIdentity,
 };
 
 pub const MANIFEST_WRITER_SOURCE: &str = "resource-manifest";
@@ -363,45 +363,18 @@ pub async fn delete_resource_kind(
     dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, delete_typed(backend, namespace, name).await)
 }
 
-/// What a dynamic watch is asked for.
-#[derive(Clone, Debug, Default)]
-struct DynamicWatchRequest {
-    /// Where to start; none lists the current members first.
-    pub start: Option<WatchStart>,
-    /// Every home's copies, with their provenance, rather than one per name.
-    pub include_replicas: bool,
-    /// Whether the stream carries `BOOKMARK` events, each with the resourceVersion a reader that
-    /// took every event before it resumes from. Only an engine-served kind sends them; a reader
-    /// that resumes keeps the newest bookmark or list cursor, never an object's resourceVersion.
-    pub bookmarks: bool,
-}
-
-/// A watch of `requested_kind` as `request` asks.
-async fn watch_resource_kind_with(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    request: DynamicWatchRequest,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    let DynamicWatchRequest { start, include_replicas, bookmarks } = request;
-    let resource = lookup_resource_kind(requested_kind)?.resource;
-    match include_replicas {
-        true => dispatch_resource_kind!(resource, watch_typed_including_replicas(backend, namespace, start, bookmarks).await),
-        false => dispatch_resource_kind!(resource, watch_typed(backend, namespace, start, bookmarks).await),
-    }
-}
-
 /// A merged-view bootstrap: register local and replica streams before reading
 /// the initial members. Consumers apply `initial` once, then every queued stream
-/// event in order (including deletions). An engine-served kind's cursor is its
-/// position, which [`watch_resource_kind_including_replicas_from`] resumes from;
-/// any other kind's overlay cursor is descriptive only. Reconnect with a fresh snapshot.
+/// event in order (including deletions). Reconnect with a fresh snapshot.
 pub async fn watch_resource_kind_including_replicas(
     backend: &ResourceBackend,
     namespace: &str,
     requested_kind: &str,
 ) -> Result<DynamicResourceWatch, ResourceError> {
-    watch_resource_kind_with(backend, namespace, requested_kind, DynamicWatchRequest { include_replicas: true, ..Default::default() }).await
+    dispatch_resource_kind!(
+        lookup_resource_kind(requested_kind)?.resource,
+        watch_typed_including_replicas(backend, namespace, None, false).await
+    )
 }
 
 pub async fn apply_resource_document(
@@ -798,89 +771,6 @@ async fn retain_authoritative_name_tombstone<T: Resource>(
     Ok(write)
 }
 
-// Raw watch setup preserves the backend read deadline. Continuous consumers own
-// retry and cancellation; interactive callers must receive a bounded refusal.
-async fn watch_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_start: Option<WatchStart>,
-    bookmarks: bool,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    let resolver = backend.using::<T>(namespace);
-    let definitions = backend.definitions::<T>(namespace);
-    // An engine-served kind's watch carries its position, and bookmarks where asked.
-    let fed = match &requested_start {
-        Some(WatchStart::FromVersion(version) | WatchStart::FromVersionInGeneration { resource_version: version, .. }) => {
-            definitions.engine_watch_from_fed(version).await.map(|fed| fed.map(|stream| (version.clone(), stream)))
-        }
-        Some(WatchStart::Now) | None => definitions.engine_watch_fed().await.map(|fed| fed.map(|(_, position, stream)| (position, stream))),
-    };
-    if let Some(fed) = fed {
-        let (position, stream) = fed?;
-        let stream = fed_values(stream, bookmarks, typed_read_event_value::<T>);
-        let (resource_version, initial) = match requested_start {
-            Some(_) => (position, Vec::new()),
-            // Watched before the list: a change between the two is in the list, the stream or both,
-            // and a resume from the list's position names it again.
-            None => {
-                let listed = resolver.list().await?;
-                let initial = listed.items.iter().map(|object| watch_event_value("ADDED", object)).collect::<Result<Vec<_>, _>>()?;
-                (listed.resource_version, initial)
-            }
-        };
-        return Ok(DynamicResourceWatch {
-            kind: T::API_PATHS.kind.to_string(),
-            plural: T::API_PATHS.plural.to_string(),
-            namespace: namespace.to_string(),
-            resource_version,
-            generation: None,
-            initial,
-            stream,
-        });
-    }
-    let (resource_version, generation, initial, start) = match requested_start {
-        Some(start) => {
-            let resource_version = match &start {
-                WatchStart::Now => String::new(),
-                WatchStart::FromVersion(resource_version) => resource_version.clone(),
-                WatchStart::FromVersionInGeneration { resource_version, .. } => resource_version.clone(),
-            };
-            let generation = match &start {
-                WatchStart::FromVersionInGeneration { generation, .. } => Some(generation.clone()),
-                _ => None,
-            };
-            (resource_version, generation, Vec::new(), start)
-        }
-        None => {
-            let listed = resolver.list().await?;
-            let initial = listed.items.iter().map(|object| watch_event_value("ADDED", object)).collect::<Result<Vec<_>, _>>()?;
-            (listed.resource_version.clone(), listed.generation.clone(), initial, WatchStart::resuming_from(&listed))
-        }
-    };
-    let watch = resolver.watch(start).await?;
-    Ok(dynamic_watch::<T>(namespace, resource_version, generation, initial, watch))
-}
-
-fn dynamic_watch<T: Resource>(
-    namespace: &str,
-    resource_version: String,
-    generation: Option<String>,
-    initial: Vec<Value>,
-    watch: WatchStream<T>,
-) -> DynamicResourceWatch {
-    let stream_generation = watch.generation().map(ToOwned::to_owned).or(generation);
-    let stream = watch.map(|event| event.and_then(|event| typed_watch_event_value(&event))).boxed();
-    DynamicResourceWatch {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        resource_version,
-        generation: stream_generation,
-        initial,
-        stream,
-    }
-}
-
 async fn watch_typed_including_replicas<T: Resource>(
     backend: &ResourceBackend,
     namespace: &str,
@@ -1039,16 +929,6 @@ fn bookmark_value<T: Resource>(resource_version: &str) -> Value {
     })
 }
 
-/// A read event written as the one-copy watch writes it: the object, without its provenance.
-fn typed_read_event_value<T: Resource>(event: &ReadWatchEvent<T>) -> Result<Value, ResourceError> {
-    match event {
-        ReadWatchEvent::Added(read) => watch_event_value("ADDED", &read.object),
-        ReadWatchEvent::Modified(read) => watch_event_value("MODIFIED", &read.object),
-        ReadWatchEvent::Deleted(read) => watch_event_value("DELETED", &read.object),
-        ReadWatchEvent::DeletedByName { tombstone, .. } => Ok(json!({"type": "DELETED", "object": tombstone_value::<T>(tombstone)})),
-    }
-}
-
 fn read_watch_event_value<T: Resource>(event: &ReadWatchEvent<T>) -> Result<Value, ResourceError> {
     let (event_type, object) = match event {
         ReadWatchEvent::Added(object) => ("ADDED", object),
@@ -1068,15 +948,6 @@ fn read_watch_event_value<T: Resource>(event: &ReadWatchEvent<T>) -> Result<Valu
     Ok(json!({"type": event_type, "object": read_object_value(object)?}))
 }
 
-fn typed_watch_event_value<T: Resource>(event: &WatchEvent<T>) -> Result<Value, ResourceError> {
-    match event {
-        WatchEvent::Added(object) => watch_event_value("ADDED", object),
-        WatchEvent::Modified(object) => watch_event_value("MODIFIED", object),
-        WatchEvent::Deleted(object) => watch_event_value("DELETED", object),
-        WatchEvent::DeletedByName(tombstone) => Ok(json!({"type": "DELETED", "object": tombstone_value::<T>(tombstone)})),
-    }
-}
-
 fn tombstone_value<T: Resource>(tombstone: &crate::ResourceTombstone) -> Value {
     json!({
         "apiVersion": api_version(T::API_PATHS),
@@ -1088,13 +959,6 @@ fn tombstone_value<T: Resource>(tombstone: &crate::ResourceTombstone) -> Value {
             "annotations": tombstone.annotations,
         },
     })
-}
-
-fn watch_event_value<T: Resource>(event_type: &str, object: &ResourceObject<T>) -> Result<Value, ResourceError> {
-    Ok(json!({
-        "type": event_type,
-        "object": object_value(object)?,
-    }))
 }
 
 fn apply_host_heartbeat_readiness<T: Resource>(value: &mut Value) -> Result<(), ResourceError> {

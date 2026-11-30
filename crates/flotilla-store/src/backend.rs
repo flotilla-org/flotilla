@@ -985,7 +985,7 @@ impl<T: Resource> TypedResolver<T> {
         spec: &T::Spec,
     ) -> Result<ResourceObject<T>, ResourceError> {
         match records.apply(&meta.name, version, &meta.labels, &meta.annotations, spec).await {
-            Ok(record) => Ok(crate::definition::record_object(&self.namespace, record)),
+            Ok(record) => Ok(record.into_object(&self.namespace)),
             Err(WriteError::Stale) => Err(ResourceError::conflict(&meta.name, "stale resourceVersion")),
             Err(WriteError::Failed(reason)) => Err(ResourceError::other(reason)),
         }
@@ -1056,7 +1056,7 @@ impl<T: Resource> TypedResolver<T> {
                 Err(_) => return Err(ResourceError::conflict(name, "stale resourceVersion")),
             };
             return match records.set_status(name, version, status).await {
-                Ok(record) => Ok(crate::definition::record_object(&self.namespace, record)),
+                Ok(record) => Ok(record.into_object(&self.namespace)),
                 Err(WriteError::Stale) => Err(ResourceError::conflict(name, "stale resourceVersion")),
                 Err(WriteError::Failed(reason)) => {
                     // A record this home does not hold is not found, or named as another home's.

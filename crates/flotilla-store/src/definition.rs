@@ -82,7 +82,7 @@ impl<T: Resource> DefinitionResolver<T> {
 
     /// An engine record as a resource in this namespace.
     fn object(&self, record: Record<T>) -> ResourceObject<T> {
-        record_object(&self.namespace, record)
+        record.into_object(&self.namespace)
     }
 
     /// Every engine record of this kind read through this namespace, with the built-ins.
@@ -1086,13 +1086,7 @@ fn merge_reads<T: Resource>(reads: Vec<ReadResourceObject<T>>, local_root: &Node
 /// The index keys `record` is held under, as a reader's [`IndexCover`] names them.
 pub fn record_index_keys<T: Resource>(record: &Record<T>) -> Result<Vec<(String, String)>, ResourceError> {
     // The keys name no namespace.
-    crate::object_index_keys(&record_object("", record.clone()))
-}
-
-/// An engine record as a resource in `namespace`: the labels and annotations its port rebuilds,
-/// its creation time, and no merge metadata, owner references or finalizers.
-pub(crate) fn record_object<T: Resource>(namespace: &str, record: Record<T>) -> ResourceObject<T> {
-    record.into_object(namespace)
+    crate::object_index_keys(&record.clone().into_object(""))
 }
 
 /// What a watcher last read of each name, and the record it was read from; the built-ins have none.
