@@ -159,6 +159,7 @@ mod tests {
                 ("base-ubuntu-24.04", ImageLayerTier::Base),
                 ("crew-utilities", ImageLayerTier::AgentRuntime),
                 ("display-x11", ImageLayerTier::Shared),
+                ("fearnought", ImageLayerTier::AgentRuntime),
                 ("formal-modelling", ImageLayerTier::Shared),
                 ("harness-claude-code", ImageLayerTier::AgentRuntime),
                 ("harness-codex", ImageLayerTier::AgentRuntime),
@@ -193,6 +194,13 @@ mod tests {
         let formal = resolve_shipped(&catalogue, &["rust", "formal-modelling"], &[]);
         assert_eq!(names(&formal), image(&["node", "formal-modelling", "rust"]));
         assert_eq!(names(&resolve_shipped(&catalogue, &["rust"], &["tool:quint"])), names(&formal));
+
+        // A role fed to Fearnought needs its server, which builds with Rust and feeds with Node.
+        let fed = resolve_shipped(&catalogue, &["rust"], &["tool:fearnought"]);
+        assert_eq!(
+            names(&fed),
+            ["base-ubuntu-24.04", "node", "rust", "crew-utilities", "fearnought", "harness-claude-code", "harness-codex"]
+        );
 
         let identities = [&flotilla, &cleat, &katzensteg, &formal].map(|resolved| resolved.identity.clone());
         assert_eq!(identities.iter().collect::<BTreeSet<_>>().len(), identities.len(), "distinct selections have distinct identities");

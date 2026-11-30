@@ -1,0 +1,27 @@
+# Fearnought (requires toolchain:node and toolchain:rust). The build stage
+# compiles the server from the pinned source archive and installs the feeders
+# with their Node dependencies; the output stage copies only the result with
+# COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
+# server's argv names it as the connectors do.
+FROM ${BASE} AS fearnought-build
+RUN set -eu; \
+    src=/tmp/fearnought; \
+    dest=/opt/flotilla/fearnought; \
+    mkdir -p "${src}" "${dest}/bin" "${dest}/feeders"; \
+    curl -fsSL "${PIN_FEARNOUGHT_URL}" -o /tmp/fearnought.tar.gz; \
+    printf '%s  %s\n' "${PIN_FEARNOUGHT_SHA256}" /tmp/fearnought.tar.gz | sha256sum --check --strict -; \
+    tar -xzf /tmp/fearnought.tar.gz -C "${src}" --strip-components=1 --no-same-owner; \
+    CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/fearnought-target \
+        cargo build --locked --release --manifest-path "${src}/Cargo.toml" -p fearnought --bin fearnought; \
+    install -m 0755 /tmp/fearnought-target/release/fearnought "${dest}/bin/fearnought"; \
+    cp -R "${src}/feeders/claude-sdk" "${src}/feeders/codex" "${dest}/feeders/"; \
+    npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --no-audit --no-fund; \
+    printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/claude-sdk/claude-sdk-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-claude-sdk-feeder"; \
+    printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/codex/codex-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-codex-feeder"; \
+    chmod 0755 "${dest}/bin/fearnought-claude-sdk-feeder" "${dest}/bin/fearnought-codex-feeder"; \
+    rm -rf "${src}" /tmp/fearnought.tar.gz /tmp/cargo-home /tmp/fearnought-target /tmp/npm-cache; \
+    chmod -R a+rX,go-w "${dest}"
+
+FROM ${BASE}
+COPY --link --from=fearnought-build /opt/flotilla/fearnought/ /opt/flotilla/fearnought/
+ENV PATH="/opt/flotilla/bin:/opt/flotilla/fearnought/bin:${PATH}"
