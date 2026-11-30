@@ -146,9 +146,12 @@ pub enum Described {
     },
     /// A command facet: `argv` templates filled from the row's fields and `{address}`.
     Command { label: &'static str, argv: &'static [&'static str] },
-    /// Text columns a read takes from `table`'s record named and homed as the row, each as
-    /// `(field, column)`: a fact the kind keeps in a record of its own.
-    Joined { table: &'static str, columns: &'static [(&'static str, &'static str)] },
+    /// Columns a read takes from one `table` record, each as `(field, column)`: a text column as
+    /// it is, a reference as the name of the record it references. With `on` absent, the record
+    /// named and homed as the row: a fact the kind keeps in a record of its own. With `on`, the
+    /// record named by the row's earlier field `on`, at whichever home holds it, and absent
+    /// unless exactly one does: a fact of a record the row names.
+    Joined { table: &'static str, on: Option<&'static str>, columns: &'static [(&'static str, &'static str)] },
     /// A text field a read derives from the row's fields, absent when any part's field is.
     Computed { column: &'static str, parts: &'static [Part] },
     /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
