@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use common::meta;
-use flotilla_provisioning::reconcilers::{ForgeDefaultBranchResolver, RepositoryReconciler};
+use flotilla_provisioning::reconcilers::{ForgeDefaultBranchResolver, RepositoryObserver};
 use flotilla_resources::{
     discovered_checkouts::{DiscoveredCheckout, DiscoveredCheckouts},
     CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, EnvironmentSpec, ForgeIdentity, FreshCloneCheckoutSpec, HostDirectEnvironmentSpec,
     LifecycleAuthority, ObservedCheckoutSpec, Repository, RepositoryCheckoutKind, RepositorySpec,
 };
-use flotilla_store::{controller::Reconciler, ResourceBackend};
+use flotilla_store::ResourceBackend;
 
 use crate::common;
 
@@ -99,9 +99,9 @@ async fn repository_status_groups_typed_checkout_associations_by_explicit_host()
         Some("main"),
     );
 
-    let reconciler = RepositoryReconciler::new(discovered, checkouts.reads.clone())
+    let reconciler = RepositoryObserver::new(discovered, checkouts.reads.clone())
         .with_forge_default_branch_resolver(Arc::new(FixedForgeDefaultBranch("stable")));
-    let status = reconciler.prepare(&repository).await.expect("status projection");
+    let status = reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("status projection");
 
     assert_eq!(status.checkouts_by_host["host-a"][0].checkout_ref, "managed-worktree");
     assert_eq!(status.checkouts_by_host["host-a"][0].kind, RepositoryCheckoutKind::Worktree);
@@ -125,8 +125,8 @@ async fn repository_with_no_checkouts_projects_empty_status_without_deletion() {
     let clones = flotilla_provisioning_testkit::CloneFixture::over("home", Arc::clone(&store));
     let checkouts = flotilla_provisioning_testkit::CheckoutFixture::over("home", Arc::clone(&store))
         .serving(Arc::clone(&environments.environments) as _, Arc::clone(&clones.clones) as _);
-    let reconciler = RepositoryReconciler::new(discovered, checkouts.reads.clone());
-    let status = reconciler.prepare(&repository).await.expect("status projection");
+    let reconciler = RepositoryObserver::new(discovered, checkouts.reads.clone());
+    let status = reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("status projection");
 
     assert!(status.checkouts_by_host.is_empty());
     assert_eq!(status.default_branch, None);

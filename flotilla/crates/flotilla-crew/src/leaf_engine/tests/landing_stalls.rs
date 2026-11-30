@@ -1,5 +1,4 @@
 use super::*;
-use flotilla_store::controller::WorkQueueSender;
 use flotilla_store_testkit::VirtualClock;
 
 /// Launch `launch` as its view reads, keyed for a judge, once `wake`'s views have heard it.
@@ -27,8 +26,6 @@ async fn satisfied_landing_has_controller_dependency() {
     let mut wake = supervision_wake(&backend, &home);
     let now = Utc::now() + chrono::Duration::days(365);
     wake.subscriptions = wake.subscriptions.with_clock(Arc::new(VirtualClock::new(now)));
-    let (queue, _receiver) = WorkQueueSender::channel();
-    wake.subscriptions.inner.controller_queues.lock().await.insert("flotilla".into(), queue);
     let launch = landing_launch(&backend, &home, "settled", convoy_spec(), ExitDeclaration::standard_table()).await;
     let objects = heard(&backend, &home, &wake, &launch).await;
     wake.sync_rows("flotilla", &objects).await.unwrap();
@@ -75,36 +72,6 @@ async fn landing_transition_clears_stall_without_another_judge() {
         flotilla_resources::ConvoyStatusPatch::SetStall { condition: prior.stalled.clone().expect("the prior stall") }.apply(&mut status);
         assert!(status.stalled.is_none());
     }
-}
-
-// #3412: a stopped controller stalls with its identity, whereas an idle
-// controller and one draining a backlog remain able. Queue progress, not
-// total Landing residence, bounds the wait.
-#[tokio::test]
-async fn satisfied_landing_names_stuck_controller_and_recovers() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
-    let (queue, _receiver) = WorkQueueSender::channel();
-    wake.subscriptions.inner.controller_queues.lock().await.insert("flotilla".into(), queue.clone());
-    let launch = landing_launch(&backend, &home, "settled", convoy_spec(), ExitDeclaration::standard_table()).await;
-    queue.send(launch.clone()).await.unwrap();
-    let start = Utc::now();
-    for age in [0, 59, 61] {
-        let objects = heard(&backend, &home, &wake, &launch).await;
-        wake.sync_rows("flotilla", &objects).await.unwrap();
-        wake.judge_stalls_at("flotilla", &objects, start + chrono::Duration::seconds(age)).await.unwrap();
-        let status = status_of(&backend, &home, &launch).await;
-        assert_eq!(status.stalled.is_some(), age >= 60);
-        if let Some(stall) = status.stalled {
-            assert!(stall.evidence.contains(&format!("Convoy controller for {launch}")), "{}", stall.evidence);
-            assert!(stall.evidence.contains("no progress"));
-        }
-    }
-    let (restarted, _receiver) = WorkQueueSender::channel();
-    wake.subscriptions.inner.controller_queues.lock().await.insert("flotilla".into(), restarted);
-    let objects = heard(&backend, &home, &wake, &launch).await;
-    wake.judge_stalls_at("flotilla", &objects, start + chrono::Duration::seconds(62)).await.unwrap();
-    assert!(status_of(&backend, &home, &launch).await.stalled.is_none());
 }
 
 // #3412: freshness demands are unknown through the observer's grace and

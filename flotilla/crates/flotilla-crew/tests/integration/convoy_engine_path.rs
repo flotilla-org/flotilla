@@ -4,7 +4,7 @@
 //! it is asked.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
@@ -21,11 +21,7 @@ use flotilla_resources::{
     ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, Observation, ObservedChangeRequestState,
     ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
-use flotilla_store::{
-    controller::Reconciler,
-    load_metrics::{attributed, measure, CallerReads},
-    ResourceBackend,
-};
+use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::{assert_flat_reads, ReadCountsBackendExt, ReadOperation, ReadSnapshot, ReadTally};
 
@@ -211,7 +207,7 @@ async fn ledger_pass_reads(others: usize) -> ReadSnapshot {
     }
     let reconciler = reconciler(&backend, Arc::new(Recording { holds: true, ..Default::default() }));
     let before = backend.read_snapshot();
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     backend.read_snapshot().since(&before)
 }
 
@@ -276,7 +272,7 @@ async fn pr_pass_reads(others: usize) -> (ReadSnapshot, Vec<(bool, String, Strin
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180));
     let before = backend.read_snapshot();
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     let reads = backend.read_snapshot().since(&before);
     // The verdicts asked for, without their times.
     let verdicts = engine
@@ -330,7 +326,7 @@ async fn an_abandoned_convoys_merged_pr_is_the_observers_verdict() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180));
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     let name = record_name(&stored_change_request_address("github.com", "org/repo", 1, &[]).expect("address")).expect("record name");
     assert_eq!(engine.memory.reading(<ChangeRequest as flotilla_resources::Resource>::API_PATHS.kind, &name), ["c"]);
     let calls = engine.promises.lock().expect("promises").clone();
@@ -376,14 +372,12 @@ async fn an_observation_is_the_engines_edge() {
     let convoy = ledger_convoy(&backend).await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&backend, Arc::clone(&engine));
-    let prepared = reconciler.prepare(&convoy).await.expect("prepare");
-    let outcome = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now());
+    reconciler.pass(&convoy).await.expect("prepare");
     let calls = engine.promises.lock().expect("promises").clone();
     assert_eq!(calls.len(), 1);
     let (vessel, role, operation, actor) = &calls[0];
     assert_eq!((vessel.as_str(), role.as_str(), actor), ("work", "coder", &Actor::Observer));
     assert!(matches!(operation, PromiseOperation::Submit { id, .. } if id == "template/decision-ledger"));
-    assert!(outcome.patch.is_none() && outcome.actuations.is_empty(), "no status write: {:?}", outcome.patch);
 }
 
 // Behaviour: an observer edge is written only when the observation changes what the engine
@@ -397,7 +391,7 @@ async fn an_unchanged_observation_writes_no_edge() {
     let reconciler = reconciler(&backend, Arc::clone(&engine));
     let mut written = Vec::new();
     for _ in 0..4 {
-        reconciler.prepare(&convoy).await.expect("prepare");
+        reconciler.pass(&convoy).await.expect("prepare");
         let calls = std::mem::take(&mut *engine.promises.lock().expect("promises"));
         for (vessel, role, operation, _) in calls {
             promises::apply(convoy.status.as_mut().expect("status"), &vessel, &role, &operation);
@@ -420,10 +414,9 @@ async fn a_convoy_held_elsewhere_is_left_to_its_home() {
     let convoy = ledger_convoy(&backend).await;
     let engine = Arc::new(Recording::default());
     let reconciler = reconciler(&backend, Arc::clone(&engine));
-    let prepared = reconciler.prepare(&convoy).await.expect("prepare");
-    let outcome = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now());
+    let outcome = reconciler.pass(&convoy).await.expect("prepare");
     assert!(engine.promises.lock().expect("promises").is_empty());
-    assert!(outcome.patch.is_none() && outcome.requeue_after.is_none());
+    assert!(outcome.requeue_after().is_none());
     assert_eq!(engine.memory.get("c"), Default::default());
 }
 
@@ -439,12 +432,12 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     let status = convoy.status.as_mut().expect("status");
     status.phase = ConvoyPhase::Failed;
     status.message = Some("coder failed".into());
-    reconciler.prepare(&convoy).await.expect("prepare failed");
+    reconciler.pass(&convoy).await.expect("prepare failed");
     assert_eq!(*engine.failures.lock().expect("failures"), ["coder failed"]);
 
     engine.memory.update("c", |notes| notes.branch_subject_scan_error = Some("held".into()));
     convoy.status.as_mut().expect("status").finished_at = Some(chrono::Utc::now());
-    reconciler.prepare(&convoy).await.expect("prepare ended");
+    reconciler.pass(&convoy).await.expect("prepare ended");
     assert_eq!(engine.failures.lock().expect("failures").len(), 1, "an ended launch is not ended again");
     assert_eq!(engine.memory.get("c"), Default::default(), "an ended launch's notes are dropped");
 }
@@ -492,10 +485,8 @@ async fn a_capacity_wait_is_a_note() {
     });
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&backend, Arc::clone(&engine), hosts.clone());
-    let prepared = reconciler.prepare(&convoy).await.expect("prepare full");
-    let outcome = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now());
-    assert!(outcome.patch.is_none());
-    assert_eq!(outcome.requeue_after, None, "no timer: a change wakes it");
+    let outcome = reconciler.pass(&convoy).await.expect("prepare full");
+    assert_eq!(outcome.requeue_after(), None, "no timer: a change wakes it");
     let stall = engine.memory.get("c").stalls.about(None).cloned().expect("a capacity stall is noted");
     assert_eq!(stall.cause, Some(StallCause::Capacity));
     assert!(stall.evidence.contains("no free vessel slots"), "{}", stall.evidence);
@@ -504,82 +495,16 @@ async fn a_capacity_wait_is_a_note() {
     // The host sleeps for an hour: its wake is the deadline.
     let asleep = HostStatus { sleeping_until: Some(chrono::Utc::now() + chrono::Duration::hours(1)), ..slots(1) };
     hosts.put(at(asleep));
-    let prepared = reconciler.prepare(&convoy).await.expect("prepare asleep");
-    let requeue = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now()).requeue_after.expect("the host's wake");
+    let prepared = reconciler.pass(&convoy).await.expect("prepare asleep");
+    let requeue = prepared.requeue_after().expect("the host's wake");
     assert!(requeue > std::time::Duration::from_secs(59 * 60) && requeue <= std::time::Duration::from_secs(3600), "{requeue:?}");
 
     // The view shows the note; the host wakes with a free slot.
     engine.memory.get("c").write_into(convoy.status.as_mut().expect("status"));
     hosts.put(at(slots(1)));
-    let prepared = reconciler.prepare(&convoy).await.expect("prepare free");
-    assert_eq!(reconciler.reconcile(&convoy, &prepared, chrono::Utc::now()).requeue_after, None);
+    let prepared = reconciler.pass(&convoy).await.expect("prepare free");
+    assert_eq!(prepared.requeue_after(), None);
     assert_eq!(engine.memory.get("c").stalls.about(None), None, "the capacity stall is cleared");
-}
-
-// Behaviour: a change of what convoys wait on wakes the convoys their home notes as waiting on
-// it, and no other: a held delivery on a Message change (here any watched kind stands in;
-// secondary_watches names which kinds wake which wait). A capacity wait is woken by the host it
-// waits on (a_host_change_wakes_only_the_convoys_waiting_on_it). No timer is involved.
-#[tokio::test]
-async fn a_change_wakes_only_the_convoys_noted_as_waiting() {
-    use flotilla_crew::convoy::{NoteWake, WakeOn};
-    use flotilla_resources::{
-        convoy_records::ConvoyNotes, Host, HostSpec, HostStatus, StallCause, StallEvidenceSource, StallRung, StalledCondition,
-    };
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    let stall = StalledCondition {
-        leaves: Vec::new(),
-        maker: None,
-        evidence: "no free vessel slots".into(),
-        source: StallEvidenceSource::LeafEngine,
-        cause: Some(StallCause::Capacity),
-        began_at: chrono::Utc::now(),
-        rung: StallRung::Operator,
-        supervisor: None,
-        supervision_message: None,
-        supervision_index: None,
-        supervision_exhausted: false,
-        reason: None,
-        proposed_disposition: None,
-        nudge_history: Vec::new(),
-    };
-    engine.memory.update("waits-for-capacity", |notes| notes.stalls.set(stall));
-    engine.memory.update("holds-delivery", |notes| notes.delivery_held_until = Some(chrono::Utc::now()));
-    engine.memory.update("neither", |notes| notes.branch_subject_scan_error = Some("noted".into()));
-    let path: EngineConvoyPath = engine;
-
-    let hosts = backend.clone().using::<Host>(NAMESPACE);
-    let mut host = hosts
-        .create(&InputMeta::builder().name("feta".to_string()).build(), &HostSpec { display_name: "feta".into(), ..HostSpec::default() })
-        .await
-        .expect("host");
-    let woken = "holds-delivery";
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> = Box::new(NoteWake {
-        changes: WakeOn::Replicas(backend.including_replicas::<Host>(NAMESPACE)),
-        engine: Arc::clone(&path),
-        waiting: ConvoyNotes::holds_delivery,
-    });
-    let watch = tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender));
-    // The wake opens its watch when it starts: change the host until it hears.
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let status = HostStatus { heartbeat_at: Some(chrono::Utc::now()), ..Default::default() };
-            host = hosts.update_status("feta", &host.metadata.resource_version, &status).await.expect("host change");
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-                return name;
-            }
-        }
-    })
-    .await
-    .expect("woken");
-    assert_eq!(first, woken);
-    while let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-        assert_eq!(name, woken, "only the convoys noted as waiting on it are woken");
-    }
-    watch.abort();
 }
 
 /// A docker placement on `host`, as admission records it.
@@ -641,224 +566,16 @@ async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&backend, Arc::clone(&engine), hosts.clone());
 
-    reconciler.prepare(&convoy).await.expect("prepare full");
+    reconciler.pass(&convoy).await.expect("prepare full");
     assert!(engine.memory.get("c").waits_for_capacity());
     assert_eq!(engine.memory.reading("Host", "feta"), ["c"]);
 
     // The view shows the note; the host frees a slot.
     engine.memory.get("c").write_into(convoy.status.as_mut().expect("status"));
     hosts.put(host_with_slots("feta", 1));
-    reconciler.prepare(&convoy).await.expect("prepare free");
+    reconciler.pass(&convoy).await.expect("prepare free");
     assert!(!engine.memory.get("c").waits_for_capacity());
     assert!(engine.memory.readers("Host").is_empty(), "a convoy with room waits on no host");
-}
-
-// Behaviour: a change of a host wakes only the convoys waiting for capacity on it, not those
-// waiting on other hosts.
-#[tokio::test]
-async fn a_host_change_wakes_only_the_convoys_waiting_on_it() {
-    use flotilla_crew::convoy::HostCapacityWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let hosts = Arc::new(HeldHosts::default());
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    hosts.put(host_with_slots("feta", 0));
-    for n in 0..3 {
-        hosts.put(host_with_slots(&format!("host-{n}"), 0));
-    }
-    // A convoy waiting on the host the test changes until the wake hears.
-    engine.memory.note_evidence("probe", "Host", ["probe-host".to_string()].into());
-
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> = Box::new(HostCapacityWake { hosts: hosts.clone(), engine: engine_path(&engine) });
-    let watch = tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender));
-    // The wake queues "probe" once its watch is open.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            hosts.put(host_with_slots("probe-host", 0));
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-                assert_eq!(name, "probe");
-                return;
-            }
-        }
-    })
-    .await
-    .expect("woken");
-    while let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-        assert_eq!(name, "probe");
-    }
-    // Noted once the wake is open: a queue holds a name until a controller takes it.
-    engine.memory.note_evidence("c", "Host", ["feta".to_string()].into());
-    for n in 0..3 {
-        engine.memory.note_evidence(&format!("other-{n}"), "Host", [format!("host-{n}")].into());
-    }
-
-    hosts.put(host_with_slots("feta", 1));
-    let woken = woken(&mut queue).await;
-    watch.abort();
-    assert_eq!(woken, BTreeSet::from(["c".to_string()]));
-}
-
-// Behaviour: what each capacity wake reads a changed record as standing on: a vessel or convoy by
-// the host its placement targets, an environment by its host; a convoy with no placement stands on
-// none.
-#[tokio::test]
-async fn a_capacity_change_names_the_hosts_it_is_on() {
-    use flotilla_crew::convoy::{convoy_hosts, environment_hosts, vessel_hosts};
-    use flotilla_resources::{Environment, EnvironmentSpec, HostDirectEnvironmentSpec, Vessel, VesselSpec, VesselStatus};
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-
-    let mut convoy = ledger_convoy(&backend).await;
-    assert!(convoy_hosts(&convoy).is_empty(), "no placement, no host");
-    convoy.status.as_mut().expect("status").placement_decision = Some(placement_on("feta"));
-    let pin = flotilla_resources::convoy::VesselPlacementPin { kind_ref: "docker".into(), decision: placement_on("brie") };
-    convoy.metadata.annotations.insert(
-        flotilla_resources::convoy::VESSEL_PLACEMENTS_ANNOTATION.into(),
-        serde_json::to_string(&BTreeMap::from([("work".to_string(), pin)])).expect("pins"),
-    );
-    assert_eq!(convoy_hosts(&convoy), BTreeSet::from(["brie".to_string(), "feta".to_string()]));
-
-    // Any object's metadata will do: the hosts are read from spec and status.
-    let vessel = ResourceObject::<Vessel> {
-        metadata: convoy.metadata.clone(),
-        spec: VesselSpec {
-            convoy_ref: "c".into(),
-            vessel_name: "work".into(),
-            fulfilment_kind_ref: "docker".into(),
-            adopted_checkout_refs: BTreeMap::new(),
-        },
-        status: Some(VesselStatus { placement_decision: Some(placement_on("feta")), ..Default::default() }),
-    };
-    assert_eq!(vessel_hosts(&vessel), BTreeSet::from(["feta".to_string()]));
-
-    let environment = ResourceObject::<Environment> {
-        metadata: convoy.metadata.clone(),
-        spec: EnvironmentSpec {
-            host_direct: Some(HostDirectEnvironmentSpec { host_ref: "feta".into(), repo_default_dir: "/repo".into() }),
-            ..Default::default()
-        },
-        status: None,
-    };
-    assert_eq!(environment_hosts(&environment), BTreeSet::from(["feta".to_string()]));
-}
-
-// Behaviour (#3108): a Message committed on the engine's Message path wakes the convoys noted as
-// holding delivery, and no other, through the wake secondary_watches builds; hearing it loads
-// and converts no message, where a listing of the kind would.
-#[tokio::test]
-async fn a_message_commit_wakes_the_convoys_holding_delivery_without_listing_messages() {
-    use flotilla_crew::ports::MessagePath;
-    use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
-    use flotilla_messaging::EngineMessages;
-    use flotilla_resources::MessageRelation;
-    use flotilla_store::controller::WorkQueueSender;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let home = EngineMessagesHome::open("home", NAMESPACE, &backend);
-    let primitives = Arc::clone(home.primitives());
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    engine.memory.update("holds-delivery", |notes| notes.delivery_held_until = Some(chrono::Utc::now()));
-    engine.memory.update("neither", |notes| notes.branch_subject_scan_error = Some("noted".into()));
-    let path: EngineConvoyPath = engine;
-    let messages: MessagePath = Arc::clone(&primitives) as Arc<dyn EngineMessages>;
-    let admit = |n: usize| {
-        let primitives = Arc::clone(&primitives);
-        async move {
-            let intent = flotilla_engine_messages_testkit::intent(
-                "system:turn-rules",
-                "flotilla/c/work/coder",
-                MessageRelation::System,
-                format!("turn {n}"),
-            );
-            primitives.admit(&format!("turn-{n}"), &intent).await.expect("admit");
-        }
-    };
-    // The test's reads and its watches' count for one caller, as a controller's watches do.
-    let reads = Arc::new(CallerReads::default());
-    let read = |reads: &CallerReads| reads.snapshot().get("Message").copied().unwrap_or_default();
-
-    // Admission reads back the message it admits: what an admission costs, with nothing listening.
-    let unheard = read(&reads);
-    attributed(Arc::clone(&reads), async {
-        for n in 0..4 {
-            admit(n).await;
-        }
-    })
-    .await;
-    let admitted = read(&reads);
-    let admission = ((admitted.decoded - unheard.decoded) / 4, (admitted.converted - unheard.converted) / 4);
-
-    // Every wake the convoy controller runs: only the delivery wake has a convoy to wake.
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let before = read(&reads);
-    let hosts = Arc::new(HeldHosts::default());
-    let watches = ConvoyReconciler::secondary_watches(&backend, NAMESPACE, hosts, Arc::clone(&path), messages)
-        .into_iter()
-        .map(|wake| tokio::spawn(attributed(Arc::clone(&reads), wake.spawn(backend.clone(), NAMESPACE.into(), sender.clone()))))
-        .collect::<Vec<_>>();
-    // The wake subscribes when it starts: admit until it hears.
-    let mut n = 4;
-    let woken = attributed(
-        Arc::clone(&reads),
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                admit(n).await;
-                n += 1;
-                if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-                    return name;
-                }
-            }
-        }),
-    )
-    .await
-    .expect("woken");
-    assert_eq!(woken, "holds-delivery");
-    while let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-        assert_eq!(name, "holds-delivery", "only the convoys noted as holding delivery are woken");
-    }
-    watches.iter().for_each(tokio::task::JoinHandle::abort);
-    let heard = read(&reads);
-    let admissions = (n - 4) as u64;
-    assert_eq!(
-        (heard.decoded - before.decoded, heard.converted - before.converted),
-        (admission.0 * admissions, admission.1 * admissions),
-        "beyond its admissions, hearing a Message commit loads and converts no message"
-    );
-
-    // The meter sees a listing: opening the kind's generic watch lists every message.
-    let (listed, listing) = measure(backend.including_replicas::<flotilla_resources::Message>(NAMESPACE).watch()).await;
-    let _listed = listed.expect("listing watch");
-    assert!(listing.get("Message").is_some_and(|counts| counts.decoded > 0), "a listing of the kind loads the messages");
-}
-
-// Behaviour (#3732 review): each engine edit's convoy name wakes the convoy reconciler through
-// EngineConvoyWake.
-#[tokio::test]
-async fn engine_changes_wake_the_convoy_reconciler() {
-    use flotilla_crew::convoy::EngineConvoyWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-
-    let (feed, _) = tokio::sync::broadcast::channel(16);
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    *engine.changes.lock().expect("changes") = Some(feed.clone());
-    let path: EngineConvoyPath = engine;
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let on: Box<dyn SecondaryWatch<Primary = Convoy>> = Box::new(EngineConvoyWake { engine: path });
-    let watch = tokio::spawn(on.spawn(backend, "flotilla".into(), sender));
-    // The watch subscribes when it starts: publish until it hears.
-    let woken = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let _ = feed.send("c".into());
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(20), queue.recv()).await {
-                return name;
-            }
-        }
-    })
-    .await
-    .expect("woken");
-    assert_eq!(woken, "c");
-    watch.abort();
 }
 
 fn change_request_name(number: u64) -> String {
@@ -894,20 +611,6 @@ fn submit_pr(convoy: &mut ResourceObject<Convoy>, number: u64) {
 }
 
 /// An engine path holding `engine`, for a wake beside the reconciler that reads through it.
-fn engine_path(engine: &Arc<Recording>) -> EngineConvoyPath {
-    Arc::clone(engine) as EngineConvoyPath
-}
-
-/// The names queued within 100 ms of the first, which comes within 5 s.
-async fn woken(queue: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> BTreeSet<String> {
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), queue.recv()).await.expect("woken").expect("queue");
-    let mut woken = BTreeSet::from([first]);
-    while let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(100), queue.recv()).await {
-        woken.insert(name);
-    }
-    woken
-}
-
 // Behaviour: a pass notes in its home's memory the evidence records it reads, the change request
 // its PR promise names and the artifact its ledger promise names, and an ended convoy reads none.
 #[tokio::test]
@@ -917,12 +620,12 @@ async fn a_pass_notes_the_evidence_it_reads() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180));
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), ["c"]);
     assert_eq!(engine.memory.reading("Artifact", &ledger_name("c")), ["c"]);
 
     convoy.status.as_mut().expect("status").phase = ConvoyPhase::Failed;
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     assert!(engine.memory.reading("ChangeRequest", &change_request_name(1)).is_empty(), "an ended convoy reads no evidence");
     assert!(engine.memory.reading("Artifact", &ledger_name("c")).is_empty(), "an ended convoy reads no evidence");
 }
@@ -932,74 +635,20 @@ async fn a_pass_notes_the_evidence_it_reads() {
 // is not woken. A ledger's artifact is looked up by its slot's record name (convoy, role, kind
 // and subject), so an artifact the convoy has never seen reaches it under that name.
 #[tokio::test]
-async fn a_record_created_after_the_pass_wakes_the_convoy_that_looked_for_it() {
-    use flotilla_crew::convoy::EvidenceWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
+async fn a_pass_notes_the_records_it_looked_for_and_found_none() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     // The convoy's view is built on a backend of its own, so neither its ledger nor its PR exists
     // where the pass looks.
     let convoy = pr_ledger_convoy(&ResourceBackend::new(InMemoryBackend::default()), 1).await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
-
-    // Probes a convoy reads, written until each wake has started and heard one.
-    engine.memory.note_evidence("probe", "ChangeRequest", (10_000..10_500).map(change_request_name).collect());
-    engine.memory.note_evidence("probe", "Artifact", (0..500).map(|n| ledger_name(&format!("probe-{n}"))).collect());
-    // A queue holds a name until the controller takes it, which a test never does, so each wake
-    // has its own queue, and the convoys under test are noted only once the wakes are open: a
-    // wake queues every convoy already noted when it opens.
-    let (change_request_sender, mut change_request_queue) = WorkQueueSender::channel();
-    let (artifact_sender, mut artifact_queue) = WorkQueueSender::channel();
-    let wakes: Vec<(Box<dyn SecondaryWatch<Primary = Convoy>>, WorkQueueSender)> = vec![
-        (
-            Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(NAMESPACE), engine: engine_path(&engine) }),
-            change_request_sender,
-        ),
-        (
-            Box::new(EvidenceWake { evidence: backend.including_replicas::<Artifact>(NAMESPACE), engine: engine_path(&engine) }),
-            artifact_sender,
-        ),
-    ];
-    let watches =
-        wakes.into_iter().map(|(wake, sender)| tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender))).collect::<Vec<_>>();
-    let mut probe = 0;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            publish_merged_change_request(&backend, 10_000 + probe).await;
-            probe += 1;
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), change_request_queue.recv()).await {
-                assert_eq!(name, "probe");
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the change request wake heard a probe");
-    let mut probe = 0;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            publish_ledger(&backend, &format!("probe-{probe}")).await;
-            probe += 1;
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), artifact_queue.recv()).await {
-                assert_eq!(name, "probe");
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the artifact wake heard a probe");
-
     engine.memory.note_evidence("unrelated", "ChangeRequest", [change_request_name(2)].into());
     engine.memory.note_evidence("unrelated", "Artifact", [ledger_name("unrelated")].into());
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180));
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     assert!(engine.promises.lock().expect("promises").is_empty(), "the pass found nothing to observe");
-
-    publish_merged_change_request(&backend, 1).await;
-    assert_eq!(woken(&mut change_request_queue).await, BTreeSet::from(["c".to_string()]), "the PR the convoy looked for wakes it alone");
-    publish_ledger(&backend, "c").await;
-    assert_eq!(woken(&mut artifact_queue).await, BTreeSet::from(["c".to_string()]), "the ledger the convoy looked for wakes it alone");
-    watches.iter().for_each(tokio::task::JoinHandle::abort);
+    assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), ["c"], "the PR the convoy looked for wakes it alone");
+    assert_eq!(engine.memory.reading("Artifact", &ledger_name("c")), ["c"], "the ledger the convoy looked for wakes it alone");
 }
 
 // Behaviour: after a restart the home's memory is empty, so a change before a convoy's first
@@ -1019,7 +668,7 @@ async fn after_a_restart_the_first_pass_reads_what_changed_before_it() {
 
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180));
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     let verdicts = engine
         .promises
         .lock()
@@ -1032,148 +681,6 @@ async fn after_a_restart_the_first_pass_reads_what_changed_before_it() {
         .collect::<Vec<_>>();
     assert_eq!(verdicts, [(true, "PR merged".to_string())], "the first pass reads the merge that came before it");
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), ["c"]);
-}
-
-// Behaviour: after a restart, with the home's memory empty, the controller's start-up listing gives
-// an open convoy its first pass, which notes the change request its PR names though it is not yet
-// held, and that change request's later merge wakes the convoy with no other event.
-#[tokio::test]
-async fn after_a_restart_the_start_up_pass_lets_a_later_change_wake_the_convoy() {
-    use flotilla_crew::convoy::EvidenceWake;
-    use flotilla_store::controller::{ControllerLoop, SecondaryWatch};
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let mut convoy = ledger_convoy(&backend).await;
-    // Only the PR promise, so the merge is the pass's one observation.
-    convoy.status.as_mut().expect("status").promises.clear();
-    submit_pr(&mut convoy, 1);
-    let convoys = backend.clone().using::<Convoy>(NAMESPACE);
-    convoys.update_status("c", &convoy.metadata.resource_version, convoy.status.as_ref().expect("status")).await.expect("status");
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    let verdicts = || {
-        engine
-            .promises
-            .lock()
-            .expect("promises")
-            .iter()
-            .filter_map(|(_, _, operation, _)| match operation {
-                PromiseOperation::Verdict { verdict, .. } => Some((verdict.accepted, verdict.why.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> =
-        Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(NAMESPACE), engine: engine_path(&engine) });
-    let mut harness = crate::common::ControllerLoopHarness::new(backend.clone());
-    harness.spawn(
-        ControllerLoop {
-            primary: convoys,
-            secondaries: vec![wake],
-            reconciler: reconciler(&backend, Arc::clone(&engine))
-                .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180)),
-            backend: backend.clone(),
-        }
-        .run(),
-    );
-    harness
-        .wait_until(std::time::Duration::from_secs(5), || async {
-            engine.memory.reading("ChangeRequest", &change_request_name(1)) == ["c"]
-        })
-        .await;
-    assert!(verdicts().is_empty(), "the first pass finds no change request to judge");
-
-    publish_merged_change_request(&backend, 1).await;
-    harness.wait_until(std::time::Duration::from_secs(5), || async { !verdicts().is_empty() }).await;
-    // The change request's creation and its status each wake the convoy, so it may judge twice.
-    assert!(verdicts().iter().all(|verdict| *verdict == (true, "PR merged".to_string())), "the merge woke the convoy: {:?}", verdicts());
-    harness.shutdown().await;
-}
-
-/// What hearing one change of convoy c's change request reads, from when the wake has started,
-/// and which convoys it wakes, with `others` convoys each reading another change request. Also
-/// the Convoy reads from before the wake starts.
-async fn evidence_wake_reads(others: usize) -> (ReadSnapshot, usize, BTreeSet<String>) {
-    use flotilla_crew::convoy::EvidenceWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
-    let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    for n in 0..others as u64 {
-        publish_merged_change_request(&backend, 100 + n).await;
-    }
-    // A convoy reading the probes the test writes until the wake hears.
-    engine.memory.note_evidence("probe", "ChangeRequest", (10_000..10_500).map(change_request_name).collect());
-
-    let started = backend.read_snapshot();
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> =
-        Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(NAMESPACE), engine: engine_path(&engine) });
-    let watch = tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender));
-    // The wake opens its watch when it starts: write probes until it hears one.
-    let mut probe = 10_000;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            publish_merged_change_request(&backend, probe).await;
-            probe += 1;
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-                assert_eq!(name, "probe");
-                return;
-            }
-        }
-    })
-    .await
-    .expect("woken");
-    while let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-        assert_eq!(name, "probe");
-    }
-    // The convoys under test are noted once the wake is open, which queues every convoy noted
-    // when it opens, and a queue holds a name until a controller takes it.
-    engine.memory.note_evidence("c", "ChangeRequest", [change_request_name(1)].into());
-    for n in 0..others as u64 {
-        engine.memory.note_evidence(&format!("other-{n}"), "ChangeRequest", [change_request_name(100 + n)].into());
-    }
-    let convoy_reads = backend.read_snapshot().since(&started).calls_by_kind().get("Convoy").copied().unwrap_or_default();
-
-    let before = backend.read_snapshot();
-    publish_merged_change_request(&backend, 1).await;
-    // The queue holds a name once until it is taken, so its creation and status may wake it once.
-    let woken = woken(&mut queue).await;
-    let reads = backend.read_snapshot().since(&before);
-    watch.abort();
-    (reads, convoy_reads, woken)
-}
-
-// Behaviour: a change of a change request wakes only the convoys whose pass read it, reading
-// nothing to find them, at any number of other convoys and change requests.
-#[tokio::test]
-async fn an_evidence_change_wakes_only_the_convoys_that_read_it() {
-    let (reads, convoy_reads, woken) = assert_flat_reads([0, 40], evidence_wake_reads).await;
-    reads.assert_zero("hearing a change request change");
-    assert_eq!(convoy_reads, 0, "the wake reads no convoy");
-    assert_eq!(woken, BTreeSet::from(["c".to_string()]));
-}
-
-// Behaviour: a convoy whose pass read evidence before the wake opened its watch may have missed a
-// change in between, so the wake queues every convoy noted for its kind once its watch is open,
-// and none noted only for another kind, reading no convoy.
-#[tokio::test]
-async fn an_opening_wake_queues_the_convoys_already_reading_its_kind() {
-    use flotilla_crew::convoy::EvidenceWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
-    let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
-    let engine = Arc::new(Recording { holds: true, ..Default::default() });
-    engine.memory.note_evidence("c", "ChangeRequest", [change_request_name(1)].into());
-    engine.memory.note_evidence("d", "ChangeRequest", [change_request_name(2)].into());
-    engine.memory.note_evidence("ledger-only", "Artifact", [ledger_name("ledger-only")].into());
-
-    let before = backend.read_snapshot();
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> =
-        Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(NAMESPACE), engine: engine_path(&engine) });
-    let watch = tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender));
-    assert_eq!(woken(&mut queue).await, BTreeSet::from(["c".to_string(), "d".to_string()]));
-    let reads = backend.read_snapshot().since(&before);
-    watch.abort();
-    assert_eq!(reads.calls_by_kind().get("Convoy").copied().unwrap_or_default(), 0, "{reads}");
 }
 
 /// The Forge port with no forge declared, or a refusal to read any while `failing`.
@@ -1209,8 +716,6 @@ impl flotilla_resources::forge_records::ForgeRecords for Forges {
 // pass that completes notes only the ones it reads, and a later failing pass keeps that note.
 #[tokio::test]
 async fn a_convoy_failing_before_its_first_note_is_woken_by_any_change_request() {
-    use flotilla_crew::convoy::EvidenceWake;
-    use flotilla_store::controller::{SecondaryWatch, WorkQueueSender};
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let forges = Arc::new(Forges { failing: true.into() });
     let mut convoy = ledger_convoy(&backend).await;
@@ -1221,40 +726,20 @@ async fn a_convoy_failing_before_its_first_note_is_woken_by_any_change_request()
         .with_change_requests(backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180))
         .with_forges(Arc::clone(&forges) as Arc<dyn flotilla_resources::forge_records::ForgeRecords>);
 
-    // A probe convoy reads change requests, written until the wake has started and heard one.
-    engine.memory.note_evidence("probe", "ChangeRequest", (10_000..10_500).map(change_request_name).collect());
-    let (sender, mut queue) = WorkQueueSender::channel();
-    let wake: Box<dyn SecondaryWatch<Primary = Convoy>> =
-        Box::new(EvidenceWake { evidence: backend.including_replicas::<ChangeRequest>(NAMESPACE), engine: engine_path(&engine) });
-    let watch = tokio::spawn(wake.spawn(backend.clone(), NAMESPACE.into(), sender));
-    let mut probe = 0;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            publish_merged_change_request(&backend, 10_000 + probe).await;
-            probe += 1;
-            if let Ok(Some(name)) = tokio::time::timeout(std::time::Duration::from_millis(50), queue.recv()).await {
-                assert_eq!(name, "probe");
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the wake heard a probe");
+    reconciler.pass(&convoy).await.expect_err("the forges are unreadable");
+    assert_eq!(
+        engine.memory.reading("ChangeRequest", &change_request_name(2)),
+        ["c"],
+        "an unrelated change request wakes the failing convoy"
+    );
 
-    reconciler.prepare(&convoy).await.expect_err("the forges are unreadable");
-    publish_merged_change_request(&backend, 2).await;
-    assert_eq!(woken(&mut queue).await, BTreeSet::from(["c".to_string()]), "an unrelated change request wakes the failing convoy");
-    watch.abort();
-
-    // A queue holds "c" until a controller takes it, so what wakes it now is read from the notes
-    // each change is matched against.
     forges.failing.store(false, std::sync::atomic::Ordering::SeqCst);
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     assert!(engine.memory.reading("ChangeRequest", &change_request_name(3)).is_empty(), "a completed pass reads only its own");
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), ["c"]);
 
     forges.failing.store(true, std::sync::atomic::Ordering::SeqCst);
-    reconciler.prepare(&convoy).await.expect_err("the forges are unreadable");
+    reconciler.pass(&convoy).await.expect_err("the forges are unreadable");
     assert!(engine.memory.reading("ChangeRequest", &change_request_name(3)).is_empty(), "a failed pass keeps the last note");
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), ["c"]);
 }
@@ -1447,17 +932,16 @@ async fn an_undelivered_turn_holds_delivery() {
         let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until, inbox: None });
         let engine = Arc::new(Recording { holds: true, ..Default::default() });
         let reconciler = reconciler_messaging(&backend, Arc::clone(&engine), fixture.reads.clone(), messages);
-        let prepared = reconciler.prepare(&convoy).await.expect("prepare");
-        let outcome = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now());
+        let outcome = reconciler.pass(&convoy).await.expect("prepare");
         let delivered = *engine.deliveries.lock().expect("deliveries") == 1;
         assert_eq!(delivered, !(awaiting && live), "awaiting {awaiting}, live {live}");
         let noted = engine.memory.get("c").delivery_held_until;
         if awaiting && live {
-            let requeue = outcome.requeue_after.expect("the hold's end");
+            let requeue = outcome.requeue_after().expect("the hold's end");
             assert!(requeue > std::time::Duration::from_secs(4 * 60) && requeue <= std::time::Duration::from_secs(5 * 60), "{requeue:?}");
             assert_eq!(noted, held_until, "the hold is noted for a Message change to wake");
         } else {
-            assert_eq!(outcome.requeue_after, None);
+            assert_eq!(outcome.requeue_after(), None);
             assert_eq!(noted, None);
         }
     }
@@ -1484,12 +968,11 @@ async fn delivery_is_asked_on_the_evidence_settlement_read() {
         let engine = Arc::new(Recording { holds: true, position: position.clone(), moved, ..Default::default() });
         let reads = flotilla_provisioning_testkit::EngineFixture::default().reads();
         let reconciler = reconciler_messaging(&backend, Arc::clone(&engine), reads, messages);
-        let prepared = reconciler.prepare(&convoy).await.expect("prepare");
-        let outcome = reconciler.reconcile(&convoy, &prepared, chrono::Utc::now());
+        let outcome = reconciler.pass(&convoy).await.expect("prepare");
         let asked = engine.evidence.lock().expect("evidence").clone();
         assert_eq!(asked, [SettlementEvidence { inboxes: [inbox.to_string()].into(), ..SettlementEvidence::after(position) }]);
         let again = moved.then_some(std::time::Duration::ZERO);
-        assert_eq!(outcome.requeue_after, again, "moved {moved}");
+        assert_eq!(outcome.requeue_after(), again, "moved {moved}");
     }
 }
 
@@ -1557,6 +1040,6 @@ async fn a_closed_change_request_this_home_observes_settles_landing() {
     let reconciler = reconciler(&backend, Arc::clone(&engine))
         .with_change_requests(observed.backend.including_replicas::<ChangeRequest>(NAMESPACE), std::time::Duration::from_secs(180))
         .with_clock(clock);
-    reconciler.prepare(&convoy).await.expect("prepare");
+    reconciler.pass(&convoy).await.expect("prepare");
     assert_eq!(*engine.deliveries.lock().expect("deliveries"), 1, "the closed request settles the convoy");
 }

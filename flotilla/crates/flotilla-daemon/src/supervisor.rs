@@ -1,5 +1,5 @@
-//! Bounded restart supervision: reconcile-path errors from `ControllerLoop::run()` bubble
-//! out and kill the spawned task; this re-invokes the loop with exponential backoff and a capped budget.
+//! Bounded restart supervision: a controller run that ends with an error, such as a source of its
+//! wakes stopping, is started again with exponential backoff and a capped budget.
 
 use std::{future::Future, time::Duration};
 

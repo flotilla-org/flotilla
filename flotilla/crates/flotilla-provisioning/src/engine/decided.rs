@@ -38,6 +38,10 @@ pub struct DecidedPorts {
     /// The Artifact and Project ports, keyed reads with no listing.
     pub artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     pub projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    /// What the Repository controller reads and writes of the repositories this home holds.
+    pub repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
+    /// The credential declarations' and grants' changes.
+    pub credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     pub manifest_roots: Arc<dyn ManifestRoots>,
     /// Each standing role's running values, written by the home that admits it.
     pub standing_roles: Arc<dyn StandingRoles>,
@@ -82,7 +86,9 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
         observations,
         source_observers,
         accounts,
+        credentials: definitions.clone(),
         forges: definitions,
+        repository_observations: repositories.clone(),
         repositories,
         artifacts,
         projects,

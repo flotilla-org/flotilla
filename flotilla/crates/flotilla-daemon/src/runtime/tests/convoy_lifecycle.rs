@@ -660,7 +660,7 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     // one edge a pass as the controller runs it, then delivers the launch.
     let mut current = convoys.get(&convoy_name).await.expect("get Landing convoy");
     for _ in 0..4 {
-        reconciler.prepare(&current).await.expect("consume replicated checkout evidence");
+        reconciler.pass(&current).await.expect("consume replicated checkout evidence");
         current = convoys.get(&convoy_name).await.expect("get convoy");
         if engine.delivered(&current).is_some() {
             break;

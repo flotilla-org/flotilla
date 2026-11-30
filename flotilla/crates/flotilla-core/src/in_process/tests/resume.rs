@@ -187,8 +187,13 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     };
     terminals.ready(&governor_launch, "governor-pool-session", &governor_facts);
     observe_attention(&probe.engine, &governor_launch, working(clock.now()));
-    let (tx, _rx) = flotilla_store::controller::WorkQueueSender::channel();
-    let task = tokio::spawn(daemon.reconciler_wake_watch().spawn(backend.clone(), "flotilla".to_string(), tx));
+    let mut wakes = daemon.reconciler_wakes("flotilla".to_string());
+    let task = tokio::spawn(async move {
+        while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
+            wake.map_err(flotilla_resources::ResourceError::other)?;
+        }
+        Ok::<(), flotilla_resources::ResourceError>(())
+    });
     note(convoy_external_patches::mark_crew_stalled(
         probe.convoy.clone(),
         "work".to_string(),

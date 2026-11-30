@@ -19,31 +19,29 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners, EnvironmentKind};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::LifecycleReading;
 use flotilla_provider_runtime::CommandRunner;
+use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
 use flotilla_provisioning::engine::terminal_actuator::TerminalProvider;
 use flotilla_resources::{
     account_access::{
-        binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
-        BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
+        binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, BindingRecord, Delivered,
+        ProvisionPlan, ProvisionRecord,
     },
-    Convoy, CredentialGrant, CredentialSpec, ReadWatchEvent, ResourceError, ResourceObject, TerminalSession, TerminalSessionSource,
+    ResourceError, ResourceObject, TerminalSession, TerminalSessionSource,
 };
+use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange};
+use flotilla_schema::Identity;
 use flotilla_schema::{Ref, Timestamp};
-use flotilla_store::{
-    controller::{ReconcileOutcome, Reconciler, SecondaryWatch, WorkQueueSender},
-    ResourceBackend,
-};
-use futures::StreamExt;
+use futures::{stream::BoxStream, StreamExt};
+use std::ops::ControlFlow;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::state::ControllerRuntimeState;
 
@@ -186,36 +184,6 @@ fn provision_name(binding: &str, place: &str) -> String {
 }
 
 /// Reconciles one convoy's account bindings on the convoy's home.
-pub(super) struct AccountBindingReconciler {
-    daemon: Arc<InProcessDaemon>,
-    namespace: String,
-}
-
-impl Reconciler for AccountBindingReconciler {
-    type Resource = Convoy;
-    type Prepared = ();
-
-    async fn prepare(&self, obj: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
-        let changes = self.daemon.reconcile_convoy_accounts(&self.namespace, &obj.metadata.name).await.map_err(ResourceError::other)?;
-        for (binding, change) in changes {
-            tracing::info!(%binding, ?change, "account binding changed");
-        }
-        Ok(())
-    }
-
-    fn reconcile(&self, _obj: &ResourceObject<Convoy>, _prepared: &(), _now: DateTime<Utc>) -> ReconcileOutcome<Convoy> {
-        ReconcileOutcome::new(None)
-    }
-
-    async fn run_finalizer(&self, _obj: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
-        Ok(())
-    }
-
-    fn finalizer_name(&self) -> Option<&'static str> {
-        None
-    }
-}
-
 /// Reconciles one provision at its place against its binding.
 /// - A binding revoked, closed or archived: the delivered copy is deleted, the requester's harness
 ///   session's process is stopped, and the record removed.
@@ -380,137 +348,205 @@ async fn push_generation(
         .map_err(|error| format!("record pushed generation for `{}`: {error}", provision.name))
 }
 
-/// Grant and declaration events reach the convoys whose bindings use the credentials they name,
-/// and the open convoys here still waiting for a binding. The open convoys are read from the
-/// Convoy views, which every reader shares: an event composes again only the convoys changed
-/// since the views last read.
-#[derive(Clone)]
-struct CredentialConvoysWatch {
-    accounts: Arc<dyn AccountRecords>,
-    daemon: Arc<InProcessDaemon>,
-    /// This home's open launches, held between grant events and moved by what the log wrote.
-    open: Arc<std::sync::Mutex<flotilla_resources::convoy_records::OpenLaunches>>,
-}
-
-impl CredentialConvoysWatch {
-    /// `credentials: None` (a grant deleted by name) reaches every convoy with a binding here.
-    async fn enqueue(&self, namespace: &str, sender: &WorkQueueSender, credentials: Option<Vec<String>>) -> Result<(), ResourceError> {
-        let (mut convoys, bound) =
-            self.accounts.bound_convoys(namespace, credentials.as_deref().unwrap_or_default()).await.map_err(ResourceError::other)?;
-        if credentials.is_none() {
-            convoys.extend(bound.iter().cloned());
-        }
-        convoys.extend(self.open_launches().await?.into_iter().filter(|convoy| !bound.contains(convoy)));
-        for convoy in convoys {
-            sender.send(convoy).await.map_err(|_| ResourceError::other("controller queue closed while forwarding a credential event"))?;
-        }
-        Ok(())
-    }
-}
-
-impl CredentialConvoysWatch {
-    /// This home's launches that have not ended; one that cannot be read counts, since nothing
-    /// says it ended.
-    async fn open_launches(&self) -> Result<std::collections::BTreeSet<String>, ResourceError> {
-        let (reads, open) = (self.daemon.lifecycle_reads(), Arc::clone(&self.open));
-        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            open.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(reads.convoys()?)
-        }))
-        .await
-        .map_err(|error| ResourceError::other(error.to_string()))?
-        .map_err(ResourceError::other)
-    }
-}
-
-impl SecondaryWatch for CredentialConvoysWatch {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Convoy>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        backend: ResourceBackend,
-        namespace: String,
-        sender: WorkQueueSender,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let grants = backend.including_replicas::<CredentialGrant>(&namespace).watch().await?.map(|event| {
-                event.map(|event| match event {
-                    ReadWatchEvent::Added(grant) | ReadWatchEvent::Modified(grant) | ReadWatchEvent::Deleted(grant) => {
-                        Some(grant.object.spec.credentials.iter().cloned().collect())
-                    }
-                    ReadWatchEvent::DeletedByName { .. } => None,
-                })
-            });
-            let specs = backend.including_replicas::<CredentialSpec>(&namespace).watch().await?.map(|event| {
-                event.map(|event| match event {
-                    ReadWatchEvent::Added(spec) | ReadWatchEvent::Modified(spec) | ReadWatchEvent::Deleted(spec) => {
-                        Some(vec![spec.object.metadata.name])
-                    }
-                    ReadWatchEvent::DeletedByName { tombstone, .. } => Some(vec![tombstone.name]),
-                })
-            });
-            let mut events = futures::stream::select(grants, specs);
-            while let Some(credentials) = events.next().await {
-                self.enqueue(&namespace, &sender, credentials?).await?;
-            }
-            Ok(())
-        })
-    }
-}
-
-/// A binding's or provision's change, from its home or a replica, reaches its convoy.
-#[derive(Clone)]
-struct AccountConvoysWatch {
-    accounts: Arc<dyn AccountRecords>,
-}
-
-impl SecondaryWatch for AccountConvoysWatch {
-    type Primary = Convoy;
-
-    fn clone_box(&self) -> Box<dyn SecondaryWatch<Primary = Convoy>> {
-        Box::new(self.clone())
-    }
-
-    fn spawn(
-        self: Box<Self>,
-        _backend: ResourceBackend,
-        namespace: String,
-        sender: WorkQueueSender,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ResourceError>> + Send>> {
-        Box::pin(async move {
-            let mut changes = self.accounts.changes(&namespace).await.map_err(ResourceError::other)?;
-            while let Some(change) = changes.next().await {
-                let convoy = match change.map_err(ResourceError::other)? {
-                    AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. } => convoy,
-                };
-                if let Some(convoy) = convoy {
-                    sender
-                        .send(convoy)
-                        .await
-                        .map_err(|_| ResourceError::other("controller queue closed while forwarding an account event"))?;
-                }
-            }
-            Ok(())
-        })
-    }
-}
-
-/// The binding controller's parts: keyed by convoy, on the convoy's home.
-pub(super) fn binding_controller(
+/// The AccountBinding controller (#4412): reconciles one convoy's requesters on the convoy's
+/// home, on the engine's shared [`Runner`].
+///
+/// It never lists the kind and has no resync tick. A convoy's requesters are reconciled:
+///
+/// - at the start, and at a rescan of this home's log: each launch homed here that has not
+///   retired;
+/// - at a commit of its own launch here;
+/// - when one of its bindings or provisions changes, at its home or a replica;
+/// - when a credential declaration or grant its bindings use changes, and, for any such change,
+///   while it waits for a binding: an open launch here;
+/// - after a failed pass, at a backoff that doubles from a second to a minute.
+///
+/// At most one pass of a convoy runs at a time: a wake during one passes it once more when it ends.
+pub(super) struct BindingPolicy {
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-) -> (Vec<Box<dyn SecondaryWatch<Primary = Convoy>>>, AccountBindingReconciler) {
-    let accounts = daemon.account_records();
-    (
-        vec![
-            Box::new(AccountConvoysWatch { accounts: Arc::clone(&accounts) }),
-            Box::new(CredentialConvoysWatch { accounts, daemon: Arc::clone(&daemon), open: Arc::default() }),
-        ],
-        AccountBindingReconciler { daemon, namespace },
-    )
+    home: Arc<flotilla_engine_convoys::convoys::Convoys>,
+    failures: BTreeMap<String, u32>,
+    again: BTreeSet<String>,
+}
+
+/// What one pass found.
+type BindingPass = Result<(), String>;
+
+impl BindingPolicy {
+    pub(super) fn new(daemon: Arc<InProcessDaemon>, namespace: String) -> Self {
+        let home = Arc::clone(daemon.engine_convoys());
+        Self { daemon, namespace, home, failures: BTreeMap::new(), again: BTreeSet::new() }
+    }
+
+    pub(super) fn home(&self) -> &str {
+        self.home.home()
+    }
+
+    fn pass(&mut self, runner: &mut Runner<BindingPass>, names: impl IntoIterator<Item = String>) {
+        for name in names {
+            if runner.flying(&name) {
+                self.again.insert(name);
+                continue;
+            }
+            runner.unschedule(&name);
+            let (daemon, namespace, convoy) = (Arc::clone(&self.daemon), self.namespace.clone(), name.clone());
+            let span = tracing::info_span!("engine_controller.pass", kind = "AccountBinding", name = %name);
+            runner.spawn(
+                &name,
+                tracing::Instrument::instrument(
+                    async move {
+                        for (binding, change) in daemon.reconcile_convoy_accounts(&namespace, &convoy).await? {
+                            tracing::info!(%binding, ?change, "account binding changed");
+                        }
+                        Ok(())
+                    },
+                    span,
+                ),
+            );
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Policy for BindingPolicy {
+    type Done = BindingPass;
+    type Wake = Vec<String>;
+    type Name = String;
+
+    fn kind(&self) -> &'static str {
+        "AccountBinding"
+    }
+
+    fn live(&self) -> Result<Vec<String>, String> {
+        Ok(self.home.unretired_launches())
+    }
+
+    fn own(&self, identity: &Identity, home: &str) -> Option<String> {
+        homed_here(identity, home)
+    }
+
+    async fn evaluate(&mut self, runner: &mut Runner<BindingPass>, touched: BTreeMap<String, Trigger>) {
+        self.pass(runner, touched.into_keys());
+    }
+
+    async fn landed(&mut self, runner: &mut Runner<BindingPass>, name: String, pass: BindingPass) {
+        match pass {
+            Ok(()) => {
+                self.failures.remove(&name);
+            }
+            Err(error) => {
+                let failures = self.failures.entry(name.clone()).or_default();
+                *failures += 1;
+                tracing::warn!(convoy = %name, failures = *failures, %error, "account binding pass failed");
+                let delay = RETRY_BASE.saturating_mul(1 << failures.saturating_sub(1).min(6)).min(RETRY_CAP);
+                let at = runner.clock().now() + chrono::Duration::from_std(delay).unwrap_or(chrono::Duration::MAX);
+                runner.retry_at(&name, Timestamp::from_datetime(&at));
+            }
+        }
+        if self.again.remove(&name) {
+            self.pass(runner, [name]);
+        }
+    }
+
+    async fn woken(&mut self, runner: &mut Runner<BindingPass>, names: Vec<String>) -> ControlFlow<()> {
+        // Another home's convoy is its home's to bind.
+        let held: Vec<String> = names.into_iter().filter(|name| self.home.launch(name).is_some()).collect();
+        self.pass(runner, held);
+        ControlFlow::Continue(())
+    }
+}
+
+/// The convoys the account kinds' and the credentials' changes reach, from outside the log: a
+/// binding's or provision's convoy; for a credential declaration or grant, the convoys whose
+/// bindings use the credentials it names and the open launches here still waiting for a binding,
+/// as they are when it comes. A failure to read the changes ends the stream, and the controller
+/// with it, for the supervisor to start again.
+pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> BoxStream<'static, Vec<String>> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(flotilla_store::load_metrics::inherit(async move {
+        let accounts = daemon.account_records();
+        let credentials = daemon.credential_records();
+        let (account_changes, credential_changes) = match (accounts.changes(&namespace).await, credentials.changes().await) {
+            (Ok(account_changes), Ok(credential_changes)) => (account_changes, credential_changes),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!(%error, "the account binding wakes could not follow their changes");
+                return;
+            }
+        };
+        let events = futures::stream::select(
+            account_changes.map(|change| {
+                change.map(|change| match change {
+                    AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. } => BindingEvent::Convoy(convoy),
+                })
+            }),
+            credential_changes.map(|change| {
+                change.map(|change| {
+                    BindingEvent::Credentials(match change {
+                        CredentialChange::Spec { name, .. } => vec![name],
+                        CredentialChange::Grant { spec } => spec.credentials.into_iter().collect(),
+                    })
+                })
+            }),
+        );
+        let mut events = std::pin::pin!(events);
+        let mut open = OpenLaunches::default();
+        while let Some(event) = events.next().await {
+            let convoys = match event {
+                Ok(BindingEvent::Convoy(convoy)) => convoy.into_iter().collect(),
+                Ok(BindingEvent::Credentials(credentials)) => {
+                    match credential_convoys(&daemon, &namespace, &credentials, &mut open).await {
+                        Ok(convoys) => convoys,
+                        // Its convoys are unknown: the controller starts again and passes every launch.
+                        Err(error) => {
+                            tracing::warn!(%error, "a credential change's convoys could not be read");
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the account binding wakes lost their changes");
+                    return;
+                }
+            };
+            if sender.send(convoys).is_err() {
+                return;
+            }
+        }
+    }));
+    // The task runs while the stream is held.
+    futures::stream::unfold((receiver, AbortOnDropHandle::new(task)), |(mut receiver, task)| async move {
+        receiver.recv().await.map(|convoys| (convoys, (receiver, task)))
+    })
+    .boxed()
+}
+
+/// What an account or credential change names.
+enum BindingEvent {
+    Convoy(Option<String>),
+    Credentials(Vec<String>),
+}
+
+/// The convoys whose bindings use `credentials`, and the open launches here with no binding.
+async fn credential_convoys(
+    daemon: &InProcessDaemon,
+    namespace: &str,
+    credentials: &[String],
+    open: &mut OpenLaunches,
+) -> Result<Vec<String>, String> {
+    let (mut convoys, bound) = daemon.account_records().bound_convoys(namespace, credentials).await?;
+    let reads = daemon.lifecycle_reads();
+    let held = std::mem::take(open);
+    let (held, launches) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+        let mut held = held;
+        let launches = reads.convoys().and_then(|convoys| held.read(convoys));
+        (held, launches)
+    }))
+    .await
+    .map_err(|error| error.to_string())?;
+    *open = held;
+    convoys.extend(launches?.into_iter().filter(|convoy| !bound.contains(convoy)));
+    Ok(convoys.into_iter().collect())
 }
 
 /// The first retry delay of a provision whose reconcile failed, doubling to [`RETRY_CAP`].

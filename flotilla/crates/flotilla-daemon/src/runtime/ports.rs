@@ -609,7 +609,7 @@ mod chained_default_branch_tests {
         failures: usize,
     ) -> (
         Arc<DefaultBranchRunner>,
-        flotilla_provisioning::reconcilers::RepositoryReconciler,
+        flotilla_provisioning::reconcilers::RepositoryObserver,
         flotilla_resources::ResourceObject<flotilla_resources::Repository>,
     ) {
         let runner = Arc::new(DefaultBranchRunner { calls: Default::default(), failures: failures.into(), error: None });
@@ -621,7 +621,7 @@ mod chained_default_branch_tests {
             .await
             .expect("repository");
         // No clone holds a default branch, so the forge's answer decides.
-        let reconciler = flotilla_provisioning::reconcilers::RepositoryReconciler::new(
+        let reconciler = flotilla_provisioning::reconcilers::RepositoryObserver::new(
             Default::default(),
             flotilla_provisioning_testkit::EngineFixture::default().reads(),
         )
@@ -631,10 +631,12 @@ mod chained_default_branch_tests {
     // #3710: reconciliation resync and repeated prepares reuse six-hour successes.
     #[tokio::test(start_paused = true)]
     async fn forge_default_branch_cached_across_prepares() {
-        use flotilla_store::controller::Reconciler;
         let (runner, reconciler, repository) = default_branch_fixture(0).await;
         for _ in 0..10 {
-            assert_eq!(reconciler.prepare(&repository).await.expect("prepare").default_branch.as_deref(), Some("main"));
+            assert_eq!(
+                reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("prepare").default_branch.as_deref(),
+                Some("main")
+            );
             tokio::time::advance(std::time::Duration::from_secs(60)).await;
         }
         assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -642,23 +644,24 @@ mod chained_default_branch_tests {
     // #3710: an ordinary failure is retried on the very next prepare.
     #[tokio::test]
     async fn failed_default_branch_lookup_not_cached() {
-        use flotilla_store::controller::Reconciler;
         let (runner, reconciler, repository) = default_branch_fixture(1).await;
-        assert!(reconciler.prepare(&repository).await.expect("failed lookup").default_branch.is_none());
-        assert_eq!(reconciler.prepare(&repository).await.expect("retry").default_branch.as_deref(), Some("main"));
+        assert!(reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("failed lookup").default_branch.is_none());
+        assert_eq!(
+            reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("retry").default_branch.as_deref(),
+            Some("main")
+        );
         assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
     // #3710: a success is valid strictly before six hours, then refreshed.
     #[tokio::test(start_paused = true)]
     async fn default_branch_refreshes_after_ttl() {
-        use flotilla_store::controller::Reconciler;
         let (runner, reconciler, repository) = default_branch_fixture(0).await;
-        reconciler.prepare(&repository).await.expect("first");
+        reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("first");
         tokio::time::advance(std::time::Duration::from_secs(6 * 60 * 60 - 1)).await;
-        reconciler.prepare(&repository).await.expect("cached");
+        reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("cached");
         assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
-        reconciler.prepare(&repository).await.expect("refreshed");
+        reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("refreshed");
         assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 

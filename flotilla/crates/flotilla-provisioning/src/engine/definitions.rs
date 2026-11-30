@@ -681,6 +681,74 @@ impl flotilla_resources::forge_records::ForgeRecords for EngineDefinitions {
     }
 }
 
+/// Every name of `held` as several homes' declarations resolve from `home`.
+fn resolved<R: Resource>(held: &Held<R>, home: &str) -> BTreeMap<String, Record<R>> {
+    let mut names: Vec<&String> = held.keys().map(|(name, _)| name).collect();
+    names.dedup();
+    names.into_iter().filter_map(|name| resolve(held, home, name).map(|record| (name.clone(), record))).collect()
+}
+
+/// The credential declarations and grants, as several homes' declarations resolve from one home.
+#[derive(Default, Clone)]
+struct CredentialView {
+    specs: BTreeMap<String, flotilla_resources::CredentialSpecSpec>,
+    grants: BTreeMap<String, flotilla_resources::CredentialGrantSpec>,
+}
+
+impl CredentialView {
+    fn of(records: &Records, home: &str) -> Self {
+        Self {
+            specs: resolved(&records.credential_specs, home).into_iter().map(|(name, record)| (name, record.spec)).collect(),
+            grants: resolved(&records.credential_grants, home).into_iter().map(|(name, record)| (name, record.spec)).collect(),
+        }
+    }
+
+    /// What differs from `before`: each declared or changed record as it now reads, each withdrawn
+    /// one as it last read.
+    fn changed(&self, before: &CredentialView) -> Vec<flotilla_resources::credential_records::CredentialChange> {
+        use flotilla_resources::credential_records::CredentialChange;
+        fn diff<V: Clone + PartialEq>(before: &BTreeMap<String, V>, now: &BTreeMap<String, V>) -> Vec<(String, V)> {
+            let mut changed: Vec<_> = now
+                .iter()
+                .filter(|(name, spec)| before.get(*name) != Some(*spec))
+                .map(|(name, spec)| (name.clone(), spec.clone()))
+                .collect();
+            changed.extend(before.iter().filter(|(name, _)| !now.contains_key(*name)).map(|(name, spec)| (name.clone(), spec.clone())));
+            changed
+        }
+        let specs = diff(&before.specs, &self.specs).into_iter().map(|(name, spec)| CredentialChange::Spec { name, spec });
+        let grants = diff(&before.grants, &self.grants).into_iter().map(|(_, spec)| CredentialChange::Grant { spec });
+        specs.chain(grants).collect()
+    }
+}
+
+/// The credential port, over the resident map.
+#[async_trait::async_trait]
+impl flotilla_resources::credential_records::CredentialRecords for EngineDefinitions {
+    async fn changes(&self) -> Result<BoxStream<'_, Result<flotilla_resources::credential_records::CredentialChange, String>>, String> {
+        use futures::StreamExt;
+        let ticks = self.changes.subscribe().map_err(|error| error.to_string())?;
+        let known = CredentialView::of(&self.refresh()?.records, &self.home);
+        Ok(futures::stream::unfold((ticks, known), move |(mut ticks, mut known)| async move {
+            loop {
+                ticks.next().await?;
+                let now = match self.refresh() {
+                    Ok(resident) => CredentialView::of(&resident.records, &self.home),
+                    // The commit mark is given back, so the next tick reads again.
+                    Err(error) => return Some((futures::stream::iter(vec![Err(error)]), (ticks, known))),
+                };
+                let changed = now.changed(&known);
+                known = now;
+                if !changed.is_empty() {
+                    return Some((futures::stream::iter(changed.into_iter().map(Ok).collect::<Vec<_>>()), (ticks, known)));
+                }
+            }
+        })
+        .flatten()
+        .boxed())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -768,6 +768,8 @@ pub struct InProcessDaemon {
     repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
+    credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
@@ -857,7 +859,7 @@ pub struct InProcessDaemon {
     operator_reconciler: RwLock<Option<Arc<dyn OperatorReconciler>>>,
     /// The convoy launches an operator asks the Convoy controller to reconcile now: a launch is
     /// admitted on the engine, not written, so the wake is its name, sent here (#3108).
-    convoy_wakes: flotilla_store::controller::NamedWakes<flotilla_resources::Convoy>,
+    convoy_wakes: tokio::sync::broadcast::Sender<String>,
     /// Sessions on SSH hosts run in their vessels' agents (#3792).
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
     /// Process-lifetime host discovery, independent of tracked-root membership.
@@ -898,6 +900,8 @@ pub struct ComposedEngine {
     pub repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     pub artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
     pub projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
+    pub repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
+    pub credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     pub manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     pub standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// Host, which the planners read through its port alone (#4413).
@@ -1459,6 +1463,8 @@ impl InProcessDaemon {
         let repositories = Arc::clone(&engine.repositories);
         let artifacts = Arc::clone(&engine.artifacts);
         let projects = Arc::clone(&engine.projects);
+        let repository_observations = Arc::clone(&engine.repository_observations);
+        let credentials = Arc::clone(&engine.credentials);
         let manifest_roots = Arc::clone(&engine.manifest_roots);
         let standing_roles = Arc::clone(&engine.standing_roles);
         let crew = Arc::new(
@@ -1578,6 +1584,8 @@ impl InProcessDaemon {
             repositories,
             artifacts,
             projects,
+            repository_observations,
+            credentials,
             manifest_roots,
             standing_roles,
             hosts,
@@ -1599,7 +1607,7 @@ impl InProcessDaemon {
             repository_inspector: RwLock::new(None),
             charter_heads: Arc::default(),
             operator_reconciler: RwLock::new(None),
-            convoy_wakes: Default::default(),
+            convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
             local_provider_statuses,
             local_placement_provider_statuses: RwLock::new(Vec::new()),
@@ -2472,6 +2480,16 @@ impl InProcessDaemon {
         self.repositories.clone()
     }
 
+    /// What the Repository controller reads and writes of the repositories this home holds.
+    pub fn repository_observations(&self) -> Arc<dyn flotilla_resources::repository_records::RepositoryObservations> {
+        self.repository_observations.clone()
+    }
+
+    /// The credential declarations' and grants' changes.
+    pub fn credential_records(&self) -> Arc<dyn flotilla_resources::credential_records::CredentialRecords> {
+        self.credentials.clone()
+    }
+
     /// The account kinds' records: the engine's.
     pub fn account_records(&self) -> Arc<dyn flotilla_resources::account_access::AccountRecords> {
         self.accounts.clone()
@@ -2630,20 +2648,23 @@ impl InProcessDaemon {
         self.crew.unsubscribe_waits(connection_id).await;
     }
 
-    pub fn reconciler_wake_watch(&self) -> Box<dyn flotilla_store::controller::SecondaryWatch<Primary = flotilla_resources::Convoy>> {
-        self.crew.reconciler_wake_watch()
+    /// The convoys the leaf rows wake, for the Convoy controller; the stream ends, with why, when
+    /// the rows stop.
+    pub fn reconciler_wakes(&self, namespace: String) -> futures::stream::BoxStream<'static, Result<String, String>> {
+        self.crew.reconciler_wakes(namespace)
     }
 
-    /// The Convoy controller's watch of operators' reconcile-now wakes.
-    pub fn convoy_wake_watch(&self) -> Box<dyn flotilla_store::controller::SecondaryWatch<Primary = flotilla_resources::Convoy>> {
-        Box::new(self.convoy_wakes.clone())
+    /// The launches operators ask the Convoy controller to reconcile now, from when it subscribes.
+    pub fn convoy_wakes(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.convoy_wakes.subscribe()
     }
 
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
     /// this home does not hold is refused as not found.
-    async fn wake_convoy(&self, namespace: &str, name: &str) -> Result<String, String> {
-        self.resource_backend().using::<flotilla_resources::Convoy>(namespace).get(name).await.map_err(|error| error.to_string())?;
-        if !self.convoy_wakes.wake(name) {
+    async fn wake_convoy(&self, name: &str) -> Result<String, String> {
+        let launch = self.engine_convoys.launch(name).or_else(|| self.engine_convoys.get(name));
+        let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
+        if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));
         }
         Ok(format!("Convoy/{name} woken"))
@@ -6476,7 +6497,7 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
         if matches!(kind.to_ascii_lowercase().as_str(), "convoy" | "convoys") {
-            return self.wake_convoy(namespace, name).await;
+            return self.wake_convoy(name).await;
         }
         let reconciler = self.operator_reconciler.read().await.clone();
         match reconciler {

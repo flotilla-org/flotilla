@@ -456,10 +456,13 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     .await;
     super::test_engine(&daemon);
     flotilla_provisioning_testkit::replicate_home(authority.service(), "authority", &daemon.decided_store());
-    let (sender, _receiver) = flotilla_store::controller::WorkQueueSender::channel();
-    let watch = daemon.reconciler_wake_watch();
+    let mut wakes = daemon.reconciler_wakes("flotilla".into());
     let replica_check = replica.clone();
-    let task = tokio::spawn(async move { watch.spawn(replica.clone(), "flotilla".into(), sender).await.expect("replica watch") });
+    let task = tokio::spawn(async move {
+        while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
+            wake.expect("replica watch");
+        }
+    });
     // Its health is what it does over time: the runtime runs it until it idles, then a second
     // of virtual time on.
     tokio::time::sleep(std::time::Duration::from_millis(1250)).await;

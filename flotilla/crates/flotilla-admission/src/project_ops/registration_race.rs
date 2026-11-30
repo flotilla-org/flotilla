@@ -14,7 +14,7 @@ use flotilla_resources::{
     engine_records::{KindCode, KindRecords, LogPosition, Record, Since},
     Repository, RepositorySpec, RepositoryStatus,
 };
-use flotilla_store::{apply_status_patch, controller::Reconciler, WeakResourceBackend};
+use flotilla_store::{apply_status_patch, WeakResourceBackend};
 use futures::stream::BoxStream;
 
 #[derive(Debug, Clone, Copy)]
@@ -57,13 +57,12 @@ impl RacingRepositories {
             let backend = self.backend.upgrade().ok_or("the backend is gone")?;
             let repositories = backend.using::<Repository>(&self.namespace);
             let repository = repositories.get(name).await.map_err(|error| error.to_string())?;
-            let reconciler = flotilla_provisioning::reconcilers::RepositoryReconciler::new(
+            let observer = flotilla_provisioning::reconcilers::RepositoryObserver::new(
                 self.discovered.clone(),
                 Arc::clone(crate::test_support::no_held_checkouts()),
             );
-            let prepared = reconciler.prepare(&repository).await.map_err(|error| error.to_string())?;
-            let outcome = reconciler.reconcile(&repository, &prepared, flotilla_resources::clock::now());
-            let patch = outcome.patch.expect("repository status patch");
+            let status = observer.observe(name, &repository.spec).await.map_err(|error| error.to_string())?;
+            let patch = flotilla_resources::RepositoryStatusPatch::Replace(status);
             apply_status_patch(&repositories, name, &patch).await.map(drop).map_err(|error| error.to_string())
         }
         .await;

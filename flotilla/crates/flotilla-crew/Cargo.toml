@@ -23,6 +23,7 @@ flotilla-store = { path = "../flotilla-store" }
 flotilla-terminal = { path = "../flotilla-terminal" }
 flotilla-vcs = { path = "../flotilla-vcs" }
 tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }

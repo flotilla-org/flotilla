@@ -296,6 +296,36 @@ impl flotilla_resources::repository_records::RepositoryRecords for EngineReposit
     }
 }
 
+impl flotilla_resources::repository_records::RepositoryObservations for EngineRepositories {
+    fn held_here(&self) -> Result<Vec<String>, String> {
+        // A plain record lives until it is deleted, so this home's rows of the kind in the
+        // identity index by home are exactly the repositories it holds.
+        Ok(self.log.list::<RepositoryRecord>(&self.home).map_err(|error| error.to_string())?.into_iter().map(|held| held.name).collect())
+    }
+
+    fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
+        let Some(held) = self.log.get::<RepositoryRecord>(name, &self.home).map_err(|error| error.to_string())? else { return Ok(None) };
+        let created_at = self.log.created::<RepositoryRecord>(name, &self.home).map_err(|error| error.to_string())?.to_datetime();
+        object(held.name, self.home.clone(), held.version, created_at, &held.spec).map(Some)
+    }
+
+    fn observe(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<(), WriteError> {
+        self.write_status(name, version, status).map(drop)
+    }
+}
+
+impl EngineRepositories {
+    fn write_status(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<Record<Repository>, WriteError> {
+        self.write(name, Some(version), |current| {
+            let mut record = current.ok_or_else(|| format!("{KIND} {name} is not held here"))?;
+            // Checkouts by host and diagnostics have no reader and are not kept (#3824 layer 3a).
+            record.default_branch.clone_from(&status.default_branch);
+            record.default_branch_observations.clone_from(&status.default_branch_observations);
+            Ok(record)
+        })
+    }
+}
+
 impl flotilla_store::EnginePort for EngineRepositories {
     fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
         backend.install_engine_kind::<Repository>(self);
@@ -434,13 +464,7 @@ impl KindRecords<Repository> for EngineRepositories {
     }
 
     async fn set_status(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<Record<Repository>, WriteError> {
-        self.write(name, Some(version), |current| {
-            let mut record = current.ok_or_else(|| format!("{KIND} {name} is not held here"))?;
-            // Checkouts by host and diagnostics have no reader and are not kept (#3824 layer 3a).
-            record.default_branch.clone_from(&status.default_branch);
-            record.default_branch_observations.clone_from(&status.default_branch_observations);
-            Ok(record)
-        })
+        self.write_status(name, version, status)
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {

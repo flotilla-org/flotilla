@@ -36,7 +36,6 @@ use flotilla_resources::{
     ExitDeclaration, InputMeta, ObservedCheckoutSpec, RepositoryKey, WorkPhase, WorkflowSnapshot,
 };
 use flotilla_resources::{ResourceObject, SubjectDiscoverySource};
-use flotilla_store::controller::ControllerLoop;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 use futures::StreamExt;
@@ -1107,18 +1106,18 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         assert!(flotilla_resources::promises::pending(&status, "work", "coder").is_empty());
         // Every promise kept is the crew's settlement: the launch lands once delivered.
         assert_eq!(status.phase, ConvoyPhase::Landing);
-        let controller = tokio::spawn(
-            ControllerLoop {
-                primary: convoys.clone(),
-                // Primary status watches drive completion rollup; use the
-                // explicit merged observation rather than a network refresher.
-                secondaries: Vec::new(),
-                reconciler: ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path())
-                    .with_change_requests(backend.including_replicas::<ChangeRequest>("flotilla"), Duration::from_secs(60)),
-                backend: backend.clone(),
+        let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path())
+            .with_change_requests(backend.including_replicas::<ChangeRequest>("flotilla"), Duration::from_secs(60));
+        let passing = convoys.clone();
+        let passed = launch.to_owned();
+        // Its own edits are what pass it again, as the controller's log follows them.
+        let controller = tokio::spawn(async move {
+            loop {
+                let convoy = passing.get(&passed).await.expect("convoy");
+                reconciler.pass(&convoy).await.expect("pass");
+                tokio::task::yield_now().await;
             }
-            .run(),
-        );
+        });
         let landed = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if convoys.get(launch).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
@@ -1292,8 +1291,9 @@ async fn landing_launch_with_vessel(
     (launch, vessel)
 }
 
-/// The convoy reconciler over `home`'s engine, woken by `table`, observing change requests
-/// no older than `stale_after` when given it.
+/// The convoy reconciler over `home`'s engine, observing change requests no older than
+/// `stale_after` when given it, passed as the daemon's Convoy controller passes it: each convoy at
+/// the start, then each convoy the leaf rows of `table` wake and each the engine edits.
 fn convoy_controller(
     backend: &ResourceBackend,
     home: &EngineHome,
@@ -1301,18 +1301,44 @@ fn convoy_controller(
     stale_after: Option<Duration>,
 ) -> tokio::task::JoinHandle<Result<(), ResourceError>> {
     // These convoys place on no host: no Host is read and no Host change wakes them.
-    let hosts = Arc::new(HeldHosts::default());
-    let reconciler = ConvoyReconciler::new(home.reads(), hosts.clone(), home.path(), home.message_path());
+    let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path());
     let reconciler = match stale_after {
         Some(stale_after) => reconciler.with_change_requests(backend.including_replicas::<ChangeRequest>("flotilla"), stale_after),
         None => reconciler,
     };
-    // The daemon's wakes: an evidence change (a change request observed merged) wakes the convoy
-    // whose promise it settles, as well as the leaf rows' wakes.
-    let mut secondaries = ConvoyReconciler::secondary_watches(backend, "flotilla", hosts, home.path(), home.message_path());
-    secondaries.push(table.reconciler_wake_watch());
-    secondaries.push(Box::new(crate::convoy::EngineConvoyWake { engine: home.path() }));
-    tokio::spawn(ControllerLoop { primary: backend.using::<Convoy>("flotilla"), secondaries, reconciler, backend: backend.clone() }.run())
+    let mut rows = table.reconciler_wakes("flotilla".into());
+    let mut edits = home.path().changes();
+    let convoys = backend.using::<Convoy>("flotilla");
+    tokio::spawn(async move {
+        let pass = |name: String| {
+            let (convoys, reconciler) = (convoys.clone(), reconciler.clone());
+            async move {
+                match convoys.get(&name).await {
+                    Ok(convoy) => reconciler.pass(&convoy).await.map(drop),
+                    Err(ResourceError::NotFound { .. }) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        for convoy in convoys.list().await?.items {
+            pass(convoy.metadata.name).await?;
+        }
+        loop {
+            let name = tokio::select! {
+                wake = rows.next() => match wake {
+                    Some(Ok(name)) => name,
+                    Some(Err(why)) => return Err(ResourceError::other(why)),
+                    None => return Ok(()),
+                },
+                edit = edits.recv() => match edit {
+                    Ok(name) => name,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+            };
+            pass(name).await?;
+        }
+    })
 }
 
 /// The coder of launch `launch` submits the decision ledger it owes, at `reference`, at `at`.
