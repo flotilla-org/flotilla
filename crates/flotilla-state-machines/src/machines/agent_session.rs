@@ -56,10 +56,25 @@ pub struct ActivityObservation {
 }
 
 states! {
-    /// Lifecycle labels stay Live and Ended; activity is observed data.
+    /// Lifecycle labels stay Live and Ended; activity, the harness and the
+    /// harness's thread id are observed data, absent until observed.
     pub enum AgentSessionState => AgentSessionLabel {
-        Live { channel: Channel, activity: Option<Activity>, activity_since: Option<Timestamp>, activity_cause: Option<String> } = "li",
-        Ended { reason: EndReason, activity: Option<Activity>, activity_since: Option<Timestamp>, activity_cause: Option<String> } = "en",
+        Live {
+            channel: Channel,
+            activity: Option<Activity>,
+            activity_since: Option<Timestamp>,
+            activity_cause: Option<String>,
+            harness: Option<String>,
+            thread_id: Option<String>,
+        } = "li",
+        Ended {
+            reason: EndReason,
+            activity: Option<Activity>,
+            activity_since: Option<Timestamp>,
+            activity_cause: Option<String>,
+            harness: Option<String>,
+            thread_id: Option<String>,
+        } = "en",
     }
 }
 
@@ -85,12 +100,22 @@ impl AgentSessionState {
         self
     }
 
+    /// The harness and its thread id, as `from` observed them.
+    pub fn with_identity_of(mut self, from: &Self) -> Self {
+        let (Self::Live { harness: from_harness, thread_id: from_thread, .. }
+        | Self::Ended { harness: from_harness, thread_id: from_thread, .. }) = from;
+        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. }) = &mut self;
+        harness.clone_from(from_harness);
+        thread_id.clone_from(from_thread);
+        self
+    }
+
     pub fn live(channel: Channel) -> Self {
-        Self::Live { channel, activity: None, activity_since: None, activity_cause: None }
+        Self::Live { channel, activity: None, activity_since: None, activity_cause: None, harness: None, thread_id: None }
     }
 
     pub fn ended(reason: EndReason) -> Self {
-        Self::Ended { reason, activity: None, activity_since: None, activity_cause: None }
+        Self::Ended { reason, activity: None, activity_since: None, activity_cause: None, harness: None, thread_id: None }
     }
 
     /// The channel, while Live.
@@ -289,7 +314,9 @@ impl Machine for AgentSession {
                     .to([Live])
                     .changes(["channel"])
                     .gate("the channel is detached and is observed present", gate_attach)
-                    .effect(|_, state, _| AgentSessionState::live(Channel::Attached).with_observation(state.observation())),
+                    .effect(|_, state, _| {
+                        AgentSessionState::live(Channel::Attached).with_observation(state.observation()).with_identity_of(&state)
+                    }),
             )
             .edge(
                 EdgeDef::<Self, Detach>::new()
@@ -297,7 +324,9 @@ impl Machine for AgentSession {
                     .to([Live])
                     .changes(["channel"])
                     .gate("the channel is attached and is observed absent", gate_detach)
-                    .effect(|_, state, _| AgentSessionState::live(Channel::Detached).with_observation(state.observation())),
+                    .effect(|_, state, _| {
+                        AgentSessionState::live(Channel::Detached).with_observation(state.observation()).with_identity_of(&state)
+                    }),
             )
             .edge(
                 EdgeDef::<Self, Receive>::new()
@@ -320,9 +349,13 @@ impl Machine for AgentSession {
                         }
                     })
                     .effect(|h, state, edge| {
-                        AgentSessionState::live(state.channel().expect("observe is Live only")).with_observation(Some(
-                            ActivityObservation { activity: edge.activity, activity_since: h.now(), activity_cause: edge.cause.clone() },
-                        ))
+                        AgentSessionState::live(state.channel().expect("observe is Live only"))
+                            .with_observation(Some(ActivityObservation {
+                                activity: edge.activity,
+                                activity_since: h.now(),
+                                activity_cause: edge.cause.clone(),
+                            }))
+                            .with_identity_of(&state)
                     }),
             )
             .edge(
@@ -331,7 +364,9 @@ impl Machine for AgentSession {
                     .to([Ended])
                     .changes(["reason"])
                     .gate("the session's end is observed with this reason", gate_end)
-                    .effect(|_, state, end| AgentSessionState::ended(end.reason).with_observation(state.observation())),
+                    .effect(|_, state, end| {
+                        AgentSessionState::ended(end.reason).with_observation(state.observation()).with_identity_of(&state)
+                    }),
             )
             .end(Ended, "the session has ended")
     }

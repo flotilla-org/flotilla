@@ -460,18 +460,21 @@ fn a_store_missing_a_required_column_is_refused() {
     );
 }
 
-// Behaviour (#4438, ADR 0047 N→N+1): a store whose `agent_session` table predates a session's
-// convoy, vessel and role opens under this build, which adds them: the session the earlier build
-// wrote reads back with none of them, and a new session is written with all three.
+// Behaviour (ADR 0047 N→N+1): a store whose `agent_session` table predates a session's convoy,
+// vessel and role, and its observed harness and thread id, opens under this build, which adds
+// them: the session the earlier build wrote reads back with none of them, and a new session is
+// written with its convoy, vessel and role.
 #[test]
-fn a_session_table_predating_its_convoy_gains_it_at_open() {
+fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     use std::sync::Arc;
 
     use flotilla_engine_store::{open_home, StoreLog};
     use flotilla_quint_testkit::agent_session::agent_session_request;
     use flotilla_schema::Ref;
     use flotilla_state_machines::{
-        machines::agent_session::{AgentSession, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld},
+        machines::agent_session::{
+            AgentSession, AgentSessionRequest, AgentSessionSpec, AgentSessionState, Channel, MemoryAgentSessionWorld,
+        },
         Home,
     };
 
@@ -485,7 +488,11 @@ fn a_session_table_predating_its_convoy_gains_it_at_open() {
     let before: String = rendered(&registry().expect("registry"), "agent_session")
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
-        .filter(|line| !["  \"convoy\"", "  \"vessel\"", "  \"role\""].iter().any(|column| line.starts_with(column)))
+        .filter(|line| {
+            !["  \"convoy\"", "  \"vessel\"", "  \"role\"", "  \"harness\"", "  \"thread_id\""]
+                .iter()
+                .any(|column| line.starts_with(column))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     conn.execute_batch(&format!(
@@ -500,7 +507,9 @@ fn a_session_table_predating_its_convoy_gains_it_at_open() {
     .expect("the earlier build's table");
 
     let mut sessions = open_home::<AgentSession>(StoreLog::new(open(conn))).expect("restored sessions");
-    assert_eq!(sessions.get("earlier").expect("kept").spec(), &AgentSessionSpec::default(), "an earlier session names no convoy");
+    let earlier = sessions.get("earlier").expect("kept");
+    assert_eq!(earlier.spec(), &AgentSessionSpec::default(), "an earlier session names no convoy");
+    assert_eq!(earlier.state(), &AgentSessionState::live(Channel::Detached), "an earlier session observed no harness");
     let request = AgentSessionRequest { vessel: Some(Ref::new("convoy-work#2", HOME)), ..agent_session_request() };
     sessions.create("later", request.clone(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("a session with its convoy");
     let spec = sessions.get("later").expect("written").spec().clone();

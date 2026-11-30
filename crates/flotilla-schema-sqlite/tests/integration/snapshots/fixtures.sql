@@ -140,6 +140,8 @@ CREATE TABLE "agent_session" (
   "activity" TEXT CHECK ("activity" IN ('id', 'in', 'ni', 'wo')),
   "activity_since" INTEGER,
   "activity_cause" TEXT,
+  "harness" TEXT,
+  "thread_id" TEXT,
   "reason" TEXT CHECK ("reason" IN ('co', 'lo')),
   CHECK (CASE WHEN "state" = 'li'
       THEN "channel" IS NOT NULL
@@ -182,6 +184,8 @@ CREATE VIEW "agent_session_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 'as' AND "field" = 'activity' AND "code" = "agent_session"."activity") AS "activity",
   "agent_session"."activity_since",
   "agent_session"."activity_cause",
+  "agent_session"."harness",
+  "agent_session"."thread_id",
   (SELECT "name" FROM "codes" WHERE "kind" = 'as' AND "field" = 'reason' AND "code" = "agent_session"."reason") AS "reason"
 FROM "agent_session";
 CREATE TABLE "convoy" (
