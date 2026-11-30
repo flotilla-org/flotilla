@@ -2,9 +2,7 @@
 //! conversation fed to Fearnought by Fearnought's own test feeder (`feeder`), which echoes each
 //! prompt.
 
-use flotilla_agent_connector::{
-    LaunchPlan, LaunchRequest, Launcher, SegmentDeclaration, SegmentKind, SegmentValues, Segments, SessionShape, ShapeId, TUI_SHAPE,
-};
+use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionShape, ShapeId, TUI_SHAPE};
 
 pub const HARNESS: &str = "dummy";
 pub const FEEDER_SHAPE: &str = "feeder";
@@ -16,15 +14,6 @@ pub struct Dummy;
 impl Launcher for Dummy {
     fn harness(&self) -> &str {
         HARNESS
-    }
-
-    fn segments(&self) -> Segments {
-        let shapes = self.shapes().into_iter().map(|shape| shape.id.0).collect();
-        Segments::new(vec![
-            SegmentDeclaration { kind: SegmentKind::Model, values: SegmentValues::Open, default: None },
-            SegmentDeclaration { kind: SegmentKind::Shape, values: SegmentValues::Named(shapes), default: Some(TUI_SHAPE.to_owned()) },
-        ])
-        .expect("the dummy harness declares each value in one segment")
     }
 
     fn shapes(&self) -> Vec<SessionShape> {
