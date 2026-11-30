@@ -12,6 +12,7 @@ pub use account_access::{AccountBinding, AccountBindingSpec, AccountProvision, A
 #[doc(hidden)]
 pub mod address;
 pub mod artifact;
+pub mod artifact_records;
 pub mod attentions;
 #[doc(hidden)]
 pub mod change_request;
@@ -92,6 +93,7 @@ mod platform;
 #[doc(hidden)]
 pub mod prepared_snapshot;
 mod project;
+pub mod project_records;
 pub mod provider_placement;
 mod provisioning_identity;
 pub mod realisation_settings;

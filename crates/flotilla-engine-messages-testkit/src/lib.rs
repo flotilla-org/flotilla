@@ -5,6 +5,7 @@
 use std::sync::{Arc, RwLock};
 
 use flotilla_engine_messages::{
+    keyed_reads::RecordPorts,
     records::MessageRecords,
     roles::FleetRoles,
     sweep::{OpenMessages, SweepReport},
@@ -14,9 +15,9 @@ use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{EngineMessages, Intent};
 pub use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_resources::{
-    attentions::Attentions, Clock, Convoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, FleetDesignation, FleetDesignationSpec,
-    InputMeta, Message as OldMessage, MessageRelation, Project, ProjectSpec, ReadResourceObject, ResourceError, Selector, SystemClock,
-    VesselRequirement, WorkflowSnapshot, FLEET_DESIGNATION_NAME,
+    attentions::Attentions, lifecycle_reads::LifecycleReads, Clock, Convoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
+    FleetDesignation, FleetDesignationSpec, InputMeta, Message as OldMessage, MessageRelation, Project, ProjectSpec, ReadResourceObject,
+    ResourceError, Selector, SystemClock, VesselRequirement, WorkflowSnapshot, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -56,6 +57,8 @@ pub struct EngineMessagesHome {
     service: Arc<Service>,
     namespace: String,
     backend: ResourceBackend,
+    /// The engine reads its lifecycle records come through, when it opened its own.
+    _engine: Option<Box<dyn std::any::Any + Send + Sync>>,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -66,10 +69,28 @@ impl EngineMessagesHome {
         Self::open_with_clock(home, namespace, backend, Arc::new(SystemClock))
     }
 
-    /// [`Self::open`] on `clock`.
+    /// [`Self::open`] on `clock`, reading the engine's lifecycle records over its own store.
     pub fn open_with_clock(home: &str, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
+        let mut opened = Self::open_unread(home, namespace, backend, clock);
+        let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&opened.service);
+        opened.primitives.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
+        opened._engine = Some(Box::new(engine));
+        opened
+    }
+
+    /// [`Self::open`] reading the lifecycle records `reads` serves: another home's engine whose
+    /// convoys it receives, say.
+    pub fn open_reading(home: &str, namespace: &str, backend: &ResourceBackend, reads: Arc<dyn LifecycleReads>) -> Self {
+        let opened = Self::open_unread(home, namespace, backend, Arc::new(SystemClock));
+        opened.primitives.install_lifecycle_reads(reads).expect("lifecycle reads");
+        opened
+    }
+
+    /// [`Self::open_with_clock`] with no lifecycle reads installed, for a caller that installs the
+    /// ones it composes (its convoys', say).
+    pub fn open_unread(home: &str, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
         let dir = tempfile::tempdir().expect("decided store directory");
-        let registry = flotilla_engine_store::registry().expect("engine kind registry");
+        let registry = flotilla_provisioning::stored::decided_registry().expect("decided kind registry");
         let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("decided store"));
         let mut opened = Self::over_with_clock(service, namespace, backend, clock);
         opened._dir = Some(dir);
@@ -84,11 +105,14 @@ impl EngineMessagesHome {
 
     /// [`Self::over`], its messages stamped by `clock`.
     pub fn over_with_clock(service: Arc<Service>, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
-        let primitives =
-            Arc::new(MessagePrimitives::open(service.home(), Arc::clone(&service), backend.clone(), clock).expect("engine Message path"));
+        let primitives = Arc::new(
+            MessagePrimitives::open(service.home(), Arc::clone(&service), backend.clone(), Arc::clone(&clock))
+                .expect("engine Message path"),
+        );
+        primitives.install_record_ports(record_ports(&service, clock)).expect("record ports");
         backend.install_attentions(Arc::clone(&primitives) as Arc<dyn Attentions>);
         backend.install_engine_records(Arc::new(MessageRecords::new(Arc::clone(&primitives), Arc::new(RwLock::new(namespace.to_owned())))));
-        Self { primitives, service, namespace: namespace.to_owned(), backend: backend.clone(), _dir: None }
+        Self { primitives, service, namespace: namespace.to_owned(), backend: backend.clone(), _engine: None, _dir: None }
     }
 
     pub fn primitives(&self) -> &Arc<MessagePrimitives> {
@@ -121,6 +145,20 @@ impl EngineMessagesHome {
     /// The path as the crew's Message port.
     pub fn messages(&self) -> Arc<dyn EngineMessages> {
         Arc::clone(&self.primitives) as Arc<dyn EngineMessages>
+    }
+}
+
+/// The engine's record ports over `service`, as the decided store's composition opens them.
+pub fn record_ports(service: &Arc<Service>, clock: Arc<dyn Clock>) -> RecordPorts {
+    use flotilla_provisioning::engine::{
+        artifacts::EngineArtifacts, definitions::EngineDefinitions, projects::EngineProjects, repositories::EngineRepositories,
+    };
+    let clock = || Arc::clone(&clock);
+    RecordPorts {
+        forges: Arc::new(EngineDefinitions::open(Arc::clone(service), clock()).expect("forge records")),
+        repositories: Arc::new(EngineRepositories::open(Arc::clone(service), clock()).expect("repository records")),
+        artifacts: Arc::new(EngineArtifacts::open(Arc::clone(service), clock()).expect("artifact records")),
+        projects: Arc::new(EngineProjects::open(Arc::clone(service), clock()).expect("project records")),
     }
 }
 

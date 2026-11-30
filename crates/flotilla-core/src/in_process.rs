@@ -766,6 +766,8 @@ pub struct InProcessDaemon {
     hosts: Arc<flotilla_provisioning::engine::hosts::EngineHosts>,
     forges: Arc<dyn flotilla_resources::forge_records::ForgeRecords>,
     repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
+    artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
+    projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
@@ -890,6 +892,8 @@ pub struct ComposedEngine {
     pub accounts: Arc<dyn flotilla_resources::account_access::AccountRecords>,
     pub forges: Arc<dyn flotilla_resources::forge_records::ForgeRecords>,
     pub repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
+    pub artifacts: Arc<dyn flotilla_resources::artifact_records::ArtifactRecords>,
+    pub projects: Arc<dyn flotilla_resources::project_records::ProjectRecords>,
     pub manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     pub standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// Host, which the planners read through its port alone (#4413).
@@ -1445,6 +1449,8 @@ impl InProcessDaemon {
         let accounts = Arc::clone(&engine.accounts);
         let forges = Arc::clone(&engine.forges);
         let repositories = Arc::clone(&engine.repositories);
+        let artifacts = Arc::clone(&engine.artifacts);
+        let projects = Arc::clone(&engine.projects);
         let manifest_roots = Arc::clone(&engine.manifest_roots);
         let standing_roles = Arc::clone(&engine.standing_roles);
         let crew = Arc::new(
@@ -1562,6 +1568,8 @@ impl InProcessDaemon {
             accounts,
             forges,
             repositories,
+            artifacts,
+            projects,
             manifest_roots,
             standing_roles,
             hosts,
@@ -2506,6 +2514,12 @@ impl InProcessDaemon {
     fn install_message_path(&self) -> Result<(), String> {
         let primitives = Arc::clone(&self.messages);
         primitives.install_lifecycle_reads(self.lifecycle_reads())?;
+        primitives.install_record_ports(flotilla_engine_messages::keyed_reads::RecordPorts {
+            forges: Arc::clone(&self.forges),
+            repositories: Arc::clone(&self.repositories),
+            artifacts: Arc::clone(&self.artifacts),
+            projects: Arc::clone(&self.projects),
+        })?;
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;
         self.resource_backend.install_attentions(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);

@@ -2917,6 +2917,8 @@ dependencies = [
  "flotilla-engine-store",
  "flotilla-inbox",
  "flotilla-messaging",
+ "flotilla-provisioning",
+ "flotilla-provisioning-testkit",
  "flotilla-quint-testkit",
  "flotilla-resources",
  "flotilla-schema",

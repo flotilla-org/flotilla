@@ -1243,7 +1243,8 @@ async fn stall_message_scenario(repeat_report: bool, restart: bool) {
     }
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     designate_fleet(&case.backend, "flotilla").await;
-    let delivery = Arc::new(InboxDelivery(EngineMessagesHome::open("home", "flotilla", &case.backend)));
+    let delivery =
+        Arc::new(InboxDelivery(EngineMessagesHome::open_reading("home", "flotilla", &case.backend, Arc::clone(case.home.convoys.reads()))));
     let now = Utc::now();
     let stale_objects = case.objects().await;
     let mut wake = case.wake.clone();

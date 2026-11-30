@@ -802,7 +802,7 @@ impl MessageDelivery {
         due: &[(String, TurnHeader)],
         held: Vec<String>,
         roles: &flotilla_engine_messages::roles::FleetRoles,
-        records: &mut flotilla_engine_messages::OldStoreRecords,
+        records: &mut flotilla_engine_messages::FramingRecords,
     ) -> Result<(), String> {
         if held.is_empty() || !due.iter().any(|(_, turn)| turn.is_operator_or_supervisor()) {
             return Ok(());
@@ -829,7 +829,7 @@ impl MessageDelivery {
         &self,
         messages: &[(String, Resource<Message>)],
         roles: &flotilla_engine_messages::roles::FleetRoles,
-        records: &mut flotilla_engine_messages::OldStoreRecords,
+        records: &mut flotilla_engine_messages::FramingRecords,
     ) -> Result<Vec<Result<TurnHeader, String>>, String> {
         self.primitives
             .spell(records, |records| messages.iter().map(|(_, resource)| turn_header(resource, roles, records)).collect())
@@ -883,7 +883,7 @@ impl MessageDelivery {
             return Ok(None);
         }
         // Framing reads the records the turns' headers name: only once a turn is due.
-        let mut records = flotilla_engine_messages::OldStoreRecords::empty(&self.namespace);
+        let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
         let (roles, loaded, headers) = async {
             let roles = self.primitives.roles(&self.namespace).await?;
             let mut loaded = Vec::new();
@@ -989,7 +989,7 @@ struct PreparedTurn {
     /// The session's messages typed earlier and held.
     held: Vec<String>,
     roles: flotilla_engine_messages::roles::FleetRoles,
-    records: flotilla_engine_messages::OldStoreRecords,
+    records: flotilla_engine_messages::FramingRecords,
     pool: Arc<dyn flotilla_terminal::TerminalPool>,
     adapter: Option<Arc<dyn flotilla_agent::adapter::AgentAdapter>>,
 }
