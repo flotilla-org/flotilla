@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
 use flotilla_capability_contract::{CredentialCapability, SessionCapabilitySource};
 use flotilla_crew::{
     convoy::ConvoyReconciler,
@@ -157,7 +156,9 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
 
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
@@ -210,7 +211,9 @@ async fn a_brief_after_its_watch_overflowed_rechecks_its_vessel() {
     let vessel = engine.vessels.request(&launch, "work", "host");
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(1);
@@ -257,7 +260,9 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     }
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
