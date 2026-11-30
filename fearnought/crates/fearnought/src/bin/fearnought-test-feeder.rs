@@ -1,13 +1,16 @@
 //! A scripted feeder for the server's tests, and the smallest example of the
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
-//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only] [--title-env VAR]
+//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
+//!   [--title-env VAR] [--ignore-term]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
-//! `task`, which starts task `k1`; `hang`, which leaves its run open; `spawn`, which declares a subagent's thread; `flood`, which writes thousands of events;
-//! and `exit`, which exits mid-run. An answer of `slow` is refused after a
+//! `task`, which starts task `k1`; `hang`, which leaves its run open;
+//! `spawn`, which declares a subagent's thread; `flood`, which writes
+//! thousands of events; and `exit`, which exits mid-run. An answer of `slow` is refused after a
 //! second, and task `cut`'s output fails after its first part.
 use std::collections::HashSet;
+use std::env::{args, var};
 use std::io::{stdin, stdout, BufRead, Write};
 use std::process::exit;
 use std::thread::sleep;
@@ -178,14 +181,14 @@ impl Feeder {
 
 fn title(thread: &str, env: Option<&str>) -> String {
     match env {
-        Some(name) => std::env::var(name).unwrap_or_else(|_| format!("{name} unset")),
+        Some(name) => var(name).unwrap_or_else(|_| format!("{name} unset")),
         None => format!("Thread {thread}"),
     }
 }
 
 fn main() {
-    let (mut threads, mut history, mut watch_only, mut title_env) = (vec![], 0, false, None);
-    let mut args = std::env::args().skip(1);
+    let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
+    let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--thread" => threads.extend(args.next()),
@@ -193,10 +196,19 @@ fn main() {
             "--watch-only" => watch_only = true,
             // Titles the threads with this variable's value, to show what the feeder inherited.
             "--title-env" => title_env = args.next(),
+            "--ignore-term" => ignore_term = true,
             _ => {
                 eprintln!("test feeder: unknown argument {arg}");
                 exit(2);
             }
+        }
+    }
+    if ignore_term {
+        // A feeder that outlives its stdin and TERM, so only the kill ends it.
+        #[cfg(unix)]
+        // SAFETY: signal takes integers and SIG_IGN, and installs no handler code.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
     }
     if threads.is_empty() {
@@ -232,6 +244,11 @@ fn main() {
             Ok(control) => write(&feeder.answer(control)),
             // A control this feeder doesn't know is answered all the same.
             Err(_) => write(&Reply::refused(value["id"].as_str().unwrap_or_default(), RefusalKind::NotFound, "no such control")),
+        }
+    }
+    if ignore_term {
+        loop {
+            sleep(Duration::from_secs(60));
         }
     }
 }

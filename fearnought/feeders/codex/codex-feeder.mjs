@@ -37,6 +37,9 @@ if (approvalPolicy && !['untrusted', 'on-request', 'never'].includes(approvalPol
 // this feeder's own stdout is the protocol's. Codex gives no readiness
 // signal, so the port is tried until it accepts.
 async function startAppServer(codex) {
+  // Another process can take the port between the probe closing and codex
+  // binding it, and the feeder would then reach that process; loopback only
+  // narrows that.
   const probe = createServer();
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
   const { port } = probe.address();

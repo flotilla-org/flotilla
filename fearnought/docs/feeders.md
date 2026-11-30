@@ -125,7 +125,9 @@ reaches an app-server started elsewhere. With `--spawn` it starts
 `codex app-server` itself (`--codex PATH` names the program, `codex` by
 default), listening on a loopback port it picks, and ends it when it exits,
 whether its stdin closed, it was sent TERM or the app-server went first; one
-feeder is then one process tree. Codex says nothing when it is ready, so the
+feeder is then one process tree, unless the feeder is killed outright (as
+after a stop that outlasts its grace), which leaves the app-server running.
+Run by hand, it exits as soon as its stdin ends. Codex says nothing when it is ready, so the
 feeder tries the port until it accepts. It trusts the
 app-server it is pointed at, so `--url` should stay on loopback, and it stops
 background terminals through the app-server's experimental API, which it

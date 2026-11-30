@@ -128,6 +128,16 @@ fn a_stopped_feeder_ends_its_open_run_and_its_threads_stay_readable() {
     assert_eq!(served.delete("/feeders/1").0, 200);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_feeder_that_ignores_term_is_killed_after_the_grace() {
+    let served = Served::start(&[test_feeder("--thread t1 --ignore-term")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    let (status, stopped) = served.delete("/feeders/1");
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "exited");
+}
+
 #[test]
 fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
     let served = Served::start(&[test_feeder("--thread t1")], &["--page", "1"]);

@@ -18,6 +18,8 @@ use tokio::time::timeout;
 use crate::feeder::{Control, ControlKind, Reply};
 use crate::server::Server;
 
+#[cfg(unix)]
+use libc::{kill, SIGTERM};
 #[cfg(target_os = "linux")]
 use rigging_process::dies_with_parent;
 
@@ -308,7 +310,7 @@ impl Feeder {
 fn terminate(child: &Child) {
     if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
         // SAFETY: kill takes only integers, and a pid that has gone is an error it returns.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        unsafe { kill(pid, SIGTERM) };
     }
 }
 
