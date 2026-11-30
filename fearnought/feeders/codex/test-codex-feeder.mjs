@@ -65,7 +65,7 @@ const prompt = (thread, text, to = feeder) => to.ask({ control: 'run', threadId:
 
 before(async () => {
   const port = await app.listen();
-  feeder = startFeeder(['--url', `ws://127.0.0.1:${port}`, '--new', '--cwd', '/w']);
+  feeder = startFeeder(['--url', `ws://127.0.0.1:${port}`, '--new', '--cwd', '/w', '--model', 'gpt-test']);
   await until(() => feeder.stderr.includes(`thread ${MAIN}:`), 'the feeder to take controls');
 });
 
@@ -77,6 +77,7 @@ after(() => {
 test('the feeder declares itself first, and the main thread offers commands and file search', async () => {
   assert.deepEqual(feeder.lines[0], { type: 'Hello', contract: 2, capabilities: { input: true } });
   assert.deepEqual((await requested('initialize')).capabilities, { experimentalApi: true });
+  assert.deepEqual(await requested('thread/start'), { cwd: '/w', model: 'gpt-test' });
   const hello = feeder.declared(MAIN);
   assert.equal(hello.capabilities.commands, true);
   assert.deepEqual(hello.capabilities.roots, [{ path: '/w', local: true, search: true }]);
@@ -155,7 +156,7 @@ test('a question is an interrupt whose every answer must be given', async () => 
 
 test('a feeder without an app-server to reach, or with a bad flag, exits at once', async () => {
   const url = ['--url', 'ws://127.0.0.1:1'];
-  for (const args of [[], [...url, '--approval', 'sometimes'], ['--url'], [...url, '--spawn'], [...url, '--codex', 'codex']]) {
+  for (const args of [[], [...url, '--approval', 'sometimes'], [...url, '--new', '--model'], ['--url'], [...url, '--spawn'], [...url, '--codex', 'codex']]) {
     const child = spawn(process.execPath, [FEEDER, ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
     const code = await new Promise((resolve) => child.on('exit', resolve));
     assert.equal(code, 2, args.join(' '));
