@@ -737,6 +737,13 @@ impl flotilla_store::EnginePort for EngineAccounts {
         backend.install_engine_kind::<BindingResource>(self.clone());
         backend.install_engine_kind::<ProvisionResource>(self);
     }
+
+    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
+        vec![
+            flotilla_resources::engine_records::KindPort::of::<BindingResource>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<ProvisionResource>(self.clone()),
+        ]
+    }
 }
 
 /// The generic resource verbs read bindings; a binding is written only by the account

@@ -44,6 +44,8 @@ struct EngineSlots {
     /// Whether this backend is the engine's home: a kind the engine holds is then refused until
     /// its port is installed, never served from the old store.
     home: bool,
+    /// Each installed port, its type erased, by kind.
+    kind_ports: std::collections::BTreeMap<&'static str, flotilla_resources::engine_records::KindPort>,
     /// Each kind's shared listing, an `EngineFeed` of its resource kind, while any watcher holds it.
     feeds: std::collections::BTreeMap<&'static str, std::sync::Weak<dyn std::any::Any + Send + Sync>>,
 }
@@ -107,10 +109,18 @@ impl ResourceBackend {
         let mut engines = self.engines.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         engines.installs += 1;
         let mark = engines.installs;
+        engines.kind_ports.insert(R::API_PATHS.kind, flotilla_resources::engine_records::KindPort::of(std::sync::Arc::clone(&records)));
         engines.ports.insert(R::API_PATHS.kind, crate::engine_port::Installed::new(records, mark));
         // Watchers of the port replaced keep its feed; new ones list the new port.
         engines.feeds.remove(R::API_PATHS.kind);
     }
+    /// The namespace the engine serves in and each port installed, for a reader serving every kind
+    /// over the same ports.
+    pub fn engine_kind_ports(&self) -> (Option<String>, Vec<flotilla_resources::engine_records::KindPort>) {
+        let engines = self.engines.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (engines.namespace.clone(), engines.kind_ports.values().cloned().collect())
+    }
+
     /// The namespace the engine's records are served in, the daemon's provisioning namespace: a
     /// namespace scan of a kind the engine serves answers with it.
     ///

@@ -2112,6 +2112,7 @@ dependencies = [
  "flotilla-paths",
  "flotilla-projections",
  "flotilla-protocol",
+ "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-store",
  "flotilla-store-memory",
@@ -2305,6 +2306,7 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-schema",
@@ -2544,6 +2546,7 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-review-bundle-object-store",
@@ -3032,6 +3035,7 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-protocol-testkit",
  "flotilla-provider-runtime",
+ "flotilla-read-surface",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-store",
@@ -3521,6 +3525,7 @@ dependencies = [
  "flotilla-protocol-testkit",
  "flotilla-provider-runtime",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-store",
  "flotilla-store-memory",
@@ -3701,6 +3706,30 @@ dependencies = [
  "flotilla-schema",
  "flotilla-state-machines",
  "serde_json",
+]
+
+[[package]]
+name = "flotilla-read-surface"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-os",
+ "flotilla-build-features-tracing",
+ "flotilla-build-features-types",
+ "flotilla-protocol",
+ "flotilla-resources",
+ "flotilla-schema",
+ "flotilla-store",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

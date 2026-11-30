@@ -145,7 +145,7 @@ impl<'a> ConvoyName<'a> {
 
     /// Whether this name may name a role: a launch's name (`<launch_of>#<n>`) is the record
     /// admission named, never a role.
-    fn may_name_role(&self) -> bool {
+    pub fn may_name_role(&self) -> bool {
         flotilla_resources::convoy::launch_of(self.name) == self.name
     }
 
@@ -167,7 +167,7 @@ impl<'a> ConvoyName<'a> {
     }
 
     /// Whether `identity` is a live holder of this name's role in its project.
-    fn holds_live(&self, identity: &ConvoyIdentity<'_>) -> bool {
+    pub fn holds_live(&self, identity: &ConvoyIdentity<'_>) -> bool {
         identity.project.filter(|project| !project.is_empty()) == self.project && identity.role == Some(self.name) && !identity.terminal
     }
 

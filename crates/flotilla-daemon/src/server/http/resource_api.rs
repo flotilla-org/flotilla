@@ -4,13 +4,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_read_surface::{DynamicResourceWatch, DynamicWatchRequest, ResourceReads};
 use flotilla_resources::{ManifestRoot, Resource, ResourceError, WatchStart};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{
-    get_resource_kind, get_resource_kind_all_provenances, get_resource_kind_including_replicas, list_resource_kind,
-    list_resource_kind_including_replicas, list_resource_kind_replica_sources, registered_resource_namespaces, watch_resource_kind_with,
-    DynamicResourceWatch, DynamicWatchRequest, ResourceBackend, REGISTERED_RESOURCE_KINDS,
-};
+use flotilla_store::REGISTERED_RESOURCE_KINDS;
 
 /// What the resource API answers, before it is written to a connection.
 pub(in crate::server) enum Reply {
@@ -66,12 +63,7 @@ impl Reply {
 
 /// Answer one resource API request. `target` is the raw request target (path and query).
 /// The optional daemon is solely a resource-handler test seam; production always supplies it.
-pub(in crate::server) async fn respond(
-    method: &str,
-    target: &str,
-    backend: ResourceBackend,
-    daemon: Option<&Arc<InProcessDaemon>>,
-) -> Reply {
+pub(in crate::server) async fn respond(method: &str, target: &str, reads: &ResourceReads, daemon: Option<&Arc<InProcessDaemon>>) -> Reply {
     if method != "GET" {
         return Reply::error(405, "resource API is read-only");
     }
@@ -95,7 +87,7 @@ pub(in crate::server) async fn respond(
     }
 
     if path == "/apis/flotilla.work/v1" {
-        let mut namespaces = match registered_resource_namespaces(&backend).await {
+        let mut namespaces = match reads.namespaces().await {
             Ok(namespaces) => namespaces,
             Err(error) => return Reply::resource_error(error),
         };
@@ -179,15 +171,15 @@ pub(in crate::server) async fn respond(
             return Reply::error(400, "unsupported resource point read options");
         }
         if all_provenances {
-            return match get_resource_kind_all_provenances(&backend, namespace, kind, name).await {
+            return match reads.get_all_provenances(namespace, kind, name).await {
                 Ok(listed) => Reply::json(200, listed.value),
                 Err(error) => Reply::resource_error(error),
             };
         }
         let object = if include_replicas {
-            get_resource_kind_including_replicas(&backend, namespace, kind, name).await
+            reads.get_including_replicas(namespace, kind, name).await
         } else {
-            get_resource_kind(&backend, namespace, kind, name).await
+            reads.get(namespace, kind, name).await
         };
         return match object {
             Ok(object) => Reply::json(200, object.value),
@@ -227,7 +219,7 @@ pub(in crate::server) async fn respond(
                 }
             }
         }
-        return match flotilla_store::query_resource_kind(&backend, namespace, kind, &filter).await {
+        return match reads.query(namespace, kind, &filter).await {
             Ok(document) => Reply::json(200, document),
             Err(error) => Reply::resource_error(error),
         };
@@ -241,32 +233,25 @@ pub(in crate::server) async fn respond(
             Ok(filter) => filter,
             Err(error) => return Reply::error(400, &format!("invalid Message query: {error}")),
         };
-        let items = if include_replicas {
-            backend.query_messages(namespace, &filter).await
-        } else {
-            backend.using::<flotilla_resources::Message>(namespace).query(&filter).await.map(|items| {
-                items
-                    .into_iter()
-                    .map(|object| flotilla_resources::ReadResourceObject {
-                        object,
-                        provenance: flotilla_resources::ResourceProvenance::Local,
-                    })
-                    .collect()
-            })
+        let query =
+            flotilla_store::StoreQuery { message: Some(filter), include_replicas, suppress_self_origin: true, ..Default::default() };
+        let items = match reads.of::<flotilla_resources::Message>() {
+            Ok(messages) => messages.query(namespace, &query).await,
+            Err(error) => Err(error),
         };
         return match items {
-            Ok(items) => Reply::serialized(flotilla_store::message_query_document(&items).map_err(|error| error.to_string())),
+            Ok(items) => Reply::serialized(message_query_document(&items)),
             Err(error) => Reply::resource_error(error),
         };
     }
 
     if !watch {
         let listed = if replica_sources {
-            list_resource_kind_replica_sources(&backend, namespace, kind).await
+            reads.list_replica_sources(namespace, kind).await
         } else if include_replicas {
-            list_resource_kind_including_replicas(&backend, namespace, kind).await
+            reads.list_including_replicas(namespace, kind).await
         } else {
-            list_resource_kind(&backend, namespace, kind).await
+            reads.list(namespace, kind).await
         };
         return match listed {
             Ok(listed) => Reply::json(200, listed.value),
@@ -286,12 +271,21 @@ pub(in crate::server) async fn respond(
     // An engine-served kind's include-replicas watch resumes from its list's position; any other
     // kind's is refused. Bookmarks are sent where asked for, as Kubernetes does.
     let bookmarks = query.get("allowWatchBookmarks").is_some_and(|allowed| allowed == "true");
-    let watched = watch_resource_kind_with(&backend, namespace, kind, DynamicWatchRequest { start, include_replicas, bookmarks }).await;
+    let watched = reads.watch(namespace, kind, DynamicWatchRequest { start, include_replicas, bookmarks }).await;
 
     match watched {
         Ok(watch) => Reply::Watch(watch),
         Err(error) => Reply::resource_error(error),
     }
+}
+
+/// Messages a Message query selected, as their list.
+fn message_query_document(
+    items: &[flotilla_resources::ReadResourceObject<flotilla_resources::Message>],
+) -> Result<serde_json::Value, String> {
+    let items =
+        items.iter().map(flotilla_read_surface::read_object_value).collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({"apiVersion":"flotilla.work/v1", "kind":"MessageList", "metadata":{"resourceVersion":"0"}, "items":items}))
 }
 
 fn parse_query(raw_query: &str) -> BTreeMap<String, String> {

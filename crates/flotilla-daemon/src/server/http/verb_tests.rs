@@ -140,6 +140,7 @@ async fn fixture() -> Fixture {
     let verbs = verbs::serve(registry, subjects);
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
         .verbs(Arc::new(verbs))
@@ -556,6 +557,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     flotilla_store::register_subjects(&mut registry).unwrap();
     registry.register(Records, Presentation::default()).unwrap();
     let router = HttpRouter::builder()
+        .reads(super::reads_over(&backend))
         .backend(backend)
         .daemon(Arc::clone(&daemon))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
@@ -634,6 +636,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     registry.register(SessionNames, Presentation::default()).unwrap();
     let router = HttpRouter::builder()
         .backend(engine_home_backend())
+        .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
         .table_store(service)
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))

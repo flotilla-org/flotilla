@@ -105,7 +105,7 @@ use flotilla_resources::{
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
 use flotilla_store::resolve_project_issue_sources;
-use flotilla_store::{apply_resource_document, get_resource_kind_including_replicas, ResourceBackend};
+use flotilla_store::ResourceBackend;
 use futures::{FutureExt, StreamExt};
 pub use image_check::{check_image, image_build_report, ImageCheckSources};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -831,6 +831,8 @@ pub struct InProcessDaemon {
     /// Used to inject FLOTILLA_DAEMON_SOCKET into managed terminal sessions.
     daemon_socket_path: RwLock<Option<PathBuf>>,
     resource_backend: ResourceBackend,
+    /// The generic resource read surface: the resource verbs' and the Aggregator's reads.
+    resource_reads: flotilla_read_surface::ResourceReads,
     clock: Arc<dyn Clock>,
     surfaces: Surfaces,
     /// The checkouts this host's refresh discovered: local facts, in memory.
@@ -1016,6 +1018,7 @@ impl InProcessDaemon {
             namespace: &self.provisioning_namespace,
             port: self,
             resource_backend: &self.resource_backend,
+            resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
             config: &self.config,
             active_commands: &self.active_commands,
@@ -1033,6 +1036,7 @@ impl InProcessDaemon {
         projections_actions::ProjectionsActions {
             port: self,
             resource_backend: &self.resource_backend,
+            resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
             event_sink: &self.event_sink,
             node_id: &self.node_id,
@@ -1158,6 +1162,8 @@ impl InProcessDaemon {
             .await
             .expect("failed to resolve local host id");
         resource_backend.serve_engine_in(DEFAULT_PROVISIONING_NAMESPACE);
+        let resource_reads = flotilla_read_surface::ResourceReads::new();
+        resource_reads.serve_in(DEFAULT_PROVISIONING_NAMESPACE);
         let identity = EngineIdentity { node_id: local_node_id.clone(), host_id: local_host_id.clone(), clock: Arc::clone(&clock) };
         let engine = engine(identity).await?;
         if !engine.service.with_store(|store| Ok(store.kinds().iter().next().is_some())).map_err(|error| error.to_string())? {
@@ -1183,9 +1189,9 @@ impl InProcessDaemon {
             .map_err(|error| format!("open the engine's Message path: {error}"))??
         };
         for records in &engine.records {
-            resource_backend.install_engine_records(Arc::clone(records));
+            install_engine_port(&resource_backend, &resource_reads, Arc::clone(records))?;
         }
-        resource_backend.install_engine_records(Arc::clone(&engine.observations));
+        install_engine_port(&resource_backend, &resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::EnginePort>)?;
         let environment_manager =
             Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id.clone(), local_host_id.clone()).await);
         register_static_ssh_direct_environments(&config, &discovery, &environment_manager).await;
@@ -1580,6 +1586,7 @@ impl InProcessDaemon {
             change_request_observer,
             issue_observer,
             resource_backend: resource_backend.clone(),
+            resource_reads,
             discovered_checkouts: discovered_checkouts.clone(),
             checkout_rechecks: Default::default(),
             observed_checkout_reconciliation: Arc::clone(&observed_checkout_reconciliation),
@@ -2350,6 +2357,7 @@ impl InProcessDaemon {
     /// `RuntimeOptions::namespace`.
     pub async fn set_provisioning_namespace(&self, namespace: String) {
         self.resource_backend.serve_engine_in(&namespace);
+        self.resource_reads.serve_in(&namespace);
         *self.provisioning_namespace.write().expect("provisioning namespace lock poisoned") = namespace;
         self.checkout_namespace_changes.send_replace(());
     }
@@ -2417,18 +2425,17 @@ impl InProcessDaemon {
         self.lifecycle_reads.install(Arc::clone(&reads))?;
         // A convoy's change request stays demanded until the checkouts it holds are released.
         self.change_request_observer.install_lifecycle_reads(Arc::clone(&reads))?;
-        // The old store's Clone and Environment reads are served from the engine's records.
-        self.resource_backend.install_engine_records(Arc::new(flotilla_store::LifecycleViews::new(Arc::clone(&reads))));
-        // The old store's TerminalSession, Vessel and Convoy reads are served from the engine's launches.
-        self.resource_backend
-            .install_engine_records(Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))));
-        self.resource_backend.install_engine_records(Arc::new(flotilla_store::VesselViews::new(
-            self.resource_backend.clone(),
-            DEFAULT_PROVISIONING_NAMESPACE,
-            Arc::clone(&reads),
-        )));
-        self.resource_backend
-            .install_engine_records(Arc::new(flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))));
+        // The Clone, Environment, Checkout, ImageBuild, TerminalSession, Vessel and Convoy reads of
+        // the resource verbs and the old store's typed paths are served from the engine's records.
+        let views: [Arc<dyn flotilla_store::EnginePort>; 4] = [
+            Arc::new(flotilla_store::LifecycleViews::new(Arc::clone(&reads))),
+            Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
+            Arc::new(flotilla_store::VesselViews::new(self.resource_backend.clone(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
+            Arc::new(flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
+        ];
+        for view in views {
+            install_engine_port(&self.resource_backend, &self.resource_reads, view)?;
+        }
         // A port serving no checkouts holds no checkout lifetimes to follow; the follower runs on
         // the runtime composing this daemon.
         if reads.checkouts().is_ok() && tokio::runtime::Handle::try_current().is_ok() {
@@ -2445,6 +2452,12 @@ impl InProcessDaemon {
     /// The Host port the planners read (#4413): the engine's Host records.
     pub fn host_records(&self) -> Arc<dyn flotilla_resources::host_records::HostRecords> {
         self.hosts.clone()
+    }
+
+    /// The generic resource read surface (#4412 E): the resource verbs and the Aggregator read
+    /// through it, never a controller.
+    pub fn resource_reads(&self) -> flotilla_read_surface::ResourceReads {
+        self.resource_reads.clone()
     }
 
     /// The Forge port: keyed and indexed reads of the declared forges, with no listing.
@@ -2476,7 +2489,7 @@ impl InProcessDaemon {
         records: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
         failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
     ) -> Result<(), String> {
-        self.resource_backend().install_engine_records(Arc::clone(&records));
+        install_engine_port(&self.resource_backend, &self.resource_reads, Arc::clone(&records) as Arc<dyn flotilla_store::EnginePort>)?;
         self.observation_records.set(records).map_err(|_| "the observation records are already installed".to_owned())?;
         self.change_request_observer.engine().install(Arc::clone(&failures))?;
         self.issue_observer.engine().install(failures)?;
@@ -2528,7 +2541,8 @@ impl InProcessDaemon {
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;
         self.resource_backend.install_attentions(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
-        self.resource_backend.install_engine_records(Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace))));
+        let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));
+        install_engine_port(&self.resource_backend, &self.resource_reads, records)?;
         Ok(())
     }
 
@@ -5217,7 +5231,7 @@ impl InProcessDaemon {
             _ => None,
         };
         let Some((namespace, kind, name)) = target else { return Ok(None) };
-        let object = match get_resource_kind_including_replicas(&self.resource_backend, namespace, kind, name).await {
+        let object = match self.resource_reads.get_including_replicas(namespace, kind, name).await {
             Ok(object) => object,
             Err(ResourceError::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.to_string()),
@@ -5677,9 +5691,9 @@ impl InProcessDaemon {
         &self,
         namespace: &str,
         document: serde_json::Value,
-    ) -> Result<flotilla_store::DynamicResourceObject, ResourceError> {
+    ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
-            return apply_resource_document(&self.resource_backend, namespace, document).await;
+            return self.resource_reads.apply(namespace, document).await;
         }
         self.admit_message_document(namespace, &document).await
     }
@@ -5693,7 +5707,7 @@ impl InProcessDaemon {
         &self,
         namespace: &str,
         document: &serde_json::Value,
-    ) -> Result<flotilla_store::DynamicResourceObject, ResourceError> {
+    ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         if document.get("apiVersion").and_then(serde_json::Value::as_str) != Some("flotilla.work/v1") {
             return Err(ResourceError::decode("a Message document's apiVersion is flotilla.work/v1"));
         }
@@ -5704,7 +5718,7 @@ impl InProcessDaemon {
         let primitives = self.message_primitives();
         let admitted = primitives.admit(&meta.name, &intent).await?;
         // The admitted record (or the one that suppressed it) and the home holding it.
-        Ok(flotilla_store::DynamicResourceObject {
+        Ok(flotilla_read_surface::DynamicResourceObject {
             kind: "Message".into(),
             plural: "messages".into(),
             namespace: namespace.to_owned(),
@@ -6421,7 +6435,7 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
         &self,
         namespace: &str,
         document: serde_json::Value,
-    ) -> Result<flotilla_store::DynamicResourceObject, ResourceError> {
+    ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         InProcessDaemon::apply_intent_document(self, namespace, document).await
     }
     async fn detect_repo_identity(&self, repo_path: &Path) -> flotilla_protocol::RepoIdentity {
@@ -6600,3 +6614,17 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
 
 #[cfg(test)]
 mod admission_composition_tests;
+
+/// Installs `port`'s kinds on `backend`, for the readers still on it, and on the generic read
+/// surface.
+fn install_engine_port(
+    backend: &ResourceBackend,
+    reads: &flotilla_read_surface::ResourceReads,
+    port: Arc<dyn flotilla_store::EnginePort>,
+) -> Result<(), String> {
+    backend.install_engine_records(Arc::clone(&port));
+    for kind in port.kind_ports() {
+        reads.install_port(&kind).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}

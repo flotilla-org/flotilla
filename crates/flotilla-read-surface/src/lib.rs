@@ -1,0 +1,443 @@
+//! The daemon's generic resource read surface (#4412 E): list, get and watch of every registered
+//! kind over the engine's per-kind ports, and each kind's write path, for the resource API, the
+//! CLI's resource verbs, the tables and the Aggregator. Whole-kind reads belong here alone: a
+//! controller takes only its kinds' typed ports, never this surface.
+//!
+//! The composition root installs each kind's engine port ([`ResourceReads::install`]); a kind
+//! with no port is refused by name.
+
+mod kind;
+mod value;
+mod watch;
+
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+};
+
+pub use kind::{record_object, ApplyMeta, KindReads, BUILTIN_VERSION};
+pub use value::{
+    object_value, read_object_value, DynamicResourceDelete, DynamicResourceList, DynamicResourceObject, DynamicResourceWatch,
+    DynamicWatchRequest,
+};
+pub use watch::{Fed, FedStream};
+
+use flotilla_resources::{
+    engine_records::{KindPort, KindRecords},
+    Resource, ResourceError, WatchStart,
+};
+use flotilla_store::{RegisteredKindVisitor, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use serde_json::Value;
+
+/// What the surface serves: the one namespace the engine's records are in, and each kind's port.
+pub(crate) struct Serving {
+    namespace: RwLock<Option<String>>,
+    /// Held while a write that the project hierarchy turns on is admitted.
+    pub(crate) hierarchy: tokio::sync::Mutex<()>,
+    kinds: RwLock<BTreeMap<&'static str, Installed>>,
+}
+
+struct Installed {
+    typed: Arc<dyn Any + Send + Sync>,
+    dynamic: Arc<dyn DynamicKind>,
+}
+
+impl Serving {
+    pub(crate) fn namespace(&self) -> Option<String> {
+        self.namespace.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn kind<R: Resource>(&self) -> Option<KindReads<R>> {
+        let kinds = self.kinds.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kinds.get(R::API_PATHS.kind).and_then(|installed| installed.typed.downcast_ref::<KindReads<R>>()).cloned()
+    }
+
+    fn dynamic(&self, requested: &str) -> Result<Arc<dyn DynamicKind>, ResourceError> {
+        let kind = flotilla_store::canonical_resource_kind(requested)?;
+        let kinds = self.kinds.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kinds
+            .get(kind)
+            .map(|installed| Arc::clone(&installed.dynamic))
+            .ok_or_else(|| ResourceError::other(format!("the engine's {kind} records are not composed on this daemon")))
+    }
+}
+
+/// The surface: cloned freely, every clone the same.
+#[derive(Clone)]
+pub struct ResourceReads {
+    serving: Arc<Serving>,
+}
+
+impl Default for ResourceReads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ResourceReads {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ResourceReads").field("namespace", &self.serving.namespace()).finish_non_exhaustive()
+    }
+}
+
+impl ResourceReads {
+    pub fn new() -> Self {
+        Self {
+            serving: Arc::new(Serving {
+                namespace: RwLock::new(None),
+                hierarchy: tokio::sync::Mutex::new(()),
+                kinds: RwLock::new(BTreeMap::new()),
+            }),
+        }
+    }
+
+    /// A surface over `ports`, served in `namespace` when given.
+    pub fn from_ports(namespace: Option<&str>, ports: &[KindPort]) -> Result<Self, ResourceError> {
+        let reads = Self::new();
+        if let Some(namespace) = namespace {
+            reads.serve_in(namespace);
+        }
+        for port in ports {
+            reads.install_port(port)?;
+        }
+        Ok(reads)
+    }
+
+    /// Serves the engine's records in `namespace` alone: every other holds only the built-ins.
+    pub fn serve_in(&self, namespace: &str) {
+        *self.serving.namespace.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(namespace.to_owned());
+    }
+
+    /// Installs `R`'s engine port, replacing one installed before.
+    pub fn install<R: Resource>(&self, records: Arc<dyn KindRecords<R>>) {
+        let reads = KindReads::<R> { records, serving: Arc::downgrade(&self.serving) };
+        let installed = Installed { typed: Arc::new(reads.clone()), dynamic: Arc::new(reads) };
+        self.serving.kinds.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(R::API_PATHS.kind, installed);
+    }
+
+    /// Installs the port `port` carries as its own kind's; refused for a kind the surface does
+    /// not register.
+    pub fn install_port(&self, port: &KindPort) -> Result<(), ResourceError> {
+        struct Install<'a> {
+            reads: &'a ResourceReads,
+            port: &'a KindPort,
+            installed: bool,
+        }
+        impl RegisteredKindVisitor for Install<'_> {
+            fn visit<R: Resource>(&mut self) {
+                if self.installed || self.port.kind() != R::API_PATHS.kind {
+                    return;
+                }
+                if let Some(typed) = self.port.typed::<R>() {
+                    self.reads.install::<R>(typed);
+                    self.installed = true;
+                }
+            }
+        }
+        let mut install = Install { reads: self, port, installed: false };
+        flotilla_store::visit_registered_kinds(&mut install);
+        match install.installed {
+            true => Ok(()),
+            false => Err(ResourceError::invalid(format!("{} is not a kind the resource surface serves", port.kind()))),
+        }
+    }
+
+    /// `R`'s reads, once its port is installed.
+    pub fn kind<R: Resource>(&self) -> Option<KindReads<R>> {
+        self.serving.kind::<R>()
+    }
+
+    /// `R`'s reads, or a refusal naming the kind.
+    pub fn of<R: Resource>(&self) -> Result<KindReads<R>, ResourceError> {
+        self.kind::<R>()
+            .ok_or_else(|| ResourceError::other(format!("the engine's {} records are not composed on this daemon", R::API_PATHS.kind)))
+    }
+
+    /// The namespace holding any record of each kind, by its plural; a kind with none, or whose
+    /// port holds no resources, is in no namespace.
+    pub async fn namespaces(&self) -> Result<BTreeMap<String, Vec<String>>, ResourceError> {
+        let mut inventory = BTreeMap::new();
+        let Some(namespace) = self.serving.namespace() else { return Ok(inventory) };
+        for registered in REGISTERED_RESOURCE_KINDS {
+            let Ok(kind) = self.serving.dynamic(registered.kind) else { continue };
+            let held = kind
+                .holds_any(&namespace)
+                .await
+                .map_err(|error| ResourceError::other(format!("namespaces of {}: {error}", registered.kind)))?;
+            inventory.insert(registered.plural.to_owned(), if held { vec![namespace.clone()] } else { Vec::new() });
+        }
+        Ok(inventory)
+    }
+
+    /// The stored kinds whose log entries can change `kind`'s records; `None` for a kind with no port.
+    pub fn codes(&self, kind: &str) -> Option<Vec<flotilla_resources::engine_records::KindCode>> {
+        self.serving.dynamic(kind).ok().map(|kind| kind.codes())
+    }
+
+    /// How many times `kind`'s records changed outside the log since this home started; `None`
+    /// where every change is in the log.
+    pub fn unlogged_changes(&self, kind: &str) -> Option<u64> {
+        self.serving.dynamic(kind).ok().and_then(|kind| kind.unlogged_changes())
+    }
+
+    pub async fn position(&self, kind: &str) -> Result<String, ResourceError> {
+        self.serving.dynamic(kind)?.position().await
+    }
+
+    /// This home's own records of `kind` in `namespace`.
+    pub async fn list(&self, namespace: &str, kind: &str) -> Result<DynamicResourceList, ResourceError> {
+        self.serving.dynamic(kind)?.list(namespace).await
+    }
+
+    /// The records of `kind` every home holds: a definition once per name, any other every copy.
+    pub async fn list_including_replicas(&self, namespace: &str, kind: &str) -> Result<DynamicResourceList, ResourceError> {
+        self.serving.dynamic(kind)?.list_including_replicas(namespace).await
+    }
+
+    /// Every home's copy of every record of `kind`.
+    pub async fn list_replica_sources(&self, namespace: &str, kind: &str) -> Result<DynamicResourceList, ResourceError> {
+        self.serving.dynamic(kind)?.list_sources(namespace).await
+    }
+
+    pub async fn get(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        self.serving.dynamic(kind)?.get(namespace, name).await
+    }
+
+    pub async fn get_including_replicas(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        self.serving.dynamic(kind)?.get_read(namespace, name).await
+    }
+
+    /// Every visible copy of record `name`.
+    pub async fn get_all_provenances(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceList, ResourceError> {
+        self.serving.dynamic(kind)?.get_all(namespace, name).await
+    }
+
+    /// The records of `kind` `query` selects, as a list document.
+    pub async fn query(&self, namespace: &str, kind: &str, query: &StoreQuery) -> Result<Value, ResourceError> {
+        self.serving.dynamic(kind)?.query(namespace, query).await
+    }
+
+    pub async fn watch(&self, namespace: &str, kind: &str, request: DynamicWatchRequest) -> Result<DynamicResourceWatch, ResourceError> {
+        self.serving.dynamic(kind)?.watch(namespace, request).await
+    }
+
+    /// Writes `document` through its kind's write path.
+    pub async fn apply(&self, default_namespace: &str, document: Value) -> Result<DynamicResourceObject, ResourceError> {
+        #[derive(serde::Deserialize)]
+        struct Document {
+            kind: String,
+            metadata: ApplyMeta,
+            spec: Value,
+        }
+        let document: Document =
+            serde_json::from_value(document).map_err(|error| ResourceError::decode(format!("decode resource document: {error}")))?;
+        let namespace = document.metadata.namespace.clone().unwrap_or_else(|| default_namespace.to_owned());
+        self.serving.dynamic(&document.kind)?.apply(&namespace, document.metadata, document.spec).await
+    }
+
+    pub async fn patch_status(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        status: Value,
+    ) -> Result<DynamicResourceObject, ResourceError> {
+        self.serving.dynamic(kind)?.patch_status(namespace, name, status).await
+    }
+
+    /// Refuses collecting another home's copy of record `name`: the engine holds one record at
+    /// its home and follows it everywhere else, so it is deleted at its home; not found where
+    /// that home holds none.
+    pub async fn collect_replica(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        origin_root: &flotilla_protocol::NodeId,
+    ) -> Result<DynamicResourceObject, ResourceError> {
+        self.serving.dynamic(kind)?.collect_replica(namespace, name, origin_root).await
+    }
+
+    pub async fn delete(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError> {
+        self.serving.dynamic(kind)?.delete(namespace, name).await
+    }
+}
+
+/// One kind's reads and writes with its type erased.
+#[async_trait::async_trait]
+trait DynamicKind: Send + Sync {
+    fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode>;
+    fn unlogged_changes(&self) -> Option<u64>;
+    async fn holds_any(&self, namespace: &str) -> Result<bool, ResourceError>;
+    async fn position(&self) -> Result<String, ResourceError>;
+    async fn list(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError>;
+    async fn list_including_replicas(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError>;
+    async fn list_sources(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError>;
+    async fn get(&self, namespace: &str, name: &str) -> Result<DynamicResourceObject, ResourceError>;
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<DynamicResourceObject, ResourceError>;
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<DynamicResourceList, ResourceError>;
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Value, ResourceError>;
+    async fn watch(&self, namespace: &str, request: DynamicWatchRequest) -> Result<DynamicResourceWatch, ResourceError>;
+    async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: Value) -> Result<DynamicResourceObject, ResourceError>;
+    async fn patch_status(&self, namespace: &str, name: &str, status: Value) -> Result<DynamicResourceObject, ResourceError>;
+    async fn delete(&self, namespace: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError>;
+    async fn collect_replica(
+        &self,
+        namespace: &str,
+        name: &str,
+        origin_root: &flotilla_protocol::NodeId,
+    ) -> Result<DynamicResourceObject, ResourceError>;
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> DynamicKind for KindReads<R> {
+    fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
+        self.records.codes()
+    }
+
+    fn unlogged_changes(&self) -> Option<u64> {
+        self.records.unlogged_changes()
+    }
+
+    async fn holds_any(&self, namespace: &str) -> Result<bool, ResourceError> {
+        self.holds_any(namespace, false).await
+    }
+
+    async fn position(&self) -> Result<String, ResourceError> {
+        KindReads::position(self).await
+    }
+
+    async fn list(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError> {
+        let position = KindReads::position(self).await?;
+        let local = self.local(namespace).await?;
+        value::object_list::<R>(namespace, &local, position)
+    }
+
+    async fn list_including_replicas(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError> {
+        // Positioned before the read: a resume from it names again any change the read holds.
+        let position = KindReads::position(self).await?;
+        value::read_list::<R>(namespace, &self.listed(namespace).await?, position)
+    }
+
+    async fn list_sources(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError> {
+        let position = KindReads::position(self).await?;
+        value::read_list::<R>(namespace, &self.sources(namespace).await?, position)
+    }
+
+    async fn get(&self, namespace: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        value::object::<R>(namespace, value::object_value(&KindReads::get(self, namespace, name).await?)?)
+    }
+
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        value::object::<R>(namespace, value::read_object_value(&self.get_read(namespace, name).await?)?)
+    }
+
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<DynamicResourceList, ResourceError> {
+        let position = KindReads::position(self).await?;
+        value::read_list::<R>(namespace, &KindReads::get_all(self, namespace, name).await?, position)
+    }
+
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Value, ResourceError> {
+        let position = KindReads::position(self).await?;
+        let reads = KindReads::query(self, namespace, query).await?;
+        value::query_document::<R>(&reads, position, &self.records.home())
+    }
+
+    async fn watch(&self, namespace: &str, request: DynamicWatchRequest) -> Result<DynamicResourceWatch, ResourceError> {
+        let DynamicWatchRequest { start, include_replicas, bookmarks } = request;
+        let resumed = match &start {
+            Some(WatchStart::FromVersion(version) | WatchStart::FromVersionInGeneration { resource_version: version, .. }) => {
+                Some(version.clone())
+            }
+            _ => None,
+        };
+        let event_value: fn(&flotilla_resources::ReadWatchEvent<R>) -> Result<Value, ResourceError> =
+            if include_replicas { value::read_event_value::<R> } else { value::object_event_value::<R> };
+        if let Some(version) = resumed {
+            let stream = self.follow_from(namespace, &version).await?;
+            return Ok(value::watch::<R>(namespace, version, Vec::new(), value::fed_values(stream, bookmarks, event_value)));
+        }
+        // Followed before the members are read: a change between the two is in the read, the
+        // stream or both, and a resume from the position names it again.
+        let (position, stream) = self.follow(namespace).await?;
+        let initial = match (start, include_replicas) {
+            (Some(_), _) => Vec::new(),
+            (None, false) => {
+                self.local(namespace).await?.iter().map(|object| value::added(value::object_value(object)?)).collect::<Result<_, _>>()?
+            }
+            (None, true) => {
+                self.listed(namespace).await?.iter().map(|read| value::added(value::read_object_value(read)?)).collect::<Result<_, _>>()?
+            }
+        };
+        Ok(value::watch::<R>(namespace, position, initial, value::fed_values(stream, bookmarks, event_value)))
+    }
+
+    async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: Value) -> Result<DynamicResourceObject, ResourceError> {
+        let spec = serde_json::from_value::<R::Spec>(spec)
+            .map_err(|error| ResourceError::decode(format!("decode {} spec: {error}", R::API_PATHS.kind)))?;
+        value::object::<R>(namespace, value::object_value(&KindReads::apply(self, namespace, meta, spec).await?)?)
+    }
+
+    async fn patch_status(&self, namespace: &str, name: &str, status: Value) -> Result<DynamicResourceObject, ResourceError> {
+        value::validate_observation_decisions::<R>(&status)?;
+        let status = serde_json::from_value::<R::Status>(status)
+            .map_err(|error| ResourceError::decode(format!("decode {} status: {error}", R::API_PATHS.kind)))?;
+        value::object::<R>(namespace, value::object_value(&self.replace_status(namespace, name, &status).await?)?)
+    }
+
+    async fn collect_replica(
+        &self,
+        namespace: &str,
+        name: &str,
+        origin_root: &flotilla_protocol::NodeId,
+    ) -> Result<DynamicResourceObject, ResourceError> {
+        let held = self.copies(namespace, name).await?.into_iter().any(|copy| {
+            matches!(&copy.provenance, flotilla_resources::ResourceProvenance::Replica { origin_root: home, .. } if home == origin_root)
+        });
+        if !held {
+            return Err(ResourceError::not_found(name));
+        }
+        Err(ResourceError::invalid(format!(
+            "{} {name} is held by home {origin_root}; it is deleted at its home, not as a replica here",
+            R::API_PATHS.kind
+        )))
+    }
+
+    async fn delete(&self, namespace: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError> {
+        let object = KindReads::delete(self, namespace, name).await?;
+        Ok(DynamicResourceDelete { object: value::object::<R>(namespace, value::object_value(&object)?)?, already_deleted: false })
+    }
+}
+
+/// One kind's records in one namespace, as a resident view reads them: every home's copies, then
+/// each change to them.
+pub struct KindView<R: Resource> {
+    kind: KindReads<R>,
+    namespace: String,
+}
+
+impl<R: Resource> KindReads<R> {
+    /// This kind's records in `namespace` as a view source.
+    pub fn view(&self, namespace: &str) -> KindView<R> {
+        KindView { kind: self.clone(), namespace: namespace.to_owned() }
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> flotilla_store::ViewSource<R> for KindView<R> {
+    async fn list_and_watch(
+        &self,
+    ) -> Result<
+        (
+            flotilla_resources::ReadResourceList<R>,
+            futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>,
+        ),
+        ResourceError,
+    > {
+        // Followed before the members are read: a change between the two is in both.
+        let events = self.kind.watch(&self.namespace).await?;
+        let items = self.kind.listed(&self.namespace).await?;
+        Ok((flotilla_resources::ReadResourceList { items }, events))
+    }
+}

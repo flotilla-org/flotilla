@@ -945,7 +945,7 @@ impl<T: Resource> DefinitionResolver<T> {
 
 /// Merge a cached set of definition sources using the same causal semantics as
 /// the store-backed resolver. No backing-store reads are needed.
-pub(crate) fn merge_cached_definitions<T: Resource>(
+pub fn merge_cached_definitions<T: Resource>(
     items: Vec<crate::ReadResourceObject<T>>,
     local_root: &NodeId,
 ) -> Result<Vec<ResourceObject<T>>, ResourceError> {

@@ -40,10 +40,6 @@ use flotilla_resources::ProjectSpec;
 use flotilla_resources::Repository;
 use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
-use flotilla_store::current_resource_kind_position;
-use flotilla_store::get_resource_kind_including_replicas;
-use flotilla_store::list_resource_kind;
-use flotilla_store::list_resource_kind_including_replicas;
 use flotilla_store::resolve_project_issue_sources;
 use flotilla_store::ResourceBackend;
 use tokio::sync::Mutex;
@@ -113,6 +109,8 @@ pub trait ProjectionsActionPort: Send + Sync {
 pub struct ProjectionsActions<'a> {
     pub port: &'a dyn ProjectionsActionPort,
     pub resource_backend: &'a ResourceBackend,
+    /// The generic resource read surface the resource verbs read.
+    pub resource_reads: &'a flotilla_read_surface::ResourceReads,
     /// The ManifestRoots the views read (#3824 layer 2c).
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
     pub event_sink: &'a Arc<dyn EventSink>,
@@ -141,13 +139,13 @@ impl ProjectionsActions<'_> {
                 description,
             });
 
-            let backend = self.resource_backend.clone();
+            let reads = self.resource_reads.clone();
             let event_sink = self.event_sink.clone();
             let active_ref = Arc::clone(self.active_commands);
             tokio::spawn(async move {
                 let result = run_resource_watch_command(
                     ResourceWatchCommandContext::builder()
-                        .backend(backend)
+                        .reads(reads)
                         .namespace(namespace)
                         .kind(kind)
                         .maybe_name(name)
@@ -281,9 +279,9 @@ impl ProjectionsActions<'_> {
             }
             CommandAction::QueryResourceList { namespace, kind, include_replicas } => {
                 let listed = if *include_replicas {
-                    list_resource_kind_including_replicas(self.resource_backend, namespace, kind).await
+                    self.resource_reads.list_including_replicas(namespace, kind).await
                 } else {
-                    list_resource_kind(self.resource_backend, namespace, kind).await
+                    self.resource_reads.list(namespace, kind).await
                 };
                 match listed {
                     Ok(v) => {
@@ -336,19 +334,18 @@ impl ProjectionsActions<'_> {
                 // Take the collection cursor before reading the object. A
                 // concurrent mutation can then be replayed (at worst as a
                 // duplicate) instead of being hidden behind a newer cursor.
-                let position = match current_resource_kind_position(self.resource_backend, namespace, kind).await {
-                    Ok(listed) => listed,
+                let position = match self.resource_reads.position(kind).await {
+                    Ok(position) => position,
                     Err(error) => return Ok(CommandValue::Error { message: error.to_string() }),
                 };
-                let visible = match get_resource_kind_including_replicas(self.resource_backend, namespace, kind, name).await {
+                let visible = match self.resource_reads.get_including_replicas(namespace, kind, name).await {
                     Ok(object) => object,
                     Err(ResourceError::NotFound { .. }) => {
                         return Ok(CommandValue::Error { message: format!("resource {kind}/{namespace}/{name} not found") });
                     }
                     Err(error) => return Ok(CommandValue::Error { message: error.to_string() }),
                 };
-                let resource_version = position.resource_version;
-                let generation = position.generation;
+                let (resource_version, generation) = (position, None);
                 let mut value = visible.value;
                 if visible.kind == "Project" {
                     match serde_json::from_value::<ProjectSpec>(value["spec"].clone()) {
