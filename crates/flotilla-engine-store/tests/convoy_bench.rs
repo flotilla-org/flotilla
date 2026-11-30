@@ -4,6 +4,8 @@
 //! cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
 //! ```
 //!
+//! `CONVOY_BENCH_CONVOYS` sets the load (default 10,000).
+//!
 //! Two temp-file stores in WAL mode with `synchronous = NORMAL`: the local home and a remote one.
 //! 10,000 convoys, nine in ten homed remotely and replicated into the local store through its
 //! change stream, one in ten local. Each convoy is admitted with two seats, two template promises,
@@ -42,7 +44,10 @@ use flotilla_state_machines::{
 };
 use rusqlite::{Connection, StatementStatus};
 
-const CONVOYS: usize = 10_000;
+/// The ceiling: 10,000 convoys, unless `CONVOY_BENCH_CONVOYS` stages a smaller run.
+fn convoys() -> usize {
+    env::var("CONVOY_BENCH_CONVOYS").ok().map_or(10_000, |n| n.parse().expect("CONVOY_BENCH_CONVOYS is a count"))
+}
 /// One convoy in this many is local; the rest are replicas.
 const LOCAL_ONE_IN: usize = 10;
 const PROJECTS: usize = 100;
@@ -157,12 +162,12 @@ fn request(n: usize) -> ConvoyRequest {
 }
 
 /// Every project exists, and every change request is durable.
-fn world() -> MemoryConvoyWorld {
+fn world(convoys: usize) -> MemoryConvoyWorld {
     let mut world = MemoryConvoyWorld::default();
     for n in 0..PROJECTS {
         world.projects.put(&Ref::new(project(n).as_str()), ());
     }
-    for n in 0..CONVOYS {
+    for n in 0..convoys {
         for promise in [0, 1] {
             world.durable.put(&Ref::new(change(n, promise).as_str()), true);
         }
@@ -176,13 +181,17 @@ fn submit(n: usize, promise: u32) -> Submit {
     Submit { promise: PromiseId(promise), by: seat("coder"), address, revision: "abc".into(), durable }
 }
 
-/// Admits `names` at the store's home and submits promise 0 of each.
-fn seed(home: &mut Home<Convoy, StoreLog>, world: &MemoryConvoyWorld, names: impl Iterator<Item = usize>) {
-    for n in names {
-        let name = format!("convoy-{n}");
-        home.create(&name, request(n), world, Timestamp(1)).expect("admitted");
-        home.apply(&name, submit(n, 0), world, Timestamp(2)).expect("submitted");
-    }
+/// Admits each of `numbers` as its reserved launch at the store's home and submits promise 0 of
+/// each. Returns the launches' names, in order.
+fn seed(home: &mut Home<Convoy, StoreLog>, world: &MemoryConvoyWorld, numbers: impl Iterator<Item = usize>) -> Vec<String> {
+    numbers
+        .map(|n| {
+            let launch = home.reserve_launch(&format!("c{n}"), Timestamp(1)).expect("reserved");
+            let name = home.create_launch(request(n), world, Timestamp(1), launch).expect("admitted").resource.name().to_owned();
+            home.apply(&name, submit(n, 0), world, Timestamp(2)).expect("submitted");
+            name
+        })
+        .collect()
 }
 
 struct Measured {
@@ -241,7 +250,8 @@ const PROMISE_BY_LABEL: &str = "SELECT p.id, p.progress FROM convoy_promises p \
 #[test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
 fn convoy_load() {
-    let world = world();
+    let convoys = convoys();
+    let world = world(convoys);
     let (_remote_db, remote_conn) = connection("remote");
     let remote = Arc::new(StoreHandle::new(Store::open(remote_conn, "remote", convoy_registry().expect("registry")).expect("store")));
     let (local_db, local_conn) = connection("local");
@@ -249,15 +259,19 @@ fn convoy_load() {
 
     let started = Instant::now();
     let mut remote_home = Home::<Convoy, StoreLog>::with_log("remote", StoreLog::new(remote.clone())).expect("declaration");
-    seed(&mut remote_home, &world, (0..CONVOYS).filter(|n| n % LOCAL_ONE_IN != 0));
+    seed(&mut remote_home, &world, (0..convoys).filter(|n| n % LOCAL_ONE_IN != 0));
     let mut after = 0;
     let mut replicated = 0;
     loop {
         let events = remote.lock().expect("remote").read().expect("read").changes_since("remote", after, 1_000).expect("changes");
         let Some(last) = events.last() else { break };
         after = last.home_seq;
+        let changes = remote.lock().expect("remote").read().expect("read").changes_of(&events).expect("changes");
         let mut store = local.lock().expect("local");
         let mut write = store.write().expect("write");
+        for change in &changes {
+            write.record_change(change).expect("recorded");
+        }
         for event in &events {
             write.apply(event).expect("replicated");
         }
@@ -265,25 +279,25 @@ fn convoy_load() {
         replicated += events.len();
     }
     let mut home = Home::<Convoy, StoreLog>::with_log("local", StoreLog::new(local.clone())).expect("declaration");
-    let locals: Vec<usize> = (0..CONVOYS).filter(|n| n % LOCAL_ONE_IN == 0).collect();
-    seed(&mut home, &world, locals.iter().copied());
+    let locals: Vec<usize> = (0..convoys).filter(|n| n % LOCAL_ONE_IN == 0).collect();
+    let names = seed(&mut home, &world, locals.iter().copied());
     eprintln!(
         "{:>34}: {} convoys ({} local, {} replicated through {replicated} events) in {:.1?}",
         "seeded",
-        CONVOYS,
+        convoys,
         locals.len(),
-        CONVOYS - locals.len(),
+        convoys - locals.len(),
         started.elapsed()
     );
 
     let started = Instant::now();
-    for n in &locals {
-        home.apply(&format!("convoy-{n}"), submit(*n, 1), &world, Timestamp(3)).expect("submitted");
+    for (n, name) in locals.iter().zip(&names) {
+        home.apply(name, submit(*n, 1), &world, Timestamp(3)).expect("submitted");
     }
     let submit_micros = started.elapsed().as_secs_f64() * 1e6 / locals.len() as f64;
     let started = Instant::now();
-    for n in &locals {
-        home.apply(&format!("convoy-{n}"), Keep::Observed { promise: PromiseId(0), submission: 1 }, &world, Timestamp(4)).expect("kept");
+    for name in &names {
+        home.apply(name, Keep::Observed { promise: PromiseId(0), submission: 1 }, &world, Timestamp(4)).expect("kept");
     }
     let keep_micros = started.elapsed().as_secs_f64() * 1e6 / locals.len() as f64;
     eprintln!("{:>34}: {submit_micros:>8.1} µs/event (a submission row, the progress, the log entry)", "submit, one transaction");
@@ -302,50 +316,51 @@ fn convoy_load() {
             .ids
             .len();
     }
-    assert_eq!(paged, CONVOYS, "every convoy is Open");
+    assert_eq!(paged, convoys, "every convoy is Open");
     eprintln!(
         "{:>34}: {:>8.1} µs/query ({} convoys each)",
         "open_by_project, store page",
         page_started.elapsed().as_secs_f64() * 1e6 / PROJECTS as f64,
-        CONVOYS / PROJECTS
+        convoys / PROJECTS
     );
 
     let started = Instant::now();
-    for _ in 0..CONVOYS {
+    for _ in 0..convoys {
         std::hint::black_box(frozen_kinds());
     }
-    let freeze_micros = started.elapsed().as_secs_f64() * 1e6 / CONVOYS as f64;
+    let freeze_micros = started.elapsed().as_secs_f64() * 1e6 / convoys as f64;
     eprintln!("{:>34}: {freeze_micros:>8.1} µs/admission (stock and charter kinds resolved, pr frozen)", "kinds resolve and freeze");
     let pr = catalog().get("pr").expect("pr").clone();
     let started = Instant::now();
-    for n in 0..CONVOYS {
+    for n in 0..convoys {
         let address = change(n, 0);
         assert_eq!(pr.holds(Rule::Kept, &address, "abc", &Merged), Some(true));
         assert_eq!(pr.holds(Rule::Ready, &address, "abc", &Merged), Some(false));
     }
-    let judge_micros = started.elapsed().as_secs_f64() * 1e6 / CONVOYS as f64;
+    let judge_micros = started.elapsed().as_secs_f64() * 1e6 / convoys as f64;
     eprintln!("{:>34}: {judge_micros:>8.1} µs/event (pr kept and ready rules)", "kinds judged");
 
     let read = Connection::open(&local_db.0).expect("read connection");
     let (objects, bytes): (i64, i64) = read
         .query_row("SELECT count(*), coalesce(sum(length(bytes)), 0) FROM objects", [], |row| Ok((row.get(0)?, row.get(1)?)))
         .expect("objects");
-    assert_eq!(objects, 1, "every convoy shares the one frozen kinds document");
-    eprintln!("{:>34}: {objects} object, {bytes} bytes for {CONVOYS} convoys", "frozen kinds stored");
+    // The kinds document and the (empty) admission document, each content-addressed once.
+    assert_eq!(objects, 2, "every convoy shares the one frozen kinds document and the one admission document");
+    eprintln!("{:>34}: {objects} objects, {bytes} bytes for {convoys} convoys", "frozen documents stored");
     let projects: Vec<String> = (0..PROJECTS).map(|n| project(n).as_str().to_owned()).collect();
     report("open_by_project", &measure(&read, OPEN_BY_PROJECT, &projects));
     // Mostly replicas, as the events arrive: every tenth change request is a local convoy's.
-    let changes: Vec<String> = (0..CONVOYS).step_by(7).map(|n| change(n, 0).as_str().to_owned()).collect();
+    let changes: Vec<String> = (0..convoys).step_by(7).map(|n| change(n, 0).as_str().to_owned()).collect();
     let indexed = measure(&read, PROMISE_BY_SUBMISSION, &changes);
     assert_eq!(indexed.rows, 1.0, "each change request names one promise");
     assert_eq!(indexed.fullscan_steps, 0.0, "the lookup scans no table");
     report("promise by submission, by_address", &indexed);
     let labels: i64 = read.query_row("SELECT count(*) FROM strings WHERE domain = 'pl'", [], |row| row.get(0)).expect("labels");
     assert_eq!(labels, 2, "each label is interned once, whatever the number of convoys");
-    eprintln!("{:>34}: {labels} strings for {} promises", "promise labels interned", 2 * CONVOYS);
+    eprintln!("{:>34}: {labels} strings for {} promises", "promise labels interned", 2 * convoys);
     let mut ids = read.prepare("SELECT id FROM convoy WHERE id % 7 = 0").expect("prepare");
-    let convoys: Vec<String> = ids.query_map([], |row| row.get::<_, i64>(0)).expect("ids").map(|id| id.expect("id").to_string()).collect();
-    let by_label = measure(&read, PROMISE_BY_LABEL, &convoys);
+    let keys: Vec<String> = ids.query_map([], |row| row.get::<_, i64>(0)).expect("ids").map(|id| id.expect("id").to_string()).collect();
+    let by_label = measure(&read, PROMISE_BY_LABEL, &keys);
     assert_eq!(by_label.rows, 1.0, "one promise of each convoy holds the label");
     assert_eq!(by_label.fullscan_steps, 0.0, "the lookup scans no table");
     report("promise by label, by_label", &by_label);
