@@ -366,8 +366,8 @@ impl ChangeRequestLeafSubject<'_> {
             return true;
         }
         self.field_observed_at(field_path)
-            .and_then(|observed_at| self.now.signed_duration_since(observed_at).to_std().ok())
-            .is_some_and(|age| age <= self.stale_after)
+            // An observation stamped after `now` (the observer's clock ran ahead) is as fresh as one at `now`.
+            .is_some_and(|observed_at| self.now.signed_duration_since(observed_at).to_std().unwrap_or_default() <= self.stale_after)
     }
 }
 
@@ -491,6 +491,48 @@ mod tests {
         let error = admit_leaf(&leaf).expect_err("text ordering should be rejected");
         assert!(error.contains("operator `>` is not admitted"));
         assert!(error.contains("use `==` or `!=`"));
+    }
+
+    #[test]
+    fn observation_after_now_is_as_fresh_as_one_at_now() {
+        let observed_at = "2026-08-03T20:00:00Z".parse().expect("time");
+        let object = ResourceObject::<ChangeRequest> {
+            metadata: crate::ObjectMeta {
+                name: "cr".to_string(),
+                namespace: "flotilla".to_string(),
+                resource_version: "1".to_string(),
+                labels: Default::default(),
+                annotations: Default::default(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: observed_at,
+                merge: None,
+            },
+            spec: crate::ChangeRequestSpec::builder()
+                .service("github.com".to_string())
+                .scope("flotilla-org/flotilla".to_string())
+                .number(1363)
+                .observing_authority("feta".to_string())
+                .build(),
+            status: Some(crate::ChangeRequestStatus {
+                title: Default::default(),
+                author: Default::default(),
+                review_decision: Default::default(),
+                review_requested_from_owner: Default::default(),
+                state: crate::Observation::known(crate::ObservedChangeRequestState::Open, observed_at),
+                head_sha: crate::Observation::known("abc".to_string(), observed_at),
+                checks: crate::Observation::known(crate::ObservedChecks::Pass, observed_at),
+                review: crate::ChangeRequestReviewObservation { actionable_at_head: crate::Observation::known(false, observed_at) },
+                mergeable: crate::Observation::known(crate::ObservedMergeability::Mergeable, observed_at),
+            }),
+        };
+        let subject = ChangeRequestLeafSubject {
+            change_request: &object,
+            now: observed_at - chrono::Duration::seconds(5),
+            stale_after: Duration::from_secs(180),
+        };
+        assert_eq!(subject.value(".state"), Some(LeafValue::Text("open".to_string())));
     }
 
     #[test]
