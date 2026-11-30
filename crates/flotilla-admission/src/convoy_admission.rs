@@ -24,7 +24,7 @@ use flotilla_observation::sources::{ChangeRequestQueryPort, IssueQueryPort, Prov
 #[cfg(test)]
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::agent_choice::{fed_to_fearnought, segments_of, FEARNOUGHT_NEED};
+use flotilla_protocol::agent_choice::{fed_shape, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::{
     CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, HostName,
@@ -2457,12 +2457,7 @@ impl AdmissionReadContext<'_> {
                         crew.needs
                             .insert(CapabilityNeed::Harness { adapter: requirement.adapter.clone(), minimum_version: minimum.to_string() });
                     }
-                    let chosen = ChosenSegments { model: None, shape: selector.shape.clone() };
-                    if chosen
-                        .filled(&segments_of(&requirement.adapter))
-                        .shape
-                        .is_some_and(|shape| fed_to_fearnought(&requirement.adapter, &shape))
-                    {
+                    if fed_shape(&requirement.adapter, selector.shape.as_deref()).is_some() {
                         crew.needs.insert(CapabilityNeed::Capability(FEARNOUGHT_NEED.to_owned()));
                     }
                     // Account/model entitlement is unknown. Host login probes,

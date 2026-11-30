@@ -1,6 +1,6 @@
 //! The harnesses whose connectors Flotilla knows, and an agent choice written against them.
 
-use flotilla_agent_connector::{Launcher, Segments, TUI_SHAPE};
+use flotilla_agent_connector::{ChosenSegments, Launcher, Segments, TUI_SHAPE};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;
 
@@ -24,4 +24,12 @@ pub const FEARNOUGHT_NEED: &str = "tool:fearnought";
 /// a terminal.
 pub fn fed_to_fearnought(harness: &str, shape: &str) -> bool {
     shape != TUI_SHAPE && launcher(harness).is_some_and(|launcher| launcher.shapes().iter().any(|declared| declared.id.as_str() == shape))
+}
+
+/// The shape a choice of `shape` runs `harness` in, the connector's default where it names none,
+/// when that shape is fed to Fearnought; none when it runs in a terminal. Admission and seating
+/// both read it, so a role admitted needing Fearnought is seated as a feeder.
+pub fn fed_shape(harness: &str, shape: Option<&str>) -> Option<String> {
+    let chosen = ChosenSegments { model: None, shape: shape.map(str::to_owned) };
+    chosen.filled(&segments_of(harness)).shape.filter(|shape| fed_to_fearnought(harness, shape))
 }
