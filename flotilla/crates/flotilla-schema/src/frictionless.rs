@@ -5,6 +5,14 @@ use crate::{ColumnType, Described, Layout, Table};
 use serde_json::{json, Value};
 
 impl Table {
+    /// Declares the table's rows to be subjects whose canonical address is in the column `field`
+    /// (#4199): all of `kind`, or with no kind, each of its address's last segment's. The column
+    /// must be declared, and hold addresses.
+    pub fn declare_subject(&mut self, kind: Option<flotilla_address::Kind>, field: &str) {
+        let column = self.key.iter().chain(&self.columns).find(|column| column.name == field);
+        assert!(column.is_some_and(|column| column.address), "a subject field `{field}` is a declared address column");
+        self.subject = Some(crate::Subject { kind, field: field.to_owned() });
+    }
     /// Expand references into their complete natural target key, never a store-local id.
     pub fn with_natural_references(&self) -> Table {
         let mut table = self.clone();
@@ -140,7 +148,10 @@ impl Table {
         let mut schema =
             json!({"fields":fields,"primaryKey":this.key.iter().map(|column| &column.name).collect::<Vec<_>>(),"foreignKeys":foreign_keys});
         if let Some(subject) = &this.subject {
-            schema["subject"] = json!({"kind": subject.kind.as_str(), "field": subject.field});
+            schema["subject"] = json!({"field": subject.field});
+            if let Some(kind) = subject.kind {
+                schema["subject"]["kind"] = json!(kind.as_str());
+            }
         }
         let facets: Vec<_> = this
             .described
@@ -245,6 +256,14 @@ mod tests {
         };
         assert_eq!(sample(Some("address"))["subject"], json!({"kind": "session", "field": "address"}));
         assert!(sample(None).get("subject").is_none());
+        // binnacle#422: a table of mixed kinds names only the field.
+        let mut mixed = Layout::description("sample");
+        mixed.key(|layout| layout.column("name", ColumnType::Text, true));
+        mixed.column("address", ColumnType::Text, true);
+        mixed.address();
+        let mut mixed = mixed.finish().tables.remove(0);
+        mixed.declare_subject(None, "address");
+        assert_eq!(mixed.frictionless()["subject"], json!({"field": "address"}));
         assert!(std::panic::catch_unwind(|| sample(Some("name"))).is_err(), "a text key is no address");
     }
     // ADR 0067: field types come from the descriptor, independent of source. Generate

@@ -141,6 +141,9 @@ pub enum Described {
     Joined { table: &'static str, columns: &'static [(&'static str, &'static str)] },
     /// A text field a read derives from the row's fields, absent when any part's field is.
     Computed { column: &'static str, parts: &'static [Part] },
+    /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
+    /// never serves it.
+    Withdrawn { column: &'static str },
 }
 
 /// One part of a [`Described::Computed`] field, in order.
@@ -160,10 +163,11 @@ pub enum Part {
 
 /// The subject of a table's rows (#4182 ruling 1): the ADR 0066 address kind of each row's
 /// subject, and the field holding the subject's canonical address. A client opens a row by
-/// opening that address.
+/// opening that address. A table of mixed kinds names none: each row's kind is its address's
+/// last segment's (binnacle#422).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
-    pub kind: flotilla_address::Kind,
+    pub kind: Option<flotilla_address::Kind>,
     pub field: String,
 }
 

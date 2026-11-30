@@ -32,6 +32,9 @@ pub trait Machine: Sized + 'static {
     const DESCRIBED: &'static [Described] = &[];
     /// What a child table's columns mean to a surface, by the child's table field.
     const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[];
+    /// The child tables whose rows are subjects, as `(table field, address column)`: each row's
+    /// kind is its address's (binnacle#422).
+    const SUBJECT_CHILDREN: &'static [(&'static str, &'static str)] = &[];
     /// What a caller asks for when it creates a resource.
     type Request;
     /// What admission fixes. Its columns and collections never change after

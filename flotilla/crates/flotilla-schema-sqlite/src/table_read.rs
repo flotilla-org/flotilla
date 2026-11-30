@@ -138,7 +138,14 @@ pub(crate) fn statement(
         read.insert(column.name.as_str(), expression);
     }
     let table = table.readable();
-    let (clause, arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
+    let (mut clause, arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
+    for mark in &source.described {
+        let Described::Withdrawn { column } = *mark else { continue };
+        if !source.columns.iter().any(|stored| stored.name == column && stored.ty == ColumnType::Bool) {
+            return Err(StoreError::Stream(format!("withdrawn rows' boolean column {column}")));
+        }
+        clause = format!("NOT t.{} AND ({clause})", quote_ident(column));
+    }
     let sql = format!(
         "SELECT {} FROM {} t JOIN resource_identity i ON i.id=t.{} WHERE {clause}",
         expressions.join(","),
