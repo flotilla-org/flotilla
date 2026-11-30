@@ -12,7 +12,7 @@ use crate::{CredentialGrantSpec, CredentialSpecSpec};
 #[derive(Debug, Clone, PartialEq)]
 pub enum CredentialChange {
     Spec { name: String, spec: CredentialSpecSpec },
-    Grant { name: String, spec: CredentialGrantSpec },
+    Grant { spec: CredentialGrantSpec },
 }
 
 /// The credential port. A name several homes declare reads as this home's declaration, else the

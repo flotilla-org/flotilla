@@ -2661,7 +2661,7 @@ impl InProcessDaemon {
 
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
     /// this home does not hold is refused as not found.
-    async fn wake_convoy(&self, _namespace: &str, name: &str) -> Result<String, String> {
+    async fn wake_convoy(&self, name: &str) -> Result<String, String> {
         let launch = self.engine_convoys.launch(name).or_else(|| self.engine_convoys.get(name));
         let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
         if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
@@ -6497,7 +6497,7 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
         if matches!(kind.to_ascii_lowercase().as_str(), "convoy" | "convoys") {
-            return self.wake_convoy(namespace, name).await;
+            return self.wake_convoy(name).await;
         }
         let reconciler = self.operator_reconciler.read().await.clone();
         match reconciler {

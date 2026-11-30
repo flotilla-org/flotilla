@@ -833,7 +833,7 @@ fn spawn_controller_loops(
             supervision.clone(),
             runtime_health.clone(),
         ),
-        spawn_repository_controller(&state, forge_default_branch_resolver.clone()),
+        spawn_repository_controller(&state, forge_default_branch_resolver.clone(), supervision.clone(), runtime_health.clone()),
         spawn_convoy_controller(&state, backend.clone(), namespace_string.clone(), supervision.clone(), runtime_health.clone()),
         tokio::spawn(attributed(
             caller("branch discovery"),
@@ -1279,27 +1279,42 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, backend: &ResourceBacken
 fn spawn_repository_controller(
     state: &Arc<ControllerRuntimeState>,
     resolver: Option<Arc<dyn ForgeDefaultBranchResolver>>,
+    supervision: ControllerSupervision,
+    runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
     use flotilla_provisioning::{
         engine::controller::Runner,
         reconcilers::{repository_wakes, RepositoryObserver, RepositoryPolicy},
     };
     let daemon = Arc::clone(&state.daemon);
-    let mut observer = RepositoryObserver::new(daemon.discovered_checkouts(), daemon.lifecycle_reads());
-    if let Some(resolver) = resolver {
-        observer = observer.with_forge_default_branch_resolver(resolver);
-    }
-    let policy = RepositoryPolicy::new(observer, daemon.repository_observations(), daemon.lifecycle_reads());
-    let wakes =
-        repository_wakes(daemon.discovered_checkouts(), daemon.forge_records(), daemon.credential_records(), daemon.repository_records());
-    let service = daemon.decided_store();
-    tokio::spawn(counted(state, Repository::API_PATHS.kind, async move {
-        let home = service.home().to_owned();
-        match Runner::start(RepositoryPolicy::code(), home, RepositoryPolicy::followed(), daemon.clock_for_scenarios(), service) {
-            Ok(runner) => reported(runner.run(policy, wakes)).await,
-            Err(error) => error!(%error, "the Repository controller could not start; repositories will not be observed"),
-        }
-    }))
+    let reads = Arc::clone(&state.controller_metrics.for_kind(Repository::API_PATHS.kind).reads);
+    tokio::spawn(async move {
+        tasks::supervise_controller(Repository::API_PATHS.kind, supervision, runtime_health, move || {
+            let mut observer = RepositoryObserver::new(daemon.discovered_checkouts(), daemon.lifecycle_reads());
+            if let Some(resolver) = resolver.clone() {
+                observer = observer.with_forge_default_branch_resolver(resolver);
+            }
+            let service = daemon.decided_store();
+            let home = service.home().to_owned();
+            let policy = RepositoryPolicy::new(observer, daemon.repository_observations(), daemon.lifecycle_reads(), home.clone());
+            let wakes = repository_wakes(
+                daemon.discovered_checkouts(),
+                daemon.forge_records(),
+                daemon.credential_records(),
+                daemon.repository_records(),
+            );
+            let clock = daemon.clock_for_scenarios();
+            attributed(Arc::clone(&reads), async move {
+                let runner = Runner::start(RepositoryPolicy::code(), home, RepositoryPolicy::followed(), clock, service)
+                    .map_err(|error| ResourceError::other(error.to_string()))?;
+                let lost = policy.lost();
+                runner.run(policy, wakes).await.map_err(|error| ResourceError::other(error.to_string()))?;
+                let why = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                Err(ResourceError::other(why.unwrap_or_else(|| "the repository wakes ended".to_owned())))
+            })
+        })
+        .await;
+    })
 }
 
 fn spawn_convoy_controller(

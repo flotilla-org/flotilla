@@ -717,7 +717,7 @@ impl CredentialView {
             changed
         }
         let specs = diff(&before.specs, &self.specs).into_iter().map(|(name, spec)| CredentialChange::Spec { name, spec });
-        let grants = diff(&before.grants, &self.grants).into_iter().map(|(name, spec)| CredentialChange::Grant { name, spec });
+        let grants = diff(&before.grants, &self.grants).into_iter().map(|(_, spec)| CredentialChange::Grant { spec });
         specs.chain(grants).collect()
     }
 }

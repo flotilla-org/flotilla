@@ -484,7 +484,7 @@ pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> 
                 change.map(|change| {
                     BindingEvent::Credentials(match change {
                         CredentialChange::Spec { name, .. } => vec![name],
-                        CredentialChange::Grant { spec, .. } => spec.credentials.into_iter().collect(),
+                        CredentialChange::Grant { spec } => spec.credentials.into_iter().collect(),
                     })
                 })
             }),
@@ -497,9 +497,10 @@ pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> 
                 Ok(BindingEvent::Credentials(credentials)) => {
                     match credential_convoys(&daemon, &namespace, &credentials, &mut open).await {
                         Ok(convoys) => convoys,
+                        // Its convoys are unknown: the controller starts again and passes every launch.
                         Err(error) => {
                             tracing::warn!(%error, "a credential change's convoys could not be read");
-                            continue;
+                            return;
                         }
                     }
                 }

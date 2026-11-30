@@ -182,6 +182,10 @@ pub struct RepositoryPolicy {
     observer: Arc<RepositoryObserver>,
     records: Arc<dyn RepositoryObservations>,
     reads: Arc<dyn LifecycleReads>,
+    /// The home whose records it observes.
+    home: String,
+    /// Why a source of wakes stopped, once one does.
+    lost: Arc<std::sync::Mutex<Option<String>>>,
     /// Each repository's failed observations in a row.
     failures: BTreeMap<String, u32>,
     /// The repositories woken while an observation of them ran.
@@ -193,6 +197,9 @@ pub enum RepositoryWake {
     Named(String),
     /// A follower missed which repositories changed.
     Every,
+    /// A source of wakes stopped, for this reason: the controller ends, for its supervisor to
+    /// start again.
+    Lost(String),
 }
 
 /// What one observation found: none when the repository is no longer held here.
@@ -202,8 +209,18 @@ const CHECKOUT: KindCode = <Resource<Checkout> as Kind>::CODE;
 const CLONE: KindCode = <Resource<EngineClone> as Kind>::CODE;
 
 impl RepositoryPolicy {
-    pub fn new(observer: RepositoryObserver, records: Arc<dyn RepositoryObservations>, reads: Arc<dyn LifecycleReads>) -> Self {
-        Self { observer: Arc::new(observer), records, reads, failures: BTreeMap::new(), again: BTreeSet::new() }
+    pub fn new(
+        observer: RepositoryObserver,
+        records: Arc<dyn RepositoryObservations>,
+        reads: Arc<dyn LifecycleReads>,
+        home: String,
+    ) -> Self {
+        Self { observer: Arc::new(observer), records, reads, home, lost: Arc::default(), failures: BTreeMap::new(), again: BTreeSet::new() }
+    }
+
+    /// Where why the controller ended is told, once a source of its wakes stopped.
+    pub fn lost(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        Arc::clone(&self.lost)
     }
 
     /// The kind the runner follows, and the kinds it follows beside it.
@@ -293,7 +310,8 @@ impl Policy for RepositoryPolicy {
             Followed::Changed(_) => Vec::new(),
             // Another home's checkouts and clones were read afresh, unseen one by one; this home's
             // rescan already observes every repository.
-            Followed::Rescan(_) => self.live().unwrap_or_default(),
+            Followed::Rescan(home) if *home != self.home => self.live().unwrap_or_default(),
+            Followed::Rescan(_) => Vec::new(),
         }
     }
 
@@ -326,6 +344,10 @@ impl Policy for RepositoryPolicy {
     async fn woken(&mut self, runner: &mut Runner<Observed>, wake: RepositoryWake) -> ControlFlow<()> {
         let names = match wake {
             RepositoryWake::Named(name) => vec![name],
+            RepositoryWake::Lost(why) => {
+                *self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+                return ControlFlow::Break(());
+            }
             RepositoryWake::Every => match self.live() {
                 Ok(live) => live,
                 Err(error) => {
@@ -364,7 +386,7 @@ pub fn repository_wakes(
         let (forge_changes, credential_changes) = match (forges.changes().await, credentials.changes().await) {
             (Ok(forge_changes), Ok(credential_changes)) => (forge_changes, credential_changes),
             (Err(error), _) | (_, Err(error)) => {
-                let _ = sender.send(reported(error));
+                let _ = sender.send(RepositoryWake::Lost(format!("the forge identity changes could not be followed: {error}")));
                 return;
             }
         };
@@ -405,11 +427,13 @@ pub fn repository_wakes(
                 }
             }
         }
+        let _ = sender.send(RepositoryWake::Lost("the forge identity changes ended".into()));
     });
     // The task runs while the stream is held.
-    let identities = futures::stream::unfold((receiver, AbortOnDrop(task)), |(mut receiver, task)| async move {
-        receiver.recv().await.map(|wake| (wake, (receiver, task)))
-    });
+    let identities =
+        futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, task)| async move {
+            receiver.recv().await.map(|wake| (wake, (receiver, task)))
+        });
     futures::stream::select(discovered, identities).boxed()
 }
 
@@ -418,12 +442,4 @@ enum ForgeEvent {
     Url(String),
     Named(String),
     None,
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }

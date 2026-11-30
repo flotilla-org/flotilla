@@ -344,9 +344,10 @@ impl LeafSubscriptionTable {
             let _ = ended.send(why);
         });
         // The rows run while the stream is held.
-        let names = futures::stream::unfold((receiver, Running(task)), |(mut receiver, running)| async move {
-            receiver.recv().await.map(|name| (Ok(name), (receiver, running)))
-        });
+        let names =
+            futures::stream::unfold((receiver, tokio_util::task::AbortOnDropHandle::new(task)), |(mut receiver, running)| async move {
+                receiver.recv().await.map(|name| (Ok(name), (receiver, running)))
+            });
         let end = futures::stream::once(async move { Err(end.await.unwrap_or_else(|_| "the leaf rows stopped".to_owned())) });
         names.chain(end).boxed()
     }
@@ -426,12 +427,3 @@ pub(crate) use turn_delivery::turn_message_producer_key;
 
 #[cfg(test)]
 mod tests;
-
-/// A task that is stopped when its holder drops it.
-struct Running(tokio::task::JoinHandle<()>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
