@@ -1113,7 +1113,7 @@ impl Machine for Convoy {
                     .from([Open, Abandoned])
                     .stays()
                     .writes(["promises"])
-                    .gate("evidence of the current submission, or an authorised verdict with a reason while Open", gate_keep)
+                    .gate("evidence of the current submission, or an authorised verdict with a reason; an operator's once ended", gate_keep)
                     .effect(|h, state, keep| {
                         let promise = match keep {
                             Keep::Observed { promise, .. } | Keep::Verdict { promise, .. } => *promise,
@@ -1121,12 +1121,14 @@ impl Machine for Convoy {
                         progress(h, state, promise, Progress::Kept)
                     }),
             )
+            // An operator still decides an abandoned convoy's unsettled promise, as nothing else
+            // may: its verdict releases what the promise holds.
             .edge(
                 EdgeDef::<Self, Retract>::new()
-                    .from([Open])
-                    .to([Open])
+                    .from([Open, Abandoned])
+                    .stays()
                     .writes(["promises"])
-                    .gate("the promise's source authority retracts it, with a reason", gate_retract)
+                    .gate("the promise's source authority retracts it, with a reason; an operator's once ended", gate_retract)
                     .effect(|h, state, retract| progress(h, state, retract.promise, Progress::Retracted)),
             )
             .edge(
@@ -1419,8 +1421,8 @@ fn gate_keep(h: &mut Handle<'_, Convoy>, keep: &Keep) -> Result<(), ConvoyRefusa
             Ok(())
         }
         Keep::Verdict { promise, authority, reason, .. } => {
-            // A verdict is a decision, and no decision runs once the convoy ended.
-            if !matches!(h.state(), ConvoyState::Open { .. }) {
+            // Once the convoy ended, only an operator decides.
+            if !matches!(h.state(), ConvoyState::Open { .. }) && *authority != Authority::Operator {
                 return Err(ConvoyRefusal::NotOpen);
             }
             if !may_keep(open_promise(h, *promise)?, *authority) || reason.is_empty() {
@@ -1432,6 +1434,9 @@ fn gate_keep(h: &mut Handle<'_, Convoy>, keep: &Keep) -> Result<(), ConvoyRefusa
 }
 
 fn gate_retract(h: &mut Handle<'_, Convoy>, retract: &Retract) -> Result<(), ConvoyRefusal> {
+    if !matches!(h.state(), ConvoyState::Open { .. }) && retract.authority != Authority::Operator {
+        return Err(ConvoyRefusal::NotOpen);
+    }
     if !may_retract(open_promise(h, retract.promise)?, &retract.by, retract.authority) || retract.reason.is_empty() {
         return Err(ConvoyRefusal::Unauthorised);
     }

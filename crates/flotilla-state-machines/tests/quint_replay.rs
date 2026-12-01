@@ -869,7 +869,9 @@ fn convoy_name(home: &Home<Convoy>, id: i64) -> String {
 /// From the reached state: an Open convoy delivers only with nothing open
 /// and no lifetime duty holding (`deliveredSettled`), and an operator never
 /// re-settles a settled promise (`settledPromisesFinal`); a delivered or
-/// abandoned convoy refuses every work edge, and a retired one everything
+/// abandoned convoy refuses every crew and supervisor decision, an abandoned
+/// one takes only an operator's verdict or retraction of an open promise
+/// (`endedDecidesNothing`), and a retired one refuses everything
 /// (`retiredFinal`).
 fn probe_convoys(home: &mut Home<Convoy>, state: &Value, now: Timestamp, step: &Step, tally: &mut Tally) {
     let world = convoy_world(true, true);
@@ -886,8 +888,23 @@ fn probe_convoys(home: &mut Home<Convoy>, state: &Value, now: Timestamp, step: &
             reason: "decision".into(),
         };
         if !convoy_open(&model) {
-            let mut probes: Vec<ConvoyEdge> =
-                vec![verdict(PromiseId(0)).into(), retract(PromiseId(0)).into(), delivered().into(), abandon("decision").into()];
+            let supervisor = SeatName::new("supervisor", "");
+            let supervised = convoy::Keep::Verdict {
+                promise: PromiseId(0),
+                by: supervisor.clone(),
+                authority: convoy::Authority::ConvoySupervisor,
+                reason: "decision".into(),
+            };
+            let withdrawn = convoy::Retract {
+                promise: PromiseId(0),
+                by: supervisor,
+                authority: convoy::Authority::ConvoySupervisor,
+                reason: "decision".into(),
+            };
+            let mut probes: Vec<ConvoyEdge> = vec![supervised.into(), withdrawn.into(), delivered().into(), abandon("decision").into()];
+            if tag(&model["phase"]) != "Abandoned" {
+                probes.extend([verdict(PromiseId(0)).into(), retract(PromiseId(0)).into()]);
+            }
             for pair in pairs(&model["promises"]) {
                 let (promise, owner_seat) = (PromiseId(small(&pair[0])), seat(&pair[1]["owner"]));
                 let submit = convoy::Submit {
@@ -904,7 +921,7 @@ fn probe_convoys(home: &mut Home<Convoy>, state: &Value, now: Timestamp, step: &
             if tag(&model["phase"]) == "Retired" {
                 assert_end_refuses(home, &name, probes, &world, now, step, tally);
             } else {
-                // Delivered or abandoned, it waits to retire and takes no decision edge.
+                // Delivered or abandoned, it waits to retire and takes no crew or supervisor decision.
                 for edge in probes {
                     let kind = edge.kind();
                     assert!(!would_accept(home, &name, edge, &world, now, tally), "{step}: ended convoy {id} accepted {kind:?}");
@@ -923,6 +940,15 @@ fn probe_convoys(home: &mut Home<Convoy>, state: &Value, now: Timestamp, step: &
                     );
                     let rejected = convoy::Reject { promise };
                     assert!(would_accept(home, &name, rejected, &world, now, tally), "{step}: abandoned convoy {id} rejects {promise:?}");
+                }
+                // An operator still decides its open promises, and never re-settles a settled one.
+                for pair in pairs(&model["promises"]) {
+                    let promise = PromiseId(small(&pair[0]));
+                    let open = matches!(tag(&pair[1]["state"]), "Pending" | "Submitted");
+                    for (edge, what) in [(ConvoyEdge::from(verdict(promise)), "keeps"), (retract(promise).into(), "retracts")] {
+                        let accepted = would_accept(home, &name, edge, &world, now, tally);
+                        assert_eq!(accepted, open, "{step}: an operator {what} abandoned convoy {id}'s {promise:?}");
+                    }
                 }
             }
             continue;

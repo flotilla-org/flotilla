@@ -486,7 +486,7 @@ pub struct PromiseHistory {
     /// Each promise's submissions' write times, by position; `None` where the entry is not held.
     pub submitted: BTreeMap<PromiseId, Vec<Option<DateTime<Utc>>>>,
     /// The verdict that settled a promise's submission at a position: a Reject (whose edge
-    /// carries no reason), an observed keep or a keeping verdict.
+    /// carries no reason), an observed keep, a keeping verdict or a retraction.
     pub verdicts: BTreeMap<(PromiseId, usize), old::SubmissionVerdict>,
     /// A retracted promise's retraction reason, as its Retract edge recorded it.
     pub retractions: BTreeMap<PromiseId, String>,

@@ -1045,6 +1045,10 @@ pub enum CommandAction {
         name: String,
         #[serde(default, skip_serializing_if = "is_false")]
         force: bool,
+        /// The operator's reason for releasing what holds an ended convoy: with `force`, its
+        /// promises that hold it are retracted only with one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     ConvoyLink {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1914,7 +1918,12 @@ mod tests {
                 })
                 .build(),
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: "failed-convoy".into(), force: false })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some("flotilla".into()),
+                    name: "failed-convoy".into(),
+                    force: false,
+                    reason: None,
+                })
                 .build(),
             Command::builder()
                 .action(CommandAction::ConvoyResume {
@@ -2437,7 +2446,12 @@ mod tests {
                 .context_repo(RepoSelector::Path(PathBuf::from("/tmp")))
                 .build(),
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: "failed-convoy".into(), force: false })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some("flotilla".into()),
+                    name: "failed-convoy".into(),
+                    force: false,
+                    reason: None,
+                })
                 .build(),
             Command::builder().action(CommandAction::TrackRepoPath { path: PathBuf::from("/tmp") }).build(),
             Command::builder().action(CommandAction::UntrackRepo { repo: RepoSelector::Path(PathBuf::from("/tmp")) }).build(),

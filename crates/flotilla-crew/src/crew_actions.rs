@@ -283,20 +283,22 @@ impl CrewActions<'_> {
     ) -> Result<u64, String> {
         let caller = caller.clone();
         let dispatching_principal_ref = dispatching_principal_ref.clone();
-        if let CommandAction::ConvoyDelete { namespace, name, force } = &command.action {
+        if let CommandAction::ConvoyDelete { namespace, name, force, reason } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let namespace = match namespace {
                 Some(namespace) => namespace.clone(),
                 None => self.crew.provisioning_namespace().await,
             };
             let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
-                Ok(record_name) => match self.crew.reap(&namespace, &record_name, *force, dispatching_principal_ref.as_ref()).await {
-                    Ok(()) => {
-                        self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_delete", caller.as_ref());
-                        CommandValue::Ok
+                Ok(record_name) => {
+                    match self.crew.reap(&namespace, &record_name, *force, reason.as_deref(), dispatching_principal_ref.as_ref()).await {
+                        Ok(()) => {
+                            self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_delete", caller.as_ref());
+                            CommandValue::Ok
+                        }
+                        Err(message) => CommandValue::Error { message },
                     }
-                    Err(message) => CommandValue::Error { message },
-                },
+                }
                 Err(message) => CommandValue::Error { message },
             };
             self.events.finish(id, empty_identity, result);

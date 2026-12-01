@@ -103,7 +103,7 @@ async fn deleting_mis_homed_convoy_finalizes_it_at_its_home() {
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true })
+                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true, reason: None })
                 .build(),
         )
         .await
@@ -523,7 +523,7 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
     let id = mesh.clients[issuer_index]
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: name.clone(), force: true })
+                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: name.clone(), force: true, reason: None })
                 .build(),
         )
         .await
@@ -905,7 +905,12 @@ async fn forced_convoy_teardown_from_another_host_finalizes_at_its_home() {
     let command_id = mesh.clients[2]
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: convoy_name.to_string(), force: true })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.to_string()),
+                    name: convoy_name.to_string(),
+                    force: true,
+                    reason: None,
+                })
                 .build(),
         )
         .await
@@ -1119,7 +1124,12 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
         let delete_id = mesh.clients[deleting_index]
             .execute(
                 Command::builder()
-                    .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: convoy_name.clone(), force: true })
+                    .action(CommandAction::ConvoyDelete {
+                        namespace: Some("flotilla".into()),
+                        name: convoy_name.clone(),
+                        force: true,
+                        reason: None,
+                    })
                     .build(),
             )
             .await
@@ -1279,7 +1289,9 @@ async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
             Mutation::Abandon => {
                 CommandAction::ConvoyAbandon { namespace: Some(namespace.into()), name: launch.clone(), reason: "accepted loss".into() }
             }
-            Mutation::Delete => CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true },
+            Mutation::Delete => {
+                CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true, reason: None }
+            }
         };
         let mut command = Command::builder().action(action).build();
         if matches!(requested_target, RequestedTarget::StaleDesk) {
@@ -1408,7 +1420,7 @@ async fn convoy_delete_routes_to_the_home_and_its_tombstone_does_not_resurrect()
     let name = admit(&feta, "feta-homed", "feta-homed").await;
 
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
-    let action = CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: name.clone(), force: true };
+    let action = CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: name.clone(), force: true, reason: None };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "feta-homed convoy should replicate to kiwi", || async {
         kiwi.resource_backend().including_replicas::<Convoy>(namespace).get(&name).await.is_ok()
     })
@@ -2499,7 +2511,12 @@ async fn hostless_convoy_delete_routes_to_remote_home() {
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: convoy_name.to_string(), force: true })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.to_string()),
+                    name: convoy_name.to_string(),
+                    force: true,
+                    reason: None,
+                })
                 .build(),
         )
         .await
@@ -2538,7 +2555,12 @@ async fn mistargeted_convoy_delete_routes_to_remote_home() {
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: convoy_name.to_string(), force: true })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.to_string()),
+                    name: convoy_name.to_string(),
+                    force: true,
+                    reason: None,
+                })
                 .node_id(topology.leader.node_id().clone())
                 .build(),
         )
@@ -2662,7 +2684,12 @@ async fn active_convoy_delete_names_the_host_owning_an_unreachable_checkout_envi
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: convoy_name.to_string(), force: false })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.to_string()),
+                    name: convoy_name.to_string(),
+                    force: false,
+                    reason: None,
+                })
                 .build(),
         )
         .await
@@ -2844,7 +2871,12 @@ async fn hostless_convoy_delete_uses_live_peer_route_when_connection_status_is_s
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: convoy_name.to_string(), force: true })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.to_string()),
+                    name: convoy_name.to_string(),
+                    force: true,
+                    reason: None,
+                })
                 .build(),
         )
         .await
