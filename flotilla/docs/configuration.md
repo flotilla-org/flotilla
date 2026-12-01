@@ -81,8 +81,17 @@ flotilla convoy start --project flotilla --issue 1234 \
     --agent claude-code:sonnet --agent review=codex --no-attach
 ```
 
-The flag is `--agent [capability=]adapter[:model]` and is repeatable, once per
-capability. The bare form applies to the `code` capability — the one every
+The flag is `--agent [capability=]adapter[:segment]...` and is repeatable, once
+per capability. Each segment after the harness is one its connector declares,
+recognised by its value: a model, or a session shape. `claude-code` runs `tui`
+(the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
+`claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
+segment left out takes the connector's default at launch. A shape other than
+`tui` runs the session as a conversation of the vessel's Fearnought server, and
+admission refuses it on a placement whose vessels have no `fearnought`
+(`tool:fearnought`, provided by an image layer or granted by a host kind). A
+role in a workflow or project definition may name its `shape` beside `agent`
+and `model`; an override replaces a role's whole choice. The bare form applies to the `code` capability — the one every
 stock coding workflow's crew selects on — so `--agent claude-code:opus` is
 shorthand for `--agent code=claude-code:opus`. Without an override, a
 capability resolves through the seeded table: `code` and `coding` to `codex`,

@@ -87,7 +87,12 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
                         CrewSpec::builder()
                             .role("reviewer".to_string())
                             .source(CrewSource::Agent {
-                                selector: Selector { capability: "review".to_string(), adapter: Some("codex".to_string()), model: None },
+                                selector: Selector {
+                                    capability: "review".to_string(),
+                                    adapter: Some("codex".to_string()),
+                                    model: None,
+                                    shape: None,
+                                },
                                 prompt: Some("Review the coder's work.".to_string()),
                                 brief_template: None,
                             })

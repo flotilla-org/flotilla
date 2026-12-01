@@ -338,7 +338,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     // An empty agent context must be refused even if metadata names a vessel.
     let mut unowned_agent = session.clone();
     unowned_agent.spec.source = TerminalSessionSource::Agent {
-        selector: Selector { capability: "code".into(), adapter: None, model: None },
+        selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
         brief: flotilla_resources::TerminalBrief {
             path: "brief.md".into(),
             content: String::new(),

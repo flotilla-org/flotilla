@@ -495,7 +495,7 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         false,
         |_, snapshot| {
             snapshot.vessels[0].crew[0].source = CrewSource::Agent {
-                selector: Selector { capability: "code".to_string(), adapter: None, model: None },
+                selector: Selector { capability: "code".to_string(), adapter: None, model: None, shape: None },
                 prompt: None,
                 brief_template: None,
             };

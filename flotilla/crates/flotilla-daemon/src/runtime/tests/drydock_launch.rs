@@ -111,7 +111,7 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
         env_ref: env_id.to_string(),
         role: "coder".to_string(),
         source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),

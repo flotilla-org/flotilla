@@ -116,7 +116,7 @@ fn agent(role: &str, adapter: &str) -> CrewSpec {
     CrewSpec::builder()
         .role(role.into())
         .source(CrewSource::Agent {
-            selector: flotilla_resources::Selector { capability: "code".into(), adapter: Some(adapter.into()), model: None },
+            selector: flotilla_resources::Selector { capability: "code".into(), adapter: Some(adapter.into()), model: None, shape: None },
             prompt: None,
             brief_template: None,
         })

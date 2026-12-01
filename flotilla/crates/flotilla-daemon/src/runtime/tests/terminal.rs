@@ -682,7 +682,7 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             env_ref: profile.host_direct_environment_name(),
             role: "coder".to_string(),
             source: TerminalSessionSource::Agent {
-                selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
                 brief: flotilla_resources::TerminalBrief {
                     artifact_digest: None,
                     path: ".flotilla/briefs/coder.md".to_string(),

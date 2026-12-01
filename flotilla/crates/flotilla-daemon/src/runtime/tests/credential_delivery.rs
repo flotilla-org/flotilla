@@ -492,7 +492,7 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         env_ref: env_id.to_string(),
         role: "coder".to_string(),
         source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),

@@ -3047,7 +3047,7 @@ mod tests {
                         env: Default::default(),
                         pool: "pool".into(),
                         source: TerminalSessionSource::Agent {
-                            selector: Selector { capability: "code".into(), adapter: None, model: None },
+                            selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
                             brief: TerminalBrief { artifact_digest: None, path: "brief".into(), content: String::new(), copies: vec![] },
                             context: Box::new(TerminalCrewContext {
                                 namespace: "flotilla".into(),

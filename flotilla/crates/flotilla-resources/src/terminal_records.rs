@@ -249,7 +249,7 @@ impl TerminalRecord {
         let source = match &self.source {
             TerminalLaunchSource::Tool { command } => TerminalSessionSource::Tool { command: command.clone() },
             TerminalLaunchSource::Agent { capability, adapter, model, brief } => TerminalSessionSource::Agent {
-                selector: crate::Selector { capability: capability.clone(), adapter: adapter.clone(), model: model.clone() },
+                selector: crate::Selector { capability: capability.clone(), adapter: adapter.clone(), model: model.clone(), shape: None },
                 brief: brief.clone(),
                 context: Box::new(TerminalCrewContext {
                     namespace: namespace.to_owned(),

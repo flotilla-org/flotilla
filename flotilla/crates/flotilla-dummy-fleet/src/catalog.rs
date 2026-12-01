@@ -107,7 +107,7 @@ fn crew(role: &str, script: CrewScript) -> CrewSpec {
         .deliverer(matches!(&script, CrewScript::Coder { .. }))
         .promises(vec![flotilla_resources::TemplatePromise::decision_ledger(role)])
         .source(CrewSource::Agent {
-            selector: Selector { capability: "coding".into(), adapter: Some(DUMMY_AGENT_ADAPTER.into()), model: None },
+            selector: Selector { capability: "coding".into(), adapter: Some(DUMMY_AGENT_ADAPTER.into()), model: None, shape: None },
             prompt: Some(format!("Dummy crew `{role}`.\n{SCRIPT_LINE_PREFIX} {}", script.render())),
             brief_template: None,
         })

@@ -1,5 +1,6 @@
 pub mod dispatch;
 pub use dispatch::{compare_dispatch_rows, DispatchScore, MissionAttributes, MissionFields, MissionWeight, Priority};
+pub mod agent_choice;
 pub mod arg;
 pub mod attach_plan;
 pub mod commands;

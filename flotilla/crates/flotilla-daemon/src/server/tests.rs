@@ -4879,7 +4879,7 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
         env: Default::default(),
         pool: "passthrough".into(),
         source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".into(), adapter: None, model: None },
+            selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
             brief: TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".into(),

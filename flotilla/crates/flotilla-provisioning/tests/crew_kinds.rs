@@ -1,5 +1,5 @@
-//! The crew kinds' stored shape (#3629 Track B layer 5): Vessel, declared by the engine, and
-//! TerminalSession. Deterministic DDL and a readable view, checked in for the owner's
+//! The crew kinds' stored shape (#3629 Track B layer 5): Vessel, declared by the engine,
+//! TerminalSession and Process. Deterministic DDL and a readable view, checked in for the owner's
 //! schema look-over, the plans of their statements, and a session through the schema codec.
 
 use std::collections::BTreeMap;
@@ -9,6 +9,7 @@ mod schema_support;
 use flotilla_provisioning::stored::{
     self,
     environment::Environment,
+    process::{Process, ProcessKindTag, ProcessRequest},
     terminal_session::{Launch, TerminalSessionKind, TerminalSessionRequest},
     Holder,
 };
@@ -16,7 +17,7 @@ use flotilla_resources::TerminalBrief;
 use flotilla_schema::{render_view, Decoder, Encoder, Frozen, Kind, Ref, State, Timestamp};
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
 use flotilla_state_machines::{
-    machines::lifecycle::{Lifecycle, LifecycleState},
+    machines::lifecycle::{Ending, Lifecycle, LifecycleState},
     Resource, Version,
 };
 use schema_support::{check, plan};
@@ -101,6 +102,45 @@ fn a_terminal_session_survives_the_codec() {
             let decoded: Resource<Lifecycle<TerminalSessionKind>> =
                 Decoder::decode(Encoder::encode(&resource).expect("encodes")).expect("decodes");
             assert_eq!(decoded.with_identity("s", 2), resource);
+        }
+    }
+}
+
+// Behaviour (ADR 0064 D5): a feeder process survives the schema codec in every lifecycle label,
+// with its model and effort named and absent.
+#[test]
+fn a_feeder_process_survives_the_codec() {
+    for effort in [None, Some("high".to_owned())] {
+        for state in [
+            LifecycleState::requested(),
+            LifecycleState::Realised { identity: "feeder-1".into() },
+            LifecycleState::Gone { ending: Ending::Released },
+            LifecycleState::Gone { ending: Ending::Lost },
+            LifecycleState::Gone { ending: Ending::Failed { reason: "exited 1".into() } },
+        ] {
+            let spec = ProcessRequest {
+                launch_of: "feeder-work-coder".into(),
+                launch: 4,
+                kind: ProcessKindTag::Feeder,
+                environment: Ref::<Resource<Environment>>::new("env", "feta"),
+                holder: Holder::vessel("convoy-work"),
+                cwd: "/workspace".into(),
+                agent_session: Some(Ref::new("feeder-work-coder#4", "feta")),
+                harness: "claude-code".into(),
+                model: effort.as_ref().map(|_| "opus".to_owned()),
+                shape: "sdk".into(),
+                effort: effort.clone(),
+                brief: Frozen::new(TerminalBrief {
+                    path: "CLAUDE.md".into(),
+                    content: "the brief".into(),
+                    artifact_digest: None,
+                    copies: Vec::new(),
+                })
+                .expect("freeze"),
+            };
+            let resource = Resource::<Process>::stored("p", spec, State::new(state, Timestamp::from_micros(1)), Version(2));
+            let decoded: Resource<Process> = Decoder::decode(Encoder::encode(&resource).expect("encodes")).expect("decodes");
+            assert_eq!(decoded.with_identity("p", 2), resource);
         }
     }
 }

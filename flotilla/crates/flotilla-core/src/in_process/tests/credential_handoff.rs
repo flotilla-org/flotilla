@@ -56,7 +56,7 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
             CrewSpec::builder()
                 .role("coder".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None },
+                    selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None, shape: None },
                     prompt: None,
                     brief_template: None,
                 })
@@ -64,7 +64,12 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
             CrewSpec::builder()
                 .role("reviewer".to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code-review".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                    selector: Selector {
+                        capability: "code-review".to_string(),
+                        adapter: Some("claude-code".to_string()),
+                        model: None,
+                        shape: None,
+                    },
                     prompt: Some("Review the coder's implementation.".to_string()),
                     brief_template: None,
                 })
@@ -224,7 +229,7 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
             CrewSpec::builder()
                 .role(role.to_string())
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None },
+                    selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None, shape: None },
                     prompt: None,
                     brief_template: None,
                 })

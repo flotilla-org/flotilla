@@ -40,6 +40,7 @@ pub mod image_build;
 pub mod launch_facts;
 pub mod manifest_root;
 pub mod placement;
+pub mod process;
 pub mod project;
 pub mod repository;
 pub mod standing_role;
@@ -90,11 +91,12 @@ const SECOND: i64 = 1_000_000;
 
 /// Registers the kinds declared here into `registry`, each under the code it
 /// holds for good: Environment `ev`, ImageBuild `ib`, Clone `cl`, Checkout
-/// `ck`, TerminalSession `ts` and its launch facts `tf`.
+/// `ck`, TerminalSession `ts` and its launch facts `tf`, and Process `pc`.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     register_provisioning(registry)?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
+    registry.register::<Resource<process::Process>>()?;
     account::register(registry)?;
     manifest_root::register(registry)?;
     definition::register(registry)?;
@@ -137,6 +139,7 @@ pub fn diagrams() -> BTreeMap<String, String> {
         diagram::<clone::Clone>(),
         diagram::<checkout::Checkout>(),
         diagram::<terminal_session::TerminalSession>(),
+        diagram::<process::Process>(),
         diagram::<account::AccountBinding>(),
         diagram::<manifest_root::ManifestRoot>(),
     ])
@@ -150,13 +153,14 @@ pub fn registry() -> Result<KindRegistry, RegistryError> {
     Ok(registry)
 }
 
-/// The crew kinds (Track B): Vessel, declared by the engine, and TerminalSession with its launch
-/// facts, for their DDL snapshot.
+/// The crew kinds (Track B): Vessel, declared by the engine, TerminalSession with its launch
+/// facts, and Process, for their DDL snapshot.
 pub fn crew_registry() -> Result<KindRegistry, RegistryError> {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<Vessel>>()?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
+    registry.register::<Resource<process::Process>>()?;
     Ok(registry)
 }
 

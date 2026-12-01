@@ -14,6 +14,8 @@ members = [
     "crates/flotilla-crew",
     "crates/flotilla-agent",
     "crates/flotilla-agent-connector",
+    "crates/flotilla-connector-claude-code",
+    "crates/flotilla-connector-codex",
     "crates/flotilla-projections",
     "crates/flotilla-read-surface",
     "crates/flotilla-provisioning",

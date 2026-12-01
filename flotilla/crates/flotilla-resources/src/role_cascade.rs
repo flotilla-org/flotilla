@@ -18,6 +18,8 @@ pub struct RoleDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_template: Option<String>,
@@ -66,7 +68,10 @@ pub fn validate_role_definitions(roles: &BTreeMap<String, RoleDefinition>) -> Re
                 return Err(ResourceError::invalid("principal-backed role requires a principal address"));
             }
         }
-        for value in [&definition.agent, &definition.model, &definition.workflow, &definition.brief_template].into_iter().flatten() {
+        for value in [&definition.agent, &definition.model, &definition.shape, &definition.workflow, &definition.brief_template]
+            .into_iter()
+            .flatten()
+        {
             if value.trim().is_empty() {
                 return Err(ResourceError::invalid(format!("role `{role}` has an empty setting")));
             }
@@ -132,6 +137,7 @@ impl ResolvedCascade {
                 for (field, value, target) in [
                     ("agent", &definition.agent, &mut effective.agent),
                     ("model", &definition.model, &mut effective.model),
+                    ("shape", &definition.shape, &mut effective.shape),
                     ("workflow", &definition.workflow, &mut effective.workflow),
                     ("brief_template", &definition.brief_template, &mut effective.brief_template),
                 ] {

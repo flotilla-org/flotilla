@@ -115,7 +115,12 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
                     .crew(vec![CrewSpec::builder()
                         .role("governor".to_string())
                         .source(CrewSource::Agent {
-                            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                            selector: Selector {
+                                capability: "code".to_string(),
+                                adapter: Some("claude-code".to_string()),
+                                model: None,
+                                shape: None,
+                            },
                             prompt: None,
                             brief_template: None,
                         })
@@ -397,7 +402,12 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
                 .crew(vec![CrewSpec::builder()
                     .role("coder".to_string())
                     .source(CrewSource::Agent {
-                        selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None },
+                        selector: Selector {
+                            capability: "code".to_string(),
+                            adapter: Some("claude-code".to_string()),
+                            model: None,
+                            shape: None,
+                        },
                         prompt: None,
                         brief_template: None,
                     })

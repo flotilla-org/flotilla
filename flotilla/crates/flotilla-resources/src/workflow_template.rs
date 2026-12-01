@@ -748,11 +748,14 @@ pub struct Selector {
     /// Dispatch-time model override; meaningful with or without `adapter`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The session shape (`tui`, `sdk`, `app-server`); none takes the harness's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
 }
 
 impl Selector {
     pub fn for_capability(capability: impl Into<String>) -> Self {
-        Self { capability: capability.into(), adapter: None, model: None }
+        Self { capability: capability.into(), adapter: None, model: None, shape: None }
     }
 }
 

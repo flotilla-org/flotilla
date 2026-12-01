@@ -355,7 +355,7 @@ async fn build_fixture(
                 .role("coder".into())
                 .promises(promises)
                 .source(CrewSource::Agent {
-                    selector: Selector { capability: "code".into(), adapter: None, model: None },
+                    selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
                     prompt: None,
                     brief_template: None,
                 })

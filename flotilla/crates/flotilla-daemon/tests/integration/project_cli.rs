@@ -923,6 +923,7 @@ async fn ops_entries_materialization_scenario() {
         capability: "quartermaster".to_string(),
         adapter: "claude-code".to_string(),
         model: Some("claude-fable-5-1".to_string()),
+        shape: None,
     };
     assert_eq!(ensures.get(&ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
 

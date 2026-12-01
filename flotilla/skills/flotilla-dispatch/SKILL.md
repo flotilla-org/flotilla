@@ -48,6 +48,11 @@ flotilla convoy start --project PROJECT --issue NUMBER --name NAME --agent ADAPT
   address on every surface.
 - **Model**: name the model on every dispatch, as `--agent
   [capability=]adapter:model`; the bare form applies to the `code` capability.
+  A shape the harness declares may follow (`claude-code:claude-opus-5-5:sdk`,
+  `codex:app-server`): it runs the session as a conversation through the
+  vessel's Fearnought server instead of in a terminal, and a placement without
+  `fearnought` refuses it. Segments are recognised by their values, in any
+  order.
   A dispatch naming no model gets the harness's own default, and an adapter
   override does not inherit the model the seeded capability table pairs with
   it ([dispatch-time agent selection](https://github.com/flotilla-org/flotilla/blob/main/docs/configuration.md#dispatch-time-agent-selection)).

@@ -1009,3 +1009,18 @@ async fn a_host_direct_crew_launches_in_the_fleet_pool_after_a_process_restart()
         .await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the coder launched in the fleet's pool: {:?}", daemon.counts());
 }
+
+// A role whose choice runs as a feeder of Fearnought (`claude-code:sdk`) is refused at admission
+// by a placement whose vessels have no `fearnought`, with the reason; never run in a terminal
+// instead.
+#[tokio::test(start_paused = true)]
+async fn an_sdk_role_on_vessels_without_fearnought_is_refused_with_the_reason() {
+    let daemon = TestDaemon::builder().start().await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("sdk-coder", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=claude-code:opus:sdk".parse().expect("claude-code declares opus and sdk")];
+    let refused = daemon.execute(start).await;
+    let CommandValue::Error { message } = &refused else { panic!("an sdk role without fearnought was admitted: {refused:?}") };
+    assert!(message.contains(&format!("{DUMMY_FULFILMENT_KIND}: uncovered `tool:fearnought`")), "{message}");
+    assert_eq!(daemon.counts().environments_provisioned, 0);
+}
