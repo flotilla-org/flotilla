@@ -42,6 +42,12 @@ pub fn now() -> DateTime<Utc> {
     }
 }
 
+/// A fixed instant for tests of pure data, which need a timestamp and no clock.
+#[cfg(test)]
+pub(crate) fn fixed() -> DateTime<Utc> {
+    "2026-01-01T00:00:00Z".parse().expect("fixed instant")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +57,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_clock_moves_with_the_runtimes_paused_time() {
         let before = now();
+        // Real time passes here on purpose: the clock must not follow it.
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(now(), before);
         tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
@@ -68,6 +75,7 @@ mod tests {
         keeps_real_time();
     }
 
+    // The test is about the system clock itself, so it reads it.
     fn keeps_real_time() {
         let slack = chrono::Duration::milliseconds(1);
         let (before, read, after) = (Utc::now(), now(), Utc::now());

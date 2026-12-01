@@ -14,11 +14,12 @@ use flotilla_resources::{
     definition_provenance::{VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION},
     repository::{forge_service_url_key, FORGE_SERVICE_URL_FIELD},
     Clock, DefaultBranchObservation, DefaultBranchProvenance, ForgeKind, ForgeSpec, InputMeta, Repository, RepositorySpec,
-    RepositoryStatus, SystemClock,
+    RepositoryStatus,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{ensure_repository, watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -112,18 +113,18 @@ async fn contract(backend: &ResourceBackend) {
     assert!(backend.including_replicas::<Repository>(NS).get(&name).await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_repository_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_repository_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let records = EngineRepositories::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineRepositories::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     contract(&backend).await;

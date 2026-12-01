@@ -26,6 +26,10 @@ pub fn rotating_log_writer(directory: &Path, file_name: &str, max_bytes: u64, ge
 /// Read retained daemon JSON-lines in chronological file order and apply
 /// filters without copying them into any replicated store.
 pub fn read_daemon_logs(state_dir: &Path, generations: usize, query: &DaemonLogQuery) -> Result<Vec<String>, String> {
+    read_daemon_logs_at(state_dir, generations, query, Utc::now())
+}
+
+fn read_daemon_logs_at(state_dir: &Path, generations: usize, query: &DaemonLogQuery, now: DateTime<Utc>) -> Result<Vec<String>, String> {
     let log_dir = state_dir.join(DAEMON_LOG_DIRECTORY);
     let current_path = log_dir.join(DAEMON_LOG_FILE);
     let minimum_level = query.level.as_deref().map(parse_level).transpose()?;
@@ -34,7 +38,7 @@ pub fn read_daemon_logs(state_dir: &Path, generations: usize, query: &DaemonLogQ
         .map(|seconds| {
             let duration = Duration::from_std(std::time::Duration::from_secs(seconds))
                 .map_err(|_| format!("log duration is too large: {seconds}s"))?;
-            Utc::now().checked_sub_signed(duration).ok_or_else(|| format!("log duration is too large: {seconds}s"))
+            now.checked_sub_signed(duration).ok_or_else(|| format!("log duration is too large: {seconds}s"))
         })
         .transpose()?;
 
@@ -234,7 +238,7 @@ mod tests {
     use flotilla_protocol::commands::DaemonLogQuery;
     use tempfile::tempdir;
 
-    use super::{read_daemon_logs, SizeRotatingFile, DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE};
+    use super::{read_daemon_logs, read_daemon_logs_at, SizeRotatingFile, DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE};
 
     #[test]
     fn rotates_by_size_and_removes_archives_beyond_limit() {
@@ -296,8 +300,9 @@ mod tests {
         let state = tempdir().expect("tempdir");
         let log_dir = state.path().join(DAEMON_LOG_DIRECTORY);
         fs::create_dir_all(&log_dir).expect("log directory");
-        let old = (Utc::now() - Duration::hours(3)).to_rfc3339();
-        let recent = (Utc::now() - Duration::minutes(10)).to_rfc3339();
+        let now = "2026-07-22T12:00:00Z".parse::<chrono::DateTime<Utc>>().expect("timestamp");
+        let old = (now - Duration::hours(3)).to_rfc3339();
+        let recent = (now - Duration::minutes(10)).to_rfc3339();
         fs::write(
             log_dir.join(format!("{DAEMON_LOG_FILE}.1")),
             format!(
@@ -314,10 +319,11 @@ mod tests {
         )
         .expect("current");
 
-        let lines = read_daemon_logs(
+        let lines = read_daemon_logs_at(
             state.path(),
             4,
             &DaemonLogQuery { since_seconds: Some(2 * 60 * 60), level: Some("warn".into()), target: Some("flotilla_daemon::peer".into()) },
+            now,
         )
         .expect("read logs");
 

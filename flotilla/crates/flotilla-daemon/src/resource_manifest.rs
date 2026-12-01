@@ -1383,6 +1383,7 @@ mod tests {
         for root in [&cache, &wrapper] {
             vcs.fetch_revision(root, &retired_url, "main").await.expect("unused cache");
         }
+        // The cache's age is its files' modification time, stamped by the filesystem from the real clock.
         let aged = std::time::SystemTime::now() - flotilla_charter::charter_store::CHARTER_CACHE_RETENTION - Duration::from_secs(60);
         for directory in &stale {
             std::fs::File::options().write(true).open(directory.join("FETCH_HEAD")).expect("FETCH_HEAD").set_modified(aged).expect("age");
@@ -1629,7 +1630,7 @@ mod tests {
         assert!(error.contains("checkout status failed"), "{error}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn steady_state_and_restart_perform_no_writes_or_events() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("steady", "one"));
@@ -1669,7 +1670,7 @@ mod tests {
         assert_eq!(after.metadata.annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str), Some("revision-one"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn loop_recovers_when_manifest_directory_appears_later() {
         let parent = tempfile::tempdir().expect("tempdir");
         let root = parent.path().join("not-created-yet");
@@ -1819,7 +1820,7 @@ mod tests {
         assert!(status.documents[&key("drifted")].live_hash.is_some());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn drift_updates_root_status_without_mutating_managed_object() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
@@ -2541,7 +2542,7 @@ mod registered_charter_tests {
 
     // #2721: a fleet-repo policy federates to the host it targets alongside a
     // legacy locally authored policy; updates federate without altering local inputs.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fleet_placement_policy_federates_alongside_host_local_policy() {
         let directory = tempfile::tempdir().expect("fleet input");
         let fleet_backend = EngineBackend::open(HOME);

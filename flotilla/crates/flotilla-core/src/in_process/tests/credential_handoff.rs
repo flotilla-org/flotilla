@@ -27,7 +27,7 @@ fn snapshot(requirement: VesselRequirement) -> flotilla_resources::WorkflowSnaps
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_reviewer() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"two-crew-contained-test\"\n").expect("daemon config");
@@ -203,7 +203,7 @@ impl flotilla_agent::brief_artifact::BriefArtifactWriter for ConcurrentSessionCr
 // Behaviour (#3206): a handoff reopens its target's work, which lets the vessel
 // controller create the target's session while the handoff prepares its own.
 // The handoff then delivers to that session's launch, unless the engine has given it up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
     for (ending, delivers) in [(None, true), (Some(Ending::Ready("sid")), true), (Some(Ending::GaveUp("launch refused")), false)] {
         let temp = tempfile::tempdir().expect("tempdir");

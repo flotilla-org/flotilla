@@ -329,7 +329,7 @@ mod tests {
         terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn loading_hint_and_results_render_without_keypresses() {
         let tmp = tempfile::tempdir().expect("temporary directory");
         std::fs::create_dir(tmp.path().join("loaded-child")).expect("child directory");
@@ -352,7 +352,7 @@ mod tests {
         .expect("subsequent frames show worker results without input");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn directory_errors_remain_visible_in_the_picker() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let input = format!("{}/missing/", tmp.path().display());
@@ -389,19 +389,19 @@ mod tests {
         .expect("directory failure must be visible, rather than an empty list");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn binding_mode_is_file_picker() {
         let widget = FilePickerWidget::new(Input::default(), vec![]);
         assert_eq!(widget.binding_mode(), KeyBindingMode::from(BindingModeId::FilePicker));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn does_not_capture_raw_keys() {
         let widget = FilePickerWidget::new(Input::default(), vec![]);
         assert!(!widget.captures_raw_keys());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dismiss_returns_finished() {
         let mut widget = picker_with_entries("/tmp/", vec![dir_entry("foo", false, false)]);
         let mut harness = TestWidgetHarness::new();
@@ -411,7 +411,7 @@ mod tests {
         assert!(matches!(outcome, Outcome::Finished));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn select_next_advances() {
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false)];
         let mut widget = picker_with_entries("/tmp/", entries);
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(widget.selected, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn select_next_clamps_at_end() {
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false)];
         let mut widget = picker_with_entries("/tmp/", entries);
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(widget.selected, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn select_prev_saturates_at_zero() {
         let entries = vec![dir_entry("aaa", false, false)];
         let mut widget = picker_with_entries("/tmp/", entries);
@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(widget.selected, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn select_next_noop_on_empty() {
         let mut widget = picker_with_entries("/tmp/", vec![]);
         let mut harness = TestWidgetHarness::new();
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(widget.selected, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fill_selected_completes_directory_name() {
         let entries = vec![dir_entry("alpha", false, false), dir_entry("bar", false, false)];
         let mut widget = FilePickerWidget::new(Input::from("foo/"), entries).with_selected(1);
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(widget.selected, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn confirm_on_git_repo_pushes_track_command() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let repo_dir = tmp.path().join("my-repo");
@@ -499,7 +499,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn confirm_on_directory_navigates_into_it() {
         let entries = vec![dir_entry("subdir", false, false)];
         let mut widget = picker_with_entries("/base/path/", entries);
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(widget.selected, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn confirm_with_no_entries_does_nothing() {
         let mut widget = picker_with_entries("/tmp/", vec![]);
         let mut harness = TestWidgetHarness::new();
@@ -523,7 +523,7 @@ mod tests {
         assert!(harness.commands.take_next().is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn confirm_on_added_git_repo_navigates_into_it() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let sub = tmp.path().join("existing-repo");
@@ -544,7 +544,7 @@ mod tests {
         assert!(harness.commands.take_next().is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unhandled_action_returns_ignored() {
         let mut widget = picker_with_entries("/tmp/", vec![]);
         let mut harness = TestWidgetHarness::new();
@@ -578,7 +578,7 @@ mod tests {
         widget
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_lists_entries_sorted_alphabetically() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         std::fs::create_dir(tmp.path().join("bravo")).expect("create dir");
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(names, vec!["alpha", "bravo", "charlie"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_hides_dotfiles() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         std::fs::create_dir(tmp.path().join(".hidden")).expect("create dir");
@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(names, vec!["visible"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_detects_git_repos() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let repo_dir = tmp.path().join("my-repo");
@@ -622,7 +622,7 @@ mod tests {
         assert!(!non_git.is_git_repo);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_marks_added_repos() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let repo_dir = tmp.path().join("tracked");
@@ -643,7 +643,7 @@ mod tests {
         assert!(!untracked.is_added, "untracked dir should not be marked as added");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_filters_by_prefix() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         std::fs::create_dir(tmp.path().join("alpha")).expect("create dir");

@@ -20,7 +20,7 @@ use crate::{
     test_git_repo::TestGitRepo,
 };
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn clone_runtime_single_flights_concurrent_requests_for_the_same_target() {
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();

@@ -416,9 +416,8 @@ mod tests {
 
     use super::{ArtifactBody, *};
     use crate::blob_store::MemoryBlobStore;
-    use chrono::Utc;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     // #2719: charter revision survives with the rendered artifact across homes.
     async fn brief_reprovisions_from_fleet_digest_after_convoy_reap() {
         let home_dir = tempfile::tempdir().expect("home state");
@@ -542,7 +541,7 @@ mod tests {
     }
 
     // An artifact put by a crew whose session runs at the convoy's home, as the daemon serves it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn artifact_contract() {
         let namespace = "flotilla";
         let home = EngineHome::open_in("home", namespace);
@@ -627,7 +626,7 @@ mod tests {
 
         let resolver = backend.using::<Artifact>(namespace);
         let mut expired = second.spec.clone();
-        expired.expires_at = Utc::now() - Duration::days(1);
+        expired.expires_at = flotilla_resources::clock::now() - Duration::days(1);
         resolver
             .update(&InputMeta::builder().name(second.metadata.name.clone()).build(), &second.metadata.resource_version, &expired)
             .await
@@ -646,7 +645,7 @@ mod tests {
         assert_eq!(service.list(None, None, None).await.expect("list pinned").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retention_collects_an_expired_artifacts_blob() {
         let namespace = "flotilla";
         let state = tempfile::tempdir().expect("blob state");
@@ -662,7 +661,7 @@ mod tests {
                 .digest(digest)
                 .size(4)
                 .media_type("text/plain".into())
-                .expires_at(Utc::now() - Duration::days(1))
+                .expires_at(flotilla_resources::clock::now() - Duration::days(1))
                 .build()
         };
         let name = |subject: &str| {
@@ -688,7 +687,7 @@ mod tests {
     /// Retention read from one listing, with this home's expired artifacts deleted.
     async fn reap_expired(service: &ArtifactService<'_>) -> retention::Retention {
         let mut retention = service.retention(std::time::Duration::ZERO).await.expect("list artifacts");
-        let expired = retention.expired(Utc::now());
+        let expired = retention.expired(flotilla_resources::clock::now());
         service.delete(&mut retention, expired).await.expect("reap");
         retention
     }

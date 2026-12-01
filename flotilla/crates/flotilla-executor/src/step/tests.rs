@@ -957,7 +957,7 @@ async fn cancellation_while_remote_segment_active_returns_cancelled_even_if_remo
     assert!(failure_events.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancellation_after_remote_cancel_timeout_returns_cancelled_without_waiting_forever() {
     struct StalledRemoteExecutor {
         started: Arc<Notify>,

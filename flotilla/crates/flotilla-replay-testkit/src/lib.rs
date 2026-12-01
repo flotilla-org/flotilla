@@ -146,7 +146,9 @@ fn replay_classified_gh_error(status: u16, body: &str, headers: &HashMap<String,
     }
     let raw =
         format!("HTTP/2 {status}\r\n{}\r\n{body}", headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect::<String>());
-    if let Some(limit) = github_rate_limit(&raw, chrono::Utc::now()) {
+    // A replay is judged as of one fixed instant, so what it decides does not depend on the day it runs.
+    let received_at = "2026-01-01T00:00:00Z".parse().expect("fixed instant");
+    if let Some(limit) = github_rate_limit(&raw, received_at) {
         let budget = headers
             .iter()
             .find_map(|(name, value)| name.eq_ignore_ascii_case("x-ratelimit-resource").then(|| format!("REST {value}")))

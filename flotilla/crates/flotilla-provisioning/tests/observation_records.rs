@@ -100,7 +100,7 @@ async fn contract(backend: &ResourceBackend, observer: &str) {
 
     // The observer creates its record of a change request and publishes what it observed; every read finds it.
     let created = change_requests.create(&InputMeta::builder().name(cr_1()).build(), &cr_spec(1, observer)).await.expect("create");
-    let open = cr_status(ObservedChangeRequestState::Open, ObservedChecks::Pending, Utc::now());
+    let open = cr_status(ObservedChangeRequestState::Open, ObservedChecks::Pending, flotilla_resources::clock::now());
     let published = change_requests.update_status(&cr_1(), &created.metadata.resource_version, &open).await.expect("publish");
     tokio::time::timeout(Duration::from_secs(10), watch.stream.next()).await.expect("a watch event").expect("open").expect("event");
     let read = backend.including_replicas::<ChangeRequest>(NS).get(&cr_1()).await.expect("read").object;
@@ -118,7 +118,7 @@ async fn contract(backend: &ResourceBackend, observer: &str) {
         ..Default::default()
     };
     assert!(backend.query_declared::<ChangeRequest>(NS, &merged_query).await.expect("query").items.is_empty());
-    let merged = cr_status(ObservedChangeRequestState::Merged, ObservedChecks::Pass, Utc::now());
+    let merged = cr_status(ObservedChangeRequestState::Merged, ObservedChecks::Pass, flotilla_resources::clock::now());
     change_requests.update_status(&cr_1(), &published.metadata.resource_version, &merged).await.expect("publish merged");
     assert_eq!(backend.query_declared::<ChangeRequest>(NS, &merged_query).await.expect("query").items.len(), 1);
 
@@ -127,7 +127,7 @@ async fn contract(backend: &ResourceBackend, observer: &str) {
     let spec =
         IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: observer.into() };
     let created = issues.create(&InputMeta::builder().name("issue-7".into()).build(), &spec).await.expect("create issue");
-    let status = issue_status(ObservedIssueState::Open, Utc::now());
+    let status = issue_status(ObservedIssueState::Open, flotilla_resources::clock::now());
     issues.update_status("issue-7", &created.metadata.resource_version, &status).await.expect("publish issue");
     let read = backend.including_replicas::<Issue>(NS).get("issue-7").await.expect("read issue").object;
     let read = read.status.expect("status");
@@ -142,7 +142,7 @@ async fn contract(backend: &ResourceBackend, observer: &str) {
     assert!(change_requests.list().await.expect("list").items.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_observation_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default()), "alpha").await;
 }
@@ -155,7 +155,7 @@ fn open(directory: &tempfile::TempDir, home: &str, clock: Arc<ManualClock>) -> (
     (service, Arc::new(records))
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_observation_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, records) = open(&directory, "alpha", ManualClock::at(1_800_000_000));
@@ -169,7 +169,7 @@ async fn the_engine_keeps_the_observation_contract() {
 
 // Behaviour (#3108 keyed reads): readers get a change request by its subject's record name, so a
 // write under any other name is refused, naming both, and nothing is written.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_request_under_another_name_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, records) = open(&directory, "alpha", ManualClock::at(1_800_000_000));
@@ -193,7 +193,7 @@ fn status_of(object: &Record<ChangeRequest>) -> ChangeRequestStatus {
 
 // Behaviour (observation ruling: written only when a value changes): a publish that changes no
 // value writes nothing, whatever its observation times; a changed value writes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_publish_that_changes_no_value_writes_nothing() {
     let directory = tempfile::tempdir().expect("temp dir");
     let clock = ManualClock::at(1_800_000_000);
@@ -213,7 +213,7 @@ async fn a_publish_that_changes_no_value_writes_nothing() {
 
 // Behaviour (age as a judgement): this home's values read as confirmed now; once its reads fail,
 // they read as confirmed when the failure started, however long it lasts, until a read succeeds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failing_observer_ages_its_values_from_the_first_failure() {
     let directory = tempfile::tempdir().expect("temp dir");
     let clock = ManualClock::at(1_800_000_000);
@@ -242,7 +242,7 @@ async fn a_failing_observer_ages_its_values_from_the_first_failure() {
 // last read, not by the time they are read: they age while the observer is silent, a read that
 // changes nothing confirms them again without writing, and after a restart, until the observer
 // reads again, they are confirmed when the record was last written.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn this_homes_values_are_confirmed_by_the_observers_last_read() {
     let directory = tempfile::tempdir().expect("temp dir");
     let clock = ManualClock::at(1_800_000_000);
@@ -288,7 +288,7 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>, at: 
 // Behaviour (one observer writes, every home reads): another home's record reads here with its
 // values confirmed when that home was last heard, moving with each round even when nothing
 // changed; of two homes' copies of one subject, the more recently confirmed is the one read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_homes_values_are_confirmed_when_that_home_was_last_heard() {
     let directory = tempfile::tempdir().expect("temp dir");
     let clock = ManualClock::at(1_800_000_000);
@@ -330,7 +330,7 @@ impl flotilla_resources::engine_records::SourceObservers for Observes {
 // refused every write of it through the store's typed paths, its record and its failures alike,
 // so no copy of its own, however recently written, stands beside the observer's; every read here
 // is the observer's facts, replicated from its home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_observers_facts() {
     let directory = tempfile::tempdir().expect("temp dir");
     let clock = ManualClock::at(1_800_000_000);

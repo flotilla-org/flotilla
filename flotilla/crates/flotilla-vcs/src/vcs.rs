@@ -3149,7 +3149,7 @@ mod tests {
     // #3663: dropping the caller's future after the fetch has started does
     // not leak the credential: the fetch task owns its guard and releases it
     // once Git has exited.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_dropped_fetch_still_releases_its_credential() {
         let source = tempfile::tempdir().expect("source");
         let cache = tempfile::tempdir().expect("cache");
@@ -3209,9 +3209,14 @@ mod tests {
         assert_eq!(kinds, [("link", "symlink"), ("module", "submodule"), ("plain.md", "file"), ("run.sh", "executable")]);
     }
 
+    /// The instant retention tests measure from; fetch times are stamped relative to it.
+    fn retention_epoch() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
     fn age_fetch(directory: &Path, age: Duration) {
         let file = std::fs::File::options().write(true).open(directory.join("FETCH_HEAD")).expect("FETCH_HEAD");
-        file.set_modified(SystemTime::now() - age).expect("age FETCH_HEAD");
+        file.set_modified(retention_epoch() - age).expect("age FETCH_HEAD");
     }
 
     // #2743: retention removes only identified caches unused since the cutoff;
@@ -3235,6 +3240,7 @@ mod tests {
         let stale = revision_cache(cache.path(), stale_repo);
         let fresh = revision_cache(cache.path(), fresh_source.path().to_str().expect("repository path"));
         age_fetch(&stale, Duration::from_secs(3600));
+        age_fetch(&fresh, Duration::ZERO);
         // Foreign entries: a non-digest name with fetch files, a digest-named
         // directory that never completed a fetch, a plain file and an unrelated tree.
         let foreign = cache.path().join("checkout");
@@ -3247,7 +3253,7 @@ mod tests {
         let tombstone = cache.path().join(format!(".{}.retiring", "b".repeat(64)));
         std::fs::create_dir_all(tombstone.join("objects")).expect("interrupted retirement");
 
-        let retired = vcs.retire_revision_caches(cache.path(), SystemTime::now() - Duration::from_secs(60)).await.expect("retire");
+        let retired = vcs.retire_revision_caches(cache.path(), retention_epoch() - Duration::from_secs(60)).await.expect("retire");
         assert_eq!(retired, std::slice::from_ref(&stale));
         assert!(!stale.exists() && !tombstone.exists());
         assert!(fresh.join("FETCH_HEAD").is_file());
@@ -3256,7 +3262,7 @@ mod tests {
         assert_eq!(vcs.fetch_revision(cache.path(), stale_repo, "main").await.expect("refetch"), tips[0]);
         let files = vcs.files_at_revision(cache.path(), stale_repo, &tips[0], ".").await.expect("refetched tree");
         assert!(files.contains_key("charter.yaml"));
-        assert!(vcs.retire_revision_caches(&cache.path().join("missing"), SystemTime::now()).await.expect("absent root").is_empty());
+        assert!(vcs.retire_revision_caches(&cache.path().join("missing"), retention_epoch()).await.expect("absent root").is_empty());
     }
 
     // Behaviour (run 4 R4-4): a clone that predates a pull request fetches its head and the
@@ -5131,6 +5137,7 @@ mod tests {
         } else {
             std::fs::write(&ignored_output, vec![42; 1024 * 1024]).expect("build output");
         }
+        // Live-only: a real multi-GiB allocation, timed against the real clock.
         let started = std::time::Instant::now();
         let outcome = vcs.force_remove_materialised_checkout("convoy/work", target).await.expect("forced removal");
         if live_gib.is_some() {
@@ -5186,7 +5193,7 @@ mod tests {
         let recent = archive_root.join("recent");
         std::fs::create_dir_all(&old).expect("old archive");
         std::fs::create_dir(&recent).expect("recent archive");
-        let past = (chrono::Utc::now() - chrono::Duration::days(20)).format("%Y%m%d%H%M.%S").to_string();
+        let past = "200001010000.00".to_string();
         let touched = std::process::Command::new("touch").args(["-t", &past]).arg(&old).status().expect("age archive");
         assert!(touched.success());
         prune_checkout_archives(&flotilla_provider_runtime::ProcessCommandRunner, &archive_root, 14).await.expect("prune archive root");
@@ -5245,7 +5252,7 @@ mod tests {
             )
             .expect("blocked command");
             std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("executable shim");
-            let past = (chrono::Utc::now() - chrono::Duration::days(20)).format("%Y%m%d%H%M.%S").to_string();
+            let past = "200001010000.00".to_string();
             assert!(std::process::Command::new("touch").args(["-t", &past]).arg(&old).status().expect("age archive").success());
             let shims = HostEnvironment::new(vec![HostSupply {
                 name: "shims".into(),
@@ -5257,6 +5264,7 @@ mod tests {
                 SshCommandRunner::new("loopback", false, Arc::new(LoopbackSshRunner(dir.path().to_path_buf()))).with_environment(shims);
             assert!(prune_remote_checkout_archives(&runner, &root, 14, Duration::from_secs(1)).await.is_err());
             assert!(started.exists(), "the {blocked_command} command must actually have started before cancellation");
+            // Real subprocess timing: the shim's own two-second sleep must not outlive the cancellation.
             tokio::time::sleep(Duration::from_millis(2200)).await;
             assert!(!marker.exists(), "timed-out {blocked_command} must not continue on the remote host");
             std::fs::remove_file(shim).expect("unblock commands");

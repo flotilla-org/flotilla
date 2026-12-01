@@ -12,7 +12,7 @@ use flotilla_engine_messages::{
 use flotilla_engine_messages_testkit::Served;
 use flotilla_inbox::InboxBackend;
 use flotilla_provisioning_testkit::EngineBackend;
-use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, SystemClock, FLEET_DESIGNATION_NAME};
+use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
 use flotilla_schema::{Frozen, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
@@ -28,7 +28,7 @@ const NAMESPACE: &str = "flotilla";
 const HOME: &str = "home-a";
 
 async fn primitives(dir: &tempfile::TempDir) -> Served<MessagePrimitives> {
-    primitives_on(dir, Arc::new(SystemClock)).await
+    primitives_on(dir, Arc::new(flotilla_store_testkit::PausedClock::start())).await
 }
 
 async fn primitives_on(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resources::Clock>) -> Served<MessagePrimitives> {
@@ -73,12 +73,12 @@ async fn inspection(primitives: &MessagePrimitives, host: &str) -> MessageSpec {
 }
 
 fn now() -> Timestamp {
-    Timestamp::from_datetime(&chrono::Utc::now())
+    Timestamp::from_datetime(&flotilla_resources::clock::now())
 }
 
 // Behaviour: registering keeps one Running record per service, and a request bound to its
 // inbox is answered once its receipt is on that record.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_bound_service_answers_a_request_with_its_receipt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
@@ -102,13 +102,14 @@ async fn a_bound_service_answers_a_request_with_its_receipt() {
 
 // Behaviour: a request to an inspector whose inbox stays unbound is dropped as undeliverable by
 // the sweep, and its gate reads that as a failure.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_to_an_unbound_inspector_fails() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
     let message = primitives.inbox().enqueue(inspection(&primitives, "home-b").await).await.expect("enqueued");
     let mut open = OpenMessages::default();
-    let later = Timestamp(now().0 + 1_000_000);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let later = now();
     let report = primitives.sweep(NAMESPACE, later, &mut open).await.expect("sweep");
     assert_eq!(report.undeliverable, 1);
     assert!(matches!(primitives.request_answer(&message).await.expect("answer"), RequestAnswer::Dropped { .. }));
@@ -119,7 +120,7 @@ async fn a_request_to_an_unbound_inspector_fails() {
 // with its own reason, and the request's gate reads it as failed with that reason, not as a
 // request that was never answered. A sweep after the failure is published does not take it as
 // undeliverable first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_request_carries_the_services_reason() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
@@ -144,10 +145,10 @@ async fn a_failed_request_carries_the_services_reason() {
 
 // Behaviour (#3108): a sweep names when it next has work no change wakes: just past an open
 // message's unbound threshold, and nothing once the message is dropped.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sweep_names_when_an_unbound_request_falls_due() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(chrono::Utc::now()));
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(flotilla_resources::clock::now()));
     let primitives = primitives_on(&dir, Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>).await;
     let threshold = 60_000_000;
     let request = MessageSpec { unbound_after: threshold, ..inspection(&primitives, "home-b").await };

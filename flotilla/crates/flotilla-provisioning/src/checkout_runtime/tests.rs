@@ -367,7 +367,7 @@ impl Launches {
                 adopted_checkout: None,
                 provenance: Default::default(),
             },
-            admitted_at: chrono::Utc::now(),
+            admitted_at: flotilla_resources::clock::now(),
             ended: None,
             retired: false,
             seats: Default::default(),
@@ -1411,7 +1411,7 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
 
 // #3090: teardown preserves dirty local clones, including nested subagent work,
 // and removes the entire clean vessel clone through the runtime/VCS seam.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
     let temp = TempDir::new().expect("directory");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
@@ -1496,7 +1496,7 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
             .build();
         let remote_records = observer.using::<ChangeRequest>(NAMESPACE);
         let remote = remote_records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.unwrap();
-        let observed_at = chrono::Utc::now() - chrono::Duration::seconds(5);
+        let observed_at = flotilla_resources::clock::now() - chrono::Duration::seconds(5);
         let remote_status = ChangeRequestStatus {
             title: Default::default(),
             author: Default::default(),
@@ -1517,7 +1517,7 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
             local_records.update_status(&name, &local.metadata.resource_version, &stale).await.unwrap();
         }
         home.replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("observer"), NAMESPACE)
-            .replace(&remote_records.list().await.unwrap(), chrono::Utc::now())
+            .replace(&remote_records.list().await.unwrap(), flotilla_resources::clock::now())
             .await
             .unwrap();
         let runtime =
@@ -1530,7 +1530,7 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
 // A change request on a declared Forge is stored under the forge's id, not its URL host: a
 // checkout's repository URL, in any of the Forge's spellings, finds it through the Forge, and the
 // same owner, repository and number on another forge is another change request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checkout_observation_finds_a_declared_forges_change_request() {
     use flotilla_resources::{
         ChangeRequestReviewObservation, ChangeRequestSpec, ForgeKind, ForgeSpec, InputMeta, Observation, ObservedChangeRequestState,
@@ -1545,7 +1545,7 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
         .build();
     home.using::<flotilla_resources::Forge>(NAMESPACE).create(&InputMeta::builder().name("lab".into()).build(), &forge).await.unwrap();
     let records = home.using::<ChangeRequest>(NAMESPACE);
-    let observed_at = chrono::Utc::now();
+    let observed_at = flotilla_resources::clock::now();
     for (service, state) in [("lab", ObservedChangeRequestState::Merged), ("github.com", ObservedChangeRequestState::Open)] {
         let name = flotilla_resources::address::record_name(
             &flotilla_resources::address::stored_change_request_address(service, "robert/engine-trial", 4, std::slice::from_ref(&forge))

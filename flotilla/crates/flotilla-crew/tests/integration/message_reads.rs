@@ -2,12 +2,12 @@
 //! audit): each reads the records its crews, convoys and vessels name by key, so a delivery pass's
 //! reads do not grow with the convoys whose crews run at other homes, nor with unrelated records.
 
+use flotilla_store_testkit::PausedClock;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-use chrono::Utc;
 use flotilla_address::{Address, Condition, Kind};
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome, KeyedGets};
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
@@ -15,7 +15,7 @@ use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     artifact::blob_digest_of, attentions::Attentions, terminal_records::TerminalLaunchFacts, vessel_records::VesselLaunchRequest, Artifact,
     ArtifactSpec, Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec,
-    SystemClock, TerminalSession, Vessel, ENSURED_FROM_ANNOTATION,
+    TerminalSession, Vessel, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_store::{
     load_metrics::{attributed, CallerReads},
@@ -63,7 +63,7 @@ impl Home {
         let engine = EngineFixture::over_service(store.service());
         let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
         designate_fleet(&backend, NAMESPACE).await;
-        let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+        let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
         backend.install_engine_records(Arc::new(TerminalViews::new(NAMESPACE, Arc::clone(convoys.reads()))));
         backend.install_engine_records(Arc::new(VesselViews::new(backend.clone(), NAMESPACE, Arc::clone(convoys.reads()))));
         let messages = EngineMessagesHome::over(Arc::clone(store.service()), NAMESPACE, &backend);
@@ -202,7 +202,7 @@ async fn unrelated(backend: &ResourceBackend, n: usize) {
                 .digest(blob_digest_of(b"unrelated"))
                 .size(0)
                 .media_type("text/markdown".into())
-                .expires_at(Utc::now() + chrono::Duration::days(1))
+                .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                 .build(),
         )
         .await
@@ -257,7 +257,7 @@ async fn holders_read(others: usize) -> (BTreeMap<String, BTreeSet<String>>, Cos
 
 // Read cost: a delivery pass finds this home's role holders from this home's running sessions and
 // the records they name, not from every convoy, session, artifact, repository and project held.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn role_holders_are_read_from_this_homes_running_sessions() {
     let (_, cost) = assert_flat_reads([0, 32], holders_read).await;
     no_listing(&cost);
@@ -287,7 +287,7 @@ async fn holders_read_beside_ended(ended: usize) -> Cost {
 
 // Read cost (d10): a delivery pass reads this home's live launches by key, never every launch the
 // home has retained, so its reads do not grow with the ended launches beside the running ones.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn role_holders_read_only_this_homes_live_launches() {
     let cost = assert_flat_reads([0, 32], holders_read_beside_ended).await;
     // The running launch, then its vessel's sessions when its seat is read.
@@ -301,14 +301,15 @@ async fn cause_read(others: usize) -> Cost {
     let home = Home::open(others, 0).await;
     let before = home.meters();
     let failures = BTreeMap::from([("github".to_owned(), "expired".to_owned())]);
-    let attention = flotilla_resources::attentions::Attention::credential_refresh(&home.crew, "work", failures, Utc::now());
+    let attention =
+        flotilla_resources::attentions::Attention::credential_refresh(&home.crew, "work", failures, flotilla_resources::clock::now());
     home.measured(home.messages.primitives().raise(NAMESPACE, &attention)).await.expect("raise the attention");
     home.spent(before)
 }
 
 // Read cost: a credential refresh names its vessel by its convoy's work, read by that work's newest
 // launch at each home, not by listing every vessel.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_credential_refresh_reads_its_vessel_by_key() {
     let cost = assert_flat_reads([0, 32], cause_read).await;
     // The projects are listed for the person inboxes whose open attentions a raise reads.
@@ -332,7 +333,7 @@ async fn condition_read(others: usize) -> (flotilla_resources::ThreeValue, Cost)
 
 // Read cost: a condition on a crew role reads its convoy by name for the work holding the role,
 // not every convoy, session, artifact, repository and project held.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_crew_condition_reads_its_convoy_by_key() {
     let (_, cost) = assert_flat_reads([0, 32], condition_read).await;
     no_listing(&cost);
@@ -341,7 +342,7 @@ async fn a_crew_condition_reads_its_convoy_by_key() {
 // Behaviour: a gate condition on a crew role is read through its convoy's snapshot, for a finite
 // launch and a standing one, whose role's convoy segment is not its record's name; no session is
 // searched for by its labels.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_condition_on_a_launchs_role_reads_its_crew() {
     let mut home = Home::open(0, 0).await;
     let standing = home.standing().await;
@@ -361,7 +362,7 @@ async fn a_condition_on_a_launchs_role_reads_its_crew() {
 // Behaviour: a message about a crew seat is shown in the old shape with the session holding that
 // seat as its subject, for a finite launch and a standing one, whose seat's convoy segment is not
 // its record's name.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_seat_subject_is_spelled_as_its_session() {
     let mut home = Home::open(0, 0).await;
     let standing = home.standing().await;
@@ -400,7 +401,7 @@ async fn a_seat_subject_is_spelled_as_its_session() {
 // role's seat, and one about the convoy is about the seat's convoy, for a finite launch and a
 // standing one, whose seat's convoy segment is not its record's name; each reads back about the
 // launch's record, so clearing one by its subject clears it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
     use flotilla_resources::attentions::{Attention, Fact, Sender, Subject};
     let mut home = Home::open(0, 0).await;
@@ -425,7 +426,7 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
         let held = Fact::DeliveryHeld { session, convoy: launch.clone(), role: "coder".into() };
         let refused = Fact::ReclaimRefused { convoy: launch.clone() };
         for fact in [held, refused] {
-            primitives.raise(NAMESPACE, &Attention::new(fact, "held", Utc::now())).await.expect("raise");
+            primitives.raise(NAMESPACE, &Attention::new(fact, "held", flotilla_resources::clock::now())).await.expect("raise");
         }
         let subjects: BTreeSet<String> = primitives
             .person_messages(NAMESPACE)
@@ -451,7 +452,7 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
 
 // Behaviour: a standing role's inbox is held by its newest generation's running crew; an older
 // generation still running holds only its own seat.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_standing_role_is_held_by_its_newest_generations_crew() {
     let mut home = Home::open(0, 0).await;
     home.backend

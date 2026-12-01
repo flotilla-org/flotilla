@@ -8,7 +8,6 @@ use std::sync::Arc;
 use flotilla_engine_messages::{MessagePrimitives, HOOK_STANDS_FOR, SCREEN_CAUSE};
 use flotilla_engine_messages_testkit::{agent_session_request, Served};
 use flotilla_provisioning_testkit::EngineBackend;
-use flotilla_resources::SystemClock;
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::agent_session::Activity;
@@ -21,7 +20,13 @@ fn primitives(dir: &tempfile::TempDir, sessions: &[&str]) -> Served<MessagePrimi
         Service::open(&dir.path().join("decided.sqlite"), HOME, flotilla_engine_store::registry().expect("registry")).expect("store"),
     );
     let home = EngineBackend::open(HOME);
-    let primitives = MessagePrimitives::open(HOME, service, home.backend.clone(), Arc::new(SystemClock)).expect("primitives");
+    let primitives = MessagePrimitives::open(
+        HOME,
+        service,
+        home.backend.clone(),
+        Arc::new(flotilla_store_testkit::VirtualClock::new(at(0).to_datetime().expect("a time"))),
+    )
+    .expect("primitives");
     for session in sessions {
         primitives.sessions().ensure(session, agent_session_request(), at(0)).expect("session");
     }
@@ -79,7 +84,7 @@ fn a_fresh_hook_stands_over_a_disagreeing_screen_read_except_input_and_renewed_w
 
 // Another home's AgentSession reads as current until that home has been silent too long, and says
 // when that is; hearing from the home again is a change its readers are told of.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_homes_session_is_current_until_its_home_falls_silent() {
     use flotilla_resources::agent_activity::{AgentSessionChange, AgentSessionReads, ProgressFacts, HOME_HEARD_WITHIN};
     use futures::StreamExt;
@@ -93,7 +98,13 @@ async fn another_homes_session_is_current_until_its_home_falls_silent() {
     let (here, there) = (open(&here_dir, HOME), open(&there_dir, "home-b"));
     let backend = EngineBackend::open("home-b");
     let writer = Served::holding(
-        MessagePrimitives::open("home-b", Arc::clone(&there), backend.backend.clone(), Arc::new(SystemClock)).expect("primitives"),
+        MessagePrimitives::open(
+            "home-b",
+            Arc::clone(&there),
+            backend.backend.clone(),
+            Arc::new(flotilla_store_testkit::VirtualClock::new(at(0).to_datetime().expect("a time"))),
+        )
+        .expect("primitives"),
         backend,
     );
     let start = at(0).to_datetime().expect("a time");

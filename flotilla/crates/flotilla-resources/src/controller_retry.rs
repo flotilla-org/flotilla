@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn retry_sequence_is_capped_and_judged_by_attempts_or_duration() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let backoff = RetryBackoff { initial: Duration::from_secs(30), maximum: Duration::from_secs(120) };
         let mut retry = ControllerRetry::retryable(None, now, backoff);
         for (attempt, delay) in [(1, 30), (2, 60), (3, 120), (4, 120)] {

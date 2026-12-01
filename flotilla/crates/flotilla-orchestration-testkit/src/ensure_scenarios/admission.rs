@@ -41,7 +41,7 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
             [],
         )
     };
-    let requested = requests(&daemon).sync_once(chrono::Utc::now()).await.expect("launch the governor").requested;
+    let requested = requests(&daemon).sync_once(flotilla_resources::clock::now()).await.expect("launch the governor").requested;
     assert_eq!(requested.len(), 1, "one launch of the governor's work");
     let first = requested[0].clone();
     let vessels = &engine(&daemon).vessels;
@@ -338,7 +338,10 @@ pub async fn generation_allocation_sees_live_and_terminal_replicated_convoys(fac
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let writer = backend.replica_writer::<ResourceConvoy>(NodeId::new("other-root"), "flotilla");
-    writer.replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source convoys"), Utc::now()).await.expect("replicate");
+    writer
+        .replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source convoys"), flotilla_resources::clock::now())
+        .await
+        .expect("replicate");
     let error = refuse_live_convoy_in(&backend, "flotilla", "standing-project", "quartermaster")
         .await
         .expect_err("remote live generation blocks admission");
@@ -348,7 +351,7 @@ pub async fn generation_allocation_sees_live_and_terminal_replicated_convoys(fac
 
     fail_ensured_generation(&daemon).await;
     writer
-        .replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source history"), Utc::now())
+        .replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source history"), flotilla_resources::clock::now())
         .await
         .expect("replicate terminal history");
     // The next generation's number is its launch's, reserved at admission.
@@ -1010,7 +1013,7 @@ async fn record_declaring_pass(daemon: &InProcessDaemon) {
         live_hash: Some("h".into()),
         desired_hash: Some("h".into()),
         baseline_hash: Some("h".into()),
-        observed_at: chrono::Utc::now(),
+        observed_at: flotilla_resources::clock::now(),
         resolved_token: None,
         resolution_outcome: None,
         removed_in: None,
@@ -1019,7 +1022,7 @@ async fn record_declaring_pass(daemon: &InProcessDaemon) {
         revision: "rev-1".into(),
         complete: true,
         documents: [(key, state)].into(),
-        at: chrono::Utc::now(),
+        at: flotilla_resources::clock::now(),
     };
     daemon.manifest_roots().record_pass("flotilla", "declaring-root", pass).await.expect("record the pass");
 }

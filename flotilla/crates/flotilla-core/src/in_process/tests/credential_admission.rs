@@ -2,7 +2,6 @@ use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_provisioning_testkit::EngineBackend;
@@ -19,7 +18,7 @@ use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::account_access::validate_account_access;
 use flotilla_admission::convoy_admission::{resolve_workflow_credentials, validate_workflow_credentials};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_placement_refuses_instance_readiness_before_selection() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
@@ -62,7 +61,7 @@ async fn docker_placement_refuses_instance_readiness_before_selection() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_isolation() {
     let backend = EngineBackend::open("root-a");
     let own = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("own repository");
@@ -174,7 +173,7 @@ async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_is
 
 // Owner ruling #2491: admission keeps the maximum for unlisted-only grants,
 // unions and caps explicit grants, and refuses mixed modes with named evidence.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_modes() {
     #[derive(Clone, Copy, Debug)]
     enum Mode {
@@ -260,7 +259,7 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -336,7 +335,7 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -402,7 +401,7 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
         .expect("codex vessel admits on a placement without the Claude credential");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_placement_selects_credentials_for_the_effective_contained_stance() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -448,7 +447,7 @@ async fn docker_placement_selects_credentials_for_the_effective_contained_stance
         .expect("contained grant held by the placement admits dispatch");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_grant_entitlement_is_independent_of_vessel_stance() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -493,10 +492,10 @@ async fn project_grant_entitlement_is_independent_of_vessel_stance() {
     assert_eq!(host_direct.vessels[0].credential_refs, contained.vessels[0].credential_refs);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_placement_uses_replicated_host_capabilities() {
     let backend = EngineBackend::open("kiwi-root");
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     // Feta's daemon reports its own Host at its home; kiwi hears it.
     let feta = backend.other_home("feta-root");
     feta.host(
@@ -555,7 +554,7 @@ async fn remote_placement_uses_replicated_host_capabilities() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -631,7 +630,7 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
         .expect("delivered OAuth admits trusted Claude despite an expired ambient login");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_and_host_named() {
     let backend = EngineBackend::open("root-a");
     backend
@@ -666,7 +665,7 @@ async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_a
     create_docker_placement(&backend, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
     let placement = backend.using::<FulfilmentKind>("flotilla").get("docker-claude").await.expect("get placement");
 
-    let near_expiry = CredentialExpiry::builder().refresh_expires_at(Utc::now() + chrono::Duration::days(3)).build();
+    let near_expiry = CredentialExpiry::builder().refresh_expires_at(flotilla_resources::clock::now() + chrono::Duration::days(3)).build();
     set_host_credential_expiry(&backend, "host-a", BTreeMap::from([("claude-max".to_string(), near_expiry)])).await;
     validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
         .await

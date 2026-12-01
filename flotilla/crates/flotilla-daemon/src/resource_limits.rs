@@ -119,10 +119,11 @@ mod tests {
 
     #[test]
     fn file_descriptor_pressure_is_reported_at_eighty_percent() {
-        let below = file_descriptor_pressure_condition_for(FileDescriptorUsage { open: 818, soft_limit: 1_024 }, Utc::now());
+        let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a timestamp");
+        let below = file_descriptor_pressure_condition_for(FileDescriptorUsage { open: 818, soft_limit: 1_024 }, at);
         assert!(below.is_none());
 
-        let condition = file_descriptor_pressure_condition_for(FileDescriptorUsage { open: 820, soft_limit: 1_024 }, Utc::now())
+        let condition = file_descriptor_pressure_condition_for(FileDescriptorUsage { open: 820, soft_limit: 1_024 }, at)
             .expect("80% usage should be diagnosed");
         assert_eq!(condition.condition_type, "FileDescriptors");
         assert_eq!(condition.reason, "FileDescriptorPressure");

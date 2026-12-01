@@ -107,6 +107,7 @@ impl Harness {
         self.daemon_pids.lock().expect("daemon PIDs").extend(pids.iter().copied().filter(|pid| *pid > 1));
         assert!(!pids.is_empty() && pids.iter().all(|pid| *pid > 1), "real launch must publish private daemon PID files");
         let dump = self.root.path().join("environment");
+        // A real cleat daemon writes this file from its own process: wait in real time.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             if let Ok(bytes) = std::fs::read(&dump) {
@@ -163,6 +164,7 @@ fn daemon_alive(pid: i32, inspect: &impl Fn(i32) -> std::io::Result<String>) -> 
 async fn assert_daemons_stopped(pids: &[i32]) {
     // Successful real scenarios prove Drop terminated the private daemon, not just its session.
     let inspect = |pid| std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    // Real daemon processes exit on their own schedule: wait in real time.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let alive =
@@ -418,6 +420,7 @@ async fn cleanup_does_not_signal_an_unrelated_process() {
     let harness = Harness::new(Scenario::HostBaseline, false).await;
     harness.daemon_pids.lock().expect("daemon PIDs").push(child.id().expect("child PID") as i32);
     drop(harness);
+    // A real signal would end the real child within the interval.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), child.wait()).await.is_err(),
         "cleanup signalled an unrelated process"

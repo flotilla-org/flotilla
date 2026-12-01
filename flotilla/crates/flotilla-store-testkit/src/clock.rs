@@ -39,9 +39,9 @@ pub struct PausedClock {
 }
 
 impl PausedClock {
-    /// Starts at the wall time now.
+    /// Starts at the runtime's wall time now ([`flotilla_resources::clock::now`]).
     pub fn start() -> Self {
-        Self { origin: Utc::now(), started: tokio::time::Instant::now() }
+        Self { origin: flotilla_resources::clock::now(), started: tokio::time::Instant::now() }
     }
 }
 
@@ -49,4 +49,10 @@ impl Clock for PausedClock {
     fn now(&self) -> DateTime<Utc> {
         self.origin + Duration::from_std(self.started.elapsed()).expect("paused time fits")
     }
+}
+
+/// A fixed instant for fixtures of pure data (replica sync stamps, observation times) that need a
+/// timestamp and no running clock.
+pub fn fixed_now() -> DateTime<Utc> {
+    "2026-01-01T00:00:00Z".parse().expect("fixed instant")
 }

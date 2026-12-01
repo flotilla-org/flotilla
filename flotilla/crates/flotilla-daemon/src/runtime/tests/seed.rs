@@ -13,7 +13,7 @@ async fn display_name_kind_host_refs_receive_this_hosts_facts() {
     let hosts = flotilla_provisioning::engine::hosts::EngineHosts::open(
         Arc::clone(&home.service),
         host_id.to_string(),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .expect("this home's hosts");
     let hosts: &dyn flotilla_resources::engine_records::KindRecords<Host> = &hosts;

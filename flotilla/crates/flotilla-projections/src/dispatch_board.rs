@@ -705,7 +705,7 @@ pub mod tests {
 
     // Removed sources are forgotten. Completion of an old in-flight observation
     // must not recreate an evicted entry or overwrite a newly added source.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn eviction_isolates_readded_source_from_old_refresh() {
         let cache = DispatchBoardCache::default();
         let source = source("org/readded");
@@ -744,7 +744,7 @@ mod query_contract {
     // WORKLOAD.md: retained history must not multiply decoded live-accounting
     // objects. Compare zero history to 1,000 terminal records using the real
     // indexed store; unrelated projects and missing-status convoys are included.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn live_inventory_reads_are_flat_with_terminal_history() {
         use flotilla_resources::{Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, InputMeta};
         use flotilla_store::ResourceBackend;

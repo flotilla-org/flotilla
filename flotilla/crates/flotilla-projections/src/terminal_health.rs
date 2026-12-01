@@ -44,7 +44,6 @@ pub fn condition(status: &TerminalSessionStatus) -> Option<ExplainedTerminalCond
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
 
     use super::*;
 
@@ -60,7 +59,7 @@ mod tests {
         status.daemon_unreachable = Some("daemon forward down: ssh exited".into());
         assert!(matches!(condition(&status),
             Some(ExplainedTerminalCondition::ProviderUnavailable { message }) if message.contains("daemon forward down")));
-        status.delivery_unconfirmed_since = Some(Utc::now());
+        status.delivery_unconfirmed_since = Some(flotilla_store_testkit::fixed_now());
         assert!(matches!(condition(&status), Some(ExplainedTerminalCondition::DeliveryUnconfirmed { .. })));
         status.delivery_unconfirmed_since = None;
         assert!(matches!(condition(&status), Some(ExplainedTerminalCondition::ProviderUnavailable { .. })));
@@ -111,7 +110,7 @@ mod tests {
             condition(&status),
             Some(ExplainedTerminalCondition::ProviderUnavailable { message: "environment env: cgroup_oom".into() })
         );
-        status.delivery_unconfirmed_since = Some(Utc::now());
+        status.delivery_unconfirmed_since = Some(flotilla_store_testkit::fixed_now());
         assert!(matches!(condition(&status), Some(ExplainedTerminalCondition::DeliveryUnconfirmed { .. })));
         let starting = TerminalSessionStatus {
             phase: TerminalSessionPhase::Starting,
@@ -128,7 +127,7 @@ mod tests {
         let lost = TerminalSessionStatus { phase: TerminalSessionPhase::Lost, message: Some("daemon generation dead".into()), ..running() };
         assert!(matches!(condition(&lost), Some(ExplainedTerminalCondition::SessionLost { .. })));
         assert_eq!(condition(&running()), None);
-        let held = TerminalSessionStatus { delivery_unconfirmed_since: Some(Utc::now()), ..running() };
+        let held = TerminalSessionStatus { delivery_unconfirmed_since: Some(flotilla_store_testkit::fixed_now()), ..running() };
         assert!(matches!(condition(&held), Some(ExplainedTerminalCondition::DeliveryUnconfirmed { .. })));
         assert_eq!(flotilla_resources::crew_attention(Some(&held), None), Some(flotilla_protocol::CrewAttention::DeliveryUnconfirmed));
     }

@@ -1804,7 +1804,7 @@ mod tests {
 
     // #2682: deduplicate shared parents, retain every own-admin overlay, and
     // refuse invalid/unavailable metadata instead of granting writable siblings.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn contained_mounts_cover_empty_duplicate_and_invalid_metadata() {
         use flotilla_resources::{CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, EnvironmentMountMode, RepositoryKey};
         use flotilla_vcs::vcs::WorktreeMetadata;
@@ -1938,7 +1938,7 @@ mod tests {
 
     // A vessel reads its placement snapshot from whichever origin froze it. Only snapshots are
     // read from another origin. The provider instance is the decision's.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_resolves_prepared_placement_snapshot_from_a_third_origin() {
         let author = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("author"));
         let driver = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("driver"));
@@ -1951,7 +1951,7 @@ mod tests {
         kinds.create(&InputMeta::builder().name("ordinary-kind".into()).build(), &kind("cleat")).await.expect("author ordinary kind");
         driver
             .replica_writer::<FulfilmentKind>(NodeId::new("author"), "flotilla")
-            .replace(&kinds.list().await.expect("author kinds"), chrono::Utc::now())
+            .replace(&kinds.list().await.expect("author kinds"), flotilla_resources::clock::now())
             .await
             .expect("replicate kinds");
         let reconciler = VesselPlanning::new(driver.clone(), "flotilla", accounts(&driver), repositories(&driver, "flotilla"))
@@ -1984,7 +1984,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn managed_checkout_names_are_scoped_by_placement_and_dispatch_attempt() {
         let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
         let convoy = backend
@@ -2245,7 +2245,7 @@ mod tests {
     }
     // The crew sees Environment engine readiness, waits and endings with no copied status.
     // Enumerate all old phases, success, both Gone endings and empty/Unicode give-up causes.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn vessel_reads_environment_dependencies_without_a_status_copy() {
         use flotilla_provisioning_testkit::{Ending, EnvironmentFixture};
         use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec};

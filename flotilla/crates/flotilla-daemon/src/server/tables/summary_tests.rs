@@ -268,7 +268,7 @@ mod sources {
     }
 
     fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
+        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap()
     }
 
     async fn read(source: &TableSource, params: Vec<(String, String)>) -> Vec<Message> {
@@ -417,7 +417,7 @@ mod sources {
         );
         let backend = flotilla_store_memory::engine_home_backend();
         backend.serve_engine_in("test");
-        let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_resources::SystemClock);
+        let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         backend.install_engine_records(Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), clock).unwrap()));
         let source = TableSource::Resource {
             reads: reads_over(&backend),
@@ -542,7 +542,7 @@ mod sources {
     // Past 100 distinct values a field lists the 100 most frequent, ties in value order, with
     // `more`. A value leaving the list is sent with count 0 and one entering with its count, so a
     // watch's list stays a fresh read's.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn values_hold_the_hundred_most_frequent_through_deltas() {
         let (_directory, backend, source) = resource_source();
         // Every name is distinct; group `b` is the most frequent label and `a` the next.

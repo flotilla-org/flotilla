@@ -469,7 +469,6 @@ mod tests {
     use flotilla_provider_runtime::ChannelLabel;
 
     use super::*;
-    use chrono::Utc;
     use flotilla_fake_forge::{
         recorded::{ManualClock, RecordedWorld, RECORDED_ORIGIN, RECORDED_TOKEN},
         FakeForge, ForgeSettings, InProcessClient, ItemEdit, ItemState, NewIssue, NewPull, NewReview, RepoRef, ReviewState,
@@ -509,7 +508,7 @@ mod tests {
     // #3480: observation paths preserve the server's retry deadline as a typed error.
     // A finite HTTP scenario covers reset, relative retry, missing/invalid metadata;
     // no concurrency or population boundary affects response classification.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fake_forge_rate_limits_preserve_typed_retry_deadlines() {
         for (header, value, expected) in [
             ("x-ratelimit-reset", "1893456000", Some(1893456000)),
@@ -526,7 +525,7 @@ mod tests {
             .expect("pull");
             provider.forge.http =
                 Arc::new(ThrottledForge { inner: InProcessClient::new(fake.clone()), header, value, reviews_only: false });
-            let before = Utc::now();
+            let before = flotilla_resources::clock::now();
             let lookup = provider.find_change_request_by_branch("work").await.expect_err("throttled lookup");
             let admission = provider.get_change_request_for_admission("1").await.expect_err("throttled admission");
             let mut observed = provider.observe_bound(&[1], &Default::default(), None).await.expect("per-request outcomes");
@@ -538,7 +537,7 @@ mod tests {
                 } else if header == "retry-after" {
                     let retry_at = retry_at.expect("relative retry deadline");
                     assert!(retry_at >= before + chrono::Duration::seconds(60));
-                    assert!(retry_at <= Utc::now() + chrono::Duration::seconds(60));
+                    assert!(retry_at <= flotilla_resources::clock::now() + chrono::Duration::seconds(60));
                 } else {
                     assert_eq!(retry_at, None);
                 }

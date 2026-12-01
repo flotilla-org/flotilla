@@ -95,6 +95,7 @@ async fn subject_supersession_follows_identity_and_expectation() {
 // Behaviour (ported from messaging's concurrent_same_subject_admissions_leave_one_pending_message):
 // concurrent admissions about one subject revision leave exactly one open message; each other is
 // superseded.
+// Real threads: the admissions race one another across the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_subject_admissions_leave_one_pending_message() {
     let backend = ResourceBackend::new(InMemoryBackend::default());

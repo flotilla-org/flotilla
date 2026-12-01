@@ -136,7 +136,7 @@ mod tests {
                 .digest(digest.into())
                 .size(1)
                 .media_type("text/markdown".into())
-                .expires_at(Utc::now())
+                .expires_at(crate::clock::fixed())
                 .build()
         };
         let meta = crate::InputMeta::builder().name("ledger".into()).build();

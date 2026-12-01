@@ -1628,7 +1628,7 @@ mod registration_race;
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use flotilla_resources::{discovered_checkouts::DiscoveredCheckout, SystemClock};
+    use flotilla_resources::discovered_checkouts::DiscoveredCheckout;
 
     use super::*;
     use flotilla_charter::ops_entry::OperationalEntryFile;
@@ -1670,6 +1670,7 @@ mod tests {
 
     // #2720: both store adapters feed the same operational materializer, without
     // checkout facts. A bad revision cannot replace its last-good workflow.
+    // Real time: the charter source is read by a real git subprocess, which a paused clock would time out on.
     #[tokio::test]
     async fn bound_ops_sources_apply_without_checkouts_and_preserve_last_good() {
         use flotilla_resources::{CharterSource, CharterStoreBinding, ManifestRoot};
@@ -1706,7 +1707,7 @@ mod tests {
             let operations = FakeProjectOperations::with_inspector(inspector.clone());
             let backend = flotilla_provisioning_testkit::EngineBackend::open("local-host");
             let discovered = DiscoveredCheckouts::default();
-            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+            let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
             let namespace = std::sync::RwLock::new("flotilla".to_string());
             let service = ProjectService {
                 image_layer_refresh: Default::default(),
@@ -1845,7 +1846,7 @@ mod tests {
     }
 
     // Registration must survive a startup status write between its Repository read and spec write.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_registration_uses_injected_inspection_and_identity_resolution() {
         registration_scenario(super::registration_race::Contention::Once).await;
     }
@@ -1909,7 +1910,7 @@ mod tests {
             contention,
             racing: Default::default(),
         }));
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new(test_namespace.to_string());
         let service = ProjectService {
             image_layer_refresh: Default::default(),
@@ -1988,7 +1989,7 @@ mod tests {
     // checkouts do not participate. A sole checkout is usable; among multiple
     // candidates only a unique main is selectable, otherwise refuse ambiguity.
     // Pinned equivalence classes guarantee boundary coverage.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn checkout_selection_boundary_classes() {
         for facts in [
             vec![],

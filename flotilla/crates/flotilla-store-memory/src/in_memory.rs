@@ -1828,7 +1828,7 @@ mod paused_watch_tests {
         let mut watch = backend.including_replicas::<Host>("test").watch().await.expect("watch");
         backend
             .replica_writer::<Host>(root, "test")
-            .replace(&source.using::<Host>("test").list().await.expect("source list"), Utc::now())
+            .replace(&source.using::<Host>("test").list().await.expect("source list"), flotilla_resources::clock::now())
             .await
             .expect("replica event");
         let guard = memory.stores.lock().await;

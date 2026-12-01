@@ -11,7 +11,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_protocol::ForgeBudgetRow;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
@@ -48,7 +47,7 @@ impl ForgeBudgets {
         self.after_for(identity, budget, raw);
     }
     fn after_for(&self, identity: &str, budget: &str, raw: &str) {
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let BudgetState { rows, totals } = &mut *state;
         let key = format!("{identity}/{budget}");
@@ -334,7 +333,7 @@ mod tests {
     #[test]
     fn retry_time_is_only_what_github_said() {
         let budgets = ForgeBudgets::default();
-        let reset = Utc::now() + chrono::Duration::hours(1);
+        let reset = chrono::DateTime::<chrono::Utc>::from_timestamp(1_800_000_000, 0).expect("timestamp");
         let limited = format!(
             "HTTP/2 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {}\r\n\r\n{{\"message\":\"API rate limit exceeded\"}}",
             reset.timestamp()

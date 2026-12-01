@@ -93,7 +93,6 @@ fn provider_lists_show_active_sessions_and_workspaces() {
 
 #[test]
 fn issue_list_shows_open_issue_details() {
-    use chrono::Utc;
     use flotilla_protocol::{issue_query::IssueResultPage, Issue, IssueRef, IssueSource, IssueState};
 
     let issue = Issue {
@@ -103,7 +102,7 @@ fn issue_list_shows_open_issue_details() {
         state: IssueState::Open,
         labels: vec!["bug".into()],
         assignees: vec![],
-        as_of: Utc::now(),
+        as_of: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
         observed_at: None,
         provider_name: "github".into(),
         provider_display_name: "GitHub".into(),
@@ -908,7 +907,7 @@ fn convoy_explanation_subject_observations_snapshot() {
 
 // A forced completion is a plain command: a failure (an unreachable convoy home) ends it, and
 // the caller never submits it again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_forced_completion_is_not_retried() {
     use std::sync::{Arc, Mutex};
 
@@ -955,7 +954,7 @@ async fn a_failed_forced_completion_is_not_retried() {
 fn crew_stalls_format_preserves_full_evidence() {
     let evidence = "限".repeat(161);
     let response = flotilla_protocol::CrewStallsResponse {
-        observed_at: chrono::Utc::now(),
+        observed_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
         full: false,
         rows: vec![flotilla_protocol::CrewStallRow::builder()
             .namespace("flotilla".into())

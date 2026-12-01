@@ -63,7 +63,7 @@ fn daemon_memory_scaling() {
     for n in [0, 32, 224] {
         // Runtime teardown cancels every daemon background task before the next
         // inventory size, so earlier daemons cannot skew later live-byte counts.
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
         churn_violations.extend(runtime.block_on(memory_scenario(n)));
     }
     assert!(churn_violations.is_empty(), "steady inventory churn: {churn_violations:?}");

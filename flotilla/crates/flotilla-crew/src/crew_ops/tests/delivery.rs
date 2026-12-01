@@ -7,7 +7,7 @@ use flotilla_resources::CrewWorkPhase;
 use super::fixture;
 use crate::crew_ops::ConvoyResumeOutcome;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_restores_work_until_credentials_are_staged() {
     let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
     let error = crew
@@ -47,7 +47,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
 }
 
 // Convoy resume stores only the author's text, at both active and completed turn boundaries (#2923).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_resume_body_is_author_text() {
     for phase in [CrewWorkPhase::Working, CrewWorkPhase::Done] {
         let (crew, backend, probe, held) = fixture(phase).await;
@@ -67,7 +67,7 @@ fn queued_resume_replaces_and_withdraws_without_staging(tc: hegel::TestCase) {
     // Include empty sequences, duplicate briefs, empty invalid prompts, and repeated withdrawals.
     let steps = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
     let operations: Vec<u8> = (0..steps).map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(3))).collect();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
         let launch = held.launch.as_str();

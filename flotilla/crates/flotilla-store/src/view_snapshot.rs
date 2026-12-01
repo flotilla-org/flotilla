@@ -339,7 +339,7 @@ mod tests {
         use hegel::generators as gs;
         let unrelated = tc.draw(gs::integers::<usize>().min_value(0).max_value(32));
         let reverse = tc.draw(gs::booleans());
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
             let local = ResourceObject::<Issue>::from_k8s_object(
                 serde_json::from_value(serde_json::json!({
                     "apiVersion": "flotilla.work/v1", "kind": "Issue",
@@ -351,7 +351,7 @@ mod tests {
             )
             .unwrap();
             let mut remote = local.clone();
-            let now = chrono::Utc::now();
+            let now = flotilla_resources::clock::now();
             remote.status = Some(IssueStatus {
                 title: Default::default(),
                 assignees: Default::default(),

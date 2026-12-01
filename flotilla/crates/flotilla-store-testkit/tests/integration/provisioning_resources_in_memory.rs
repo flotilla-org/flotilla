@@ -1,4 +1,3 @@
-use chrono::Utc;
 use flotilla_resources::{
     Checkout, CheckoutSpec, DockerEnvironmentSpec, Environment, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec,
     FreshCloneCheckoutSpec, Host, HostDirectEnvironmentSpec, Selector, TerminalBrief, TerminalCrewContext, TerminalSession,
@@ -21,7 +20,7 @@ fn vessel_meta(name: &str) -> flotilla_resources::InputMeta {
         )
         .owner_references(vec![owner_reference("fix-bug-123", "Convoy")])
         .finalizers(vec!["flotilla.work/example".to_string()])
-        .deletion_timestamp(Utc::now())
+        .deletion_timestamp(flotilla_store_testkit::fixed_now())
         .call()
 }
 
@@ -34,7 +33,7 @@ fn docker_environment_meta(name: &str) -> flotilla_resources::InputMeta {
         .call()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn vessel_metadata_and_status_roundtrip() {
     let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<Vessel>("flotilla");
     let spec = VesselSpec {
@@ -64,8 +63,8 @@ async fn vessel_metadata_and_status_roundtrip() {
                 checkout_refs: Default::default(),
                 terminal_session_refs: vec!["term-a".to_string()],
                 interrupted_roles: Default::default(),
-                started_at: Some(Utc::now()),
-                ready_at: Some(Utc::now()),
+                started_at: Some(flotilla_store_testkit::fixed_now()),
+                ready_at: Some(flotilla_store_testkit::fixed_now()),
                 requested_stance: Some(flotilla_resources::Stance::WorkspaceWrite),
                 effective_stance: Some(flotilla_resources::Stance::Contained),
             },
@@ -79,7 +78,7 @@ async fn vessel_metadata_and_status_roundtrip() {
     assert_eq!(updated.status.expect("status").environment_ref.as_deref(), Some("env-a"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn environment_and_checkout_specs_serialize_through_in_memory_backend() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let environments = backend.clone().using::<Environment>("flotilla");
@@ -130,7 +129,7 @@ fn host_direct_environment_spec_is_constructible() {
     let _ = HostDirectEnvironmentSpec { host_ref: "01HXYZ".to_string(), repo_default_dir: "/Users/alice/dev/flotilla-repos".to_string() };
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn agent_terminal_session_preserves_structured_launch_and_canonical_brief() {
     let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<TerminalSession>("flotilla");
     let spec = TerminalSessionSpec {

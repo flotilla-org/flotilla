@@ -34,12 +34,12 @@ async fn run_session_contract((left, right): (MessageSession, MessageSession)) {
     panic!("writes must eventually observe the closed peer");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn memory_contract() {
     session_contract(message_session_pair()).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn duplex_contract() {
     let (left, right) = duplex(4096);
     let (lr, lw) = split(left);
@@ -48,7 +48,7 @@ async fn duplex_contract() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unix_contract() {
     use flotilla_transport::message::unix_message_session;
     let (left, right) = tokio::net::UnixStream::pair().expect("socket pair");
@@ -57,7 +57,7 @@ async fn unix_contract() {
 
 // Behaviour: consumed detection bytes are replayed even across a partial line;
 // malformed JSON remains a protocol error and the wire is still one JSON line.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prefix_and_wire_contract() {
     tokio::time::timeout(Duration::from_secs(5), run_prefix_and_wire_contract()).await.expect("prefix contract timed out");
 }

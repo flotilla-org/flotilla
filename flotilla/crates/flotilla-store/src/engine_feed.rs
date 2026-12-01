@@ -637,7 +637,7 @@ mod tests {
     // Behaviour (#3108): the feed lists its kind once, at its position; one change among many
     // records then costs a keyed read of the changed name, not a listing of every record. No
     // other test of this crate feeds FulfilmentKinds, so the feed's counts of them are this test's.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_change_among_many_records_costs_a_keyed_read() {
         const RECORDS: usize = 50;
         let kind = |host: &str| {

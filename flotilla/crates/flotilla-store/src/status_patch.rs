@@ -342,7 +342,7 @@ mod tests {
 
     // Exhaustion must retain the convoy transition, caller and each rejected CAS's
     // versions without printing the patch payload or claiming an unknown writer.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn returns_conflict_after_retry_budget_is_exhausted() {
         use flotilla_resources::{ConvoyStatus, ConvoyStatusPatch, ResumeIntent};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -352,7 +352,7 @@ mod tests {
         let patch = ConvoyStatusPatch::ResumeCrewWork {
             vessel: "implement".into(),
             role: "coder".into(),
-            resumed_at: chrono::Utc::now(),
+            resumed_at: flotilla_resources::clock::now(),
             prompt: "private patch payload".into(),
             brief_id: None,
             intent: ResumeIntent::Reminder,

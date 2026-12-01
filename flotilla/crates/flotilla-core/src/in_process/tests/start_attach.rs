@@ -121,7 +121,7 @@ fn start_attach_lifecycle(tc: hegel::TestCase) {
 
 // The fallback reports current convoy and vessel evidence, preserving detailed
 // provisioning messages and rejecting a failed vessel before work rollup.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn start_attach_stage_uses_vessel_status() {
     use super::support::test_engine;
     use flotilla_resources::vessel_records::VesselStep;
@@ -169,7 +169,7 @@ async fn start_attach_stage_uses_vessel_status() {
 // Attach resolves a repository's project to the one a declaration owns. A manifest that took the
 // project over leaves it no bootstrap repository, and it still wins over a project generated for
 // the whole repository beside it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn attach_context_is_the_project_a_manifest_declares() {
     use flotilla_resources::definitions::{stamp, DefinitionOrigin};
     use flotilla_resources::{

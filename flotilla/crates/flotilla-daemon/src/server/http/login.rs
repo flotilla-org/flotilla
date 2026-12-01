@@ -163,7 +163,9 @@ mod tests {
     // A request that panicked while holding the lock leaves login usable for the next one.
     #[test]
     fn a_poisoned_lock_still_serves_logins() {
-        let store = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
+        let store = Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::VirtualClock::new(
+            chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a timestamp"),
+        ))));
         let poisoner = Arc::clone(&store);
         let panicked = std::thread::spawn(move || {
             let _held = poisoner.state.lock().expect("unpoisoned");

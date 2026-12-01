@@ -87,7 +87,11 @@ async fn admission_contract(backend: ResourceBackend) {
         .await
         .expect("remote forge");
     let listed = remote.using::<Forge>("dev").list().await.expect("remote list");
-    backend.replica_writer::<Forge>(NodeId::new("remote-root"), "dev").replace(&listed, chrono::Utc::now()).await.expect("replicate forge");
+    backend
+        .replica_writer::<Forge>(NodeId::new("remote-root"), "dev")
+        .replace(&listed, flotilla_store_testkit::fixed_now())
+        .await
+        .expect("replicate forge");
     let mut collision = remote_spec;
     collision.forge_id = "local-collision".into();
     assert!(backend
@@ -109,7 +113,7 @@ async fn admission_contract(backend: ResourceBackend) {
     retiring_record.metadata.merge = None; // Previous-generation deletion metadata is synthesised on read.
     backend
         .replica_writer::<Forge>(NodeId::new("remote-root"), "dev")
-        .replace(&tombstones, chrono::Utc::now())
+        .replace(&tombstones, flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate deletion");
     assert!(backend.definitions::<Forge>("dev").list().await.expect("definitions").iter().all(|object| object.metadata.name != "retiring"));

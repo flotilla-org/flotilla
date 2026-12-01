@@ -1,7 +1,6 @@
 use flotilla_resources::ResumeIntent;
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use flotilla_resources::{
     CheckoutPhase, ConvoyPhase, ConvoyStatus, ConvoyStatusPatch, CrewWorkPhase, CrewWorkState, EnvironmentPhase, EnvironmentStatus,
     EnvironmentStatusPatch, StatusPatch, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRung, VesselPhase, WorkPhase, WorkState,
@@ -53,7 +52,7 @@ fn loss_preserves_recorded_identity(tc: hegel::TestCase) {
 fn terminal_convoys_ignore_silent_continuations(tc: hegel::TestCase) {
     let phase =
         [ConvoyPhase::Landed, ConvoyPhase::Failed, ConvoyPhase::Abandoned][tc.draw(gs::integers::<usize>().min_value(0).max_value(2))];
-    let at = Utc::now();
+    let at = flotilla_store_testkit::fixed_now();
     let mut status = ConvoyStatus {
         phase,
         finished_at: Some(at),

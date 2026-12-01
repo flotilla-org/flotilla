@@ -2,7 +2,6 @@ use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, NodeId};
 use flotilla_resources::{Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, TerminalSession as ResourceTerminalSession};
@@ -16,7 +15,7 @@ use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunch
 
 // #2559: an idle reconciliation pass must neither write resources nor emit
 // events, because its runtime caller is triggered by those same watches.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn supervisor_turn_reconciliation_noop_contract() {
     // The whole finite domain: pending and terminal Message states. Every pass is asserted
     // idle, so the longest run of repeated passes covers the shorter ones as its prefixes.
@@ -94,7 +93,15 @@ async fn supervisor_turn_reconciliation_noop_contract() {
         primitives.admit("input", &intent).await.expect("new Message");
         if terminal_message {
             // Delivered, it awaits nothing more: it has ended.
-            flotilla_engine_messages_testkit::deliver_turn(&primitives, namespace, &receiver, "input", "session", Utc::now()).await;
+            flotilla_engine_messages_testkit::deliver_turn(
+                &primitives,
+                namespace,
+                &receiver,
+                "input",
+                "session",
+                flotilla_resources::clock::now(),
+            )
+            .await;
         }
         let state = if terminal_message { "ended Message" } else { "Message" };
         assert_supervisor_turn_passes_are_idle(&daemon, &backend, namespace, state, passes).await;
@@ -135,7 +142,7 @@ async fn assert_supervisor_turn_passes_are_idle(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     let home = engine_home_backend().with_local_root(NodeId::new("home"));
     let placement = engine_home_backend().with_local_root(NodeId::new("placement"));
@@ -165,7 +172,7 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     let existing_attention = flotilla_resources::ConvoyAttention {
         source: "existing-attention".to_string(),
         reason: "Existing concern".to_string(),
-        raised_at: Utc::now(),
+        raised_at: flotilla_resources::clock::now(),
     };
     test_engine(&daemon);
     let placement_engine = test_engine(&placement_daemon);

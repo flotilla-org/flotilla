@@ -72,7 +72,7 @@ pub(crate) async fn record_agent_activity(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Utc};
+    use chrono::Duration;
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::{
         terminal_records::{TerminalObservation, TerminalRecords as _},
@@ -88,7 +88,7 @@ mod tests {
         terminals.terminals.observations().update(&launch, |observation| {
             observation.attention = Some(TerminalAttention {
                 state: TerminalAttentionState::Working,
-                as_of: Utc::now() + Duration::hours(1),
+                as_of: flotilla_resources::clock::now() + Duration::hours(1),
                 source: TerminalAttentionSource::Hook,
             });
         });
@@ -98,8 +98,8 @@ mod tests {
 
     // Behaviour (kept from the socket handler it was extracted from): a plain
     // hook state change the session would not record changes nothing it observes.
-    #[test]
-    fn a_rejected_state_change_leaves_the_session_untouched() {
+    #[tokio::test(start_paused = true)]
+    async fn a_rejected_state_change_leaves_the_session_untouched() {
         let terminals = TerminalsFixture::default();
         let (launch, before) = session_with_newer_attention(&terminals);
         let session = terminals.record(&launch).session_name().to_owned();

@@ -23,6 +23,7 @@
 //! (`live_by_provider`), and one resource by key; and the same reads through the store's typed
 //! index pages.
 
+// The benchmark measures real elapsed time, so it reads the real clock.
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,

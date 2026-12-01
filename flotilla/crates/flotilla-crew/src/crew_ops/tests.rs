@@ -11,8 +11,8 @@ use flotilla_protocol::{EnvironmentId, HostName};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    ChangeRequestStatus, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewWorkPhase, InputMeta, Selector, SystemClock,
-    TerminalBrief, WorkflowSnapshot,
+    ChangeRequestStatus, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewWorkPhase, InputMeta, Selector, TerminalBrief,
+    WorkflowSnapshot,
 };
 
 use crate::engine_home::EngineHome;
@@ -119,7 +119,7 @@ impl AheadClock {
 
 impl flotilla_resources::Clock for AheadClock {
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc::now() + chrono::Duration::seconds(self.ahead.load(Ordering::SeqCst))
+        flotilla_resources::clock::now() + chrono::Duration::seconds(self.ahead.load(Ordering::SeqCst))
     }
 }
 
@@ -177,7 +177,7 @@ impl Held {
                         launch,
                         "work".into(),
                         "coder".into(),
-                        chrono::Utc::now(),
+                        flotilla_resources::clock::now(),
                         flotilla_protocol::StallReason::Scope,
                         None,
                         "blocked".into(),
@@ -415,7 +415,7 @@ mod read_queries;
 
 // Resume uses the Environment its vessel's launch realised in, by its ending and cause: requested
 // and realised environments may resume.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_reads_environment_lifecycle_without_a_copy() {
     use flotilla_provisioning_testkit::Ending;
     use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec};
@@ -439,7 +439,7 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
 
 // Teardown reads Checkout endings from the engine's records of the convoy's checkouts: a live
 // launch refuses, and a released, lost or given-up one has ended and passes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn teardown_reads_checkout_endings_from_the_engine() {
     use flotilla_provisioning_testkit::{CheckoutFixture, Ending};
     use flotilla_resources::{CheckoutSpec, CheckoutWorktreeSpec, RepositoryKey};
@@ -472,7 +472,7 @@ async fn teardown_reads_checkout_endings_from_the_engine() {
 
 // A crew restart starts an ended session's next launch; a repeated or late restart while that
 // launch lives starts no third.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn crew_restart_starts_the_next_launch_once() {
     use flotilla_provisioning_testkit::TerminalsFixture;
     let (mut crew, _backend, _, _config) = fixture(CrewWorkPhase::Working).await;

@@ -6,7 +6,7 @@ use flotilla_store_memory::InMemoryBackend;
 
 use super::*;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request() {
     let authority = ResourceBackend::new(InMemoryBackend::default());
     let home = EngineHome::install(&authority, "flotilla", "authority-root");
@@ -73,7 +73,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
     let publish = |state: flotilla_resources::ObservedChangeRequestState| {
         let (remote_records, authority, name) = (remote_records.clone(), authority.clone(), record.metadata.name.clone());
         async move {
-            let observed_at = Utc::now();
+            let observed_at = flotilla_resources::clock::now();
             let current = remote_records.get(&name).await.expect("remote CR");
             remote_records
                 .update_status(
@@ -97,7 +97,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
                 .expect("publish remote CR state");
             authority
                 .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("remote-root"), "flotilla")
-                .replace(&remote_records.list().await.expect("list remote CR"), Utc::now())
+                .replace(&remote_records.list().await.expect("list remote CR"), flotilla_resources::clock::now())
                 .await
                 .expect("replicate CR evidence");
         }
@@ -196,7 +196,7 @@ async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cad
             ".state",
             "merged",
         )],
-        freshness_demand: Some(Utc::now()),
+        freshness_demand: Some(flotilla_resources::clock::now()),
     };
     table.subscribe_wait(connection_id, request).await.expect("subscribe CR wait");
     for _ in 0..10 {
@@ -224,7 +224,7 @@ async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cad
     assert_eq!(calls.load(Ordering::SeqCst), stopped_at, "no subscribers means no polling");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_reading_evaluator_fires_from_authority_change_request_record() {
     let authority = ResourceBackend::new(InMemoryBackend::default());
     let subject =
@@ -243,7 +243,7 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
         )
         .await
         .expect("create authority CR");
-    let observed_at = Utc::now();
+    let observed_at = flotilla_resources::clock::now();
     records
         .update_status(
             &created.metadata.name,
@@ -269,7 +269,7 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
     let authority_list = records.list().await.expect("list authority CR");
     reader
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("feta-root"), "flotilla")
-        .replace(&authority_list, Utc::now())
+        .replace(&authority_list, flotilla_resources::clock::now())
         .await
         .expect("replicate authority CR");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -342,7 +342,7 @@ async fn foreign_change_request_authority_does_not_fetch_or_write_status() {
     refresher.release(id).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_hosts_demand_one_change_request_and_only_owner_fetches() {
     let owner = ResourceBackend::new(InMemoryBackend::default());
     let reader = ResourceBackend::new(InMemoryBackend::default());
@@ -383,7 +383,7 @@ async fn two_hosts_demand_one_change_request_and_only_owner_fetches() {
     .expect("owner publishes");
     reader
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), Utc::now())
+        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
         .await
         .expect("replicate owner observation");
     let reader_calls = Arc::new(AtomicUsize::new(0));
@@ -401,7 +401,7 @@ async fn two_hosts_demand_one_change_request_and_only_owner_fetches() {
         tokio::time::sleep(Duration::from_millis(30)).await;
         reader
             .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-            .replace(&records.list().await.expect("owner records"), Utc::now())
+            .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
             .await
             .expect("replicate owner heartbeat");
     }
@@ -424,7 +424,7 @@ async fn two_hosts_demand_one_change_request_and_only_owner_fetches() {
     owner_refresher.release(owner_id).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn former_owner_evaluates_fresher_takeover_replica() {
     let former_owner = ResourceBackend::new(InMemoryBackend::default());
     let new_owner = ResourceBackend::new(InMemoryBackend::default());
@@ -456,19 +456,23 @@ async fn former_owner_evaluates_fresher_takeover_replica() {
         .update_status(
             &name,
             &old.metadata.resource_version,
-            &status(flotilla_resources::ObservedChangeRequestState::Open, Utc::now() - chrono::Duration::seconds(10)),
+            &status(flotilla_resources::ObservedChangeRequestState::Open, flotilla_resources::clock::now() - chrono::Duration::seconds(10)),
         )
         .await
         .expect("old observation");
     let new_records = new_owner.using::<ChangeRequest>("flotilla");
     let new = new_records.create(&InputMeta::builder().name(name.clone()).build(), &spec("new")).await.expect("new record");
     new_records
-        .update_status(&name, &new.metadata.resource_version, &status(flotilla_resources::ObservedChangeRequestState::Merged, Utc::now()))
+        .update_status(
+            &name,
+            &new.metadata.resource_version,
+            &status(flotilla_resources::ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
+        )
         .await
         .expect("new observation");
     former_owner
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("new-root"), "flotilla")
-        .replace(&new_records.list().await.expect("new records"), Utc::now())
+        .replace(&new_records.list().await.expect("new records"), flotilla_resources::clock::now())
         .await
         .expect("replicate takeover");
     let (event_tx, _) = broadcast::channel(16);
@@ -539,7 +543,7 @@ async fn former_owner_evaluates_fresher_takeover_replica() {
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("new-root"), "flotilla")
         .replace(
             &flotilla_resources::ResourceList { items: vec![], resource_version: "0".to_string(), generation: Some("next".to_string()) },
-            Utc::now(),
+            flotilla_resources::clock::now(),
         )
         .await
         .expect("remove takeover replica");
@@ -547,7 +551,7 @@ async fn former_owner_evaluates_fresher_takeover_replica() {
     refresher.release(keeper_id).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn former_owner_can_reclaim_after_takeover_owner_goes_stale() {
     let former = ResourceBackend::new(InMemoryBackend::default());
     let takeover = ResourceBackend::new(InMemoryBackend::default());
@@ -584,13 +588,17 @@ async fn former_owner_can_reclaim_after_takeover_owner_goes_stale() {
             .await
             .expect("create authority record");
         records
-            .update_status(&subject.record_name(), &created.metadata.resource_version, &status(Utc::now() - chrono::Duration::seconds(age)))
+            .update_status(
+                &subject.record_name(),
+                &created.metadata.resource_version,
+                &status(flotilla_resources::clock::now() - chrono::Duration::seconds(age)),
+            )
             .await
             .expect("publish old observation");
     }
     former
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("takeover-root"), "flotilla")
-        .replace(&takeover.using::<ChangeRequest>("flotilla").list().await.expect("takeover records"), Utc::now())
+        .replace(&takeover.using::<ChangeRequest>("flotilla").list().await.expect("takeover records"), flotilla_resources::clock::now())
         .await
         .expect("replicate stale takeover");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -618,7 +626,10 @@ async fn former_owner_can_reclaim_after_takeover_owner_goes_stale() {
         loop {
             let reclaimed = former.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.expect("reclaimed local record");
             assert_eq!(reclaimed.spec.observing_authority, "former");
-            if reclaimed.status.is_some_and(|status| status.state.observed_at > Utc::now() - chrono::Duration::seconds(2)) {
+            if reclaimed
+                .status
+                .is_some_and(|status| status.state.observed_at > flotilla_resources::clock::now() - chrono::Duration::seconds(2))
+            {
                 break;
             }
             tokio::task::yield_now().await;
@@ -629,7 +640,7 @@ async fn former_owner_can_reclaim_after_takeover_owner_goes_stale() {
     refresher.release(id).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
     let owner = ResourceBackend::new(InMemoryBackend::default());
     let reader = ResourceBackend::new(InMemoryBackend::default());
@@ -651,7 +662,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
         )
         .await
         .expect("create owner record");
-    let old = Utc::now() - chrono::Duration::seconds(3);
+    let old = flotilla_resources::clock::now() - chrono::Duration::seconds(3);
     let old_status = flotilla_resources::ChangeRequestStatus {
         title: Default::default(),
         author: Default::default(),
@@ -668,7 +679,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
     records.update_status(&created.metadata.name, &created.metadata.resource_version, &old_status).await.expect("publish stale status");
     reader
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), Utc::now())
+        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
         .await
         .expect("replicate owner record");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -691,7 +702,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
     assert!(reader.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.is_err());
     let current = records.get(&created.metadata.name).await.expect("owner record");
     let mut very_old_status = old_status;
-    let very_old = Utc::now() - chrono::Duration::seconds(10);
+    let very_old = flotilla_resources::clock::now() - chrono::Duration::seconds(10);
     very_old_status.state.observed_at = very_old;
     records
         .update_status(&created.metadata.name, &current.metadata.resource_version, &very_old_status)
@@ -699,7 +710,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
         .expect("publish very stale status");
     reader
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), Utc::now())
+        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
         .await
         .expect("replicate very stale record");
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -714,7 +725,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
     assert!(claimed.status.is_some());
     owner
         .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("reader-root"), "flotilla")
-        .replace(&reader.using::<ChangeRequest>("flotilla").list().await.expect("reader records"), Utc::now())
+        .replace(&reader.using::<ChangeRequest>("flotilla").list().await.expect("reader records"), flotilla_resources::clock::now())
         .await
         .expect("replicate claim to old owner");
     let owner_calls = Arc::new(AtomicUsize::new(0));
@@ -732,7 +743,7 @@ async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
     refresher.release(id).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_issue_change_fires_wait_leaf() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let (event_tx, mut events) = broadcast::channel(16);
@@ -770,7 +781,7 @@ async fn observed_issue_change_fires_wait_leaf() {
         )
         .await
         .expect("observed issue record");
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let status = flotilla_resources::IssueStatus {
         title: Default::default(),
         assignees: Default::default(),
@@ -782,7 +793,7 @@ async fn observed_issue_change_fires_wait_leaf() {
     let closed = flotilla_resources::IssueStatus {
         title: Default::default(),
         assignees: Default::default(),
-        state: flotilla_resources::Observation::known(flotilla_resources::ObservedIssueState::Closed, Utc::now()),
+        state: flotilla_resources::Observation::known(flotilla_resources::ObservedIssueState::Closed, flotilla_resources::clock::now()),
         ..status
     };
     records.update_status(&name, &opened.metadata.resource_version, &closed).await.expect("close issue");
@@ -791,7 +802,7 @@ async fn observed_issue_change_fires_wait_leaf() {
     table.unsubscribe_connection(connection).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn issue_leaf_uses_issue_refresher_staleness() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let records = backend.using::<Issue>("flotilla");
@@ -811,7 +822,7 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
         )
         .await
         .expect("issue");
-    let old = Utc::now() - chrono::Duration::seconds(5);
+    let old = flotilla_resources::clock::now() - chrono::Duration::seconds(5);
     let stale = flotilla_resources::IssueStatus {
         title: Default::default(),
         assignees: Default::default(),
@@ -861,7 +872,7 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
         tokio::time::timeout(Duration::from_millis(100), events.recv()).await.is_err(),
         "stale issue must not fire under issue cadence"
     );
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     records
         .update_status(
             &name,
@@ -887,7 +898,7 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
 // capitals reads the record the observer writes. GitHub looks owners and
 // repositories up case-insensitively, so both spellings name one change
 // request and therefore one record (ADR 0066 §3).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_case_repository_leaf_reads_the_record_the_observer_writes() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let (event_tx, _) = broadcast::channel(16);
@@ -930,7 +941,7 @@ impl observation::ChangeRequestObservationSource for RecordingChangeRequests {
 // #3359: the observer's key is the change request's Address, so a forge-id
 // spelling and a host spelling of one change request on a declared Forge are
 // one observation subject; both waits read its one record.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn host_and_forge_id_spellings_are_one_observation_subject() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let lab = flotilla_resources::ForgeSpec::builder()

@@ -1,13 +1,13 @@
 //! What the reconciles' reads cost (#3108 read-cost audit): a read of one convoy's records reads
 //! a number that does not grow with the unrelated records held.
 
+use flotilla_store_testkit::PausedClock;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
 };
 
-use chrono::Utc;
 use flotilla_capability_contract::{CredentialCapability, SessionCapabilitySource};
 use flotilla_crew::{
     convoy::ConvoyReconciler,
@@ -22,7 +22,7 @@ use flotilla_resources::{
     convoy_records::OpenLaunches,
     terminal_records::TerminalLaunchFacts,
     vessel_records::{environment_vessels, EnvironmentVessel},
-    Artifact, ArtifactSpec, Convoy, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, SystemClock, VesselRequirement,
+    Artifact, ArtifactSpec, Convoy, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement,
 };
 use flotilla_store::{load_metrics::measure_now, ResourceBackend};
 use flotilla_store_memory::InMemoryBackend;
@@ -47,7 +47,7 @@ async fn launches_read_by_of_convoy(others: usize) -> (u64, KeyedGets) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let mut launches = Vec::new();
     for n in 0..=others {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
@@ -65,7 +65,7 @@ async fn launches_read_by_of_convoy(others: usize) -> (u64, KeyedGets) {
 
 // Behaviour: a convoy's vessel launches are read by its works' launch index, not by reading every
 // launch at every home and keeping its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoys_vessels_are_read_without_the_others() {
     let (small, small_gets) = launches_read_by_of_convoy(5).await;
     let (large, large_gets) = launches_read_by_of_convoy(60).await;
@@ -81,7 +81,7 @@ async fn launches_read_by_a_pass(others: usize) -> (u64, KeyedGets) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let mut launches = Vec::new();
     for n in 0..=others {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
@@ -105,7 +105,7 @@ async fn launches_read_by_a_pass(others: usize) -> (u64, KeyedGets) {
 
 // Behaviour: a pass finds whether its convoy has a vessel by its works' launch index, not by
 // listing every vessel at every home and keeping its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pass_reads_its_convoys_vessels_without_the_others() {
     let (small, small_gets) = launches_read_by_a_pass(5).await;
     let (large, large_gets) = launches_read_by_a_pass(60).await;
@@ -124,10 +124,10 @@ async fn publish_brief(backend: &ResourceBackend, convoy: &str, role: &str) {
         .producer(role.to_owned())
         .kind("brief".to_owned())
         .subject(convoy.to_owned())
-        .digest(format!("{:064}", Utc::now().timestamp_nanos_opt().unwrap_or_default()))
+        .digest(format!("{:064}", flotilla_resources::clock::now().timestamp_nanos_opt().unwrap_or_default()))
         .size(12)
         .media_type("text/markdown".to_owned())
-        .expires_at(Utc::now() + chrono::Duration::days(3650))
+        .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(3650))
         .build();
     match artifacts.get(&name).await {
         Ok(prior) => {
@@ -145,7 +145,7 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let mut launches = Vec::new();
     for n in 0..=others + 1 {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
@@ -156,7 +156,9 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
 
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
@@ -203,13 +205,15 @@ async fn a_brief_after_its_watch_overflowed_rechecks_its_vessel() {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
     let launch = convoys.launch(convoy(NAMESPACE, "convoy", spec, single_agent("coder"))).await;
     let vessel = engine.vessels.request(&launch, "work", "host");
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(1);
@@ -241,12 +245,12 @@ async fn a_brief_after_its_watch_overflowed_rechecks_its_vessel() {
 // Behaviour: a convoy change that leaves what its vessels' plans read where it was, such as a
 // subject linked, rechecks none of them; one that moves it, such as the convoy failing, rechecks
 // its vessel. Each vessel was planned again at every change of its convoy.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves() {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let mut launched = Vec::new();
     for name in ["warm", "linked", "failed"] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
@@ -256,7 +260,9 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     }
     let accounts: Arc<dyn AccountRecords> = Arc::new(OldStoreAccounts::new(backend.clone()));
     // Briefs are the engine's: written through the backend's Artifact port, heard in the store's log.
-    backend.install_engine_records(Arc::new(EngineArtifacts::open(Arc::clone(store.service()), Arc::new(SystemClock)).expect("artifacts")));
+    backend.install_engine_records(Arc::new(
+        EngineArtifacts::open(Arc::clone(store.service()), Arc::new(PausedClock::start())).expect("artifacts"),
+    ));
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(store.service())));
     let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
@@ -320,7 +326,7 @@ async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     for n in 0..others + 2 {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
         let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
@@ -347,7 +353,7 @@ async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u
 
 // Behaviour: credential delivery to one environment reads that environment's vessels and their
 // convoys' records by key, not every vessel view at this home and every convoy they serve.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_environments_credential_vessels_are_read_without_the_others() {
     let (small, small_launches, small_converted, small_gets) = vessels_in_one_environment(5).await;
     let (large, large_launches, large_converted, large_gets) = vessels_in_one_environment(60).await;
@@ -385,7 +391,7 @@ async fn read_by_cards(others: usize, scope: impl FnOnce(&[String]) -> CardScope
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let host_direct = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/repo".into() }),
         ..Default::default()
@@ -424,7 +430,7 @@ async fn read_by_cards(others: usize, scope: impl FnOnce(&[String]) -> CardScope
 // Behaviour: refreshing one environment's capability cards reads that environment's sessions
 // through its index, and each one's newest launch, vessel, convoy and environment by key, not
 // every session at this home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_environments_cards_are_refreshed_without_the_others() {
     let shared = |_: &[String]| CardScope { environments: BTreeSet::from(["shared".to_owned()]), ..CardScope::default() };
     let (small_terminals, small_vessels, small_gets) = read_by_cards(5, shared).await;
@@ -447,7 +453,7 @@ async fn an_environments_cards_are_refreshed_without_the_others() {
 
 // Behaviour: refreshing one convoy's capability cards, as its account binding wakes it, reads its vessels through its works' launch index and its sessions
 // through each vessel's, not every session at this home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoys_cards_are_refreshed_without_the_others() {
     let first = |launches: &[String]| CardScope { convoys: BTreeSet::from([launches[0].clone()]), ..CardScope::default() };
     let (small_terminals, small_vessels, small_gets) = read_by_cards(5, first).await;
@@ -470,7 +476,7 @@ async fn a_convoys_cards_are_refreshed_without_the_others() {
 
 // Behaviour: a brief artifact queues only the vessels of the convoy it belongs to, read by that
 // convoy's launch index, not every vessel at this home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_brief_queues_only_its_convoys_vessels() {
     let (small, small_read, small_gets) = queued_by_one_brief(5).await;
     let (large, large_read, large_gets) = queued_by_one_brief(60).await;
@@ -488,7 +494,7 @@ async fn read_by_open_launches(others: usize) -> (usize, u64, KeyedGets) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let reads = convoys.reads().convoys().expect("convoys");
     // The log's changes reach followers from a task: each read below waits until they are quiet,
     // so a change still on its way is not counted in the wrong read.
@@ -528,7 +534,7 @@ async fn quiet(sent: &mut tokio::sync::broadcast::Receiver<flotilla_resources::c
 
 // Behaviour: the open launches a grant event reaches are read again by the launches changed since
 // the last read, not by listing every launch at this home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn open_launches_are_read_by_those_changed_since() {
     let (small, small_listings, small_gets) = read_by_open_launches(5).await;
     let (large, large_listings, large_gets) = read_by_open_launches(60).await;
@@ -565,7 +571,7 @@ async fn crewed_convoys(others: usize, own_environments: bool) -> CrewedConvoys 
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let sessions = Arc::new(TerminalViews::new(NAMESPACE, Arc::clone(convoys.reads())));
     backend.install_engine_records(Arc::clone(&sessions) as _);
     let host_direct = EnvironmentSpec {
@@ -662,7 +668,7 @@ async fn scoped_query_reads(others: usize) -> Vec<flotilla_store::load_metrics::
 // held. Its queries of convoys by project, and by a convoy and its project's convoys, give the
 // scope's convoys; a generic read of convoys composes the launches it reads (#4412 C), and may
 // scan them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn scoped_queries_read_the_scopes_rows() {
     let (small, large) = (scoped_query_reads(0).await, scoped_query_reads(200).await);
     for reads in small.iter().chain(&large).skip(2) {
@@ -683,7 +689,7 @@ async fn first_fill_reads(convoys: usize, own_environments: bool) -> flotilla_st
     let restarted = EngineFixture::over_service(crewed.store.service());
     let started = ResourceBackend::new(InMemoryBackend::default());
     let ((), counts) = measure(async {
-        let home = EngineConvoysHome::over(crewed.store.service(), NAMESPACE, &started, Arc::new(SystemClock), restarted.reads());
+        let home = EngineConvoysHome::over(crewed.store.service(), NAMESPACE, &started, Arc::new(PausedClock::start()), restarted.reads());
         started.install_engine_records(Arc::new(TerminalViews::new(NAMESPACE, Arc::clone(home.reads()))));
         let listed = started.clone().using::<TerminalSession>(NAMESPACE).list().await.expect("the session views");
         assert_eq!(listed.items.len(), convoys);
@@ -700,7 +706,7 @@ fn read_calls(reads: &flotilla_store::load_metrics::ReadCounts) -> BTreeMap<Stri
 // Behaviour: a start's first fill of the TerminalSession views reads each Vessel and session
 // launch, and each launch's facts, once: one read of each kind, joined in memory, so the read calls do not grow with the convoys held while the rows read do, one each.
 // The environments the sessions run in are read once too, shared or each its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_first_fill_reads_each_joined_row_once() {
     for own_environments in [false, true] {
         let (small, large) = (first_fill_reads(5, own_environments).await, first_fill_reads(40, own_environments).await);
@@ -727,7 +733,7 @@ async fn a_first_fill_reads_each_joined_row_once() {
 // Behaviour: once the views are filled, a session launch's change is read once for both the
 // Convoy and the TerminalSession views, whichever passes first: one keyed get of the launch, and
 // none of the Vessel launches it is joined to.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_is_read_once_for_both_views() {
     use flotilla_resources::TerminalSession;
 
@@ -754,7 +760,7 @@ async fn a_change_is_read_once_for_both_views() {
 // Vessel and session launches are released, and both views have composed that, those launches are
 // no longer held; until the session views have read a release, its session stays listed by them
 // correctly as released. An ended convoy composed again later keeps what its works showed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ended_launches_leave_the_held_joins() {
     use flotilla_resources::{convoy::engine::set_notes, vessel_records::VesselStep, TerminalSession};
 
@@ -871,7 +877,7 @@ async fn held_before_and_after_ending(convoys: usize, watched: bool) -> (HeldWor
 // Behaviour: the joins and the session and Vessel views hold live work, not history. Once every
 // convoy has ended, and its launches have ended released or ended and were never released, they
 // hold nothing, whether 3 convoys ran or 12. A read by name still finds an ended launch.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ended_work_leaves_the_views_at_any_size() {
     for watched in [true, false] {
         let (small_running, small) = held_before_and_after_ending(3, watched).await;
@@ -885,12 +891,12 @@ async fn ended_work_leaves_the_views_at_any_size() {
 
 // Behaviour: a convoy is composed with one read of its works' newest launches and one of their
 // sessions, however many works it has.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_is_composed_with_one_read_of_its_works_and_one_of_their_sessions() {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     let host_direct = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/repo".into() }),
         ..Default::default()

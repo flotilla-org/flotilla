@@ -203,7 +203,7 @@ async fn landing_judgement(
 
 async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Option<&str>, existing_attention: bool) -> LandingSettlement {
     // The engine confirms this home's inspection as of now: the reconcile runs now.
-    let now = chrono::Utc::now();
+    let now = flotilla_resources::clock::now();
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoys = backend.clone().using::<Convoy>("flotilla");
     let checkouts = engine_checkouts("host-a", "digest-anchor");
@@ -259,14 +259,14 @@ async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Opt
     landing_judgement(&backend, &convoy, &checkouts, &VesselsFixture::default(), now).await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn approved_claim_settles_when_remote_ref_is_observed_at_claimed_digest() {
     let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, Some("claimed-digest"), false).await;
     assert!(settlement.evaluation.satisfied, "{:?}", settlement.evaluation.unmet);
     assert_eq!(settlement.disposition.as_deref(), Some("observed-digest"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn different_observed_digest_holds_settlement_and_raises_attention() {
     let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, Some("different-digest"), false).await;
     assert_eq!(settlement.disposition, None, "a mismatched digest holds settlement");
@@ -280,7 +280,7 @@ async fn different_observed_digest_holds_settlement_and_raises_attention() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_digest_attention_clears_when_mismatch_is_no_longer_observed() {
     let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, None, true).await;
     // No mismatch is observed, so the controller clears the observed-digest attention it holds.
@@ -662,7 +662,7 @@ fn a_change_request_without_an_address_holds_settlement_and_says_why() {
 
 // Every accepted produced PR discovery completes the scan lifecycle, including
 // repeated discoveries from all sources. Read persisted status through the backend.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn produced_subject_discovery_completes_branch_scan_from_every_source() {
     use flotilla_protocol::{provider_data::IssueSource, Relationship, Subject, SubjectKind};
     use flotilla_resources::SubjectDiscoverySource;
@@ -692,7 +692,7 @@ async fn produced_subject_discovery_completes_branch_scan_from_every_source() {
 
 // A historical scan error is diagnostic once a produced PR is known; without
 // subjects, discovery still gates Landing. Exercise both through the controller's judgement.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
     for known_subject in [false, true] {
         let backend = ResourceBackend::new(InMemoryBackend::default());
@@ -775,21 +775,21 @@ async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_discharges_checkout_without_change_request_despite_false_landed_condition() {
     let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(false)), None, false).await;
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_with_settled_change_request_becomes_landed() {
     let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), Some("main"), false).await;
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completed_crew_cannot_stall_landing_while_change_request_merges() {
     let mut status = ConvoyStatus {
         phase: ConvoyPhase::Active,
@@ -830,7 +830,7 @@ async fn completed_crew_cannot_stall_landing_while_change_request_merges() {
 
 // #3145: a resume milliseconds after an accepted claim must preserve Landing
 // and its completion evidence so the ordinary settlement harness reaches Landed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_after_claim_preserves_landing() {
     let mut status = ConvoyStatus {
         phase: ConvoyPhase::Active,
@@ -874,7 +874,7 @@ async fn resume_after_claim_preserves_landing() {
     assert_eq!(merged.disposition.as_deref(), Some("merged"), "settlement remains reachable");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_on_a_different_target_records_a_fact_and_still_becomes_landed() {
     let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), Some("release"), false).await;
 
@@ -883,14 +883,14 @@ async fn landing_on_a_different_target_records_a_fact_and_still_becomes_landed()
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_without_checkout_evidence_stays_landing() {
     let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, None, None, false).await;
 
     assert_eq!(settlement.disposition, None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_discharges_checkout_without_change_request_despite_stale_landed_evidence() {
     let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), None, true).await;
 
@@ -1017,7 +1017,7 @@ async fn reconcile_terminal_bound_change_request(
     TerminalChangeRequestReconcile { evaluation, settlement, backend, checkouts, checkout_launch, vessels }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_settles_checkout_without_own_landed_evidence() {
     let TerminalChangeRequestReconcile { settlement, .. } = reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
 
@@ -1026,7 +1026,7 @@ async fn terminal_bound_change_request_settles_checkout_without_own_landed_evide
 
 // #3710: a merged record older than the observer TTL still settles Landing;
 // no refresh of its checks or reviews is necessary.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_settles_on_merged_record_older_than_stale_after() {
     let TerminalChangeRequestReconcile { backend, checkouts, vessels, .. } =
         reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
@@ -1044,7 +1044,7 @@ async fn landing_settles_on_merged_record_older_than_stale_after() {
     assert!(settlement.disposition.is_some(), "{:?}", settlement.evaluation.unmet);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_discharges_missing_checkout_after_vessel_teardown() {
     let TerminalChangeRequestReconcile { settlement, .. } = reconcile_terminal_bound_change_request(false, VesselsAre::Ended, false).await;
 
@@ -1063,7 +1063,7 @@ async fn terminal_bound_change_request_discharges_missing_checkout_after_vessel_
     assert_eq!(ended, [("convoy-a-implement", "Released"), ("convoy-a-review", "Released")]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_keeps_missing_checkout_expectation_for_live_vessel() {
     let TerminalChangeRequestReconcile { settlement, .. } = reconcile_terminal_bound_change_request(false, VesselsAre::Live, false).await;
 
@@ -1072,7 +1072,7 @@ async fn terminal_bound_change_request_keeps_missing_checkout_expectation_for_li
 
 // A vessel not created yet has not ended: absent is not an end, so the unread checkout still
 // holds Landing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_keeps_missing_checkout_expectation_before_any_vessel_is_created() {
     let TerminalChangeRequestReconcile { settlement, .. } =
         reconcile_terminal_bound_change_request(false, VesselsAre::NotCreated, false).await;
@@ -1084,7 +1084,7 @@ async fn terminal_bound_change_request_keeps_missing_checkout_expectation_before
 
 // A held checkout only requested, never realised, is not there yet: with its vessel live and the
 // bound change request merged, it still holds Landing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_keeps_requested_checkout_expectation_for_live_vessel() {
     let TerminalChangeRequestReconcile { backend, checkouts, vessels, .. } =
         reconcile_terminal_bound_change_request(false, VesselsAre::Live, false).await;
@@ -1108,7 +1108,7 @@ async fn terminal_bound_change_request_keeps_requested_checkout_expectation_for_
 
 // A held checkout realised before it ended stands: the bound change request settles the launch
 // while its vessel is still live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_settles_with_an_ended_inspected_checkout_for_live_vessel() {
     let TerminalChangeRequestReconcile { backend, checkouts, checkout_launch, vessels, .. } =
         reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
@@ -1119,7 +1119,7 @@ async fn terminal_bound_change_request_settles_with_an_ended_inspected_checkout_
     assert_eq!(settlement.disposition.as_deref(), Some("merged"), "{:?}", settlement.evaluation.unmet);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn merged_change_request_discharges_present_context_checkout_without_change_request() {
     let TerminalChangeRequestReconcile { evaluation, settlement, .. } =
         reconcile_terminal_bound_change_request(true, VesselsAre::Live, true).await;
@@ -1129,7 +1129,7 @@ async fn merged_change_request_discharges_present_context_checkout_without_chang
     assert_eq!(settlement.disposition.as_deref(), Some("merged"), "the merged disposition settles the convoy");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn federated_open_checkout_holds_landing_on_authority_host() {
     let authority = ResourceBackend::new(InMemoryBackend::default());
     let convoys = authority.clone().using::<Convoy>("flotilla");
@@ -1237,7 +1237,7 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
 
 // #2613: settlement is terminal once merge has been recognised. Collecting the
 // evidence afterwards must not undo it; without recognition, absence still holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn collected_merge_evidence_preserves_settlement() {
     // Every combination of both deletion orders, recognised/unrecognised merge,
     // and legacy Landed records that predate the persisted disposition.
@@ -1310,7 +1310,7 @@ async fn collected_merge_evidence_preserves_settlement() {
 // ADR 0061 / #2979: the first merged PR must not settle a three-PR crew.
 // Duplicate observation cannot settle after a partial merge; the promises keep
 // their states and submission evidence without any completion command.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn three_pr_promises_hold_completion_and_landing() {
     use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource, PromiseState, Submission};
     // Span settlement before launch, during active work, and after interruption,

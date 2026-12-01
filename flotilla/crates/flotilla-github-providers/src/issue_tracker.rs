@@ -813,9 +813,9 @@ mod tests {
         session.finish();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fetch_by_id_uses_source_identity_without_a_checkout() {
-        let before = Utc::now();
+        let before = flotilla_resources::clock::now();
         let api = Arc::new(MockGhApi::new(vec![ok_response(
             r#"{"number":42,"title":"The answer","body":"Details","state":"closed","labels":[{"name":"bug"}],"updated_at":"2026-07-20T12:34:56Z"}"#,
             false,
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(issue.body.as_deref(), Some("Details"));
         assert_eq!(issue.state, IssueState::Closed);
         assert_eq!(issue.as_of, "2026-07-20T12:34:56Z".parse::<DateTime<Utc>>().expect("timestamp"));
-        assert!(issue.observed_at.is_some_and(|observed_at| observed_at >= before && observed_at <= Utc::now()));
+        assert!(issue.observed_at.is_some_and(|observed_at| observed_at >= before && observed_at <= flotilla_resources::clock::now()));
         assert_eq!(api.requests(), vec![("repos/owner/repo/issues/42".into(), PathBuf::from("/host-capability"))]);
     }
 

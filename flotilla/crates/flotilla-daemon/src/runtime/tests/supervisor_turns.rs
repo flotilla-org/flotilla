@@ -29,6 +29,17 @@ fn passes(logs: &flotilla_log_testkit::Logs) -> usize {
         .count()
 }
 
+/// Waits until a pass has ended since `before`, failing at a bound on the paused clock.
+async fn wait_for_pass(logs: &flotilla_log_testkit::Logs, before: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while passes(logs) == before {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("a pass ends");
+}
+
 // Startup runs one pass. Watch notifications reconcile current Message evidence
 // only, even when replica/session events arrive in separate batches, and no timer
 // wakes the task. A pass takes its candidates from this home's follow-up notes: it lists no
@@ -59,12 +70,8 @@ async fn startup_runs_one_pass_and_watches_drive_the_rest() {
     for sender in [&convoy_sender, &session_sender] {
         let before = passes(&logs);
         sender.unbounded_send(Ok(())).expect("watch event");
-        // The pass may read on the blocking pool, which runs on wall time while the test's clock
-        // is paused: wait on wall time for it, up to a bound.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while passes(&logs) == before && std::time::Instant::now() < deadline {
-            tokio::task::yield_now().await;
-        }
+        // The pass may read on the blocking pool, which holds the paused clock while it works.
+        wait_for_pass(&logs, before).await;
         assert_eq!(passes(&logs) - before, 1);
     }
     assert_eq!(convoy_listings(&reads), 0, "a pass lists no convoy");
@@ -111,12 +118,9 @@ async fn a_message_commit_runs_a_pass_without_listing_messages() {
 
     let (before, read) = (passes(&logs), rows());
     attributed(Arc::clone(&reads), primitives.admit("turn", &intent)).await.expect("admit");
-    // The commit is heard through the store's log, read on the blocking pool on wall time while
-    // the test's clock is paused: wait on wall time for the pass, up to a bound.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while passes(&logs) == before && std::time::Instant::now() < deadline {
-        tokio::task::yield_now().await;
-    }
+    // The commit is heard through the store's log, read on the blocking pool, which holds the
+    // paused clock while it works.
+    wait_for_pass(&logs, before).await;
     assert!(passes(&logs) > before, "the commit runs a pass");
     let after = rows();
     assert_eq!(

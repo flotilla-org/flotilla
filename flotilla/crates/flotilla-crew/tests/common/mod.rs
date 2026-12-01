@@ -314,8 +314,8 @@ pub async fn create_stopped_terminal(
                 phase: TerminalSessionPhase::Stopped,
                 session_id: Some(format!("session-{}", fixture.name)),
                 cleat_endpoint: None,
-                started_at: Some(Utc::now()),
-                stopped_at: Some(Utc::now()),
+                started_at: Some(flotilla_resources::clock::now()),
+                stopped_at: Some(flotilla_resources::clock::now()),
                 inner_command_status: Some(flotilla_resources::InnerCommandStatus::Exited),
                 message: Some(fixture.message),
                 crew: None,
@@ -426,7 +426,7 @@ pub fn detached_convoys() -> flotilla_resources::convoy::engine::EngineConvoyPat
             "detached",
             "flotilla",
             &backend,
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
         )));
     home.path()

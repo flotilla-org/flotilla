@@ -11,7 +11,6 @@ use crate::in_process::{CheckoutArchiveStatus, InProcessDaemon};
 use crate::testkits::discovery::{fake_discovery, fake_discovery_with_runner, FakeChangeRequest};
 use crate::testkits::replay::testing::MockRunner;
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_admission::convoy_admission::{KindCandidate, PlacementResolution, PlacementTieBreak};
 use flotilla_admission::repository_inspection::LocalCheckoutInspection;
 use flotilla_admission::repository_inspection::RepositoryContinuity;
@@ -36,7 +35,7 @@ use flotilla_resources::{
 };
 use flotilla_store_testkit::cr_name;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credential() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(
@@ -254,7 +253,7 @@ impl AvailableSpaceProbe for ConcurrentCreateSpaceProbe {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_checkout() {
     let temp = tempfile::tempdir().expect("tempdir");
     let repo = temp.path().join("repo");
@@ -360,7 +359,7 @@ fn assert_still_the_homes_copy(before: &[(String, String)], after: &[(String, St
     assert_eq!(after, before, "the driver still holds only the home's copy, unchanged");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prepared_workflow_snapshot_reuses_an_identical_replica() {
     let home = EngineBackend::open("snapshot-home");
     let driver = EngineBackend::open("snapshot-driver");
@@ -379,7 +378,7 @@ fn snapshot_kind(pool: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder().host_ref("host".to_string()).pool(pool.to_string()).realisation(FulfilmentRealisation::HostDirect).build()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prepared_placement_snapshot_reuses_an_identical_replica() {
     let home = EngineBackend::open("snapshot-home");
     let driver = EngineBackend::open("snapshot-driver");
@@ -394,7 +393,7 @@ async fn prepared_placement_snapshot_reuses_an_identical_replica() {
     assert_still_the_homes_copy(&before, &snapshot_sources::<FulfilmentKind>(&driver, &name).await);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prepared_placement_snapshot_rejects_a_different_replica_spec() {
     let home = EngineBackend::open("snapshot-home");
     let driver = EngineBackend::open("snapshot-driver");
@@ -425,7 +424,7 @@ async fn archive_convoy(daemon: &InProcessDaemon, name: &str) -> (CheckoutHolder
     (CheckoutHolder::Convoy(launch.clone()), launch)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandon_archive_skips_pushed_head_pushes_unpushed_head_and_reports_push_failure() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").expect("daemon config");
@@ -499,7 +498,7 @@ async fn abandon_archive_skips_pushed_head_pushes_unpushed_head_and_reports_push
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandon_archive_names_replica_checkouts_left_to_their_own_host() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
@@ -548,7 +547,7 @@ async fn abandon_archive_names_replica_checkouts_left_to_their_own_host() {
 
 // #3815: abandon archives unique commits, but must not publish an untouched
 // checkout's branch. Real Git push effects prove which checkout was archived.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandon_archive_pushes_only_checkout_with_commits_beyond_base() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
@@ -613,7 +612,7 @@ async fn abandon_archive_pushes_only_checkout_with_commits_beyond_base() {
 // #3971: a checkout is archived through its own environment, never the home
 // host's. An environment this host cannot reach is named, not a bare ENOENT, and
 // the report says where the unpushed work stayed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandon_archive_of_a_checkout_in_an_unreachable_environment_names_it_and_where_the_work_stayed() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
@@ -662,7 +661,7 @@ async fn abandon_archive_of_a_checkout_in_an_unreachable_environment_names_it_an
 // #4032: a host-direct checkout on the daemon's own host records the host's
 // Environment resource name as `env_ref`, not the local environment id. Archive
 // resolves it to the local environment, as delete's fresh inspection does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn host_direct_checkout_on_the_daemon_host_is_archived_and_passes_delete_inspection() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
@@ -741,7 +740,7 @@ async fn host_direct_checkout_on_the_daemon_host_is_archived_and_passes_delete_i
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_checkout() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"bound-pr-test\"\n").expect("daemon config");
@@ -781,7 +780,7 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
         )
         .await
         .expect("change request observation");
-    let observed_at = Utc::now();
+    let observed_at = flotilla_resources::clock::now();
     change_requests
         .update_status(
             &observation.metadata.name,
@@ -815,7 +814,7 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
 }
 #[test]
 fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
-    let now = chrono::Utc::now();
+    let now = flotilla_resources::clock::now();
     for platform in flotilla_resources::Platform::ALL {
         let kind = ResourceObject::<FulfilmentKind> {
             metadata: flotilla_resources::ObjectMeta {
@@ -862,7 +861,7 @@ fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
 
 // Rehearsal substitutes execution without changing copied identities, remotes,
 // or Forge definitions. Both builtin GitHub and a declared Forgejo use this seam.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rehearsal_binding_preserves_copied_forge_data() {
     use flotilla_discovery_api::Factory;
     use flotilla_paths::path_context::ExecutionEnvironmentPath;

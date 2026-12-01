@@ -1,5 +1,6 @@
 //! Native-only Cleat acceptance facilities. No installed tools are used until
 //! explicitly constructed by an opt-in integration test.
+//! Real clock throughout: the deadlines bound a real Cleat daemon and its processes, which no virtual time reaches.
 use flotilla_protocol::result_set::CleatEndpoint;
 use std::{
     collections::HashMap,

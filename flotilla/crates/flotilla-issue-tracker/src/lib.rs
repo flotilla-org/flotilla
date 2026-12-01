@@ -130,7 +130,7 @@ mod tests {
                 .title(reference.id.clone())
                 .state(IssueState::Open)
                 .labels(vec![])
-                .as_of(Utc::now())
+                .as_of(chrono::DateTime::<Utc>::UNIX_EPOCH)
                 .provider_name("test".into())
                 .provider_display_name("Test".into())
                 .build())
@@ -145,7 +145,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn default_batch_fetch_is_bounded_and_concurrent() {
         let provider = Arc::new(ConcurrentFetchProvider { active: AtomicUsize::new(0), max_active: AtomicUsize::new(0) });
         let source = IssueSource { service: "test".into(), scope: "owner/repo".into() };

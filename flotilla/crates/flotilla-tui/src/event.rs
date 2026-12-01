@@ -160,7 +160,7 @@ impl Drop for EventHandler {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn closed_daemon_receiver_is_forwarded_to_event_loop() {
         let mut handler = EventHandler::new(Duration::from_secs(60));
         let (daemon_tx, daemon_rx) = broadcast::channel(4);
@@ -172,7 +172,7 @@ mod tests {
         assert!(matches!(event, Some(Event::DaemonDisconnected)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pause_retains_command_completions_but_discards_terminal_events() {
         let mut handler = EventHandler::new(Duration::from_secs(60));
         handler.pause_terminal_input().await;

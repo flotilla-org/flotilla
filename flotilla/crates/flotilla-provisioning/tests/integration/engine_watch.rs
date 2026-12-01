@@ -7,18 +7,17 @@ use flotilla_provisioning::{
     engine::{kinds::EngineKinds, repositories::EngineRepositories, watch::EngineWatch},
     stored::placement::FulfilmentKindDefinition,
 };
-use flotilla_resources::{
-    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, Repository, RepositorySpec, SystemClock,
-};
+use flotilla_resources::{Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, Repository, RepositorySpec};
 use flotilla_schema::Kind;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{ensure_repository, ResourceBackend};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::FutureExt;
 
 const NS: &str = "flotilla";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_watch_wakes_only_for_writes_of_its_kinds() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_engine_store::registry().expect("engine kinds");
@@ -26,7 +25,7 @@ async fn a_watch_wakes_only_for_writes_of_its_kinds() {
     flotilla_provisioning::stored::manifest_root::register(&mut kinds).expect("register roots");
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+    let clock = Arc::new(PausedClock::start()) as Arc<dyn Clock>;
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(EngineKinds::open(Arc::clone(&service), Arc::clone(&clock)).expect("kinds")));
     backend.install_engine_records(Arc::new(EngineRepositories::open(Arc::clone(&service), clock).expect("repositories")));

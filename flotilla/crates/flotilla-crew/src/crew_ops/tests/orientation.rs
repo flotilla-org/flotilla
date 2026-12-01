@@ -2,7 +2,6 @@ use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::ReadCountsBackendExt;
 use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::Utc;
 use flotilla_protocol::CrewCommandContext;
 use flotilla_resources::{
     ConvoySpec, CrewWorkPhase, InputMeta, Project, Repository, RepositoryKey, TerminalSession as ResourceTerminalSession,
@@ -22,7 +21,7 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
     let operations: Vec<_> = (0..steps)
         .map(|_| (tc.draw(gs::integers::<usize>().min_value(0).max_value(3)), tc.draw(gs::integers::<usize>().min_value(0).max_value(7))))
         .collect();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("crew".into()).project_ref("island".into()).build();
         let (crew, backend, _probe, held) = spec_fixture(CrewWorkPhase::Working, spec).await;
@@ -73,7 +72,10 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
                 .await
                 .expect("live membership edit");
             if replicated {
-                writer.replace(&projects.list().await.expect("source projects"), Utc::now()).await.expect("replicate live Project");
+                writer
+                    .replace(&projects.list().await.expect("source projects"), flotilla_resources::clock::now())
+                    .await
+                    .expect("replicate live Project");
             }
             let ambient = CrewCommandContext::builder().crew_id(held.session.clone()).build();
             let result = crew.crew_list_internal(&ambient).await.expect("orientation through crew identity");
@@ -101,7 +103,10 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
         }
         projects.delete("island").await.expect("remove Project");
         if replicated {
-            writer.replace(&projects.list().await.expect("source projects"), Utc::now()).await.expect("replicate removal");
+            writer
+                .replace(&projects.list().await.expect("source projects"), flotilla_resources::clock::now())
+                .await
+                .expect("replicate removal");
         }
         let removed = crew.crew_list_internal(&context).await.expect("crew state after Project removal");
         assert!(removed.project.is_none(), "a removed charter must not fall back to admission");
@@ -117,7 +122,7 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
 // resolving inbox roles. Empty, local and replicated histories give identical
 // output and read cost, even with thousands of unrelated messages and expired
 // messages for this crew. No transport concurrency affects this read scenario.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn crew_list_never_reads_message_history() {
     use flotilla_resources::MessageRelation;
 
@@ -171,7 +176,7 @@ impl flotilla_resources::vessel_seats::VesselSeats for FixedSeats {
 }
 
 // Behaviour (#3629 layer 8): `crew list` asks which seats the vessel serves through one read port.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn crew_list_reads_a_vessels_seats_through_one_port() {
     let (mut crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();

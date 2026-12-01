@@ -10,7 +10,7 @@ use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference, StallOf};
 use flotilla_provisioning_testkit::EngineBackend;
 use flotilla_resources::{
-    FleetDesignation, FleetDesignationSpec, InputMeta, MessageRelation, Project, ProjectSpec, SystemClock, FLEET_DESIGNATION_NAME,
+    FleetDesignation, FleetDesignationSpec, InputMeta, MessageRelation, Project, ProjectSpec, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
@@ -25,7 +25,7 @@ fn stall_of(about: &str) -> StallOf {
 }
 
 async fn primitives(dir: &tempfile::TempDir) -> Served<MessagePrimitives> {
-    primitives_at(dir, Arc::new(SystemClock)).await
+    primitives_at(dir, Arc::new(flotilla_store_testkit::PausedClock::start())).await
 }
 
 async fn primitives_at(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resources::Clock>) -> Served<MessagePrimitives> {
@@ -91,7 +91,7 @@ async fn located(primitives: &MessagePrimitives, receiver: &str, record: &str) -
 // Behaviour: each `system:` producer sends as its declared fleet role under
 // the fleet name, and a held turn sends as turn-rules; `system:hold`
 // survives only in its de-duplication key (the record name).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn system_producers_send_as_their_fleet_roles() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
@@ -117,7 +117,7 @@ async fn system_producers_send_as_their_fleet_roles() {
 
 // Behaviour: a crew's reply to a fleet role's message lands in that role's
 // own inbox, naming the original; nobody is bound there yet, so it waits.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_reply_to_a_fleet_role_reaches_its_inbox() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
@@ -154,7 +154,7 @@ async fn a_reply_to_a_fleet_role_reaches_its_inbox() {
 // refused or interrupted is no longer pending for its consumer, so it is never
 // retyped, and the sweep records its deliver. A reply settles its original
 // through the sweep's incremental log index, which holds only open messages.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_sweep_reconciles_receipts_and_settles_replies_from_open_messages_only() {
     use flotilla_engine_messages::sweep::OpenMessages;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -176,7 +176,7 @@ async fn the_sweep_reconciles_receipts_and_settles_replies_from_open_messages_on
     .expect("items");
     assert!(pending.is_empty(), "a received message is not offered again");
     let mut open = OpenMessages::default();
-    let now = flotilla_schema::Timestamp::from_datetime(&chrono::Utc::now());
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
     assert_eq!(report.reconciled, 1);
     assert!(matches!(engine_message(&primitives, CREW, &record).await.state(), MessageState::Awaiting { .. }));
@@ -196,7 +196,7 @@ async fn the_sweep_reconciles_receipts_and_settles_replies_from_open_messages_on
 // Behaviour (#3317): the sweep settles a message whose outcome condition holds, leaves one whose
 // condition does not, and withdraws a pending message once its delivery condition is observed false,
 // naming the condition as the authority.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condition() {
     use flotilla_engine_messages::sweep::OpenMessages;
     use flotilla_resources::ConvoySpec;
@@ -230,7 +230,7 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
         primitives.admit(name, spec).await.expect("admitted");
     }
     let mut open = OpenMessages::default();
-    let now = flotilla_schema::Timestamp::from_datetime(&chrono::Utc::now());
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
     assert_eq!((report.outcomes, report.withdrawn), (1, 1));
     assert!(matches!(engine_message(primitives, &crew, &met).await.state(), MessageState::Settled { .. }), "the outcome holds");
@@ -244,11 +244,11 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
 // Behaviour: a message dropped undelivered, its inbox unbound past the threshold, tells the
 // operator of its sender's context with a dead letter sent as turn-rules about it: a crew's, the
 // operator role of the crew's project; a fleet role's, the fleet's operator.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operator() {
     use flotilla_engine_messages::sweep::OpenMessages;
     let dir = tempfile::tempdir().expect("tempdir");
-    let start = chrono::Utc::now();
+    let start = flotilla_resources::clock::now();
     let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start));
     let primitives = primitives_at(&dir, Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>).await;
     const REVIEWER: &str = "flotilla/demo/review/reviewer";
@@ -280,11 +280,11 @@ async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operat
 
 // Behaviour (#3108): the sweep's next wake is the earliest of several open messages' deadlines, and
 // once that message expires, the next earliest.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_sweep_wakes_at_the_earliest_of_several_deadlines() {
     use flotilla_engine_messages::sweep::OpenMessages;
     let dir = tempfile::tempdir().expect("tempdir");
-    let start = chrono::Utc::now();
+    let start = flotilla_resources::clock::now();
     // The expiry gate reads the store's clock: it moves with the sweep.
     let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start));
     let primitives = primitives_at(&dir, Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>).await;
@@ -308,7 +308,7 @@ async fn the_sweep_wakes_at_the_earliest_of_several_deadlines() {
 // restart), or whose cursor is below the home's resume floor, seeds its
 // open messages from one scan of that home rather than its log, so an open
 // message last written long ago is still swept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_fresh_sweep_index_seeds_open_messages_from_a_scan() {
     use flotilla_engine_messages::sweep::OpenMessages;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -335,7 +335,7 @@ async fn a_fresh_sweep_index_seeds_open_messages_from_a_scan() {
 // Behaviour (#3587 layer 7): a crew's stall to its supervisor records the sender's half at this
 // home, about the crew's seat; the seat is stalled until the supervisor's reply lands in the crew's
 // own inbox, which answers the record. A record written after its reply landed is answered at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stall_is_open_until_the_supervisors_reply_lands() {
     use flotilla_state_machines::machines::{awaiting_reply::AwaitingReplyLabel, message::MessageRef};
     let dir = tempfile::tempdir().expect("tempdir");
@@ -400,7 +400,7 @@ async fn a_stall_is_open_until_the_supervisors_reply_lands() {
 // Behaviour (#3730 review): a message superseded at this home withdraws its sender's record here,
 // and the ended record is evicted from memory yet still read from the store. A successor that
 // awaits a reply withdraws it only once its own record is written, so the seat stays stalled.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_superseded_send_withdraws_its_awaiting_record() {
     use flotilla_state_machines::machines::{awaiting_reply::AwaitingReplyLabel, message::MessageRef};
     let dir = tempfile::tempdir().expect("tempdir");
@@ -436,7 +436,7 @@ async fn a_superseded_send_withdraws_its_awaiting_record() {
 // Behaviour (#3730 review, a judge or a supervisor escalating a rung): a newer stall about a seat,
 // whoever sends it, replaces the seat's older stall records once it is written, without a moment
 // in which the seat reads as not stalled.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_newer_stall_about_the_seat_replaces_the_older_once_written() {
     use flotilla_state_machines::machines::{awaiting_reply::AwaitingReplyLabel, message::MessageRef};
     let dir = tempfile::tempdir().expect("tempdir");
@@ -473,7 +473,7 @@ async fn a_newer_stall_about_the_seat_replaces_the_older_once_written() {
 
 // Clearing a crew or convoy stall withdraws its records without a reply; a still-stalled
 // subject keeps its records, and a home with no open stall reads nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cleared_stall_withdraws_its_subjects_records() {
     for (subject, canonical) in
         [(CREW, "project:flotilla/convoy:demo/role:coder"), ("project:flotilla/convoy:demo", "project:flotilla/convoy:demo")]
@@ -504,7 +504,7 @@ async fn a_cleared_stall_withdraws_its_subjects_records() {
 
 // Behaviour (#3730 review nit): the stall judge is a fleet role and a person holds the operator role
 // of the project (#3938), so their sends are recorded as theirs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_role_senders_awaiting_is_recorded_as_theirs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
@@ -530,7 +530,7 @@ async fn a_role_senders_awaiting_is_recorded_as_theirs() {
 // The replicated designation alone supplies the fleet name. Changing its
 // charter Project preserves addresses; old unnamed records decode but refuse
 // resolution rather than silently using the Project name.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fleet_identity_is_independent_of_the_designated_project() {
     use flotilla_engine_messages::roles::designated_fleet_roles;
     let home = EngineBackend::open("home-a");
@@ -570,10 +570,10 @@ async fn fleet_identity_is_independent_of_the_designated_project() {
 // Behaviour (#3894): a turn admitted to a crew and not yet delivered holds
 // that crew's derived Done, for one delivery hold at most; a delivered turn,
 // or a turn to another crew, does not.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_undelivered_turn_holds_delivery_for_one_hold() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(chrono::Utc::now()));
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(flotilla_resources::clock::now()));
     let primitives = primitives_at(&dir, clock.clone()).await;
     let other = "flotilla/demo/work/reviewer";
     assert_eq!(primitives.delivery_hold(NAMESPACE, CREW).await.expect("read").until, None, "nothing admitted");

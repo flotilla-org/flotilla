@@ -1,7 +1,6 @@
 use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CommandAction, HostName, NodeId};
 use flotilla_resources::{Convoy as ResourceConvoy, ConvoySpec};
@@ -18,7 +17,7 @@ fn coder_inbox(launch: &str) -> String {
 
 // Message mutations use receiver-side admission, preserving idempotent IDs and
 // superseding pending intent rather than appending independent terminal inputs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_message_mutations_use_durable_inbox_admission() {
     use flotilla_state_machines::machines::message::{DropReason, MessageState};
     let temp = tempfile::tempdir().expect("config directory");
@@ -54,7 +53,7 @@ async fn resource_message_mutations_use_durable_inbox_admission() {
 // A receiver's admitted convoy supplies a home before its terminal is present;
 // ordinary ResourceApply routing follows that origin rather than the sender or
 // an explicitly requested unrelated node.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn new_message_mutations_route_to_the_absent_receivers_home() {
     use crate::command_target::TargetHost;
     let temp = tempfile::tempdir().expect("config directory");
@@ -93,7 +92,7 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
 
 // Resource admission answers with the intent it admitted, and returns the canonical
 // delivered predecessor without creating the suppressed ID.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn message_admission_exposes_canonical_suppression() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
@@ -115,8 +114,15 @@ async fn message_admission_exposes_canonical_suppression() {
     let primitives = install_engine_messages(&daemon);
     let first = daemon.apply_intent_document("flotilla", document.clone()).await.unwrap();
     assert_eq!(first.value.pointer("/spec/inbox").and_then(serde_json::Value::as_str), Some("project:flotilla/convoy:convoy/role:coder"));
-    flotilla_engine_messages_testkit::deliver_turn(&primitives, "flotilla", "flotilla/convoy/work/coder", "first", "session", Utc::now())
-        .await;
+    flotilla_engine_messages_testkit::deliver_turn(
+        &primitives,
+        "flotilla",
+        "flotilla/convoy/work/coder",
+        "first",
+        "session",
+        flotilla_resources::clock::now(),
+    )
+    .await;
     document["metadata"]["name"] = "next".into();
     let canonical = daemon.apply_intent_document("flotilla", document).await.unwrap();
     assert_eq!(canonical.value.pointer("/metadata/name").and_then(serde_json::Value::as_str), Some("first"));
@@ -126,7 +132,7 @@ async fn message_admission_exposes_canonical_suppression() {
 
 // Unknown homes cannot fall through to the caller's requested host. A finished
 // convoy and an undeclared vessel are explicit refusals before holder lookup.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
@@ -212,7 +218,7 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
 
 // A standing launch (`project:P/convoy:R#n`) is explained with the messages sent to its crew's
 // seats, as the crew address spells them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn explaining_a_standing_launch_lists_its_crews_messages() {
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"standing-explain-test\"\n").expect("machine identity");
@@ -240,7 +246,7 @@ async fn explaining_a_standing_launch_lists_its_crews_messages() {
 
 // A finite launch's seat is spelled from its convoy's snapshot alone: the standing record its
 // address might also name is missed by key, and no session is searched for by its labels.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_finite_launchs_seat_is_spelled_without_a_label_search() {
     use flotilla_store::load_metrics::measure;
     let temp = tempfile::tempdir().expect("config directory");
@@ -275,7 +281,7 @@ async fn a_finite_launchs_seat_is_spelled_without_a_label_search() {
 // background tasks share the counted backend, so only the request's own task
 // is measured. Routing reads an admitted message by its inbox and name, never
 // the Message table.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn message_send_reads_ignore_unrelated_history() {
     use flotilla_resources::MessageRelation;
     use flotilla_store::load_metrics::{measure, ReadCounts};
@@ -335,7 +341,7 @@ async fn message_send_reads_ignore_unrelated_history() {
 
 // #3938: a person sends as the role they hold, so the record names the role; who acted is audit,
 // and the admission trace names the principal as given, or that none was named.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_persons_message_traces_its_principal_and_records_its_role() {
     let (logging, lines) = flotilla_log_testkit::capture(tracing::Level::INFO);
     let _subscriber = tracing::dispatcher::set_default(&logging);
@@ -371,7 +377,7 @@ async fn a_persons_message_traces_its_principal_and_records_its_role() {
 
 // A principal the project's charter declares keeps its name: the record names
 // the role it holds there, and the crew's view reads that role back as the principal.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_declared_principal_reads_back_under_its_own_name() {
     use flotilla_resources::{MessageRelation, Project, ProjectSpec, RoleDefinition};
     use std::collections::BTreeMap;
@@ -420,7 +426,7 @@ async fn stored_sender(primitives: &flotilla_engine_messages::MessagePrimitives,
 // A gate on the engine path reads this home's observed issue as fresh: its values are confirmed
 // when read, so the condition holds. It judges freshness by the issue observer's window, as the
 // old store's gates did.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn engine_conditions_read_this_homes_observations_as_fresh() {
     use flotilla_resources::{Issue, IssueSpec, IssueStatus, Observation, ObservedIssueState, ThreeValue};
     let temp = tempfile::tempdir().expect("config directory");
@@ -453,7 +459,7 @@ async fn engine_conditions_read_this_homes_observations_as_fresh() {
         .expect("issue");
     let condition = flotilla_address::Condition::resolve(&format!("{address} .state == \"closed\""), &flotilla_address::BuiltinForges)
         .expect("condition");
-    let observed = Utc::now();
+    let observed = flotilla_resources::clock::now();
     let status = IssueStatus {
         title: Default::default(),
         assignees: Default::default(),

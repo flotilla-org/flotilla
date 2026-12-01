@@ -219,7 +219,7 @@ async fn track_repository(daemon: &Arc<InProcessDaemon>, tmp: &tempfile::TempDir
     repository_key
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replicated_remote_declaration_resolution_preserves_existing_mirror_project_residue() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -279,7 +279,7 @@ async fn replicated_remote_declaration_resolution_preserves_existing_mirror_proj
     assert_ne!(projects[0].spec.repositories[0].repo, canonical_key);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn independently_observed_same_repository_remains_resolvable_after_replication() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -359,7 +359,7 @@ async fn execute_project_command(
     await_command_result(rx, id).await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_declarations_register_single_and_multi_member_projects_with_provenance() {
     let (daemon, backend, config, _runtime, tmp) = start_daemon().await;
     let bootstrap = RepositorySpec::remote("https://github.com/example/bootstrap").expect("bootstrap spec");
@@ -427,7 +427,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
 // An upgraded Project may have portable bootstrap identity (its declaring
 // repository at a commit) but no observed bootstrap on this host. Never adopt a
 // replicated legacy path; explain how to establish the host-local observation explicitly.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn legacy_project_without_local_bootstrap_requires_reregistration() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
@@ -455,7 +455,7 @@ async fn legacy_project_without_local_bootstrap_requires_reregistration() {
 
 // Issue #2484: a selected ops checkout keeps its catalog identity even when
 // detached HEAD and distinct remotes make fresh identity inspection ambiguous.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
     let tmp = tempfile::tempdir().expect("fixture directory");
     let bootstrap = tmp.path().join("bootstrap");
@@ -500,7 +500,7 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
     assert_eq!(repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declaration_adoption_survives_whole_repository_project_reconciliation() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let checkout = tmp.path().join("flotilla");
@@ -586,7 +586,7 @@ async fn manifest_project(daemon: &InProcessDaemon, backend: &ResourceBackend, n
 
 // A project a manifest declares is the manifest's: project apply refuses it as declared, though it
 // holds no bootstrap repository, and leaves it as the manifest wrote it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_apply_refuses_a_project_a_manifest_declares() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let declared = manifest_project(&daemon, &backend, "app", false).await;
@@ -612,7 +612,7 @@ async fn project_apply_refuses_a_project_a_manifest_declares() {
 
 // Refreshing a project a manifest took over reports it as its charter's, as before the takeover,
 // rather than asking for a declaration it no longer names.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_refresh_reports_a_project_a_manifest_declares_as_its_charters() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
@@ -631,7 +631,7 @@ async fn project_refresh_reports_a_project_a_manifest_declares_as_its_charters()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_refresh_accepts_every_declared_lab_forge_url_for_an_observed_checkout() {
     use flotilla_resources::{Forge, ForgeKind, ForgeSpec};
 
@@ -702,7 +702,7 @@ async fn project_refresh_accepts_every_declared_lab_forge_url_for_an_observed_ch
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_its_url() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let commit = Arc::new(RwLock::new("commit-one".to_string()));
@@ -774,7 +774,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ops_entries_materialize_by_frontmatter_scope_with_provenance_and_converge_drift() {
     // #3097: this scenario includes watch-driven concurrent reads, ensure
     // admission and teardown. A stalled phase must fail instead of holding CI.
@@ -1029,7 +1029,7 @@ async fn ops_entries_materialization_scenario() {
     assert!(!released.metadata.annotations.contains_key(VERIFICATION_PROJECT_ANNOTATION));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
@@ -1135,7 +1135,7 @@ async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_materialized_workflow_coexists_with_a_global_template_of_the_same_short_name() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
@@ -1172,7 +1172,7 @@ async fn project_materialized_workflow_coexists_with_a_global_template_of_the_sa
     assert_eq!(materialized.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str), Some("demo"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ops_entry_rejects_a_verification_command_targeting_a_non_code_member() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
@@ -1211,7 +1211,7 @@ async fn ops_entry_rejects_a_verification_command_targeting_a_non_code_member() 
     assert!(condition.message.contains("invalid-command.entry"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ops_entry_rejects_an_ensure_whose_workflow_has_an_exit() {
     let (daemon, _backend, _config, _runtime, tmp) = start_daemon().await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
@@ -1247,14 +1247,14 @@ async fn ops_entry_rejects_an_ensure_whose_workflow_has_an_exit() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracking_repo_does_not_materialize_whole_repo_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     track_repository(&daemon, &tmp, "tracked", "https://github.com/org/tracked.git").await;
     assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracked_repo_labels_materialized_project_without_overwriting_user_fields() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1307,7 +1307,7 @@ async fn tracked_repo_labels_materialized_project_without_overwriting_user_field
     assert_eq!(unchanged.spec, user_spec);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let fixture = symlinked_fixture(&tmp);
@@ -1398,7 +1398,7 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
     assert_eq!(configured.spec.live_remote(), Some(mirror_url));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracked_repo_labels_matching_unlabelled_project_once() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1446,7 +1446,7 @@ async fn tracked_repo_labels_matching_unlabelled_project_once() {
     assert!(!unchanged.metadata.labels.contains_key(MANAGED_BY_LABEL));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn retracking_path_after_remote_appears_does_not_materialize_a_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -1552,7 +1552,7 @@ async fn retracking_path_after_remote_appears_does_not_materialize_a_project() {
     assert_eq!(address.kind(), flotilla_address::Kind::Convoy);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracking_after_custom_project_identity_change_does_not_modify_the_explicit_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -1595,7 +1595,7 @@ async fn tracking_after_custom_project_identity_change_does_not_modify_the_expli
     assert_ne!(projects.items[0].spec.repositories[0].repo, remote_key);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn identity_change_preserves_existing_project_without_ambient_migration() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -1651,7 +1651,7 @@ async fn identity_change_preserves_existing_project_without_ambient_migration() 
     assert_eq!(projects[0].spec.repositories[0].repo, remote_key);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refresh_surfaces_repository_identity_change_without_materializing_a_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -1696,7 +1696,7 @@ async fn refresh_surfaces_repository_identity_change_without_materializing_a_pro
     assert!(backend.using::<Repository>("flotilla").get(&remote_key.to_string()).await.is_ok());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn identity_migration_marks_repository_retained_by_engine_checkout() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -1742,7 +1742,7 @@ async fn identity_migration_marks_repository_retained_by_engine_checkout() {
     assert_eq!(retained.metadata.annotations.get("flotilla.work/superseded-by"), Some(&remote_key.to_string()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracking_repo_fails_when_its_project_cannot_be_materialized() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
@@ -1756,7 +1756,7 @@ async fn tracking_repo_fails_when_its_project_cannot_be_materialized() {
     assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn daemon_start_and_restart_do_not_backfill_projects() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1808,7 +1808,7 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     assert!(projects.list().await.expect("project list").items.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn daemon_restart_does_not_create_project_while_preserving_applied_project() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1891,7 +1891,7 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     assert_ne!(local_key, remote_key);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn daemon_start_skips_a_tracked_repo_that_cannot_be_backfilled() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1917,7 +1917,7 @@ async fn daemon_start_skips_a_tracked_repo_that_cannot_be_backfilled() {
     assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let projects = backend.clone().using::<Project>("flotilla");
@@ -1951,7 +1951,7 @@ async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project()
     assert_eq!(projects.list().await.expect("project list").items.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let projects = backend.clone().using::<Project>("flotilla");
@@ -1990,7 +1990,7 @@ async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide(
     assert_eq!(projects.list().await.expect("project list").items.len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_add_untracked_path_ensures_repository_checkout_and_whole_repo_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let repository_spec = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository spec");
@@ -2092,7 +2092,7 @@ async fn project_checkout_set_with_store_history(tmp: &tempfile::TempDir, with_h
     specs
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn view_only_project_rebuilds_the_same_checkout_set_on_an_empty_store() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
 
@@ -2103,7 +2103,7 @@ async fn view_only_project_rebuilds_the_same_checkout_set_on_an_empty_store() {
     assert_eq!(cold.len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_project_materialization_updates_and_retracts_worktree_observations() {
     let (daemon, _backend, _config, _runtime, tmp) = start_daemon().await;
     let spec = RepositorySpec::remote("https://github.com/org/reconciled.git").expect("repository spec");
@@ -2141,7 +2141,7 @@ async fn repeated_project_materialization_updates_and_retracts_worktree_observat
     assert_eq!(after_removal[0].spec.path, main_path.to_string_lossy());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_add_catalog_slug_needs_no_local_checkout() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let spec = RepositorySpec::remote("https://github.com/org/catalog-only.git").expect("repository spec");
@@ -2162,7 +2162,7 @@ async fn project_add_catalog_slug_needs_no_local_checkout() {
     assert_eq!(project.spec.repositories[0].repo, key);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_project_adds_of_one_identity_converge_on_one_verified_repository() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let spec = RepositorySpec::remote("https://github.com/org/shared.git").expect("repository spec");
@@ -2196,7 +2196,7 @@ async fn concurrent_project_adds_of_one_identity_converge_on_one_verified_reposi
     repositories.items[0].spec.verify_key(&key).expect("repository identity should verify");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_project_add_preserves_user_edits_to_materialized_project() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let spec = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository spec");
@@ -2236,7 +2236,7 @@ async fn repeated_project_add_preserves_user_edits_to_materialized_project() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_apply_normalizes_typed_multi_repo_definition() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -2260,7 +2260,7 @@ repositories:
     assert_eq!(project.spec.repositories[1].subpath.as_deref(), Some("services/api"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_apply_preserves_existing_metadata() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let projects = backend.definitions::<Project>("flotilla");
@@ -2314,7 +2314,7 @@ repositories:
     assert_eq!(project.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some("whole-repository-project"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_create_carries_project_ref() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -2378,7 +2378,7 @@ async fn convoy_create_carries_project_ref() {
     assert_eq!(convoy.spec.repositories[0].target_ref, "main");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unresolved_replicated_project_refs_store_but_block_convoy_admission() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -2418,7 +2418,7 @@ async fn unresolved_replicated_project_refs_store_but_block_convoy_admission() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_apply_rejects_invalid_or_incomplete_definitions() {
     let (daemon, _backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -2483,7 +2483,7 @@ impl RepositoryInspector for LayerInspector {
 // creates the composition's ImageBuild on this host, and the build is then
 // readable by name for the CLI's wait loop. Without `--agent`, the harness
 // adapters come from the project's default workflow.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn image_check_command_reads_the_ref_and_reports_its_build() {
     use flotilla_protocol::image_check::{ImageBuildReportPhase, ImageCheckAgentSource, ImageCheckRequest};
     use flotilla_resources::{ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier};

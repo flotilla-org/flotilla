@@ -179,6 +179,7 @@ impl TestDaemon {
 fn assert_virtual_time() {
     let flavor = tokio::runtime::Handle::current().runtime_flavor();
     let before = tokio::time::Instant::now();
+    // Real time must pass for the probe: it is the real clock that paused time stands still against.
     std::thread::sleep(Duration::from_millis(1));
     let paused = tokio::time::Instant::now() == before;
     assert!(

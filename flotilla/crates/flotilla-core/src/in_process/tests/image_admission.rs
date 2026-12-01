@@ -182,7 +182,7 @@ fn build_for(fixture: &Fixture, image: &Option<PlacementImageSource>) -> ImageBu
 // The project's selection, its project layer and the harness its roles use
 // make up the image, in tier order; without a registry the placement host
 // builds locally. A second admission of the same composition shares the build.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_selection_and_harness_derivation_freeze_one_build_per_identity() {
     let mut layers = catalogue();
     layers.push(layer("flotilla-native", ImageLayerTier::Project, &["project:flotilla"], &["toolchain:rust"]));
@@ -201,7 +201,7 @@ async fn project_selection_and_harness_derivation_freeze_one_build_per_identity(
 
 // Installation defaults (fleet-root CrewDefaults) apply only when the project
 // declares no `image:`.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn installation_defaults_apply_when_the_project_declares_nothing() {
     let fixture = fixture(catalogue(), None).await;
     fixture
@@ -227,7 +227,7 @@ async fn installation_defaults_apply_when_the_project_declares_nothing() {
 
 // Leg needs add shared layers by provides lookup to that vessel only; vessels
 // with different images get their own pinned placements.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leg_needs_compose_per_vessel_images() {
     let fixture = fixture(catalogue(), Some(ImageSelection::default())).await;
     let workflow = WorkflowTemplateSpec::builder()
@@ -244,7 +244,7 @@ async fn leg_needs_compose_per_vessel_images() {
 
 // Two providers of one need, or none, refuse admission naming the need, and
 // no image build is demanded.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn duplicate_and_unresolvable_needs_refuse_without_builds() {
     let mut layers = catalogue();
     layers.push(layer("display-wayland", ImageLayerTier::Shared, &["display:x11"], &[]));
@@ -260,7 +260,7 @@ async fn duplicate_and_unresolvable_needs_refuse_without_builds() {
 
 // PR #3178 review: a named project that is not defined refuses rather than
 // composing from installation defaults the project never selected.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_project_refuses_instead_of_using_installation_defaults() {
     let fixture = fixture(catalogue(), None).await;
     fixture.backend.using::<Project>(NS).delete("flotilla").await.expect("delete project");
@@ -272,7 +272,7 @@ async fn missing_project_refuses_instead_of_using_installation_defaults() {
 
 // With a fleet image cache, the lowest-named same-architecture builder pushes
 // to the registry, whichever host the vessel is placed on.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn registry_delivery_uses_the_deterministic_builder() {
     let fixture = fixture(catalogue(), None).await;
     let builder = |slots| {
@@ -349,7 +349,7 @@ async fn declare_image_cache(backend: &ResourceBackend) {
 // platform (amd64), whatever the placement host runs, by a builder that declares amd64
 // (here an arm64 host building emulated), pushed to the image cache, and frozen with the
 // kind's size.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
     let fixture = fixture(catalogue(), None).await;
     make_cloud(&fixture).await;
@@ -382,7 +382,7 @@ async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
 
 // Without a fleet image cache a cloud provider cannot read a composed image, so admission
 // refuses the kind, naming the missing `image_cache`, and plans no build.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cloud_composed_image_without_an_image_cache_is_refused() {
     let fixture = fixture(catalogue(), None).await;
     make_cloud(&fixture).await;

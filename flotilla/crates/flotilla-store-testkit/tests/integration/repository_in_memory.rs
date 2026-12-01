@@ -53,7 +53,7 @@ fn repository_provider_configuration_roundtrips_in_the_spec() {
     assert_eq!(decoded.change_request().backend.as_deref(), Some("github"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repositories = backend.including_replicas::<Repository>("flotilla");
@@ -88,7 +88,7 @@ async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() 
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_issue_bindings_add_exclude_and_filter_derived_sources() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository_writer = backend.using::<Repository>("flotilla");
@@ -193,7 +193,7 @@ fn issue_bindings_reject_state_as_band_semantics() {
     assert_eq!(normalize_project_spec(spec).expect_err("state is not a binding field"), "issue source bindings cannot configure state");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository_writer = backend.using::<Repository>("flotilla");
@@ -262,7 +262,7 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
     assert!(bindings.iter().find(|binding| binding.alias == "core").expect("filtered derived binding").creatable);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository_writer = backend.using::<Repository>("flotilla");
@@ -299,7 +299,7 @@ async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
     assert_eq!(bindings[0].source.scope, "fork-issues/ghostty");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_issue_source_resolution_reports_typed_unavailability() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository_writer = backend.using::<Repository>("flotilla");
@@ -357,7 +357,7 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repository_roundtrips_and_is_immutable_in_local_backends() {
     let backends = [ResourceBackend::new(InMemoryBackend::default())];
     for backend in backends {
@@ -380,7 +380,7 @@ async fn repository_roundtrips_and_is_immutable_in_local_backends() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repository_fork_provenance_roundtrips_and_can_enrich_identity() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let repositories = backend.using::<Repository>("flotilla");

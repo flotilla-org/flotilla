@@ -213,7 +213,7 @@ mod tests {
         .expect("scan finishes");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn navigation_discards_stale_results_and_scans_only_the_latest_directory() {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let started_tx = Mutex::new(Some(started_tx));
@@ -251,7 +251,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dangling_symlinks_do_not_hide_accessible_directories() {
         let tmp = tempfile::tempdir().expect("temporary directory");
         std::fs::create_dir(tmp.path().join("healthy")).expect("healthy directory");
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(listing.entries().iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), vec!["healthy"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn worker_panics_report_an_error_instead_of_waiting_forever() {
         let mut listing = DirectoryListing::with_scanner(Arc::new(|_: &Path| panic!("injected worker failure")));
         listing.update("/failure/");
@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(listing.error(), Some("Directory discovery interrupted"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_scans_remain_visible_and_do_not_retry_on_each_keypress() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(scans.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn typing_filters_cached_directory_results_without_rescanning() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(scans.load(Ordering::SeqCst), 1, "typing a prefix must reuse discovery results");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn slow_directory_discovery_does_not_block_input_updates() {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let started_tx = Mutex::new(Some(started_tx));

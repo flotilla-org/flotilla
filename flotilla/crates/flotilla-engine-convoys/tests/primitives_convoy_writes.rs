@@ -5,7 +5,6 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::Utc;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_map, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_messages::awaiting::OpenAwaiting;
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
@@ -14,14 +13,15 @@ use flotilla_resources::{
     convoy::engine::{Actor, Delivery, EngineConvoys, SettlementEvidence, VerdictScope},
     convoy_records::{ConvoyEnd, ConvoyRecords},
     promises::{self, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict},
-    Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, MessageRelation,
-    ResourceObject, SystemClock, VesselRequirement, WorkflowSnapshot,
+    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, MessageRelation,
+    ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema::{NewChange, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::convoy::{ConvoyLabel, Progress, SeatName};
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const NAMESPACE: &str = "flotilla";
 const PR: &str = "cr/github.com/org/repo/5";
@@ -32,6 +32,7 @@ struct Fixture {
     service: Arc<Service>,
     convoys: Arc<Convoys>,
     engine: ConvoyEngine,
+    clock: Arc<VirtualClock>,
 }
 
 fn fixture() -> Fixture {
@@ -53,8 +54,9 @@ fn fixture_over(home: &str, registry: flotilla_schema::KindRegistry) -> Fixture 
     let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("store"));
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoys = Arc::new(Convoys::open(home, &service).expect("convoys"));
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), Arc::new(SystemClock));
-    Fixture { _dir: dir, backend, service, convoys, engine }
+    let clock = Arc::new(VirtualClock::new(fixed_now()));
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), clock.clone());
+    Fixture { _dir: dir, backend, service, convoys, engine, clock }
 }
 
 /// What settlement read when it judged a convoy landed: nothing yet, from the log as it is now.
@@ -130,7 +132,7 @@ fn submit(id: &str, reference: &str) -> PromiseOperation {
         id: id.into(),
         kind: PromiseKind::Pr,
         source: OldSource::Crew,
-        submission: Submission { reference: reference.into(), metadata: BTreeMap::new(), submitted_at: Some(Utc::now()), verdict: None },
+        submission: Submission { reference: reference.into(), metadata: BTreeMap::new(), submitted_at: Some(fixed_now()), verdict: None },
     }
 }
 
@@ -138,8 +140,8 @@ fn merged(id: &str) -> PromiseOperation {
     PromiseOperation::Verdict {
         id: id.into(),
         reference: PR.into(),
-        submitted_at: Some(Utc::now()),
-        verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: Utc::now(), why: "PR merged".into() },
+        submitted_at: Some(fixed_now()),
+        verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: fixed_now(), why: "PR merged".into() },
     }
 }
 
@@ -300,14 +302,14 @@ async fn a_submitted_pr_is_kept_by_its_merge_and_the_convoy_delivers() {
 async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    let before = Utc::now() - chrono::Duration::milliseconds(1);
+    let submitted = fixture.clock.now();
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
-    let after = Utc::now() + chrono::Duration::milliseconds(1);
+    fixture.clock.advance(chrono::Duration::seconds(1));
     let closed = PromiseOperation::Verdict {
         id: "template/pr".into(),
         reference: PR.into(),
         submitted_at: None,
-        verdict: SubmissionVerdict { accepted: false, who: "forge".into(), at: Utc::now(), why: "PR closed without merging".into() },
+        verdict: SubmissionVerdict { accepted: false, who: "forge".into(), at: fixed_now(), why: "PR closed without merging".into() },
     };
     fixture.engine.promise(&convoy, "work", "coder", &closed, Actor::Observer).await.expect("rejected");
     fixture.engine.verdict(&convoy, "template/coder/pr", false, "alice", "closed unmerged; retraction accepted").await.expect("retracted");
@@ -319,7 +321,7 @@ async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
     assert_eq!(promise.retraction_reason.as_deref(), Some("closed unmerged; retraction accepted"));
     let [submission] = promise.submissions.as_slice() else { panic!("one submission: {:?}", promise.submissions) };
     let at = submission.submitted_at.expect("the Submit entry's time");
-    assert!(before <= at && at <= after, "{before} <= {at} <= {after}");
+    assert_eq!(at, submitted);
     let verdict = submission.verdict.as_ref().expect("the rejection");
     assert!(!verdict.accepted && verdict.why == "rejected" && verdict.at >= at, "{verdict:?}");
 
@@ -545,7 +547,7 @@ async fn a_taken_label_is_refused_at_declaration() {
         submission: Submission {
             reference: format!("{by}-ledger"),
             metadata: BTreeMap::new(),
-            submitted_at: Some(Utc::now()),
+            submitted_at: Some(fixed_now()),
             verdict: None,
         },
     };
@@ -553,8 +555,8 @@ async fn a_taken_label_is_refused_at_declaration() {
     let kept = PromiseOperation::Verdict {
         id: "script-ledger".into(),
         reference: String::new(),
-        submitted_at: Some(Utc::now()),
-        verdict: SubmissionVerdict { accepted: true, who: "artifact".into(), at: Utc::now(), why: "exists".into() },
+        submitted_at: Some(fixed_now()),
+        verdict: SubmissionVerdict { accepted: true, who: "artifact".into(), at: fixed_now(), why: "exists".into() },
     };
     fixture.engine.promise(&convoy, "work", "coder", &kept, Actor::Observer).await.expect("kept");
     let refused =

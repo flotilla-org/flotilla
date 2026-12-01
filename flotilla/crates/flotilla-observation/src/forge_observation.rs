@@ -463,6 +463,9 @@ mod tests {
 
     use super::*;
 
+    fn fixed_time() -> chrono::DateTime<Utc> {
+        chrono::DateTime::from_timestamp(1_780_000_000, 0).expect("timestamp")
+    }
     fn backend(root: &str) -> ResourceBackend {
         ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new(root))
     }
@@ -474,7 +477,7 @@ mod tests {
     }
     async fn replicate<T: Resource>(from: &ResourceBackend, to: &ResourceBackend) {
         let list = from.using::<T>("flotilla").list().await.unwrap();
-        to.replica_writer::<T>(from.local_root().unwrap(), "flotilla").replace(&list, Utc::now()).await.unwrap();
+        to.replica_writer::<T>(from.local_root().unwrap(), "flotilla").replace(&list, flotilla_resources::clock::now()).await.unwrap();
     }
     async fn declare_at(owner: &ResourceBackend) {
         let spec = ProjectSpec::builder()
@@ -484,7 +487,7 @@ mod tests {
         owner.using::<Project>("flotilla").create(&meta("shared"), &spec).await.expect("owner declaration");
     }
     fn clocked_reads(root: &str) -> (ForgeReads, Arc<VirtualClock>) {
-        let clock = Arc::new(VirtualClock::new(Utc::now()));
+        let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
         (ForgeReads::new(backend(root), "flotilla".into()).with_clock(clock.clone()), clock)
     }
 
@@ -514,7 +517,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn concurrent_reads_of_one_request_make_one_forge_call() {
         let (reads, _) = clocked_reads("host");
         let forge = CountingForge::new(Ok(7));
@@ -538,7 +541,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_source_change_makes_the_next_read_call_the_forge() {
         let (reads, clock) = clocked_reads("host");
         let forge = CountingForge::new(Ok(1));
@@ -596,7 +599,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_host_that_does_not_own_the_source_reads_from_its_own_call() {
         let owner = backend("owner");
         let peer = backend("peer");
@@ -612,7 +615,7 @@ mod tests {
         assert_eq!(forge.calls(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelled_read_does_not_delay_next_read() {
         let reads = ForgeReads::new(backend("host"), "flotilla".into());
         let source = source();
@@ -647,7 +650,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn nonowner_incremental_read_is_refused() {
         let owner = backend("owner");
         let peer = backend("peer");
@@ -673,7 +676,7 @@ mod tests {
         let hosts = home.using::<Host>("flotilla");
         let host = hosts.create(&meta(name), &HostSpec::default()).await.unwrap();
         if heartbeat {
-            let status = HostStatus { ready: true, heartbeat_at: Some(Utc::now()), ..Default::default() };
+            let status = HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
             hosts.update_status(name, &host.metadata.resource_version, &status).await.unwrap();
         }
     }
@@ -688,7 +691,7 @@ mod tests {
     // Behaviour (owner ruling, Q3): only a host that has sent a heartbeat is a candidate. A home
     // that declares a source and dies before its first heartbeat is not counted at all: with no
     // grace window, the source is observed at once by a host that is running.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_home_that_dies_before_its_first_heartbeat_leaves_its_source_observed() {
         let dead = backend("dead");
         let running = backend("running");
@@ -705,7 +708,7 @@ mod tests {
     }
 
     // Behaviour (owner ruling, Q3): the preferred home keeps its source once it has a heartbeat.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_preferred_home_with_a_heartbeat_keeps_its_source() {
         let preferred = backend("preferred");
         let other = backend("other");
@@ -720,7 +723,7 @@ mod tests {
 
     // Behaviour (owner ruling, Q3): two ready candidates with no preference between them go to the
     // lowest home, whichever of them asks.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tied_candidates_go_to_the_lowest_home() {
         let alpha = backend("alpha");
         let beta = backend("beta");
@@ -762,7 +765,7 @@ mod tests {
                     .condition_type(["Archive", "CapabilityRegression", "Unknown"][name])
                     .reason("arbitrary")
                     .message("test fault")
-                    .observed_at(Utc::now())
+                    .observed_at(fixed_time())
                     .value(value)
                     .blocks_readiness(admission)
                     .blocks_forge_observation(observation)
@@ -778,7 +781,7 @@ mod tests {
     fn equal_heartbeat_preserves_positive_unready_evidence(tc: hegel::TestCase) {
         use hegel::generators as gs;
         let age = tc.draw(gs::integers::<i64>().min_value(0).max_value(179));
-        let heartbeat = Some(Utc::now() - Duration::seconds(age));
+        let heartbeat = Some(fixed_time() - Duration::seconds(age));
         let ready = (heartbeat, ObserverHealth::Ready);
         let unready = (heartbeat, ObserverHealth::Unready);
         assert!(ready.max(unready).1 == ObserverHealth::Unready);
@@ -814,7 +817,7 @@ mod forgejo_tests {
     // #3300: Forgejo's typed quota deadline is recorded just like any other provider's,
     // survives a cache hit, and suppresses further HTTP reads until that deadline.
     // One example suffices for this adapter-to-cache glue; cooldown boundaries have property coverage.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn forgejo_rate_limit_records_retry_time_without_github_parsing() {
         let clock = Arc::new(ManualClock::new("2026-10-16T12:00:00Z".parse().expect("time")));
         let fake = Arc::new(FakeForge::new("https://forgejo.example", clock));

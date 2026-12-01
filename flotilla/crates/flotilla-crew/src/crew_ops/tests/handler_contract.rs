@@ -3,6 +3,7 @@ use crate::crew_actions::{CrewActionPort, CrewActions};
 use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, CrewCommandContext, DaemonEvent, NodeId, PrincipalRef};
+use flotilla_store_testkit::PausedClock;
 
 // Subject reference resolution is outside these lifecycle scenarios.
 struct UnusedSubjects;
@@ -36,12 +37,12 @@ fn result(events: &[DaemonEvent], id: u64, node: &NodeId) -> CommandValue {
 
 // #2975: only an operator caller with force may fail a crew. Refusals preserve
 // state and propagate through CommandFinished; successful failure is persisted.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
     let actions = CrewActions {
         port: &UnusedSubjects,
@@ -84,12 +85,12 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
 
 // #2975: real lifecycle refusals and routing errors propagate unchanged, while
 // a successful stall stores its declared reason and preserves command ordering.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_crew_contract_stall_errors_and_routing_refusal() {
     let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
     let actions = CrewActions {
         port: &UnusedSubjects,
@@ -147,7 +148,7 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
 
 // Glue: the supervision handler must expose the typed missing-receiver refusal
 // in CommandFinished and must not record a successful lifecycle mutation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn escalation_refusal_reaches_command_finished() {
     let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
     let status = held
@@ -161,7 +162,7 @@ async fn escalation_refusal_reaches_command_finished() {
         .status;
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
     let actions = CrewActions {
         port: &UnusedSubjects,

@@ -5635,7 +5635,7 @@ impl InProcessDaemon {
             .request_keys
             .lock()
             .expect("request keys lock")
-            .admit(key.clone(), std::time::Instant::now(), || self.next_command_id.fetch_add(1, Ordering::Relaxed));
+            .admit(key.clone(), tokio::time::Instant::now(), || self.next_command_id.fetch_add(1, Ordering::Relaxed));
         if let request_keys::Admission::Follow { id, outcome } = admission {
             let identity = self.start_context_free_command(id, format!("retry of request {request_key}"));
             if let Some(outcome) = outcome {
@@ -5663,7 +5663,7 @@ impl InProcessDaemon {
     }
 
     fn finish_followers(&self, key: &request_keys::RequestKey, outcome: CommandValue) {
-        let followers = self.request_keys.lock().expect("request keys lock").settle(key, &outcome, std::time::Instant::now());
+        let followers = self.request_keys.lock().expect("request keys lock").settle(key, &outcome, tokio::time::Instant::now());
         for follower in followers {
             self.finish_context_free_command(follower, empty_repo_identity(), outcome.clone());
         }

@@ -3,6 +3,9 @@
 //! socket in this process, reached directly rather than over SSH (the SSH
 //! transport has its own contract tests in flotilla-drydock), and host
 //! commands run through the local process runner.
+//!
+//! The agents, their sockets and the host commands' subprocesses are real, as the SSH host's
+//! are, so these run on a multi-thread runtime in real time and their bounds are real seconds.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

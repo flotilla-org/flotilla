@@ -103,7 +103,7 @@ impl VesselsFixture {
             launch,
             Attempted { outcome: Outcome::Failed { cause: Cause::new(CauseCategory::Refused, cause), retryable: false } },
             &MemoryLifecycleWorld::default(),
-            Timestamp::from_datetime(&chrono::Utc::now()),
+            Timestamp::from_datetime(&flotilla_resources::clock::now()),
         )
         .expect("durable spent try");
     }

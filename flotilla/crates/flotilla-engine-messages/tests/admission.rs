@@ -133,7 +133,7 @@ async fn a_name_admitted_again_after_its_message_is_archived_admits_nothing() {
 
 // Behaviour (#3108): each admission is told as a change to its receiver's inbox alone, so a reader
 // of some inboxes reads again only those a message reached.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_admission_is_told_as_its_receivers_inbox_change() {
     use futures::StreamExt;
     let home = home().await;

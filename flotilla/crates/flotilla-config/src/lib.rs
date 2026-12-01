@@ -574,7 +574,7 @@ mod artifact_view_url_tests {
             .digest("abc123".into())
             .size(1)
             .media_type("text/markdown".into())
-            .expires_at(chrono::Utc::now())
+            .expires_at(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)
             .build();
         let mut store = BlobStoreConfig {
             endpoint: "https://storage.example.test".into(),

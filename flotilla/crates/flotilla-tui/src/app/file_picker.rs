@@ -17,7 +17,7 @@ mod tests {
 
     // ── file picker interaction tests ───────────────────────────────
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn esc_returns_to_normal() {
         let mut app = stub_app();
         enter_file_picker(&mut app, "/tmp/", vec![dir_entry("foo", false, false)]);
@@ -25,7 +25,7 @@ mod tests {
         assert_eq!(app.screen.modal_stack.len(), 0, "expected no modals on stack");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn down_advances_selection() {
         let mut app = stub_app();
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false)];
@@ -40,7 +40,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn down_stays_at_end() {
         let mut app = stub_app();
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false)];
@@ -57,7 +57,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn up_decrements_selection() {
         let mut app = stub_app();
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false), dir_entry("ccc", false, false)];
@@ -74,7 +74,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn navigation_noop_on_empty_entries() {
         let mut app = stub_app();
         enter_file_picker(&mut app, "/tmp/", vec![]);
@@ -87,7 +87,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tab_completes_directory_name() {
         let mut app = stub_app();
         let entries = vec![dir_entry("alpha", false, false), dir_entry("bar", false, false)];
@@ -104,7 +104,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn j_advances_selection() {
         let mut app = stub_app();
         let entries = vec![dir_entry("aaa", false, false), dir_entry("bbb", false, false)];
@@ -120,7 +120,7 @@ mod tests {
 
     // ── activate_dir_entry tests ─────────────────────────────────────
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_git_repo_pushes_add_repo() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let repo_dir = tmp.path().join("my-repo");
@@ -151,7 +151,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_added_git_repo_navigates_into_it() {
         // When is_git_repo=true AND is_added=true, navigates into the directory
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -175,7 +175,7 @@ mod tests {
         assert!(app.proto_commands.take_next().is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_directory_navigates_into_it() {
         let mut app = stub_app();
         let entries = vec![dir_entry("subdir", false, false)];
@@ -190,7 +190,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_with_no_entries_does_nothing() {
         let mut app = stub_app();
         enter_file_picker(&mut app, "/tmp/", vec![]);
@@ -207,7 +207,7 @@ mod tests {
 
     // ── Base path extraction tests ───────────────────────────────────
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_entry_with_trailing_slash_path() {
         let mut app = stub_app();
         let entries = vec![dir_entry("child", false, false)];
@@ -222,7 +222,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_entry_without_trailing_slash() {
         // Path "foo/ba" means base is "foo/" (rsplit_once on '/')
         let mut app = stub_app();

@@ -81,7 +81,7 @@ async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
     let declare = PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew };
     engine.promise(&case.convoy().await, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares");
     let reference = format!("cr/github.com/team/one/{number}");
-    let submitted_at = Utc::now();
+    let submitted_at = flotilla_resources::clock::now();
     match state {
         PromiseState::Open => {}
         PromiseState::Retracted => {
@@ -104,7 +104,7 @@ async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
 
 /// Records the `review-fix` rule's new turn to the coder, accepted now, as turn delivery notes it.
 async fn deliver_review_fix(case: &Case) {
-    let accepted_at = Utc::now();
+    let accepted_at = flotilla_resources::clock::now();
     case.note(|status| {
         flotilla_resources::ConvoyStatusPatch::RecordTurnDelivery {
             source: "review-fix".into(),
@@ -166,7 +166,7 @@ fn turn_inactivity_tracks_meaningful_evidence(tc: hegel::TestCase) {
     let output = tc.draw(gs::booleans());
     let hook = tc.draw(gs::booleans());
     let restarted = tc.draw(gs::booleans());
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let start = now - chrono::Duration::seconds(age);
     let evidence = now - chrono::Duration::seconds(evidence_age);
     let watched_from = if restarted { now - chrono::Duration::seconds(restart_age) } else { DateTime::<Utc>::UNIX_EPOCH };
@@ -203,7 +203,7 @@ fn turn_inactivity_tracks_meaningful_evidence(tc: hegel::TestCase) {
 // advisory attention. Screen activity does not hide it; a real hook clears it.
 // The boundary, pinned with unoccupied attention so generated preservation
 // cases cannot hide an off-by-one regression, for both harnesses.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_turn_hook_grace_boundary() {
     for claude in [false, true] {
         for (age, other_attention) in [(899, false), (900, false), (901, false), (900, true)] {
@@ -220,7 +220,7 @@ fn missing_turn_hook_is_visible_and_recovers(tc: hegel::TestCase) {
     let age = tc.draw(gs::integers::<i64>().min_value(-1).max_value(1801));
     let claude = tc.draw(gs::booleans());
     let other_attention = tc.draw(gs::booleans());
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(missing_turn_hook_case(age, claude, other_attention));
 }
 
@@ -257,7 +257,7 @@ async fn missing_turn_hook_case(age: i64, claude: bool, other_attention: bool) {
 
 // A real crew stall resolves the supervision topic through an unoccupied
 // parent and publishes exactly one intent to the fleet's declared holder.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
     use flotilla_resources::{ProjectSpec, RoleDefinition, RoleSubscription};
     let case = project_supervision_case(&[]).await;
@@ -292,17 +292,17 @@ async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
     let guide = case.home.admit_ensured("fleet-guide", "root-guide", spec, single_agent("guide")).await;
     let vessel = case.home.vessel(&guide, "work", "env");
     case.home.seat(&case.backend, &guide, (&vessel, "work"), ("guide", "guide-terminal"), CrewWorkPhase::Working).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let requests = case.delivery.requests.lock().expect("requests");
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].convoy, guide);
     assert_eq!(requests[0].role, "guide");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn claude_stop_flickers_and_nudge_reply_do_not_nudge_active_work() {
     let case = idle_nudge_scenario().await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in (0..900).step_by(30) {
         observe_claude_hook(&case, &case.wake, "pre-tool-use", start + chrono::Duration::seconds(second)).await;
         observe_claude_hook(&case, &case.wake, "post-tool-use", start + chrono::Duration::seconds(second + 1)).await;
@@ -321,7 +321,7 @@ async fn claude_stop_flickers_and_nudge_reply_do_not_nudge_active_work() {
 
 // A working crew retains the ordinary settlement obligation, and idles into its nudge; a crew
 // whose declared stall waits on its supervisor is not nudged. Exercise the real nudge producer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declared_stall_waits_on_supervision_while_working_crew_is_nudged() {
     for declared in [false, true] {
         let case = project_supervision_case(&[]).await;
@@ -329,7 +329,7 @@ async fn declared_stall_waits_on_supervision_while_working_crew_is_nudged() {
             case.note(|status| status.stalls.clear()).await;
         }
         resume_coder(&case);
-        let start = Utc::now();
+        let start = flotilla_resources::clock::now();
         for second in [0, 60, 120, 185] {
             observe_actor(&case, &case.wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
         }
@@ -344,11 +344,11 @@ async fn declared_stall_waits_on_supervision_while_working_crew_is_nudged() {
 
 // #3108: the reply to a nudge is a turn; once it ends, the quiet clock counts from its Stop,
 // and continued idle gets the second, backed-off nudge without a replenished budget.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nudge_reply_restarts_idle_clock_and_allows_second_nudge_after_backoff() {
     let case = idle_nudge_scenario().await;
     let (wake, delivery) = (&case.wake, &case.delivery);
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 60, 120, 185] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -367,11 +367,11 @@ async fn nudge_reply_restarts_idle_clock_and_allows_second_nudge_after_backoff()
     assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2, "a reply does not replenish the budget");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn actual_tool_work_after_nudge_cancels_idle_without_replenishing_budget() {
     let case = idle_nudge_scenario().await;
     let (wake, delivery) = (&case.wake, &case.delivery);
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 60, 120, 185] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -391,11 +391,11 @@ async fn actual_tool_work_after_nudge_cancels_idle_without_replenishing_budget()
     assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2, "commands alone do not reset the obligation budget");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn genuine_idle_has_obligation_budget_backoff_and_operator_escalation() {
     let case = idle_nudge_scenario().await;
     let (wake, delivery) = (&case.wake, &case.delivery);
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     // A screen read of idle stands 5 seconds before it counts as quiet.
     for second in [0, 60, 120, 184] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
@@ -427,11 +427,11 @@ async fn genuine_idle_has_obligation_budget_backoff_and_operator_escalation() {
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 2, "working does not reset an obligation budget");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn operator_message_reply_restarts_clock_without_replenishing_budget() {
     let case = idle_nudge_scenario().await;
     let (wake, delivery) = (&case.wake, &case.delivery);
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 60, 120, 185] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -470,7 +470,7 @@ async fn operator_message_reply_restarts_clock_without_replenishing_budget() {
     assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_commit_resets_budget_but_refresh_does_not() {
     // The engine holds the actor's checkout for the launch, its HEAD inspected; the work's vessel
     // carries its repository.
@@ -498,7 +498,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
         |head: &str| flotilla_resources::checkout_records::Inspection { head_revision: Some(head.into()), ..Default::default() };
     checkouts.checkouts.inspected(&launch, inspection("before")).expect("initial HEAD");
     let (wake, delivery) = (&case.wake, &case.delivery);
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     for second in [0, 60, 120, 185] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
@@ -515,10 +515,10 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
     assert!(requests.iter().all(|request| request.source == "stall-nudge-1"), "new commit resets the obligation budget");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resumed_stalled_crew_is_not_nudged_until_its_briefed_turn_ends() {
     let case = project_supervision_case(&[]).await;
-    let resumed_at = Utc::now();
+    let resumed_at = flotilla_resources::clock::now();
     case.note(|status| {
         external_patches::resume_crew_work(
             "work".into(),
@@ -537,18 +537,18 @@ async fn resumed_stalled_crew_is_not_nudged_until_its_briefed_turn_ends() {
         observe_session(&case.home, "resumed-coder", attention.then_some(TerminalAttention { state, as_of: at, source }));
         observe_agent(&case.home, "resumed-coder", state, source, at);
     };
-    observe(TerminalAttentionState::Idle, TerminalAttentionSource::Hook, Utc::now(), true);
-    case.judge(&case.wake, Utc::now()).await;
+    observe(TerminalAttentionState::Idle, TerminalAttentionSource::Hook, flotilla_resources::clock::now(), true);
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert!(case.delivery.requests.lock().expect("nudge requests").is_empty());
-    deliver_to_coder(&case, "resume-brief", Utc::now()).await;
-    observe(TerminalAttentionState::Working, TerminalAttentionSource::Hook, Utc::now(), false);
-    case.judge(&case.wake, Utc::now()).await;
+    deliver_to_coder(&case, "resume-brief", flotilla_resources::clock::now()).await;
+    observe(TerminalAttentionState::Working, TerminalAttentionSource::Hook, flotilla_resources::clock::now(), false);
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert!(case.delivery.requests.lock().expect("nudge requests").is_empty());
-    let ended_at = Utc::now();
+    let ended_at = flotilla_resources::clock::now();
     observe(TerminalAttentionState::Idle, TerminalAttentionSource::Hook, ended_at, true);
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert!(case.delivery.requests.lock().expect("nudge requests").is_empty());
-    let quiet_at = Utc::now() + chrono::Duration::minutes(3);
+    let quiet_at = flotilla_resources::clock::now() + chrono::Duration::minutes(3);
     // Fresh screen confirmations preserve quiet duration.
     for second in [120, 60, 0] {
         let observed_at = quiet_at - chrono::Duration::seconds(second);
@@ -560,7 +560,7 @@ async fn resumed_stalled_crew_is_not_nudged_until_its_briefed_turn_ends() {
 
 // #3108: a stall whose governor cannot be reached tells the operator why, once however often it is
 // judged: one attention for the stalled seat, naming the failed delivery or the missing governor.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unavailable_governor_tells_the_operator_once() {
     for unavailable in GovernorUnavailable::ALL {
         let case = project_supervision_case(&[]).await;
@@ -588,7 +588,7 @@ async fn unavailable_governor_tells_the_operator_once() {
             }
             GovernorUnavailable::CrewMissing => {}
         }
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         for tick in 0..3 {
             case.judge(&case.wake, now + chrono::Duration::seconds(tick)).await;
         }
@@ -610,7 +610,7 @@ async fn unavailable_governor_tells_the_operator_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unavailable_governor_recovers_in_one_pass() {
     for unavailable in GovernorUnavailable::ALL {
         unavailable_governor_scenario(unavailable, &[false, true]).await;
@@ -619,14 +619,14 @@ async fn unavailable_governor_recovers_in_one_pass() {
 
 // A governor retry after an explicit escalation must not revisit the Bosun
 // rung that the supervisor already consumed, even across a restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unavailable_governor_preserves_consumed_bosun_rung() {
     // The work's bosun is latent, a seat no session holds yet: it is available to supervise.
     let mut workflow = supervised_workflow();
     workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("bosun"));
     let case = supervised_case(workflow, &[("governor", 1, ConvoyPhase::Active)]).await;
     let delivery = case.delivery.clone();
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     sync_work_rows(&case).await;
     case.judge(&case.wake, now).await;
     assert_eq!(case.status().await.stalled.expect("stall").rung, StallRung::Bosun);
@@ -666,7 +666,7 @@ async fn unavailable_governor_preserves_consumed_bosun_rung() {
 // Two crews that declare before the judge runs each climb their own ladder: each gets its own
 // supervision message from the latent bosun, and each escalates to the governor once its own
 // bosun row times out. Neither seat's stall replaces or restarts the other's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_declared_seats_climb_their_own_ladders() {
     let mut workflow = supervised_workflow();
     workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("reviewer"));
@@ -677,7 +677,7 @@ async fn two_declared_seats_climb_their_own_ladders() {
     bosun.promise_exclusions = vec![PromiseKind::DecisionLedger];
     workflow.vessels[0].crew.push(bosun);
     let case = supervised_case(workflow, &[("governor", 1, ConvoyPhase::Active)]).await;
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let work = case.work.clone();
     case.note(|status| {
         let (reason, disposition) = (flotilla_resources::StallReason::Scope, Some(flotilla_resources::StallProposedDisposition::Fail));
@@ -755,9 +755,9 @@ async fn two_declared_seats_climb_their_own_ladders() {
 
 // Two unable rows at once, about two seats, stall both: each seat's stall is judged from its own
 // row and evidence, and a later tick replaces neither.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_unable_rows_stall_both_seats() {
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let case = coder_beside_governor(false, Some(TerminalAttentionState::NeedsInput), now).await;
     observe_actor_source(&case, &case.wake, TerminalAttentionState::NeedsInput, TerminalAttentionSource::Hook, now).await;
     let status = case.status().await;
@@ -782,10 +782,10 @@ async fn two_unable_rows_stall_both_seats() {
 
 // Explicit escalation by the last governor consumes the whole policy.
 // Legacy cursor recovery must not send the stall back to that governor.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn governor_escalation_exhausts_default_policy_once() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     case.note(|status| {
         let mut condition = status.stalls.oldest().cloned().expect("stall");
         condition.supervisor = None;
@@ -795,7 +795,7 @@ async fn governor_escalation_exhausts_default_policy_once() {
     })
     .await;
     for _ in 0..2 {
-        case.judge(&case.wake, Utc::now()).await;
+        case.judge(&case.wake, flotilla_resources::clock::now()).await;
         let stalled = case.status().await.stalled.expect("stall");
         assert_eq!(stalled.rung, StallRung::Operator);
         assert!(stalled.supervision_exhausted);
@@ -815,14 +815,14 @@ fn generated_unavailable_governor_recovers(tc: hegel::TestCase) {
     let unavailable = GovernorUnavailable::ALL[tc.draw(gs::integers::<usize>().min_value(0).max_value(GovernorUnavailable::ALL.len() - 1))];
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
     let restarts = (0..steps).map(|_| tc.draw(gs::booleans())).collect::<Vec<_>>();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(unavailable_governor_scenario(unavailable, &restarts));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_work_routes_to_live_governor_after_abandoned_generation() {
     let case = project_supervision_case(&[("governor-one", 1, ConvoyPhase::Abandoned), ("governor-two", 2, ConvoyPhase::Active)]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, case.governor("governor-two"));
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, case.governor("governor-two"));
@@ -830,7 +830,7 @@ async fn stalled_work_routes_to_live_governor_after_abandoned_generation() {
 
 // A governor homed on another daemon must receive the escalation in the same
 // pass that assigns its rung; replica visibility alone is not delivery.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replicated_governor_receives_stall_in_one_pass() {
     let case = project_supervision_case(&[]).await;
     // The governors are another daemon's, heard here as its log arrives; the older one is the
@@ -840,7 +840,7 @@ async fn replicated_governor_receives_stall_in_one_pass() {
     let governor = governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
     governor_at(&remote, "newer-unowned-governor", None, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert_eq!(case.status().await.stalled.expect("stall").supervisor.expect("supervisor").convoy, governor);
     let requests = case.delivery.requests.lock().expect("deliveries");
     assert_eq!(requests.len(), 1, "remote governor must receive its escalation");
@@ -853,10 +853,10 @@ async fn replicated_governor_receives_stall_in_one_pass() {
 
 // Supervision commands must preserve identifiers containing shell metacharacters.
 // Formatting glue: spaces and an apostrophe exercise the shared shell quoting helper.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stall_supervision_commands_quote_role_and_vessel_identifiers() {
     let case = project_supervision_case(&[]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let source = case.convoy().await;
     let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     let leaf = condition.leaves.first_mut().expect("actor leaf");
@@ -872,10 +872,10 @@ async fn stall_supervision_commands_quote_role_and_vessel_identifiers() {
 
 // #2592: a non-actor stall retains convoy identity and evidence, without
 // fabricating role/vessel supervision commands for an unknown actor.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unattributed_stall_brief_preserves_identity_without_inventing_commands() {
     let case = project_supervision_case(&[]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let source = case.convoy().await;
     let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     condition.leaves.clear();
@@ -887,10 +887,10 @@ async fn unattributed_stall_brief_preserves_identity_without_inventing_commands(
     assert!(!brief.contains("flotilla crew supervise"), "{brief}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_work_without_live_governor_names_reason_at_operator_rung() {
     let case = project_supervision_case(&[("governor-one", 1, ConvoyPhase::Abandoned)]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.rung, StallRung::Operator);
     assert!(!stalled.supervision_exhausted);
@@ -903,36 +903,36 @@ async fn stalled_work_without_live_governor_names_reason_at_operator_rung() {
     assert!(case.delivery.requests.lock().expect("deliveries").is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_work_prefers_governor_owned_by_ensure_over_higher_live_generation() {
     let case = project_supervision_case(&[("governor-three", 3, ConvoyPhase::Active)]).await;
     // The standing role's generation is older than an unensured governor at work.
     let owned = governor_at(&case.home, "governor-two", Some("wheelhouse-governor"), 2).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, owned);
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, owned);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_work_names_missing_governor_crew_at_operator_rung() {
     let case = project_supervision_case(&[]).await;
     // A governor whose workflow crews no governor seat is a governor without its crew.
     admit_governor(&case, "governor-two", 2, "deputy").await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.rung, StallRung::Operator);
     assert!(stalled.evidence.contains("no live governor crew for project wheelhouse"), "{}", stalled.evidence);
     assert!(case.delivery.requests.lock().expect("deliveries").is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_generation() {
     let case = project_supervision_case(&[("governor-two", 2, ConvoyPhase::Active), ("governor-three", 3, ConvoyPhase::Active)]).await;
     // The standing role's only generation has ended.
     let ended = governor_at(&case.home, "governor-one", Some("wheelhouse-governor"), 1).await;
     case.home.end(&case.backend, &ended, ConvoyPhase::Abandoned).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, case.governor("governor-three"));
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, case.governor("governor-three"));
@@ -940,20 +940,20 @@ async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_gene
 
 // A busy screen gone stale is no evidence the crew is dead. (A session that ended is the seat's
 // Interrupted, which `interrupted_stalls` covers.)
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_busy_screen_does_not_stall() {
     let case = idle_nudge_scenario().await;
-    let stale = Utc::now() - TerminalAttention::FRESH_FOR - chrono::Duration::seconds(1);
+    let stale = flotilla_resources::clock::now() - TerminalAttention::FRESH_FOR - chrono::Duration::seconds(1);
     observe_session(
         &case.home,
         "resumed-coder",
         Some(TerminalAttention { state: TerminalAttentionState::Working, source: TerminalAttentionSource::Screen, as_of: stale }),
     );
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert!(case.status().await.stalled.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -1027,7 +1027,7 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
 
 // #2499: Landing keeps its exit gates while the observed maker waits at a
 // known forge deadline. Only an expired deadline without recovery can stall.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
     struct LimitedSource(ObservationError);
     #[async_trait]
@@ -1037,7 +1037,7 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
         }
     }
     let (backend, home) = engine_backend().await;
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let retry_at = now + chrono::Duration::seconds(60);
     let error = {
         let limit =
@@ -1109,7 +1109,7 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
     for convoy in objects.values() {
         caught_up(&wake, convoy).await;
     }
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     wake.judge_stalls_at("flotilla", &objects, now).await.expect("bootstrap");
     let before = home.convoys.keyed_gets().convoys;
     let (judged, reads) = flotilla_store::load_metrics::measure(wake.judge_stalls_at("flotilla", &objects, now)).await;
@@ -1121,7 +1121,7 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
 // Behaviour: a stall judgement reads each crew seat's messages as the engine holds them: it
 // loads each seat's message once, converts none to the old shape, and gets no convoy record to
 // spell their receivers.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_judgement_reads_seat_messages_without_converting_them() {
     assert_eq!(read_by_one_judgement(5).await, (6, 0, 0), "six seats' messages are loaded, and none converted");
     assert_eq!(read_by_one_judgement(60).await, (61, 0, 0), "sixty-one seats' messages are loaded, and none converted");
@@ -1131,7 +1131,7 @@ async fn a_judgement_reads_seat_messages_without_converting_them() {
 // backing-store reads, including indirect supervisor routing reads. (The read counter wraps the
 // resource backend: the launches' engine reads are not counted, the Project and Message reads
 // of routing are.)
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn steady_state_stall_judgements_do_not_read_the_store() {
     use flotilla_store_testkit::ReadCountsBackendExt;
     let (backend, home) = engine_backend().await;
@@ -1155,7 +1155,7 @@ async fn steady_state_stall_judgements_do_not_read_the_store() {
     for convoy in objects.values() {
         caught_up(&wake, convoy).await;
     }
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     wake.judge_stalls_at("flotilla", &objects, now).await.expect("bootstrap");
     let before = counted.read_snapshot();
     for _ in 0..64 {
@@ -1168,7 +1168,7 @@ async fn steady_state_stall_judgements_do_not_read_the_store() {
 // #3045: the leaf engine's steady state is served by watch views. After one
 // bootstrap pass, reconcile passes that observe convoy changes delivered by
 // watches read no store, on any task: views refresh from events.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaf_engine_steady_state_reconcile_reads_no_store() {
     use flotilla_store_testkit::ReadCountsBackendExt;
     let (backend, home) = engine_backend().await;
@@ -1245,7 +1245,7 @@ async fn stall_message_scenario(repeat_report: bool, restart: bool) {
     designate_fleet(&case.backend, "flotilla").await;
     let delivery =
         Arc::new(InboxDelivery(EngineMessagesHome::open_reading("home", "flotilla", &case.backend, Arc::clone(case.home.convoys.reads()))));
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let stale_objects = case.objects().await;
     let mut wake = case.wake.clone();
     for step in 0..3 {
@@ -1284,7 +1284,7 @@ async fn stall_message_scenario(repeat_report: bool, restart: bool) {
     assert_eq!(delivery.0.views().await.expect("inbox").len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_stall_reports_publish_one_supervisor_message() {
     for restart in [false, true] {
         stall_message_scenario(true, restart).await;
@@ -1292,7 +1292,7 @@ async fn repeated_stall_reports_publish_one_supervisor_message() {
 }
 
 // A delayed convoy watch must not recreate an inferred episode at each tick.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_stall_snapshot_publishes_one_supervisor_message() {
     for restart in [false, true] {
         stall_message_scenario(false, restart).await;
@@ -1301,7 +1301,7 @@ async fn stale_stall_snapshot_publishes_one_supervisor_message() {
 
 // Only the launch's home may judge it. A caller map holding another home's launch, with a stall
 // in it, must not actuate it here or take it over.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     let remote_backend = ResourceBackend::new(InMemoryBackend::default());
@@ -1319,7 +1319,7 @@ async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
         launch.clone(),
         "work".into(),
         "coder".into(),
-        Utc::now(),
+        flotilla_resources::clock::now(),
         flotilla_resources::StallReason::Other,
         None,
         "needs decision".into(),
@@ -1327,7 +1327,7 @@ async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
     .apply(source.status.as_mut().expect("status"));
     let objects = HashMap::from([(launch.clone(), source)]);
     case.wake.sync_rows("flotilla", &objects).await.expect("old rows");
-    case.wake.judge_stalls_at("flotilla", &objects, Utc::now()).await.expect("judge obsolete caller map");
+    case.wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now()).await.expect("judge obsolete caller map");
     assert!(case.delivery.requests.lock().expect("requests").is_empty(), "a replica must never emit a supervision turn");
     let heard = replicas.get(&launch).await.expect("visible replica");
     assert!(heard.object.status.expect("status").stalled.is_none(), "judging must not note a stall on another home's launch");
@@ -1335,7 +1335,7 @@ async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
 
 // #3439: a handoff is an outstanding report even without a declared claim.
 // A Pending (available) role owes nothing and must remain exempt.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn claim_less_working_crew_stalls_with_actor_evidence() {
     for (phase, attention) in [
         (CrewWorkPhase::Working, TerminalAttentionState::Idle),
@@ -1347,7 +1347,7 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
         case.note(|status| status.crew_work.get_mut("work").expect("work").get_mut("coder").expect("crew").task_assigned = true).await;
         case.home.seat(&case.backend, &case.work, (&case.vessel, "work"), ("coder", "resumed-coder"), phase).await;
         sync_work_rows(&case).await;
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         for second in [0, 60, 120, 180, 900, 1800] {
             let at = now + chrono::Duration::seconds(second);
             if phase == CrewWorkPhase::Pending {
@@ -1375,14 +1375,14 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
 
 // Launching a claim-less role makes it Working, but does not assign
 // a task. Even repeated idle observations beyond grace must create no actor row.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn freshly_launched_claim_less_role_stays_unjudged() {
     let case = working_coder(claim_less_workflow()).await;
     resume_coder(&case);
     assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     sync_work_rows(&case).await;
     assert!(!actor_armed(&case).await, "launch alone must not arm an actor obligation");
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     for second in [0, 60, 120, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
         assert!(case.status().await.stalled.is_none());
@@ -1391,14 +1391,14 @@ async fn freshly_launched_claim_less_role_stays_unjudged() {
 
 // A crew that declares its own promise owes a report even without a workflow
 // claim or follow-up task. Narrowing launch eligibility must retain this case.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_launched_role_that_declares_a_promise_owes_a_report() {
     let case = working_coder(claim_less_workflow()).await;
     resume_coder(&case);
     coder_promise(&case, 1, PromiseState::Open).await;
     sync_work_rows(&case).await;
     assert!(actor_armed(&case).await);
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     for second in [0, 60, 120, 180, 900, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
     }
@@ -1407,13 +1407,13 @@ async fn a_launched_role_that_declares_a_promise_owes_a_report() {
 
 // Resolving an explicit stall with guidance assigns a report even if the role
 // was only launched before stalling. Silence after that resume must be judged.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resumed_explicit_stall_without_claim_still_owes_a_report() {
     let case = working_coder(claim_less_workflow()).await;
     resume_coder(&case);
     let work = case.work.clone();
     case.note(|status| {
-        let at = Utc::now();
+        let at = flotilla_resources::clock::now();
         flotilla_resources::ConvoyStatusPatch::MarkCrewStalled {
             convoy: work,
             vessel: "work".into(),
@@ -1439,7 +1439,7 @@ async fn resumed_explicit_stall_without_claim_still_owes_a_report() {
     .await;
     assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     sync_work_rows(&case).await;
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     for second in [0, 60, 120, 180, 900, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
     }
@@ -1450,7 +1450,7 @@ async fn resumed_explicit_stall_without_claim_still_owes_a_report() {
 // terminal promises alone owe nothing; tasks and completion conditions still do.
 // Every combination: duplicate promise counts including an empty history, each
 // state and each obligation, so every eligibility boundary is exercised.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn settlement_claim_arming_respects_exit_and_pending_promises() {
     for count in 0..=3usize {
         for standing in [false, true] {
@@ -1501,7 +1501,7 @@ async fn settlement_claim_arming_respects_exit_and_pending_promises() {
                         "standing={standing}, state={state:?}, count={count}, task={task}, completion={completion}, phase={phase:?}"
                     );
                     if !expected {
-                        let now = Utc::now();
+                        let now = flotilla_resources::clock::now();
                         for second in [0, 60, 120, 1800] {
                             observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
                         }
@@ -1522,7 +1522,7 @@ async fn settlement_claim_arming_respects_exit_and_pending_promises() {
 }
 
 // #3572: explicit stalls do not make standing roles owe settlement claims.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn standing_stalled_role_has_no_settlement_obligation() {
     let mut workflow = supervised_workflow();
     workflow.exit = None;
@@ -1541,7 +1541,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
     use hegel::generators as gs;
     // Repeat judgments on either side of the exact 15-minute boundary.
     let repeat = tc.draw(gs::integers::<i64>().min_value(1).max_value(60));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         // The work's second agent is latent: it awaits a handoff, not a launch.
         let mut workflow = supervised_workflow();
         workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("latent"));
@@ -1623,7 +1623,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
 }
 
 // A vessel the engine realises is launch progress: its Ready restarts the launch bound.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn engine_vessel_progress_resets_the_launch_bound() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -1678,10 +1678,10 @@ async fn engine_vessel_progress_resets_the_launch_bound() {
 }
 
 // Supervision has a crew or convoy subject, and only a recipient with an inbox awaits a reply.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn supervision_records_have_a_subject_and_operator_notices_expect_nothing() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let source = case.convoy().await;
     let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     assert_eq!(super::super::stalls::stall_subject(&source, &condition), case.coder());

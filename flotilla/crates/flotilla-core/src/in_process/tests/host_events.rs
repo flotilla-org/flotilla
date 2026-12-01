@@ -13,7 +13,7 @@ use flotilla_daemon_api::daemon::DaemonHandle;
 // Behaviour (#2255): context-free command lifecycle and intervening publications
 // reach all subscribers in call order, with their original payloads intact.
 // Glue: one call-through sequence covers these synchronous composition-root methods.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn event_publication_preserves_context_free_command_order() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"event-publication-test\"\n").expect("daemon config");
@@ -47,7 +47,7 @@ async fn event_publication_preserves_context_free_command_order() {
 
 // Behaviour (#2255): a spawned watch publishes start before initial/progress
 // events and cancellation finish after them, on the same event bus.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn event_publication_preserves_spawned_watch_order() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"event-publication-test\"\n").expect("daemon config");

@@ -110,7 +110,7 @@ fn a_session_never_requested_here_cannot_be_renewed() {
 // its writes are refused: sessions are requested and renewed through the terminal port. Its
 // live Vessel launch holds an ended session for its resume; once the vessel ends too, nothing
 // holds it and it retires: absent from the listing and from a read by name (#4421).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn old_store_reads_see_each_sessions_newest_launch() {
     use std::sync::Arc;
 
@@ -166,7 +166,7 @@ async fn old_store_reads_see_each_sessions_newest_launch() {
 // Behaviour (#3108): a session's view says when its environment cannot serve it, from the
 // Environment's own record: not ready while the launch waits on it, or ended under a running
 // launch (explained as the provider being unavailable; terminal_health's tests).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_sessions_view_explains_an_environment_that_cannot_serve_it() {
     use std::sync::Arc;
 
@@ -242,7 +242,7 @@ async fn next_version(
 // version past every version the ended launch was told at, though the new launch's own record has
 // been written once and the ended one three times: a view's version follows how far the log was
 // read, never the record it shows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_sessions_next_launch_moves_its_version_past_the_last() {
     use std::sync::Arc;
 
@@ -286,7 +286,7 @@ async fn a_sessions_next_launch_moves_its_version_past_the_last() {
 
 // Behaviour (#3108): the session listing a watcher reads keeps up with each change its passes
 // compose: a launch's edges, its environment's end, its next launch in its place, and its release.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_session_listing_follows_each_launch_and_its_environment() {
     use std::sync::Arc;
 
@@ -349,7 +349,7 @@ async fn the_session_listing_follows_each_launch_and_its_environment() {
 // passed reads it as published: it reads no store, so it waits on no pass. A writer still reads its
 // commit back at its next read, without waiting for any follower, and an observation at the next
 // read after it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_listing_read_with_no_commit_since_the_last_pass_reads_no_store() {
     use std::sync::Arc;
 
@@ -408,7 +408,7 @@ async fn a_listing_read_with_no_commit_since_the_last_pass_reads_no_store() {
 // read is made the moment the store tells its listeners of a session's realise, as a watcher woken
 // by the commit reads, from a listener told before the views' own. It reads the session realised,
 // never the listing published before the realise.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
     use std::{
         sync::{mpsc, Arc, Mutex},

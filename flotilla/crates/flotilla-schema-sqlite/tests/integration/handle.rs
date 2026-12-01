@@ -32,6 +32,7 @@ fn each_hold_reports_as_a_read_or_a_write() {
     assert!(holds.iter().all(|hold| hold.wait == Duration::ZERO), "a free lock waits for nothing: {holds:?}");
 }
 
+// The handle times real lock holds, so the hold is a real thread's real sleep.
 #[test]
 fn a_hold_behind_another_reports_its_wait() {
     let (handle, holds) = timed();

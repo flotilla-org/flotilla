@@ -26,7 +26,7 @@ use flotilla_provisioning_testkit::other_home::OtherHome;
 use flotilla_resources::{
     engine_records::KindRecords, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Convoy,
     ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, DeclaredSubject, HostSpec, HostStatus, InputMeta, IssueSourceBindingSpec, Observation,
-    ObservedChangeRequestState, ProjectSpec, SystemClock, ENSURED_FROM_ANNOTATION,
+    ObservedChangeRequestState, ProjectSpec, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
@@ -154,7 +154,7 @@ struct RemoteObserver {
 impl RemoteObserver {
     async fn open(daemon: Arc<Service>) -> Self {
         let home = OtherHome::open("remote");
-        let heartbeat = HostStatus { heartbeat_at: Some(chrono::Utc::now()), ..Default::default() };
+        let heartbeat = HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
         home.host("remote", &HostSpec { display_name: "remote".into(), ..Default::default() }, Some(&heartbeat)).await;
         let source = IssueSource { service: "github.com".into(), scope: "org/platform".into() };
         let project = ProjectSpec::builder()
@@ -164,7 +164,8 @@ impl RemoteObserver {
             .build();
         home.project("platform", &Default::default(), &Default::default(), &project).await;
         home.replicate_to(&daemon);
-        let records = EngineObservations::open(Arc::clone(home.service()), Arc::new(SystemClock)).expect("remote observations");
+        let records = EngineObservations::open(Arc::clone(home.service()), Arc::new(flotilla_store_testkit::PausedClock::start()))
+            .expect("remote observations");
         Self { home, records, daemon }
     }
     async fn observe(&self, title: &str, time: i64) {
@@ -283,13 +284,13 @@ async fn lifecycle(forward: Option<WheelhouseHttpSink>) {
     assert_eq!(query_state.subscribed_queries(), baseline_queries, "reconnect cleanup releases named query demand");
     runtime.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_real_daemon_subject_lifecycle() {
     lifecycle(None).await;
 }
 
 // Run against a disposable current Wheelhouse ingress fixture, never production.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "requires a disposable Wheelhouse ingress fixture"]
 async fn connector_real_wheelhouse_ingress() {
     let socket = std::env::var("FLOTILLA_TEST_WHEELHOUSE_SOCKET").expect("isolated ingress socket");

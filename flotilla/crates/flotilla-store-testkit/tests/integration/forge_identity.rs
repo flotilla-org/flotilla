@@ -86,7 +86,7 @@ fn path_prefixed_forges_claim_only_their_own_repositories() {
     assert_ne!(lab_repo.key(), stage_repo.key());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn path_prefixed_forge_declarations_share_a_host() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     for (id, prefix) in [("lab", "lab"), ("stage", "stage")] {
@@ -98,7 +98,7 @@ async fn path_prefixed_forge_declarations_share_a_host() {
     assert_eq!(backend.definitions::<Forge>("flotilla").list().await.expect("forges").len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forge_definition_is_visible_from_a_replica() {
     let source_root = flotilla_protocol::NodeId::new("source");
     let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(source_root.clone());
@@ -109,12 +109,16 @@ async fn forge_definition_is_visible_from_a_replica() {
         .await
         .expect("forge");
     let snapshot = source.using::<Forge>("flotilla").list().await.expect("source forges");
-    destination.replica_writer::<Forge>(source_root, "flotilla").replace(&snapshot, chrono::Utc::now()).await.expect("replicate forges");
+    destination
+        .replica_writer::<Forge>(source_root, "flotilla")
+        .replace(&snapshot, flotilla_store_testkit::fixed_now())
+        .await
+        .expect("replicate forges");
     let replica = destination.definitions::<Forge>("flotilla").get("flotilla-lab").await.expect("replicated forge");
     assert_eq!(replica.spec, lab());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn malformed_forge_definition_is_rejected_when_authored() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let forges = backend.definitions::<Forge>("flotilla");

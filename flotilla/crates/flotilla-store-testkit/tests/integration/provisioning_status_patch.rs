@@ -19,7 +19,7 @@ fn host_status_patch_updates_heartbeat_snapshot() {
     HostStatusPatch::Heartbeat {
         description: None,
         capabilities: [("docker".to_string(), serde_json::Value::Bool(true))].into_iter().collect(),
-        heartbeat_at: Utc::now(),
+        heartbeat_at: flotilla_store_testkit::fixed_now(),
         ready: true,
         daemon_generation: None,
         protocol_fingerprint: Some("wire-fingerprint".to_string()),
@@ -61,7 +61,7 @@ fn host_status_patch_updates_heartbeat_snapshot() {
     assert!(status.conditions.is_empty(), "successful acquisition should clear the condition");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn heartbeat_patch_preserves_independent_status_after_another_writer_updates_it() {
     let observed_at = Utc.with_ymd_and_hms(2026, 9, 30, 12, 40, 0).single().expect("valid timestamp");
     let hosts = ResourceBackend::new(InMemoryBackend::default()).using::<Host>("flotilla");
@@ -264,7 +264,7 @@ fn heartbeat_description_has_one_availability_authority(tc: hegel::TestCase) {
     let patch = HostStatusPatch::Heartbeat {
         description: Some(Box::new(summary.clone())),
         capabilities,
-        heartbeat_at: Utc::now(),
+        heartbeat_at: flotilla_store_testkit::fixed_now(),
         ready: true,
         daemon_generation: None,
         protocol_fingerprint: None,

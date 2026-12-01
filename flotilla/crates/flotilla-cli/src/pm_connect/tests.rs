@@ -75,6 +75,10 @@ fn awareness_node() -> AwarenessNode {
         .build()
 }
 
+fn fixed_now() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp")
+}
+
 fn mint() -> FlotillaRecipes {
     FlotillaRecipes::new("flotilla")
 }
@@ -183,7 +187,7 @@ fn rebuild_prefers_awareness_transport_when_available() {
         patches.iter().any(|patch| patch.target == independent_entity("scratch")),
         "removing the last awareness node restores raw fallback"
     );
-    assert_incremental_matches_full(&state, chrono::Utc::now());
+    assert_incremental_matches_full(&state, fixed_now());
 }
 
 struct RecordingSink {
@@ -855,7 +859,7 @@ fn linked_subject_convoy() -> ConvoyRow {
         .build()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_bootstraps_replicated_subjects_and_publishes_watch_updates() {
     let daemon = Arc::new(MockDaemon::new(vec![DaemonEvent::ResultSet(Box::new(ResultSet {
         seq: 1,
@@ -903,7 +907,7 @@ async fn connector_bootstraps_replicated_subjects_and_publishes_watch_updates() 
 
 // Configuration changes must invalidate both the definition snapshot and per-source
 // aliases. Removing the last source input releases its cached resolution.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_refreshes_configuration_and_retires_source_aliases() {
     use flotilla_resources::{
         Forge, ForgeKind, ForgeSpec, InputMeta, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, Repository,
@@ -968,7 +972,7 @@ async fn connector_refreshes_configuration_and_retires_source_aliases() {
     let patches = state.rebuild(&mint());
     let facts = patches.iter().find(|patch| patch.target == target).expect("request entity");
     assert_eq!(facts.set["display.label"].value, MetadataValue::text("f!42"));
-    let now = chrono::Utc::now();
+    let now = fixed_now();
     assert_incremental_matches_full(&state, now);
     assert_eq!(state.resources.cached_source_count(), 1);
 
@@ -1099,7 +1103,7 @@ fn connector_orders_replica_observations_by_time_then_authority() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_watch_end_and_error_cancel_siblings_before_snapshot_restart() {
     for result in [CommandValue::Ok, CommandValue::Error { message: "transient watch error".into() }] {
         let daemon = Arc::new(MockDaemon::new(vec![convoys_set(1)]));
@@ -1132,7 +1136,7 @@ async fn connector_watch_end_and_error_cancel_siblings_before_snapshot_restart()
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_partial_watch_failure_cancels_admitted_watches_before_retry() {
     let daemon = Arc::new(MockDaemon::new(vec![convoys_set(1)]));
     *daemon.list_failure.lock().expect("list failure") = Some("forges".into());
@@ -1171,7 +1175,7 @@ fn connector_clock_expires_landed_subjects_without_resource_updates() {
 
 // #2523: the real connector must keep the daemon's merged resource watches alive.
 // This uses the actual daemon command consumer, which rejects replica cursor resume.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connector_real_daemon_stays_subscribed() {
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
@@ -1208,7 +1212,7 @@ async fn connector_real_daemon_stays_subscribed() {
 
 // #2523: a deterministic daemon refusal must be reported after one connection,
 // rather than republishing the catalog indefinitely. Use the real watch handler.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reconnect_loop_bounds_real_unsupported_watch_errors() {
     use flotilla_client::resource::{ResourceClient, ResourceWatchRequest};
     use flotilla_core::in_process::InProcessDaemon;
@@ -1254,7 +1258,7 @@ async fn reconnect_loop_bounds_real_unsupported_watch_errors() {
 // #3108: an include-replicas watch of an engine-served kind resumes across a reconnect from the
 // cursor its bookmark carried: the reconnected watch names first the change made while the
 // connector was away, without a snapshot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reconnect_resumes_an_include_replicas_watch_from_its_cursor() {
     use flotilla_client::resource::{ResourceClient, ResourceWatchRequest};
     use flotilla_core::in_process::InProcessDaemon;
@@ -1352,7 +1356,7 @@ async fn reconnect_resumes_an_include_replicas_watch_from_its_cursor() {
 
 // #3108: a watch sends a bookmark after each batch of changes. Dropped after one, it resumes from
 // that bookmark with no snapshot, naming only what changed after it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_watch_dropped_after_a_batch_resumes_from_its_bookmark() {
     use flotilla_client::resource::{ResourceClient, ResourceWatch, ResourceWatchRequest};
     use flotilla_core::in_process::InProcessDaemon;
@@ -1437,7 +1441,7 @@ async fn a_watch_dropped_after_a_batch_resumes_from_its_bookmark() {
 // #2523: namespaces newly appearing in the named-query graph bootstrap their
 // existing replica observations and then deliver changes/removals on the same
 // actual daemon watch. Query rows are the input seam; resource consumers are real.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
@@ -1539,7 +1543,7 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
 
 // The initial watch snapshot can span envelopes; only its bookmark admits a
 // complete bootstrap. The daemon/socket boundary double fragments both records.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bootstrap_collects_snapshot_fragments_through_bookmark() {
     let daemon = Arc::new(MockDaemon::new(vec![]));
     let mut snapshot = subject_envelope();
@@ -1560,7 +1564,7 @@ async fn bootstrap_collects_snapshot_fragments_through_bookmark() {
 
 // A live event before the bootstrap bookmark violates the daemon contract and
 // must fail explicitly rather than silently treating it as a complete snapshot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bootstrap_rejects_live_events_before_bookmark() {
     for record_type in [flotilla_protocol::ResourceRecordType::Modified, flotilla_protocol::ResourceRecordType::Deleted] {
         let daemon = Arc::new(MockDaemon::new(vec![]));
@@ -2058,7 +2062,7 @@ async fn lagged_watch_replaces_only_its_scope() {
 
 // #3108: a lagged watch resumes from its newest bookmark where the daemon serves it, keeping its
 // scope's records rather than rebuilding them from a snapshot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lagged_watch_resumes_from_its_bookmark() {
     let mut convoy = linked_subject_convoy();
     convoy.resource.namespace = "other".into();
@@ -2165,7 +2169,7 @@ fn projection_work_tracks_changed_keys_instead_of_catalog_size() {
     for count in [1, 8, 1_000] {
         for aware in [false, true] {
             let mut state = ConnectorState::default();
-            let now = chrono::Utc::now();
+            let now = fixed_now();
             let rows: Vec<_> = (0..count)
                 .map(|index| {
                     let mut row = linked_subject_convoy();
@@ -2237,7 +2241,7 @@ fn projection_work_tracks_changed_keys_instead_of_catalog_size() {
 // bridge must split components and retract only the removed contributor.
 #[test]
 fn shared_subject_updates_and_component_splits_match_full_projection() {
-    let now = chrono::Utc::now();
+    let now = fixed_now();
     let mut state = ConnectorState::default();
     let first = linked_subject_convoy();
     let mut second = first.clone();
@@ -2293,7 +2297,7 @@ fn one_changed_session_mints_one_recipe_at_fleet_scale() {
     for count in [1, 1_000, 10_000] {
         let mut state = ConnectorState::default();
         let recipes = CountingMint { inner: mint(), calls: AtomicUsize::new(0) };
-        let now = chrono::Utc::now();
+        let now = fixed_now();
         state.apply_event(&independents_set(
             1,
             (0..count).map(|index| independent_row(&format!("session-{index}"), SessionPhase::Running)).collect(),
@@ -2322,7 +2326,7 @@ fn duplicate_snapshot_keys_keep_the_last_row() {
 
 // A connection snapshot replaces both the PM and the acknowledged local mirror;
 // prior facts cannot survive merely because reassertion has no unset list.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn first_connection_snapshot_matches_the_projected_catalog() {
     let connector = Connector::default();
     let mut state = ConnectorState { catalog: connector.catalog.clone(), ..ConnectorState::default() };
@@ -2338,7 +2342,7 @@ async fn first_connection_snapshot_matches_the_projected_catalog() {
 
 // Setup failure leaves the current and unstarted namespaces pending. Production
 // session failure also cancels partial watches before rebuilding fresh state.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_watch_setup_preserves_unfinished_namespaces() {
     let daemon = Arc::new(MockDaemon::new(vec![]));
     *daemon.list_failure.lock().expect("failure") = Some("forges".into());
@@ -2509,6 +2513,7 @@ fn issue_entity(service: &str, scope: impl AsRef<str>, number: impl AsRef<str>) 
 // #4401: the viewer's Bindings are what its own Tender instance lists: a publication it carries is
 // listed reachable under its identity, one whose publisher is gone is not, and a viewer whose
 // Tender does not answer says so.
+// Real unix sockets to a real Tender daemon: the paused runtime cannot see that traffic, so it runs on real time.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_viewers_bindings_are_what_its_tender_instance_lists() {
@@ -2560,19 +2565,19 @@ fn a_change_in_the_viewers_bindings_reprojects_sessions_already_projected() {
     });
     state.apply_event(&independents_set(1, vec![row]));
     let session = |patches: Vec<MetadataPatch>| patches.into_iter().find(|patch| patch.target == independent_entity("scratch"));
-    let unbound = session(state.project_patches_at(&viewer, chrono::Utc::now(), None)).expect("projected");
+    let unbound = session(state.project_patches_at(&viewer, fixed_now(), None)).expect("projected");
     assert!(unbound.set.contains_key(KEY_PRIMARY_DIRECT_REASON), "{unbound:?}");
 
     let binding = |reachable| ViewerBinding { scope: "tender/f3e7".into(), name: "cleat/feta/default".into(), reachable };
     state.take_bindings(&bindings, Ok(vec![binding(Ok(()))]));
-    let bound = session(state.project_patches_at(&viewer, chrono::Utc::now(), None)).expect("re-projected once bound");
+    let bound = session(state.project_patches_at(&viewer, fixed_now(), None)).expect("re-projected once bound");
     assert_eq!(bound.set[KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE].value, MetadataValue::text("tender/f3e7"));
 
     state.take_bindings(&bindings, Ok(vec![binding(Ok(()))]));
-    assert!(session(state.project_patches_at(&viewer, chrono::Utc::now(), None)).is_none(), "an unchanged listing re-projects nothing");
+    assert!(session(state.project_patches_at(&viewer, fixed_now(), None)).is_none(), "an unchanged listing re-projects nothing");
 
     state.take_bindings(&bindings, Ok(vec![binding(Err("its publisher is unavailable".into()))]));
-    let gone = session(state.project_patches_at(&viewer, chrono::Utc::now(), None)).expect("re-projected once unavailable");
+    let gone = session(state.project_patches_at(&viewer, fixed_now(), None)).expect("re-projected once unavailable");
     assert!(gone.unset.contains(&KEY_PRIMARY_DIRECT_PUBLICATION_SCOPE.to_owned()), "{gone:?}");
     assert!(gone.set.contains_key(KEY_PRIMARY_DIRECT_REASON), "{gone:?}");
 }

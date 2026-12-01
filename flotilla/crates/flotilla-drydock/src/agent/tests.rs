@@ -1,4 +1,7 @@
 //! Flotilla's vessel handle over drydock's real agent and client.
+//!
+//! Tests that cross real unix sockets, TCP or sshd run in real time, so their `timeout` bounds are
+//! real: paused time would fire them while bytes are still in a socket.
 use super::*;
 use drydock_agent::{Agent, Client};
 use drydock_protocol::Platform;
@@ -577,7 +580,7 @@ async fn attach_viewer_disconnect_releases_guest_seat(agent: Arc<dyn TestAgent>)
 
 // Empty/invalid current images and an unreachable initial transport must fail
 // readiness, rather than reporting a container provisioned on Docker run alone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_hello_is_bounded() {
     let error = connect_current(
         || async { Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not started")) },
@@ -593,7 +596,7 @@ async fn missing_hello_is_bounded() {
 
 // An upgrade upload an earlier attempt left partial is resumed (drydock#124),
 // not refused: the next connect completes the upgrade promptly.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_partial_upgrade_upload_is_resumed() {
     let agent = MemoryAgent::new(true);
     let executable = agent.current.clone();
@@ -602,7 +605,7 @@ async fn a_partial_upgrade_upload_is_resumed() {
     first.create_upload(&digest, Some(executable.len() as u64), tokio::io::empty(), false).await.unwrap();
     drop(first);
 
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let client = connect_current(|| agent.open(), &Platform::current(), &executable, Duration::from_secs(30)).await.expect("resumed");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(!client.hello().boot_id.is_empty());

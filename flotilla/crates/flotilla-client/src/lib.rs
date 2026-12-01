@@ -1438,6 +1438,7 @@ mod spawn_lock_tests {
 
     // Two clients that both probe an absent socket must spawn exactly once,
     // then both complete the stateful handshake with that daemon (#152).
+    // Real threads: the supervisor's blocking barrier needs both clients running at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_clients_spawn_once_and_both_connect() {
         let (_dir, socket, config, state) = spawn_socket_paths();
@@ -1474,6 +1475,7 @@ mod spawn_lock_tests {
 
     // A losing client must remain pending while the winner holds the lock,
     // then connect to the winner's listener without invoking its spawner.
+    // Real time: the winner's lock is a file lock and the daemon a real socket, neither of which the runtime sees.
     #[tokio::test]
     async fn losing_client_waits_then_connects_without_spawning() {
         let (_dir, socket, config, state) = spawn_socket_paths();

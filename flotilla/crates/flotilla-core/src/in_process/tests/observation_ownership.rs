@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_config::ConfigStore;
@@ -56,7 +55,7 @@ impl ChangeRequestTracker for CountingForgeRequests {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     let mut temps = Vec::new();
     let mut daemons = Vec::new();
@@ -144,7 +143,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
 
     // Each daemon writes its own Host and heartbeats: only Hosts that have sent a
     // heartbeat are observer candidates.
-    let heartbeat = || HostStatus { heartbeat_at: Some(Utc::now()), ..HostStatus::default() };
+    let heartbeat = || HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ..HostStatus::default() };
     let own_hosts = daemons.iter().map(|daemon| daemon.local_host_id().unwrap().to_string()).collect::<Vec<_>>();
     for (index, daemon) in daemons.iter().enumerate() {
         let hosts = daemon.resource_backend().using::<ResourceHost>("flotilla");
@@ -223,7 +222,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
                     .condition_type("ForgeObservation")
                     .reason("Withdrawn")
                     .message("deliberate fleet observer handover")
-                    .observed_at(Utc::now())
+                    .observed_at(flotilla_resources::clock::now())
                     .value(flotilla_resources::ConditionValue::False)
                     .blocks_readiness(false)
                     // Explicit withdrawal must work independently of placement readiness.
@@ -267,7 +266,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
 
 // #2873: fresh forge facts accept only open/draft continuation; a PR-free
 // branch is valid, terminal requests require explicit reopening on the forge.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn continuation_resolves_branch_without_pr_and_refuses_terminal_pr() {
     use flotilla_protocol::{ChangeRequestStatus, ConvoyContinuation};
     let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;

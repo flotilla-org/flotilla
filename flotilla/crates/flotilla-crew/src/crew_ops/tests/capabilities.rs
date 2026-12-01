@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 
 use super::{fixture, shaped_fixture};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
     use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec, Message, MessageReference};
 
@@ -179,7 +179,7 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
 
 // A session launched before this tracker started holds a card it never saw: its first change is
 // a full card, and that card's receipt establishes a delta baseline. A restart starts again so.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unseen_session_gets_a_full_card_once_then_delivered_deltas() {
     use crate::crew_capabilities::{card_delta, observe_card, CapabilityCardTracker};
     use flotilla_resources::Message;
@@ -207,6 +207,7 @@ async fn an_unseen_session_gets_a_full_card_once_then_delivered_deltas() {
     assert!(!latest.spec.body.contains("known"));
     // A restarted tracker has no baseline: an unchanged refresh records one, and a change sends a
     // full card under a revision no earlier Message holds.
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let restarted = CapabilityCardTracker::with_message_path(crew.message_path.clone());
     observe_card(&backend, "flotilla", &session, second, &restarted).await.expect("unchanged");
     let third = "## Your capabilities\n### Credentials\n- changed after restart\n";
@@ -218,7 +219,7 @@ async fn an_unseen_session_gets_a_full_card_once_then_delivered_deltas() {
 
 // A source that fails after a successful delivery (daemon reconstruction gap) must leave the
 // published observation untouched: refresh errors rather than publishing an empty card.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failing_source_never_publishes_an_empty_card() {
     use crate::crew_capabilities::{refresh_cards, CapabilityCardTracker, CardScope};
     use flotilla_capability_contract::{CredentialCapability, SessionCapabilitySource};
@@ -279,7 +280,7 @@ async fn failing_source_never_publishes_an_empty_card() {
 
 // Behaviour (#3108): a convoy's end sends its crew no card. Its teardown closes the bindings a card
 // names while its sessions still run, and a card sent then would wait at a seat no one consumes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_ended_convoys_crew_is_sent_no_card() {
     use crate::crew_capabilities::{refresh_cards, CapabilityCardTracker, CardScope};
     use flotilla_capability_contract::{CredentialCapability, SessionCapabilitySource};
@@ -321,7 +322,7 @@ async fn an_ended_convoys_crew_is_sent_no_card() {
 }
 
 // Capability cards verify tools only once the engine has built the referenced image.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn image_capabilities_follow_engine_builds() {
     use flotilla_provisioning_testkit::{image_build_spec, Ending, EngineFixture};
     use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec};
@@ -404,7 +405,7 @@ async fn read_by_a_card_change(count: usize) -> (u64, u64) {
 
 // Behaviour: a card change loads only its pending notice, whatever else the crew holds, and
 // converts nothing (#3108).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_card_change_reads_its_notices_without_converting_them() {
     assert_eq!(read_by_a_card_change(5).await, (1, 0), "five other messages");
     assert_eq!(read_by_a_card_change(60).await, (1, 0), "sixty other messages");

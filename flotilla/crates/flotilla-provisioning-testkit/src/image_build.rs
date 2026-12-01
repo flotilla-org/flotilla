@@ -13,7 +13,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use flotilla_engine_store::{open_home, StoreLog};
 use flotilla_environment::environment::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageDeliveryTarget, SecretFile},
@@ -41,7 +40,7 @@ use flotilla_resources::{
     image_build_records::{ImageBuildRecord, ImageBuildRecords},
     image_identity,
     lifecycle_reads::LifecycleReads,
-    Clock, HostImageAction, HostSpec, ImageBuildCapacity, ImageBuildFailure, ImageBuildFailureClass, ImageBuildReservation, ImageBuildSpec,
+    HostImageAction, HostSpec, ImageBuildCapacity, ImageBuildFailure, ImageBuildFailureClass, ImageBuildReservation, ImageBuildSpec,
     ImageDelivery, ImageLayerProbe, ImageProbeOutcome,
 };
 use flotilla_schema::{Kind, NewChange, Ref, Timestamp};
@@ -226,18 +225,6 @@ impl ImageBuildMaterials for Materials {
     }
 }
 
-/// A clock that elapses with tokio's, so a paused test runtime skips the build backoff.
-struct TokioClock {
-    base: DateTime<Utc>,
-    start: tokio::time::Instant,
-}
-
-impl Clock for TokioClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.base + chrono::Duration::from_std(self.start.elapsed()).unwrap_or_default()
-    }
-}
-
 /// A builder on a real decided store: its Host record and observation, the image build port, the
 /// launcher and the ImageBuild controller over [`BuildService`] and [`Materials`].
 pub struct Builder {
@@ -327,7 +314,7 @@ impl Builder {
             HOST,
             WRAPPER,
         ));
-        let clock = Arc::new(TokioClock { base: Utc::now(), start: tokio::time::Instant::now() });
+        let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
         let controller = Controller::start(Arc::clone(&self.lifecycles), actuator, clock, Arc::clone(&self.service)).expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         self.tasks.push(tokio::spawn(launcher.run()));
@@ -417,7 +404,7 @@ pub fn write_host(store: &StoreHandle, home: &str, host: &str, architecture: &st
     let observation = HostObservation { architecture: Some(architecture.to_owned()), ..Default::default() };
     let mut store = store.lock().expect("store");
     let mut write = store.write().expect("write");
-    let change = write.open_change(&NewChange::new("probe", Timestamp::from_datetime(&Utc::now()))).expect("change");
+    let change = write.open_change(&NewChange::new("probe", Timestamp::from_datetime(&flotilla_resources::clock::now()))).expect("change");
     match write.resolve(<HostRecord as Kind>::CODE, host, home).expect("resolve") {
         Some(id) => {
             let current = write.load::<HostRecord>(id).expect("load").expect("held");
@@ -503,7 +490,9 @@ impl ImageBuildFixture {
     pub fn launch(&self, name: &str) {
         let spec = self.builds.demanded(name).expect("read").expect("demanded");
         let demand = demand_of(&spec, Ref::new(spec.host_ref.clone(), self.home.clone())).expect("demand");
-        self.lifecycles.request(name, launch_of(name, &demand), Timestamp::from_datetime(&Utc::now())).expect("launch");
+        self.lifecycles
+            .request(name, launch_of(name, &demand), Timestamp::from_datetime(&flotilla_resources::clock::now()))
+            .expect("launch");
     }
 
     /// Demands `spec` and launches it here, returning the build.
@@ -547,6 +536,6 @@ impl ImageBuildFixture {
     }
 
     fn step(&self, launch: &str, step: Step) {
-        self.lifecycles.step(launch, &step, Timestamp::from_datetime(&Utc::now())).expect("image build step");
+        self.lifecycles.step(launch, &step, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("image build step");
     }
 }

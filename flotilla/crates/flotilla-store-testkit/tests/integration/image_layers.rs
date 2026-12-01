@@ -1,7 +1,6 @@
 use flotilla_store_memory::InMemoryBackend;
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     image_identity, resolve_image, EnvironmentStatus, FulfilmentGrant, FulfilmentImage, ImageCatalogue, ImageLayer, ImageLayerSource,
@@ -58,7 +57,7 @@ fn previous_generation_decodes_but_new_writes_use_current_shape() {
 // inert for resolution, and identity survives the stored round trip.
 #[rstest]
 #[case::memory(ResourceBackend::new(InMemoryBackend::default()))]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn layer_definition_contract(#[case] backend: ResourceBackend) {
     let layers = backend.definitions::<ImageLayer>("flotilla");
     let base = layer("base-ubuntu", ImageLayerTier::Base, &["os:ubuntu"]);
@@ -101,7 +100,7 @@ async fn layer_definition_contract(#[case] backend: ResourceBackend) {
 
 // Behaviour: admission resolves against the replica-inclusive catalogue, so a
 // layer authored on another root is selectable here with the same identity.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replicated_layers_resolve_with_the_authored_identity() {
     let local = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
     let remote = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-b"));
@@ -119,7 +118,7 @@ async fn replicated_layers_resolve_with_the_authored_identity() {
     }
     local
         .replica_writer::<ImageLayer>(NodeId::new("root-b"), "flotilla")
-        .replace(&remote.using::<ImageLayer>("flotilla").list().await.expect("list"), Utc::now())
+        .replace(&remote.using::<ImageLayer>("flotilla").list().await.expect("list"), flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate");
     let merged = local.definitions::<ImageLayer>("flotilla").list().await.expect("merged definitions");

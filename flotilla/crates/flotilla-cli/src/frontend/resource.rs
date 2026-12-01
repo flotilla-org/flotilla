@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fulfilment_kind_cli_apply_pinned_rows() {
         for target in 0..=2 {
             fulfilment_kind_cli_apply_scenario(target).await;

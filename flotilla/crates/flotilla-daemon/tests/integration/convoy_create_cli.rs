@@ -119,7 +119,7 @@ async fn await_command_result(rx: &mut tokio::sync::broadcast::Receiver<DaemonEv
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn builtin_workflow_templates_are_readable_at_startup() {
     let (_daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let templates = backend.definitions::<WorkflowTemplate>("flotilla");
@@ -156,7 +156,7 @@ async fn builtin_workflow_templates_are_readable_at_startup() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn builtin_template_is_the_code_spec_at_dispatch() {
     let backend = engine_home_backend();
     let templates = backend.clone().definitions::<WorkflowTemplate>("flotilla");
@@ -199,7 +199,7 @@ async fn builtin_template_is_the_code_spec_at_dispatch() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_create_command_creates_convoy_resource() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
 
@@ -260,7 +260,7 @@ async fn convoy_create_command_creates_convoy_resource() {
 
 // Admission freezes the placement before it admits the launch; a launch refused after that
 // releases what was frozen for it, since no convoy's teardown will.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_launch_releases_its_placement_snapshot() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
 
@@ -299,7 +299,7 @@ async fn a_refused_launch_releases_its_placement_snapshot() {
     assert_eq!(snapshots, Vec::<String>::new());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workflow_template_apply_creates_then_updates() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let templates = backend.using::<WorkflowTemplate>("flotilla");
@@ -349,7 +349,7 @@ async fn workflow_template_apply_creates_then_updates() {
 
 // Behaviour (#3824 layer 2a): applying a template under a built-in's name is refused with the
 // reason, and the built-in reads unchanged: nothing is stored for the built-in to shadow.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workflow_template_apply_refuses_a_built_in_name() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -373,7 +373,7 @@ async fn workflow_template_apply_refuses_a_built_in_name() {
     assert_eq!(read.spec, flotilla_resources::single_agent_workflow_spec());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workflow_template_apply_rejects_invalid_yaml() {
     let (daemon, _backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
@@ -392,7 +392,7 @@ async fn workflow_template_apply_rejects_invalid_yaml() {
     assert!(matches!(result, CommandValue::Error { .. }), "expected Error, got {result:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
     let (daemon, backend, _config, _runtime, _tmp) = start_sqlite_daemon(true).await;
     let mut rx = daemon.subscribe();

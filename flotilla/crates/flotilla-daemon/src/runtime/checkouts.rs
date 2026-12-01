@@ -440,9 +440,7 @@ mod tests {
 
     use flotilla_inbox::InboxBackend;
     use flotilla_provisioning_testkit::EngineBackend;
-    use flotilla_resources::{
-        FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, SystemClock, FLEET_DESIGNATION_NAME,
-    };
+    use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
     use flotilla_schema::Frozen;
     use flotilla_schema_sqlite::stream::Service;
     use flotilla_state_machines::machines::message::{MessageReference, MessageSpec, Relation};
@@ -482,7 +480,13 @@ mod tests {
         let service = Arc::new(
             Service::open(&dir.path().join("decided.sqlite"), HOME, flotilla_engine_store::registry().expect("registry")).expect("store"),
         );
-        Served::holding(Arc::new(MessagePrimitives::open(HOME, service, backend, Arc::new(SystemClock)).expect("primitives")), home)
+        Served::holding(
+            Arc::new(
+                MessagePrimitives::open(HOME, service, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
+                    .expect("primitives"),
+            ),
+            home,
+        )
     }
 
     /// The checkouts asked about, and the launch each is realised under.
@@ -526,7 +530,7 @@ mod tests {
     // Behaviour: the inspector answers each request in its inbox as it arrives, after inspecting
     // the subject checkout with the remote read the request asks for; a request for a checkout
     // not realised here is answered too.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_inspector_inspects_each_requests_subject_then_answers_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let primitives = primitives(&dir).await;

@@ -229,7 +229,7 @@ mod tests {
     // through GET /metrics without credentials after a dummy crew launches.
     // Real SQLite, controllers and router are used. The discovery testkit replaces
     // subprocesses at the OS boundary so no live forge or fleet is contacted.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dummy_fleet_metrics_scrape() {
         let dir = tempfile::tempdir().unwrap();
         let config = Arc::new(flotilla_config::ConfigStore::with_base(dir.path().to_path_buf()));

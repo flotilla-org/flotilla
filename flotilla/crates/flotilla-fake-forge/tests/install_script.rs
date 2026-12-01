@@ -8,7 +8,8 @@ use std::{
     process::{Command, Output},
 };
 
-use flotilla_fake_forge::{serve, Config, SystemClock};
+use flotilla_fake_forge::recorded::ManualClock;
+use flotilla_fake_forge::{serve, Config};
 use serde_json::Value;
 
 fn script() -> PathBuf {
@@ -66,7 +67,7 @@ async fn a_staged_install_serves_each_forge_over_tls() {
     }
     assert_ne!(config.forges["github"].token, config.forges["lab"].token, "each forge has its own token");
 
-    let forge = serve::build_forge(&config, std::sync::Arc::new(SystemClock)).expect("forge with seed");
+    let forge = serve::build_forge(&config, std::sync::Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))).expect("forge with seed");
     let running = serve::start(&config, forge).await.expect("serve");
     let client = client(&stage_dir.join("rehearsal-ca.pem"));
     for (mount, settings) in &config.forges {

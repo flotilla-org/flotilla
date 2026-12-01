@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
 use flotilla_resources::{
     Convoy, Host, HostSpec, HostStatus, InputMeta, IssueSource, OwnerReference, Project, ProjectRepositorySpec, ProjectSpec, RepositoryKey,
     Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, TerminalSessionIdentity, TerminalSessionPhase,
@@ -183,7 +182,7 @@ pub async fn assert_replica_read_view_contract(backend: ResourceBackend) {
     remote.create(&convoy_meta("untouched"), &convoy_spec("untouched-template")).await.expect("create untouched remote convoy");
     remote.create(&convoy_meta("local"), &convoy_spec("shadowed-template")).await.expect("create shadowed remote convoy");
     let remote_list = remote.list().await.expect("list remote convoy");
-    let synced_at = Utc::now();
+    let synced_at = crate::fixed_now();
 
     backend.replica_writer::<Convoy>(origin.clone(), "flotilla").replace(&remote_list, synced_at).await.expect("store remote replica");
 
@@ -258,7 +257,7 @@ pub async fn assert_replica_read_view_contract(backend: ResourceBackend) {
     new_generation.resource_version = "0".to_string();
     backend
         .replica_writer::<Convoy>(flotilla_protocol::NodeId::new("feta-root"), "flotilla")
-        .replace(&new_generation, Utc::now())
+        .replace(&new_generation, crate::fixed_now())
         .await
         .expect("replace origin generation");
     let cursor = backend
@@ -283,7 +282,7 @@ pub async fn assert_get_all_provenances_contract(backend: ResourceBackend) {
         source.using::<Convoy>(namespace).create(&convoy_meta("unrelated"), &convoy_spec(template)).await.expect("create unrelated");
         backend
             .replica_writer::<Convoy>(flotilla_protocol::NodeId::new(origin), namespace)
-            .replace(&source.using::<Convoy>(namespace).list().await.expect("source list"), Utc::now())
+            .replace(&source.using::<Convoy>(namespace).list().await.expect("source list"), crate::fixed_now())
             .await
             .expect("replicate source");
     }
@@ -299,7 +298,7 @@ pub async fn assert_get_all_provenances_contract(backend: ResourceBackend) {
         .replica_writer::<Convoy>(flotilla_protocol::NodeId::new("peer-a"), namespace)
         .replace(
             &flotilla_resources::ResourceList { items: vec![], resource_version: "0".to_string(), generation: Some("next".to_string()) },
-            Utc::now(),
+            crate::fixed_now(),
         )
         .await
         .expect("delete first replica");
@@ -312,7 +311,7 @@ pub async fn assert_replica_events_ignore_stale_writes_and_deletes_with_backend(
     let source = source_backend.using::<Convoy>("flotilla");
     let meta = convoy_meta("remote");
     let first = source.create(&meta, &convoy_spec("first")).await.expect("create source convoy");
-    let first_synced_at = Utc::now();
+    let first_synced_at = crate::fixed_now();
     let writer = backend.replica_writer::<Convoy>(origin, "flotilla");
     writer.apply(WatchEvent::Added(first.clone()), first_synced_at).await.expect("apply initial replica event");
 
@@ -357,7 +356,7 @@ pub async fn assert_replica_keeps_newer_resource_version_with_backend(backend: R
     let workflow =
         || async { backend.including_replicas::<Convoy>("flotilla").get("remote").await.expect("replica").object.spec.workflow_ref };
     let writer = backend.replica_writer::<Convoy>(origin, "flotilla");
-    let synced_at = Utc::now();
+    let synced_at = crate::fixed_now();
     writer.apply(WatchEvent::Added(newer.clone()), synced_at).await.expect("apply newer replica");
 
     let later = |seconds| synced_at + chrono::Duration::seconds(seconds);
@@ -389,7 +388,7 @@ pub async fn assert_missing_authority_delete_tombstones_replica_with_backend(bac
         .await
         .expect("create stale source object");
     let stale = source.using::<Convoy>("flotilla").list().await.expect("list stale source object");
-    backend.replica_writer::<Convoy>(origin.clone(), "flotilla").replace(&stale, Utc::now()).await.expect("seed stale replica");
+    backend.replica_writer::<Convoy>(origin.clone(), "flotilla").replace(&stale, crate::fixed_now()).await.expect("seed stale replica");
 
     let local = backend.using::<Convoy>("flotilla");
     let listed = local.list().await.expect("list empty authority store");
@@ -412,7 +411,7 @@ pub async fn assert_missing_authority_delete_tombstones_replica_with_backend(bac
     let mut replicas = backend.including_replicas::<Convoy>("flotilla").watch().await.expect("watch replica deletion");
     backend
         .replica_writer::<Convoy>(remote_origin.clone(), "flotilla")
-        .apply(WatchEvent::DeletedByName(tombstone.clone()), Utc::now())
+        .apply(WatchEvent::DeletedByName(tombstone.clone()), crate::fixed_now())
         .await
         .expect("replicate name deletion");
     assert!(matches!(replicas.next().await,
@@ -441,7 +440,7 @@ pub async fn assert_local_authority_shadows_self_origin_replica_with_backend(bac
         .expect("create stale self-origin host");
     backend
         .replica_writer::<Host>(local_root, "flotilla")
-        .replace(&stale_hosts.list().await.expect("list stale self-origin host"), Utc::now())
+        .replace(&stale_hosts.list().await.expect("list stale self-origin host"), crate::fixed_now())
         .await
         .expect("seed stale self-origin replica");
 
@@ -476,7 +475,7 @@ pub async fn assert_local_authority_shadows_self_origin_replica_with_backend(bac
     let stale = stale_hosts.get("local-host").await.expect("read stale self-origin host");
     backend
         .replica_writer::<Host>(flotilla_protocol::NodeId::new("local-root"), "flotilla")
-        .apply(WatchEvent::Modified(stale), Utc::now() + chrono::Duration::seconds(1))
+        .apply(WatchEvent::Modified(stale), crate::fixed_now() + chrono::Duration::seconds(1))
         .await
         .expect("relay newer stale self-origin host");
     assert!(
@@ -519,7 +518,7 @@ pub async fn assert_project_definition_edit_converges_with_backend(backend: Reso
     kiwi.definitions::<Project>("flotilla").apply(&meta, &project_spec("Widgets", "default")).await.expect("create Project on kiwi");
     let kiwi_log = kiwi.using::<Project>("flotilla").list().await.expect("list kiwi Project log");
     feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla")
-        .replace(&kiwi_log, Utc::now())
+        .replace(&kiwi_log, crate::fixed_now())
         .await
         .expect("replicate kiwi Project to feta");
 
@@ -538,7 +537,10 @@ pub async fn assert_project_definition_edit_converges_with_backend(backend: Reso
         .await
         .expect("edit kiwi-authored Project on feta");
     let feta_log = feta.using::<Project>("flotilla").list().await.expect("list feta Project log");
-    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&feta_log, Utc::now()).await.expect("replicate feta Project to kiwi");
+    kiwi.replica_writer::<Project>(feta_root, "flotilla")
+        .replace(&feta_log, crate::fixed_now())
+        .await
+        .expect("replicate feta Project to kiwi");
 
     let converged_on_kiwi = kiwi.definitions::<Project>("flotilla").get("widgets").await.expect("merged Project on kiwi");
     assert_eq!(converged_on_kiwi.spec.display_name, "Feta Widgets");
@@ -574,7 +576,10 @@ pub async fn assert_project_definition_causal_merge_with_backend(backend: Resour
 
     kiwi.definitions::<Project>("flotilla").apply(&meta, &project_spec("Widgets", "default")).await.expect("create Project baseline");
     let baseline = kiwi.using::<Project>("flotilla").list().await.expect("list Project baseline");
-    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, Utc::now()).await.expect("replicate baseline to feta");
+    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla")
+        .replace(&baseline, crate::fixed_now())
+        .await
+        .expect("replicate baseline to feta");
 
     kiwi.definitions::<Project>("flotilla")
         .apply(&meta, &project_spec("Kiwi Widgets", "default"))
@@ -588,11 +593,11 @@ pub async fn assert_project_definition_causal_merge_with_backend(backend: Resour
     let kiwi_log = kiwi.using::<Project>("flotilla").list().await.expect("list updated kiwi log");
     let feta_log = feta.using::<Project>("flotilla").list().await.expect("list updated feta log");
     kiwi.replica_writer::<Project>(feta_root.clone(), "flotilla")
-        .replace(&feta_log, Utc::now())
+        .replace(&feta_log, crate::fixed_now())
         .await
         .expect("replicate concurrent feta edit to kiwi");
     feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla")
-        .replace(&kiwi_log, Utc::now())
+        .replace(&kiwi_log, crate::fixed_now())
         .await
         .expect("replicate concurrent kiwi edit to feta");
 
@@ -621,7 +626,10 @@ pub async fn assert_project_definition_causal_merge_with_backend(backend: Resour
         .await
         .expect("resolve conflict by ordinarily writing an existing sibling");
     let resolved_log = feta.using::<Project>("flotilla").list().await.expect("list resolution");
-    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&resolved_log, Utc::now()).await.expect("replicate resolution to kiwi");
+    kiwi.replica_writer::<Project>(feta_root, "flotilla")
+        .replace(&resolved_log, crate::fixed_now())
+        .await
+        .expect("replicate resolution to kiwi");
 
     for merged in [
         kiwi.definitions::<Project>("flotilla").get("widgets").await.expect("resolved Project on kiwi"),
@@ -643,7 +651,7 @@ pub async fn assert_project_definition_optional_field_can_be_cleared_with_backen
 
     kiwi.definitions::<Project>("flotilla").apply(&meta, &original).await.expect("create Project with issue source");
     let baseline = kiwi.using::<Project>("flotilla").list().await.expect("list Project baseline");
-    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, Utc::now()).await.expect("replicate baseline");
+    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, crate::fixed_now()).await.expect("replicate baseline");
 
     let mut cleared = feta.definitions::<Project>("flotilla").get("widgets").await.expect("get replicated Project").spec;
     cleared.issue_source_bindings = Vec::new();
@@ -655,7 +663,7 @@ pub async fn assert_project_definition_optional_field_can_be_cleared_with_backen
     );
 
     let feta_log = feta.using::<Project>("flotilla").list().await.expect("list cleared Project log");
-    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&feta_log, Utc::now()).await.expect("replicate cleared Project");
+    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&feta_log, crate::fixed_now()).await.expect("replicate cleared Project");
     for merged in [
         kiwi.definitions::<Project>("flotilla").get("widgets").await.expect("cleared Project on kiwi"),
         feta.definitions::<Project>("flotilla").get("widgets").await.expect("cleared Project on feta"),
@@ -674,14 +682,14 @@ pub async fn assert_project_definition_edit_preserves_unrelated_conflict_with_ba
 
     kiwi.definitions::<Project>("flotilla").apply(&meta, &project_spec("Widgets", "default")).await.expect("create Project baseline");
     let baseline = kiwi.using::<Project>("flotilla").list().await.expect("list Project baseline");
-    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, Utc::now()).await.expect("replicate baseline");
+    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, crate::fixed_now()).await.expect("replicate baseline");
 
     kiwi.definitions::<Project>("flotilla").apply(&meta, &project_spec("Kiwi Widgets", "kiwi-flow")).await.expect("concurrent kiwi edit");
     feta.definitions::<Project>("flotilla").apply(&meta, &project_spec("Feta Widgets", "feta-flow")).await.expect("concurrent feta edit");
     let kiwi_log = kiwi.using::<Project>("flotilla").list().await.expect("list kiwi edit");
     let feta_log = feta.using::<Project>("flotilla").list().await.expect("list feta edit");
-    kiwi.replica_writer::<Project>(feta_root.clone(), "flotilla").replace(&feta_log, Utc::now()).await.expect("sync feta edit");
-    feta.replica_writer::<Project>(kiwi_root, "flotilla").replace(&kiwi_log, Utc::now()).await.expect("sync kiwi edit");
+    kiwi.replica_writer::<Project>(feta_root.clone(), "flotilla").replace(&feta_log, crate::fixed_now()).await.expect("sync feta edit");
+    feta.replica_writer::<Project>(kiwi_root, "flotilla").replace(&kiwi_log, crate::fixed_now()).await.expect("sync kiwi edit");
 
     let conflicted = feta.definitions::<Project>("flotilla").get("widgets").await.expect("get conflicted Project");
     let conflicts = &conflicted.metadata.merge.as_ref().expect("definition merge metadata").conflicts;
@@ -692,7 +700,10 @@ pub async fn assert_project_definition_edit_preserves_unrelated_conflict_with_ba
     resolved_display_name.display_name = "Resolved Widgets".to_string();
     feta.definitions::<Project>("flotilla").apply(&meta, &resolved_display_name).await.expect("resolve only the display-name conflict");
     let resolution_log = feta.using::<Project>("flotilla").list().await.expect("list partial resolution");
-    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&resolution_log, Utc::now()).await.expect("replicate partial resolution");
+    kiwi.replica_writer::<Project>(feta_root, "flotilla")
+        .replace(&resolution_log, crate::fixed_now())
+        .await
+        .expect("replicate partial resolution");
 
     for merged in [
         kiwi.definitions::<Project>("flotilla").get("widgets").await.expect("partially resolved Project on kiwi"),
@@ -716,7 +727,7 @@ pub async fn assert_project_definition_delete_conflicts_with_concurrent_edit_wit
 
     kiwi.definitions::<Project>("flotilla").apply(&meta, &project_spec("Widgets", "default")).await.expect("create Project baseline");
     let baseline = kiwi.using::<Project>("flotilla").list().await.expect("list baseline");
-    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, Utc::now()).await.expect("replicate baseline");
+    feta.replica_writer::<Project>(kiwi_root.clone(), "flotilla").replace(&baseline, crate::fixed_now()).await.expect("replicate baseline");
 
     kiwi.definitions::<Project>("flotilla").delete("widgets").await.expect("delete on kiwi");
     feta.definitions::<Project>("flotilla")
@@ -725,8 +736,8 @@ pub async fn assert_project_definition_delete_conflicts_with_concurrent_edit_wit
         .expect("concurrent edit on feta");
     let kiwi_log = kiwi.using::<Project>("flotilla").list().await.expect("list delete");
     let feta_log = feta.using::<Project>("flotilla").list().await.expect("list edit");
-    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&feta_log, Utc::now()).await.expect("sync edit");
-    feta.replica_writer::<Project>(kiwi_root, "flotilla").replace(&kiwi_log, Utc::now()).await.expect("sync delete");
+    kiwi.replica_writer::<Project>(feta_root, "flotilla").replace(&feta_log, crate::fixed_now()).await.expect("sync edit");
+    feta.replica_writer::<Project>(kiwi_root, "flotilla").replace(&kiwi_log, crate::fixed_now()).await.expect("sync delete");
 
     let conflicted = feta.definitions::<Project>("flotilla").get("widgets").await.expect("delete/edit conflict remains visible");
     let deletion = conflicted
@@ -1168,7 +1179,9 @@ pub async fn assert_slow_replica_watch_is_bounded(backend: ResourceBackend) {
     let remote = in_memory_backend().using::<Convoy>("flotilla");
     let mut object = remote.create(&convoy_meta("replicated"), &convoy_spec("start")).await.expect("remote convoy");
     let writer = backend.replica_writer::<Convoy>(flotilla_protocol::NodeId::new("remote"), "flotilla");
-    writer.apply(WatchEvent::Added(object.clone()), Utc::now()).await.expect("initial replica");
+    writer.apply(WatchEvent::Added(object.clone()), crate::fixed_now()).await.expect("initial replica");
+    // Each sync is later than the last, as real sync times are.
+    let synced = |after: i64| crate::fixed_now() + chrono::Duration::seconds(after);
     let resolver = backend.including_replicas::<Convoy>("flotilla");
     let mut stalled = resolver.watch().await.expect("replica watch");
     for index in 0..600 {
@@ -1176,7 +1189,7 @@ pub async fn assert_slow_replica_watch_is_bounded(backend: ResourceBackend) {
             .update(&convoy_meta("replicated"), &object.metadata.resource_version, &convoy_spec(&format!("load-{index}")))
             .await
             .expect("remote update");
-        writer.apply(WatchEvent::Modified(object.clone()), Utc::now()).await.expect("replicate update");
+        writer.apply(WatchEvent::Modified(object.clone()), synced(index + 1)).await.expect("replicate update");
     }
     assert!(matches!(stalled.next().await, Some(Err(ResourceError::WatchExpired { .. }))));
     drop(stalled);
@@ -1186,7 +1199,7 @@ pub async fn assert_slow_replica_watch_is_bounded(backend: ResourceBackend) {
         .update(&convoy_meta("replicated"), &object.metadata.resource_version, &convoy_spec("recovered"))
         .await
         .expect("remote update");
-    writer.apply(WatchEvent::Modified(object), Utc::now()).await.expect("replicate after recovery");
+    writer.apply(WatchEvent::Modified(object), synced(601)).await.expect("replicate after recovery");
     assert!(matches!(recovered.next().await, Some(Ok(flotilla_resources::ReadWatchEvent::Modified(_)))));
 }
 
@@ -1197,7 +1210,7 @@ pub async fn assert_replica_snapshot_reconciliation(backend: ResourceBackend) {
     authority.create(&convoy_meta("gone"), &convoy_spec("template")).await.expect("create");
     authority.create(&convoy_meta("retained"), &convoy_spec("template")).await.expect("create");
     let initial = authority.list().await.expect("initial snapshot");
-    let synced = Utc::now();
+    let synced = crate::fixed_now();
     let writer = backend.replica_writer::<Convoy>(flotilla_protocol::NodeId::new("authority"), "flotilla");
     writer.replace(&initial, synced).await.expect("seed");
     authority.delete("gone").await.expect("delete");
@@ -1257,7 +1270,7 @@ pub async fn assert_replica_burst_recovers_with(
     let seed = hosts.create(&InputMeta::builder().name("interactive".into()).build(), &HostSpec::default()).await.unwrap();
     let writer = backend.replica_writer::<Host>(NodeId::new("remote"), "queue-contract");
     writer
-        .replace(&flotilla_resources::ResourceList { items: vec![], resource_version: "0".into(), generation: None }, chrono::Utc::now())
+        .replace(&flotilla_resources::ResourceList { items: vec![], resource_version: "0".into(), generation: None }, crate::fixed_now())
         .await
         .unwrap();
     let mut events = Vec::new();
@@ -1268,21 +1281,21 @@ pub async fn assert_replica_burst_recovers_with(
         object.metadata.resource_version = version.to_string();
         events.push(WatchEvent::Added(object));
     }
-    writer.apply_direct_batch(&[], chrono::Utc::now()).await.unwrap();
+    writer.apply_direct_batch(&[], crate::fixed_now()).await.unwrap();
     let release = before_burst.await;
     let (burst_started, burst_ready) = tokio::sync::oneshot::channel();
     let write = tokio::spawn(async move {
         burst_started.send(()).unwrap();
         for batch in [&events[..1], &events[1..64], &events[64..129]] {
-            writer.apply_direct_batch(batch, chrono::Utc::now()).await.unwrap();
+            writer.apply_direct_batch(batch, crate::fixed_now()).await.unwrap();
         }
         // Replay duplicates without moving the direct prefix.
-        writer.apply_batch(&events, chrono::Utc::now()).await.unwrap();
+        writer.apply_batch(&events, crate::fixed_now()).await.unwrap();
         assert_eq!(writer.cursor().await.unwrap().unwrap().resource_version, "129");
         // A gap must refuse the batch without moving its proven prefix.
         let mut gap = seed.clone();
         gap.metadata.resource_version = "131".into();
-        assert!(writer.apply_direct_batch(&[WatchEvent::Modified(gap)], chrono::Utc::now()).await.is_err());
+        assert!(writer.apply_direct_batch(&[WatchEvent::Modified(gap)], crate::fixed_now()).await.is_err());
         assert_eq!(writer.cursor().await.unwrap().unwrap().resource_version, "129");
     });
     burst_ready.await.unwrap();
@@ -1303,7 +1316,7 @@ pub async fn assert_replica_burst_recovers_with(
     // A relay batch keeps individual sync times: an older object must not
     // resurrect a newer name-only tombstone in the same batch.
     let writer = backend.replica_writer::<Host>(NodeId::new("remote"), "queue-contract");
-    let now = chrono::Utc::now();
+    let now = crate::fixed_now();
     let mut stale = hosts.get("interactive").await.unwrap();
     stale.metadata.name = "replica-1".into();
     writer
@@ -1339,7 +1352,7 @@ pub async fn assert_tombstone_only_namespaces_are_absent(backend: ResourceBacken
     let inventory = flotilla_store::registered_resource_namespaces(&backend).await.unwrap();
     assert!(!inventory["hosts"].contains(&namespace.to_string()));
     let writer = backend.replica_writer::<Host>(flotilla_protocol::NodeId::new("remote"), namespace);
-    let synced = chrono::Utc::now();
+    let synced = crate::fixed_now();
     writer.apply(WatchEvent::Added(object), synced).await.unwrap();
     let inventory = flotilla_store::registered_resource_namespaces(&backend).await.unwrap();
     assert!(inventory["hosts"].contains(&namespace.to_string()));

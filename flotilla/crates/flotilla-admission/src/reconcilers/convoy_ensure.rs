@@ -1322,7 +1322,7 @@ mod tests {
 
     // Both live scopes and local generation history read only the role's generations, through the
     // launch index by their project and the role's launch name.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ensured_convoys_read_only_matching_rows() {
         use flotilla_store::load_metrics::{measure, ReadCounts};
         /// The Convoys the backend's reads returned, as the engine's port counts them.
@@ -1370,7 +1370,7 @@ mod tests {
         admit_generations(&remote).await;
         remote.replicate_to(&home);
         let backend = home.backend().clone();
-        let clock = Arc::new(VirtualClock::new(Utc::now()));
+        let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
         let admission = Admission::builder().backend(backend.clone()).home(Arc::clone(&home)).build();
         let controller = EnsureReconciler::builder()
             .teardown(Arc::new(admission.clone()))
@@ -1474,7 +1474,7 @@ mod tests {
 
     // Behaviour (#3108 retirement): a standing generation's end holds it until its role's pass
     // counts it; counted, it retires, and the role still backs off from its strike.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_counted_generation_retires_and_its_strike_remains() {
         let (controller, admission, clock) = fixture().await;
         controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admit");
@@ -1494,7 +1494,7 @@ mod tests {
 
     // #2875: a long-lived driver's generation must back off from its failure,
     // not its old creation time; reconstructing the controller retains the deadline.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn driver_readmission_backs_off_from_failure_time() {
         let (controller, admission, clock) = fixture().await;
         controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admit");
@@ -1521,7 +1521,7 @@ mod tests {
 
     // #2220: read-only admission refusals obey their deadline and retry without consuming the
     // restart budget. The deadline is the admitting host's note, so a new controller retries at once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn admission_backoff_obeys_its_deadline_and_resets_at_restart() {
         let (controller, admission, clock) = fixture().await;
         admission.refused.store(true, Ordering::SeqCst);
@@ -1559,7 +1559,7 @@ mod tests {
     // #3108: refusals with the same hashes stop retrying on time at LOCAL_RETRY_LIMIT and tell a
     // person once. Reconcile-now and an acknowledgement each admit once more; a changed declaration
     // withdraws the attention and resets the count; an admission ends both.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refusals_past_the_limit_wait_for_events_with_one_attention() {
         let (controller, admission, clock) = fixture().await;
         let messages = &admission.home().messages;
@@ -1639,7 +1639,7 @@ mod tests {
 
     // #2220: live backing raises attention and holds admission; verified death
     // schedules a restart, and three failed generations exhaust the strike budget.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn backing_attention_restart_and_strike_budget() {
         let (controller, admission, clock) = fixture().await;
         controller
@@ -1683,7 +1683,7 @@ mod tests {
 
     // #4310: a commit that fails after creating its convoy has admitted a generation all the same;
     // that generation's failure counts against the restart budget, and no other is admitted for it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_generation_whose_commit_failed_after_creation_still_counts() {
         let (controller, admission, clock) = fixture().await;
         admission.fails_after_create.store(true, Ordering::SeqCst);
@@ -1699,7 +1699,7 @@ mod tests {
 
     // #2220: reaping is idempotent for absence and refuses another ensure's
     // convoy before crossing the lifecycle port. One scenario covers the glue.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reap_checks_ownership_and_delegates_once() {
         let (controller, admission, _) = fixture().await;
         let ensure = admission.backend.using::<ConvoyEnsure>("test").get("standing").await.expect("ensure fixture");
@@ -1717,7 +1717,7 @@ mod tests {
     // d9: a role refused because its pinned placement's host had not yet published the harness
     // is admitted on the next pass once the host publishes it, not at the refusal's deadline.
     // A host observation that leaves the placement's harnesses as they were changes nothing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_placement_harness_published_ends_the_refusal_wait() {
         use flotilla_resources::{
             FulfilmentFacts, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host, HostSpec, HostStatus, PlacementImageSource,
@@ -1773,7 +1773,7 @@ mod tests {
 
     // #2220: a named admission dependency arriving invalidates a refusal's
     // deadline and allows the next pass to retry immediately.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dependency_arrival_invalidates_admission_backoff() {
         let (controller, admission, _) = fixture().await;
         let ensure = admission.backend.using::<ConvoyEnsure>("test").get("standing").await.expect("ensure fixture");

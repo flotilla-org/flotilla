@@ -10,11 +10,12 @@ use flotilla_provisioning::engine::projects::EngineProjects;
 use flotilla_resources::{
     definition_provenance::{BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION},
     Clock, DeclarationRefusedCondition, DispatchQueueEntry, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch,
-    RepositoryKey, ResourceError, SystemClock,
+    RepositoryKey, ResourceError,
 };
 use flotilla_schema_sqlite::stream::{Follower, Service};
 use flotilla_store::{apply_status_patch, watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -131,7 +132,7 @@ async fn contract(backend: &ResourceBackend) {
     assert!(again > before, "{again} after {before}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_project_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
@@ -146,13 +147,13 @@ fn engine_at(directory: &std::path::Path, home: &str) -> (Arc<Service>, Resource
     // The kind a declaration's change item names.
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     let service = Arc::new(Service::open(&directory.join(format!("{home}.sqlite")), home, kinds).expect("store"));
-    let records = EngineProjects::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineProjects::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.install_engine_records(Arc::new(records));
     (service, backend)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_project_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, backend) = engine(directory.path());
@@ -163,7 +164,7 @@ async fn the_engine_keeps_the_project_contract() {
 // Behaviour (two Project writers): an edit made from a read the Project has moved past, here by
 // project operations' conditions, is refused, and the Project keeps what it holds; the port checks
 // the version read in its own order of writes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_project_edited_from_a_read_it_has_moved_past_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, backend) = engine(directory.path());
@@ -186,7 +187,7 @@ async fn a_project_edited_from_a_read_it_has_moved_past_is_refused() {
 
 // Behaviour (#3824 layer 3b, the 2026-10-26 ruling): the dispatch queue is a judgement, not stored.
 // Reopened over the same store, a Project keeps project operations' record and recomputes the queue.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_stores_project_operations_but_not_the_queue() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, backend) = engine(directory.path());
@@ -221,7 +222,8 @@ async fn the_engine_stores_project_operations_but_not_the_queue() {
     assert_eq!(gadgets.expect("declare").status.expect("status").operational_entries, None);
 
     let reopened = ResourceBackend::new(InMemoryBackend::default());
-    reopened.install_engine_records(Arc::new(EngineProjects::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("reopen")));
+    reopened
+        .install_engine_records(Arc::new(EngineProjects::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("reopen")));
     let status = reopened.using::<Project>(NS).get("widgets").await.expect("read").status.expect("status");
     assert_eq!(status.operational_entries.map(|entries| entries.ready), Some(true));
     assert!(status.dispatch_queue.is_empty());
@@ -231,7 +233,7 @@ async fn the_engine_stores_project_operations_but_not_the_queue() {
 /// the home and passes it on.
 fn round(from: &Service, home: &str, to: &Service, relayed: bool) {
     let mut frames = Vec::new();
-    from.serve_home(home, None, flotilla_schema::Timestamp::from_datetime(&Utc::now()), |frame| {
+    from.serve_home(home, None, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
         frames.push(frame.to_vec());
         Ok(())
     })
@@ -246,7 +248,7 @@ fn round(from: &Service, home: &str, to: &Service, relayed: bool) {
 // Behaviour (look-over A): a Project declared at alpha reaches gamma only through beta. Each hop
 // installs it from a snapshot, which carries the change that wrote it, so gamma still reads it as
 // declared, with its declaration's provenance.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_project_relayed_through_another_host_keeps_its_declaration_origin() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (alpha, alpha_backend) = engine_at(directory.path(), "alpha");

@@ -13,7 +13,6 @@ use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque},
     env, fs,
     path::PathBuf,
-    time::Instant,
 };
 
 use flotilla_schema::Timestamp;
@@ -126,23 +125,16 @@ pub struct Report {
     pub states: usize,
     pub unrealisable: BTreeMap<&'static str, usize>,
     pub disagreements: Vec<String>,
-    started: Instant,
 }
 
 impl Report {
     pub fn new(machine: &'static str) -> Self {
-        Report { machine, pairs: 0, states: 0, unrealisable: BTreeMap::new(), disagreements: Vec::new(), started: Instant::now() }
+        Report { machine, pairs: 0, states: 0, unrealisable: BTreeMap::new(), disagreements: Vec::new() }
     }
 
     /// Prints the counts and fails with every disagreement found.
     pub fn finish(self) {
-        println!(
-            "{}: checked {} (state, event) pairs over {} states in {:.2?}",
-            self.machine,
-            self.pairs,
-            self.states,
-            self.started.elapsed()
-        );
+        println!("{}: checked {} (state, event) pairs over {} states", self.machine, self.pairs, self.states);
         for (reason, count) in &self.unrealisable {
             println!("{}: skipped {count} probes: {reason}", self.machine);
         }

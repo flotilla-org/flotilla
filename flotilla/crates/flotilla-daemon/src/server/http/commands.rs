@@ -1137,7 +1137,7 @@ mod tests {
 
     // A real daemon watch stays live across HTTP requests. Wait expires with partial
     // progress, DELETE cancels it, and concurrent waiters receive the same final outcome.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn command_wait_progress_and_cancel_in_both_encodings() {
         for cbor in [false, true] {
             let h = Harness::new().await;
@@ -1628,9 +1628,9 @@ mod tests {
 
     // ADR 0065 gives token/session callers the same user authority as the main socket.
     // Pin administrative routes explicitly, including shutdown, and shared user ownership.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tcp_user_policy_and_shared_operator_commands() {
-        let logins = LoginStore::new(Arc::new(flotilla_resources::SystemClock));
+        let logins = LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()));
         let code = logins.mint_code().unwrap();
         let (session, _) = logins.redeem(&code.code).unwrap().unwrap();
         for cbor in [false, true] {
@@ -1801,7 +1801,7 @@ mod tests {
 
     // Behaviour: one broadcast subscription routes interleaved progress and
     // out-of-order completions only to the matching record, and survives empty periods.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shared_collector_routes_many_commands_with_one_subscription() {
         let (bus, _) = broadcast::channel(64);
         let events = BroadcastEventSink::new(bus.clone());
@@ -1877,7 +1877,7 @@ mod tests {
     // a command's completion still leaves its outcome recorded, with the step
     // history marked truncated. Only a closed sink makes an outcome unknown, and
     // a closed observation never fabricates one.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn lagged_progress_truncates_steps_but_keeps_the_outcome() {
         let order = Arc::new(AtomicU64::new(0));
         let events = BroadcastEventSink::new(broadcast::channel(1).0);
@@ -2012,7 +2012,7 @@ mod tests {
 
     // Unknown records retain a bounded recovery window. At full capacity, the grace
     // boundary releases the oldest uncertain slot and unregisters its observation route.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unknown_records_expire_and_eviction_retires_routes() {
         let h = Harness::new().await;
         let now = Instant::now();
@@ -2053,7 +2053,7 @@ mod tests {
 
     // A transient unknown state is not a terminal long-poll condition. Wait through it,
     // recover the real outcome, and clear the observation error in both encodings.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn transient_unknown_waits_for_actual_completion() {
         for cbor in [false, true] {
             let h = Harness::new().await;
@@ -2099,7 +2099,7 @@ mod tests {
 
     // A closed observer cannot recover, so it is immediately evictable and releases
     // long polls without pretending the underlying execution has a known outcome.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn closed_unknown_is_evictable_and_releases_wait() {
         let h = Harness::new().await;
         let id = Uuid::new_v4();

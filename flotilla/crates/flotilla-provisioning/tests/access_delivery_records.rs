@@ -7,12 +7,13 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries;
 use flotilla_resources::{
     access_delivery::{access_key, DeliveredNeed, DeliveryMechanism, DeliveryRetry},
-    AccessDelivery, AccessDeliverySpec, Clock, InputMeta, SystemClock, CONVOY_LABEL,
+    AccessDelivery, AccessDeliverySpec, Clock, InputMeta, CONVOY_LABEL,
 };
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -122,19 +123,19 @@ async fn writes_through_another_namespace_are_refused(backend: &ResourceBackend)
     records.delete("access-held").await.expect("delete");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_access_delivery_contract() {
     contract(&ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_access_delivery_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let service = Arc::new(
         Service::open(&directory.path().join("decided.sqlite"), "alpha", flotilla_resources::access_delivery::registry().expect("kinds"))
             .expect("store"),
     );
-    let records = EngineAccessDeliveries::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open");
+    let records = EngineAccessDeliveries::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
     let backend = ResourceBackend::new(InMemoryBackend::default());
     backend.serve_engine_in(NS);
     backend.install_engine_records(Arc::new(records));

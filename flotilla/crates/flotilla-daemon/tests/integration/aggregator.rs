@@ -125,7 +125,7 @@ fn independent_rows(result_set: &ResultSet) -> &[IndependentRow] {
     result_set.rows.as_independents().expect("independent rows")
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -315,7 +315,7 @@ async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstrap() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -391,7 +391,7 @@ async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstr
     assert_eq!(held.ready_path(), Some("/work/widgets"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -508,7 +508,7 @@ async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     assert!(matches!(search_result.rows.as_issues().expect("search rows"), [row] if row.reference.id == "WIDGET-050"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn aggregator_emits_result_set_events() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -560,7 +560,7 @@ async fn aggregator_emits_result_set_events() {
 // starts as after a restart, neither stops it nor hides the other convoys. It is listed with its
 // name and why, nothing of its state told and counted; a launch whose admission carries the
 // views' unreadable key still reads whole; and a launch admitted later still arrives.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     use flotilla_engine_convoys::convoy_map;
     use flotilla_resources::CONVOY_UNREADABLE_ANNOTATION;
@@ -587,7 +587,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     let convoys = daemon.engine_convoys();
     let mut request = convoy_map::request(&engine_convoy("broken", convoy_spec("w"))).expect("request");
     request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
-    let now = Timestamp::from_datetime(&chrono::Utc::now());
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
     let broken = convoys.reserve("broken", now).expect("reserve");
     convoys.create_reserved(&broken, request, now).expect("admit an undecodable document");
 
@@ -636,7 +636,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
 // Behaviour (#3108): an attention the engine holds, a Message to a person, marks its convoy's row.
 // The aggregator reads attentions from the engine and nothing else, so one raised there after
 // bootstrap reaches the result set.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     use flotilla_resources::{
         attentions::{Attention, Fact},
@@ -687,7 +687,8 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     let demo = admit_convoy(&daemon, engine_convoy("demo", spec)).await;
     let _ = next_convoys_event(&mut rx, "the convoy's row").await;
 
-    let attention = Attention::new(Fact::ReclaimRefused { convoy: demo.clone() }, "reclaim refused: backing alive", chrono::Utc::now());
+    let attention =
+        Attention::new(Fact::ReclaimRefused { convoy: demo.clone() }, "reclaim refused: backing alive", flotilla_resources::clock::now());
     daemon.attentions().raise("flotilla", &attention).await.expect("raise on the engine");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -706,7 +707,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     .expect("the engine's attention marks the convoy's row");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn running_convoyless_session_emits_attachable_independent_row() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -984,7 +985,7 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
 ///   2. Create convoy B  → ResultDelta arrives.
 ///   3. SubscribeQueries with the cursor from step 1 → response must include
 ///      a full ResultSet for the convoys query that reflects convoy B.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn subscribe_queries_replays_result_set_after_seq() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -1112,12 +1113,12 @@ async fn cleanup_checkout_rows(daemon: &InProcessDaemon) -> Vec<flotilla_protoco
 
 // #768: both ways an adopted checkout goes remove its Aggregator row without periodic
 // reconciliation. Non-adopted observations survive.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ended_adopted_checkout_removes_its_aggregator_row() {
     assert_adopted_checkout_cleanup(false).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn admission_conflict_leaves_no_adopted_aggregator_row() {
     assert_adopted_checkout_cleanup(true).await;
 }

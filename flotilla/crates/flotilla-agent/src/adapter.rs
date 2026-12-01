@@ -1454,7 +1454,6 @@ mod tests {
         sync::Arc,
     };
 
-    use chrono::Utc;
     use flotilla_protocol::{IssueRef, IssueSource, IssueState};
     use flotilla_resources::{
         single_agent_workflow_spec, ClaimExit, Convoy, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource,
@@ -2156,7 +2155,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: Utc::now(),
+                creation_timestamp: "2026-07-22T00:00:00Z".parse().expect("timestamp"),
                 merge: None,
             },
             spec: ConvoySpec {

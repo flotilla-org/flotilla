@@ -283,7 +283,7 @@ mod tests {
     }
     // Review #3715: a valid blocking HTTP exporter can be constructed inside
     // Tokio, and an unreachable collector cannot skip cleanup on startup error.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn valid_exporter_flushes_after_startup_error_inside_tokio() {
         // Match flotillad's TLS bootstrap before constructing reqwest clients.
         rigging_tls::install_default_provider();

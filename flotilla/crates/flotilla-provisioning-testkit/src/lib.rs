@@ -200,8 +200,11 @@ pub fn serve_repositories(
     );
     std::mem::forget(dir);
     let repositories = Arc::new(
-        flotilla_provisioning::engine::repositories::EngineRepositories::open(service, Arc::new(flotilla_resources::SystemClock))
-            .expect("repositories"),
+        flotilla_provisioning::engine::repositories::EngineRepositories::open(
+            service,
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
+        )
+        .expect("repositories"),
     );
     backend.serve_engine_in(namespace);
     backend.install_engine_records(Arc::clone(&repositories));

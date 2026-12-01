@@ -17,7 +17,7 @@ pub use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_resources::{
     attentions::Attentions, lifecycle_reads::LifecycleReads, Clock, Convoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
     FleetDesignation, FleetDesignationSpec, InputMeta, Message as OldMessage, MessageRelation, Project, ProjectSpec, ReadResourceObject,
-    ResourceError, Selector, SystemClock, VesselRequirement, WorkflowSnapshot, FLEET_DESIGNATION_NAME,
+    ResourceError, Selector, VesselRequirement, WorkflowSnapshot, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -63,10 +63,10 @@ pub struct EngineMessagesHome {
 }
 
 impl EngineMessagesHome {
-    /// Opens `home`'s Message path on the system clock and installs it on `backend`, serving
+    /// Opens `home`'s Message path on the runtime's time (virtual under paused time) and installs it on `backend`, serving
     /// Message under `namespace`.
     pub fn open(home: &str, namespace: &str, backend: &ResourceBackend) -> Self {
-        Self::open_with_clock(home, namespace, backend, Arc::new(SystemClock))
+        Self::open_with_clock(home, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
     }
 
     /// [`Self::open`] on `clock`, reading the engine's lifecycle records over its own store.
@@ -81,7 +81,7 @@ impl EngineMessagesHome {
     /// [`Self::open`] reading the lifecycle records `reads` serves: another home's engine whose
     /// convoys it receives, say.
     pub fn open_reading(home: &str, namespace: &str, backend: &ResourceBackend, reads: Arc<dyn LifecycleReads>) -> Self {
-        let opened = Self::open_unread(home, namespace, backend, Arc::new(SystemClock));
+        let opened = Self::open_unread(home, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()));
         opened.primitives.install_lifecycle_reads(reads).expect("lifecycle reads");
         opened
     }
@@ -100,7 +100,7 @@ impl EngineMessagesHome {
     /// The Message path over `service`, a decided store the test holds (one with the kinds of
     /// other engine readers beside it, say), installed on `backend` as [`Self::open`] installs it.
     pub fn over(service: Arc<Service>, namespace: &str, backend: &ResourceBackend) -> Self {
-        Self::over_with_clock(service, namespace, backend, Arc::new(SystemClock))
+        Self::over_with_clock(service, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
     }
 
     /// [`Self::over`], its messages stamped by `clock`.

@@ -16,7 +16,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::{open_home, open_home_with, StoreLog};
-use flotilla_resources::{Clock, SystemClock};
+use flotilla_resources::Clock;
 use flotilla_schema::{Frozen, Identity, Kind, KindCode, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Service},
@@ -27,7 +27,7 @@ use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleEdgeKind, LifecycleState},
     Cause, CauseCategory, Edge, Resource,
 };
-use flotilla_store_testkit::VirtualClock;
+use flotilla_store_testkit::{PausedClock, VirtualClock};
 use tokio::sync::{mpsc, Notify};
 
 use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Recheck, Unreleased, Usability};
@@ -319,7 +319,7 @@ impl World {
 
     /// Starts the controller over the records as they are now.
     fn start(&mut self) {
-        self.start_with(Arc::new(SystemClock));
+        self.start_with(Arc::new(PausedClock::start()));
     }
 
     /// Starts the controller over the records as they are now, its time read from `clock`.
@@ -339,7 +339,7 @@ impl World {
     }
 
     fn now() -> Timestamp {
-        Timestamp::from_datetime(&chrono::Utc::now())
+        Timestamp::from_datetime(&flotilla_resources::clock::now())
     }
 
     fn request(&self, name: &str) {
@@ -411,7 +411,7 @@ fn failures(state: &LifecycleState) -> Option<u32> {
 }
 
 // A new request is realised under the identity the provider reports.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_is_realised() {
     let mut world = World::open();
     world.start();
@@ -422,7 +422,7 @@ async fn a_request_is_realised() {
 // A resource that holds others requests them one by one, each once the one before it is
 // realised, and is realised itself once all are. Waiting on them spends none of its tries, and
 // it is tried once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waiting_for_holdings_spends_no_tries() {
     let mut world = World::open();
     world.actuator.script().holdings.insert("a".into(), 3);
@@ -441,7 +441,7 @@ async fn waiting_for_holdings_spends_no_tries() {
 
 // A holding kind whose holdings cannot be planned fails as its planning says: a planning error
 // gives up at once, without a try at realising it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_planning_error_gives_up_without_a_try() {
     let mut world = World::open();
     world.actuator.script().unplannable.insert("a".into(), failure("work missing from its convoy", false));
@@ -453,7 +453,7 @@ async fn a_planning_error_gives_up_without_a_try() {
 
 // A retryable failure is recorded and nothing more: the controller does not try again on its
 // own. An input's commit is an event that could change the outcome, and the next try runs then.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_retryable_failure_waits_for_an_input_to_change() {
     let mut world = World::open();
     world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(failure("registry unreachable", true))]));
@@ -475,7 +475,7 @@ async fn a_retryable_failure_waits_for_an_input_to_change() {
 // its input changes, though what it holds is realised already: the holdings read that the change
 // starts judges the try, as the change itself would. A vessel whose convoy had not yet arrived,
 // its environment ready, waited forever.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_retryable_planning_failure_is_tried_again_at_an_input_change() {
     let mut world = World::open();
     world.actuator.script().holdings.insert("a".into(), 1);
@@ -492,7 +492,7 @@ async fn a_retryable_planning_failure_is_tried_again_at_an_input_change() {
 }
 
 // A failure that no change can fix gives up at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_final_failure_gives_up_at_once() {
     let mut world = World::open();
     world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(failure("image refused", false))]));
@@ -506,9 +506,9 @@ async fn a_final_failure_gives_up_at_once() {
 // the pending retry is due tries again at each, so an arrival is used at once, but counts none
 // and writes nothing while the cause stays; a changed cause is written once. A try once the
 // retry is due counts, so a flapping input still reaches the limit, a backoff at a time.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn early_tries_count_none_and_the_limit_counts_due_ones() {
-    let clock = Arc::new(VirtualClock::new(chrono::Utc::now()));
+    let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
     let mut world = World::open();
     let failing = (0..20)
         .map(|_| Err(failure("flapping", true)))
@@ -561,7 +561,7 @@ fn uncounted(detail: &str) -> ProviderFailure {
 // backoff, not at once: until that time comes, the resource is not tried again.
 #[tokio::test(start_paused = true)]
 async fn an_uncounted_failure_is_tried_again_on_the_backoff() {
-    let clock = Arc::new(VirtualClock::new(chrono::Utc::now()));
+    let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
     let mut world = World::open();
     world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(uncounted("dropped")), Err(uncounted("dropped"))]));
     world.start_with(Arc::clone(&clock) as Arc<dyn Clock>);
@@ -584,7 +584,7 @@ async fn an_uncounted_failure_is_tried_again_on_the_backoff() {
 // and left: a lookup that failed while the daemon was down is tried again.
 #[tokio::test(start_paused = true)]
 async fn a_requested_resource_not_found_at_start_is_realised_on_its_backoff() {
-    let clock = Arc::new(VirtualClock::new(chrono::Utc::now()));
+    let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
     let mut world = World::open();
     let failed = Step::Attempted(flotilla_state_machines::Outcome::Failed {
         cause: Cause::new(CauseCategory::Transient, "branch lookup dropped"),
@@ -613,10 +613,10 @@ fn failure_until(detail: &str, retry_at: Timestamp) -> ProviderFailure {
 
 // A failure whose provider named a time is tried again then, with no event, but no sooner than
 // the kind's backoff (a second after the first failure).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failure_with_a_retry_time_is_tried_again_then() {
     let mut world = World::open();
-    let failed_at = std::time::Instant::now();
+    let failed_at = tokio::time::Instant::now();
     world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(failure_until("rate limited", World::now()))]));
     world.start();
     world.request("a");
@@ -626,7 +626,7 @@ async fn a_failure_with_a_retry_time_is_tried_again_then() {
 }
 
 // Retry times do not lift the failure limit: a provider that keeps naming one gives up there.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn retry_times_stop_at_the_failure_limit() {
     let mut world = World::open();
     let failing = (0..10).map(|_| Err(failure_until("rate limited", World::now()))).collect();
@@ -640,7 +640,7 @@ async fn retry_times_stop_at_the_failure_limit() {
 
 // While the host's facts report the provider unusable, nothing is tried; the fact turning
 // usable is the event that runs the request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unusable_provider_waits_for_its_fact() {
     let mut world = World::open();
     world.actuator.script().with_fact.insert("a".into());
@@ -655,7 +655,7 @@ async fn an_unusable_provider_waits_for_its_fact() {
 }
 
 // A holder's ending releases what it held, with the identity it was realised under.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_holder_ending_releases_the_resource() {
     let mut world = World::open();
     world.record("holder-a");
@@ -669,7 +669,7 @@ async fn a_holder_ending_releases_the_resource() {
 
 // A holder's ending waits for the records the resource still serves: the release runs when the
 // last of them ends, and not before.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_release_waits_for_what_the_resource_serves() {
     let mut world = World::open();
     world.record("holder-a");
@@ -691,7 +691,7 @@ async fn a_release_waits_for_what_the_resource_serves() {
 
 // At start each live resource is observed: a backing already there is adopted, and a realised
 // resource whose backing is gone is lost.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn start_adopts_and_loses_backings() {
     let mut world = World::open();
     world.request("adopted");
@@ -804,7 +804,7 @@ async fn a_recheck_during_a_try_is_made_once_it_ends() {
 }
 
 // A pushed backing fact is recorded: a realised resource whose backing died is lost.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pushed_absence_loses_the_resource() {
     let mut world = World::open();
     world.start();
@@ -823,7 +823,7 @@ async fn a_pushed_absence_loses_the_resource() {
 // A backing found absent while the controller releases it is the release's own doing: the
 // resource ends released, so what releasing cleans up is cleaned up, not lost (load_driver_smoke's
 // sessions left listed under an ended convoy: the probe saw the release's kill first).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_absence_pushed_while_releasing_ends_the_resource_released() {
     let mut world = World::open();
     let (releasing, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
@@ -856,7 +856,7 @@ async fn an_absence_pushed_while_releasing_ends_the_resource_released() {
 // A release that has started owns the ending, also after a held try: its backing found absent
 // later is what the release expects, not a loss (d13: a release failing after its container was
 // gone, then the host's probe reporting the container absent, would end the launch Lost).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_absence_pushed_after_a_held_release_ends_the_resource_released() {
     let mut world = World::open();
     world.actuator.script().release.insert("a".into(), VecDeque::from([Err(held("container removed; cleanup held"))]));
@@ -882,7 +882,7 @@ async fn an_absence_pushed_after_a_held_release_ends_the_resource_released() {
 }
 
 // A pushed broken backing ends the resource as failed, with the reason the provider gave.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pushed_failure_ends_the_resource_as_failed() {
     let mut world = World::open();
     world.start();
@@ -936,7 +936,7 @@ impl flotilla_state_machines::Log<Lifecycle<EnvironmentKind>> for RefusingGiveUp
 
 // A final failure whose giving up was not written is given up when the controller next starts,
 // without the provider being tried again (#3108; the engine half of the old split-write test).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failure_whose_giving_up_was_not_written_gives_up_at_start_without_trying_again() {
     let mut world = World::open();
     {
@@ -1002,7 +1002,7 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     let controller = Controller::over(
         Arc::new(records),
         Arc::clone(&world.actuator),
-        Arc::new(VirtualClock::new(chrono::Utc::now())),
+        Arc::new(VirtualClock::new(flotilla_resources::clock::now())),
         Arc::clone(&world.service),
     )
     .expect("controller");

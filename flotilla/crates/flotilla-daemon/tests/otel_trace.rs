@@ -47,7 +47,7 @@ impl io::Write for Logs {
 
 // Issue #3712: a cross-host message's admission, waiting, attempt and receipt
 // form one connected trace, and JSON log lines link to its actual span IDs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cross_host_message_has_connected_trace_and_correlated_logs() {
     let exporter = InMemorySpanExporter::default();
     let provider =

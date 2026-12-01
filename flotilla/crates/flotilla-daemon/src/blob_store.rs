@@ -916,7 +916,8 @@ impl TieredBlobStore {
     }
 }
 
-/// Marks `path` written now: a blob put again has its grace from that put.
+/// Marks `path` written now: a blob put again has its grace from that put. File times are the
+/// filesystem's, so the real clock's.
 async fn touch(path: &Path) -> Result<(), String> {
     let file = tokio::fs::File::open(path).await.map_err(|error| error.to_string())?.into_std().await;
     tokio::task::spawn_blocking(move || file.set_modified(std::time::SystemTime::now()))
@@ -1262,6 +1263,7 @@ mod tests {
         masks.add(&credentials.access_key_id, "{s3_access_key}");
         masks.add(&credentials.secret_access_key, "{s3_secret_key}");
         let signing_time = if replay::is_live() {
+            // A live S3 service checks the signature against its own real clock.
             Utc::now()
         } else {
             let yaml: serde_yml::Value =
@@ -1555,7 +1557,8 @@ mod tests {
 
     const GRACE: Duration = Duration::from_secs(24 * 3600);
 
-    /// Backdates a copy's write past the grace, as a blob unreferenced for days.
+    /// Backdates a copy's write past the grace, as a blob unreferenced for days. A copy's age is
+    /// its file's modification time, which the filesystem stamps from the real clock.
     fn age(path: &Path) {
         let written = std::time::SystemTime::now() - 2 * GRACE;
         std::fs::File::open(path).expect("open copy").set_modified(written).expect("backdate copy");
@@ -1585,7 +1588,8 @@ mod tests {
     }
 
     // Behaviour (#3108): a sweep racing puts of blobs past their grace never deletes a copy whose
-    // put has returned; one deleted before its put is written again and synced again.
+    // put has returned; one deleted before its put is written again and synced again. The race is
+    // between real threads on real files, with no deadline to virtualise.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_sweep_racing_puts_leaves_every_blob_put() {
         const BLOBS: usize = 256;

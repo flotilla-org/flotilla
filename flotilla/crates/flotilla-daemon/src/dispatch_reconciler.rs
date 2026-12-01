@@ -699,7 +699,7 @@ mod tests {
                 source: source(),
                 issues,
                 pull_requests: vec![],
-                observed_at: Utc::now(),
+                observed_at: flotilla_resources::clock::now(),
                 age_seconds: 0,
                 refresh_error: None,
             }])
@@ -897,7 +897,7 @@ mod tests {
     // #2860/#2859: overlapping Projects share inventories; unchanged passes do
     // no graph/occupancy work. Convoy add/update/remove and watch recovery affect
     // occupancy independently of graph topology and preserve readiness aging.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pass_inventories_and_convoy_deltas_have_bounded_work() {
         let (backend, issues, clock, reconciler) = harness(vec![issue("1", &["ready"], None, IssueState::Open)], vec![], policy(60)).await;
         let spec = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").spec;
@@ -983,7 +983,7 @@ mod tests {
 
     // #2868: local charter copies must not turn every daemon into a queue
     // reconciler. The original Project home alone reads dispatch sources.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_home_is_the_only_dispatch_reconciler() {
         let (home, issues, _, reconciler) = harness(vec![issue("1", &["ready"], None, IssueState::Open)], Vec::new(), policy(3600)).await;
         let project = home.using::<Project>(NAMESPACE).get("widgets").await.unwrap();
@@ -1020,7 +1020,7 @@ mod tests {
 
     // #2783: a mission score survives real in-memory status writes; changing
     // a field re-ranks a proposal without resetting readiness age or attention.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn mission_scores_reconcile_and_retain_readiness_age() {
         use flotilla_resources::DispatchMission;
         let mut policy = policy(60);
@@ -1064,7 +1064,7 @@ mod tests {
         assert!(second.dispatch_queue_attention.is_some());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ready_unblocked_issues_are_proposed_without_creating_any_convoys() {
         let ready = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let unlabeled = issue("1", &[], None, IssueState::Open);
@@ -1082,7 +1082,7 @@ mod tests {
         assert!(backend.using::<Convoy>(NAMESPACE).list().await.expect("convoys").items.is_empty(), "proposer must never admit convoys");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn closing_a_blocker_adds_the_dependent_to_the_queue_on_the_next_pass() {
         let dependent = issue("2", &[READY_ISSUE_LABEL], Some("## Blocked by\n#9"), IssueState::Open);
         let blocker = issue("9", &[], None, IssueState::Open);
@@ -1103,7 +1103,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unknown_native_dependencies_are_never_proof_of_readiness() {
         let dependent = issue("2", &[READY_ISSUE_LABEL], Some("## Blocked by\n#9"), IssueState::Open);
         let newcomer = issue("3", &[READY_ISSUE_LABEL], Some("## Blocked by\n#9"), IssueState::Open);
@@ -1131,7 +1131,7 @@ mod tests {
         assert!(status.dispatch_queue_attention.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dispatching_a_queued_issue_times_it_once_and_drops_it_from_the_queue() {
         let ready = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let (backend, _, clock, reconciler) = harness(vec![ready.clone()], vec![], policy(300)).await;
@@ -1209,7 +1209,7 @@ mod tests {
         assert_eq!(timed(&metrics).0, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_dispatched_issue_counts_toward_occupancy_while_the_rest_stay_queued() {
         let dispatched = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let waiting = issue("3", &[READY_ISSUE_LABEL], None, IssueState::Open);
@@ -1277,7 +1277,7 @@ mod tests {
         assert_eq!(score.project_active_crews, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_non_empty_queue_raises_attention_after_the_policy_threshold() {
         let (backend, _, clock, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(attention.count, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unchanged_queue_does_not_rewrite_project_status() {
         let (backend, _, _, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(300)).await;
@@ -1320,7 +1320,7 @@ mod tests {
         assert_eq!(second.metadata.resource_version, first.metadata.resource_version);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn malformed_mission_publishes_error_preserves_queue_and_recovers() {
         use flotilla_resources::DispatchMission;
         let mut dispatch_policy = policy(60);
@@ -1345,7 +1345,7 @@ mod tests {
         assert!(recovered.dispatch_queue_error.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn attention_uses_oldest_entry_even_when_it_is_not_first() {
         let (backend, _, _, reconciler) = harness(
             vec![issue("1", &[READY_ISSUE_LABEL], None, IssueState::Open), issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)],
@@ -1362,7 +1362,7 @@ mod tests {
         assert_eq!(attention.count, 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn source_outage_preserves_aging_and_deduplicates_errors_then_recovers() {
         let (backend, issues, clock, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
@@ -1389,7 +1389,7 @@ mod tests {
         assert!(recovered.dispatch_queue_error.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_broken_project_does_not_starve_a_healthy_projects_queue() {
         let ready = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let (backend, issues, _, reconciler) = harness(vec![ready], vec![], policy(300)).await;
@@ -1412,7 +1412,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn disabled_policy_clears_queue_immediately_without_observing_or_querying() {
         let (backend, issues, _, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
@@ -1435,7 +1435,7 @@ mod tests {
     }
     // Each predicate input is pinned independently so a missing gate cannot
     // hide behind another false conjunct in a generated combination.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn every_predicate_input_has_an_independent_gate() {
         let mut candidates = (1..=14)
             .filter(|id| *id != 12)
@@ -1526,7 +1526,7 @@ mod tests {
                 .title("Widget".into())
                 .labels(labels)
                 .state(IssueState::Open)
-                .as_of(Utc::now())
+                .as_of(flotilla_resources::clock::now())
                 .provider_name("test".into())
                 .provider_display_name("Test".into())
                 .build()
@@ -1568,7 +1568,7 @@ mod tests {
             let issue = self.issue(IssueRef { source: source.clone(), id: "1".into() });
             Ok(flotilla_protocol::DispatchBoardRepository {
                 source: source.clone(),
-                observed_at: Utc::now(),
+                observed_at: flotilla_resources::clock::now(),
                 age_seconds: 0,
                 refresh_error: None,
                 issues: vec![flotilla_protocol::DispatchBoardIssue::builder()
@@ -1593,7 +1593,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("config");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dispatch-wake-test\"\n").expect("daemon config");
         let backend = flotilla_store_memory::engine_home_backend();
-        let clock = Arc::new(VirtualClock::new(Utc::now()));
+        let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
         let forge = Arc::new(LabelForge::default());
         let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
             Vec::new(),

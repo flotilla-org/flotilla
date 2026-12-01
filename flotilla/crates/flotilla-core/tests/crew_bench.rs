@@ -24,6 +24,7 @@
 //! the ledger's view), a vessel's sessions (`terminal_session.by_holder`), and a convoy's sessions
 //! (its vessels by convoy, then their sessions by holder).
 
+// The real clock: a bench reports what the work costs in wall time, which virtual time cannot.
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
 use flotilla_engine_store::{open_home, register_crew, StoreLog};

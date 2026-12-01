@@ -119,7 +119,7 @@ impl CommandRunner for BoardForge {
             }
             self.completed.fetch_add(1, Ordering::SeqCst);
             json!({"data":{"repository":repository,"rateLimit":{"cost":1,"remaining":self.remaining,
-                "resetAt":(chrono::Utc::now()+chrono::Duration::hours(1)).to_rfc3339()}}})
+                "resetAt":(flotilla_resources::clock::now()+chrono::Duration::hours(1)).to_rfc3339()}}})
         };
         Ok(CommandOutput { stdout: format!("HTTP/2 200 OK\r\n\r\n{body}"), stderr: String::new(), exit_code: Some(0) })
     }
@@ -379,10 +379,10 @@ async fn board_incremental_closures_resolve_cached_blockers_and_linked_prs() {
 // Primary/secondary limits retain the unfinished inventory and report the retry time GitHub
 // gave. Nothing gates the next refresh: it asks GitHub again and resumes the pending revisions
 // without replaying the already collected REST inventory.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn board_rate_limit_reports_githubs_retry_time_and_keeps_the_inventory() {
     for (remaining, message, retry_header) in [(0, "API rate limit exceeded", ""), (4000, "secondary rate limit", "Retry-After: 60\r\n")] {
-        let reset = chrono::Utc::now() + chrono::Duration::hours(1);
+        let reset = flotilla_resources::clock::now() + chrono::Duration::hours(1);
         let raw = format!(
             "HTTP/2 200 OK\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: {}\r\n{retry_header}\r\n{}",
             reset.timestamp(),
@@ -415,7 +415,10 @@ async fn board_rate_limit_reports_githubs_retry_time_and_keeps_the_inventory() {
         if remaining == 0 {
             assert_eq!(deadline.timestamp(), reset.timestamp());
         } else {
-            assert!(deadline < chrono::Utc::now() + chrono::Duration::minutes(2), "secondary limit uses Retry-After, not hourly reset");
+            assert!(
+                deadline < flotilla_resources::clock::now() + chrono::Duration::minutes(2),
+                "secondary limit uses Retry-After, not hourly reset"
+            );
         }
         assert_eq!(make().dispatch_board(&source()).await.expect("GitHub answered the next refresh").issues.len(), 1);
         assert_eq!(runner.graphql_calls.load(Ordering::SeqCst), 2);

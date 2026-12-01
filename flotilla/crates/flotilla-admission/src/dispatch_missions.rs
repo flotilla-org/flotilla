@@ -516,7 +516,7 @@ mod tests {
 
     // A convoy with two live roles serves both tier competitions with two crews,
     // while its Project has two crews total. Duplicate tickets in a tier add none.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn mixed_tier_convoy_counts_once_in_each_served_tier() {
         use flotilla_resources::{ConvoyIssue, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, CrewWorkState, IssueSnapshot};
         let board = board(vec![board_issue("1", None, &[], &[]), board_issue("2", None, &[], &[])]);
@@ -756,7 +756,7 @@ mod tests {
             source: reference("1").source,
             issues,
             pull_requests: vec![],
-            observed_at: chrono::Utc::now(),
+            observed_at: flotilla_store_testkit::fixed_now(),
             age_seconds: 0,
             refresh_error: None,
         }])
@@ -804,7 +804,7 @@ mod tests {
             source,
             issues,
             pull_requests: vec![],
-            observed_at: chrono::Utc::now(),
+            observed_at: flotilla_store_testkit::fixed_now(),
             age_seconds: 0,
             refresh_error: None,
         }

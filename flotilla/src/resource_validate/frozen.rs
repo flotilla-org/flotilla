@@ -756,7 +756,7 @@ mod tests {
 
     // #2933: a merged convoy placed on B passes on A without B's Environment;
     // B still checks its image and refuses a genuinely missing local Environment.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn frozen_images_follow_placement_across_two_host_inventories() {
         use flotilla_protocol::NodeId;
         use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec, Host};
@@ -767,17 +767,17 @@ mod tests {
         let origin = NodeId::new("root-b");
         replica_backend
             .replica_writer::<Convoy>(origin.clone(), "fleet")
-            .replace(&backend.using::<Convoy>("fleet").list().await.expect("convoys"), chrono::Utc::now())
+            .replace(&backend.using::<Convoy>("fleet").list().await.expect("convoys"), flotilla_resources::clock::now())
             .await
             .expect("replicate convoy to A");
         replica_backend
             .replica_writer::<Host>(origin.clone(), "fleet")
-            .replace(&backend.using::<Host>("fleet").list().await.expect("hosts"), chrono::Utc::now())
+            .replace(&backend.using::<Host>("fleet").list().await.expect("hosts"), flotilla_resources::clock::now())
             .await
             .expect("replicate host to A");
         replica_backend
             .replica_writer::<Vessel>(origin, "fleet")
-            .replace(&backend.using::<Vessel>("fleet").list().await.expect("vessels"), chrono::Utc::now())
+            .replace(&backend.using::<Vessel>("fleet").list().await.expect("vessels"), flotilla_resources::clock::now())
             .await
             .expect("replicate vessel to A");
         let mut host_a = Vec::new();

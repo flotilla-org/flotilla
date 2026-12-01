@@ -10,13 +10,14 @@ use flotilla_resources::{
         binding_name, requester_address, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingState,
         CredentialName, Delivered, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionPlan, ProvisionWrite, Selection, UpdateMode,
     },
-    Clock, SystemClock,
+    Clock,
 };
 use flotilla_schema::{Records, Ref, State, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::OldStoreAccounts;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -162,32 +163,32 @@ async fn contract(accounts: &dyn AccountRecords) {
     assert!(seen.is_ok(), "a binding change of convoy-a arrives");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_account_records_contract() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     contract(&OldStoreAccounts::new(backend)).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_account_records_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::account::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn Clock> = Arc::new(PausedClock::start());
     contract(&EngineAccounts::open(service, clock).expect("open")).await;
 }
 
 // Review of #3951: a rebind whose next binding would take a name already held (opened in the same
 // microsecond as the open one) is refused before anything is written, so the requester stays
 // bound to its open binding.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_engine_rebind_that_cannot_open_leaves_the_binding_open() {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::account::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let accounts = EngineAccounts::open(service, Arc::new(SystemClock)).expect("open");
+    let accounts = EngineAccounts::open(service, Arc::new(PausedClock::start())).expect("open");
     accounts.open(NS, vec![pending("convoy-a", "coder", "cred-1", 10)]).await.expect("open");
     let refused = accounts.rebind(NS, pending("convoy-a", "coder", "cred-2", 10), None, at(10)).await;
     assert!(refused.is_err(), "a rebind onto a held name is refused");

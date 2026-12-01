@@ -10,7 +10,7 @@ use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHo
 use flotilla_messaging::IntentReference;
 use flotilla_protocol::ResourceRef;
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
-use flotilla_resources::{vessel_records::VesselLaunchRequest, ConvoySpec, MessageReference, MessageRelation, SystemClock};
+use flotilla_resources::{vessel_records::VesselLaunchRequest, ConvoySpec, MessageReference, MessageRelation};
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 
@@ -36,7 +36,8 @@ async fn seated(at_third: bool, others: usize) -> Seated {
     let placed = EngineFixture::over_service(third.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
     designate_fleet(&backend, NAMESPACE).await;
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), here.reads());
+    let convoys =
+        EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(flotilla_store_testkit::PausedClock::start()), here.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
     let crew = convoys.launch(convoy(NAMESPACE, "crew", spec, single_agent("coder"))).await;
     let (fixture, host) = if at_third { (&placed, "third") } else { (&here, "home") };
@@ -95,7 +96,7 @@ impl Seated {
 
 // Behaviour: a capability card about a crew session's seat is spelled with the session holding
 // the seat as its subject.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_capability_card_is_about_its_sessions_seat() {
     let seated = seated(false, 0).await;
     let spec = seated.view_naming_the_seat(true).await;
@@ -104,7 +105,7 @@ async fn a_capability_card_is_about_its_sessions_seat() {
 
 // Behaviour: a seat whose vessel is homed at a third home is spelled as its session, read there
 // as that home's log arrives here.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_seat_whose_vessel_is_homed_at_a_third_home_is_spelled() {
     let seated = seated(true, 0).await;
     let spec = seated.view_naming_the_seat(false).await;
@@ -113,7 +114,7 @@ async fn a_seat_whose_vessel_is_homed_at_a_third_home_is_spelled() {
 
 // Read cost: spelling the seat reads its vessel's launches by key, whatever the number of other
 // convoys' vessels at the homes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_seats_vessel_reads_do_not_grow_with_other_convoys() {
     let mut reads = Vec::new();
     for others in [0, 32] {

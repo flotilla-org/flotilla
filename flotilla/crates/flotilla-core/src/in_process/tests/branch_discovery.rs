@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_resources::{
     CheckoutSpec as ResourceCheckoutSpec, Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec,
@@ -17,7 +16,7 @@ use flotilla_protocol::ChangeRequest;
 
 // #2698: automatic branch discovery must not bind an already terminal PR
 // to a newly created convoy. Explicit adoption remains a separate operation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn branch_discovery_ignores_preexisting_terminal_request() {
     for state in [flotilla_protocol::ChangeRequestStatus::Merged, flotilla_protocol::ChangeRequestStatus::Closed] {
         let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;
@@ -70,7 +69,7 @@ async fn branch_discovery_ignores_preexisting_terminal_request() {
 // #2698: a checkout's inspection names the change request its branch is associated with; branch
 // discovery stores it as a produced subject while the forge observation finds it open, and an
 // operator's unlink wins over rediscovery.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn inspected_change_request_is_discovered_and_unlink_wins() {
     use flotilla_resources::checkout_records::{CheckoutRecords as _, Inspection};
     let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;
@@ -124,7 +123,7 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
         )
         .await
         .expect("observation record");
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     records
         .update_status(
             &record_name,
@@ -163,7 +162,7 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
 // #2698: an earlier absence observation cannot authorize creation after a terminal PR appears
 // for that branch. The branch lookup that validation waits on asks the forge afresh, and what it
 // finds is recorded on the change request branch records validation reads.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn branch_lookup_for_validation_does_not_reuse_cached_absence() {
     for state in [flotilla_protocol::ChangeRequestStatus::Merged, flotilla_protocol::ChangeRequestStatus::Closed] {
         let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;

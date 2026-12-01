@@ -191,7 +191,7 @@ async fn publish_ledger(backend: &ResourceBackend, convoy: &str) {
                 .digest(blob_digest_of(b"ledger"))
                 .size(1)
                 .media_type("text/markdown".to_string())
-                .expires_at(chrono::Utc::now() + chrono::Duration::days(1))
+                .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                 .build(),
         )
         .await
@@ -213,7 +213,7 @@ async fn ledger_pass_reads(others: usize) -> ReadSnapshot {
 
 // Behaviour: a pass reads the artifacts its ledger promises name, each by its name, not every
 // convoy's artifacts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pass_reads_only_its_ledgers_artifacts() {
     let reads = assert_flat_reads([0, 40], ledger_pass_reads).await;
     assert_eq!(reads.calls("Artifact", ReadOperation::List), 0, "{reads}");
@@ -232,7 +232,7 @@ async fn publish_merged_change_request(backend: &ResourceBackend, number: u64) {
         .build();
     let created = requests.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.expect("change request");
     let status = ChangeRequestStatus {
-        state: Observation::known(ObservedChangeRequestState::Merged, chrono::Utc::now()),
+        state: Observation::known(ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
         head_sha: Default::default(),
         title: Default::default(),
         author: Default::default(),
@@ -259,7 +259,7 @@ async fn pr_pass_reads(others: usize) -> (ReadSnapshot, Vec<(bool, String, Strin
         submission: Submission {
             reference: "cr/github.com/org/repo/1".into(),
             metadata: BTreeMap::new(),
-            submitted_at: Some(chrono::Utc::now()),
+            submitted_at: Some(flotilla_resources::clock::now()),
             verdict: None,
         },
     };
@@ -290,7 +290,7 @@ async fn pr_pass_reads(others: usize) -> (ReadSnapshot, Vec<(bool, String, Strin
 
 // Behaviour: a pass reads the change requests its promises name, each by its record name, not
 // every change request held; the merged PR still becomes the observer's accepting verdict.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pass_reads_only_its_change_requests() {
     let (reads, verdicts) = assert_flat_reads([0, 40], pr_pass_reads).await;
     assert_eq!(reads.calls("ChangeRequest", ReadOperation::List), 0, "{reads}");
@@ -302,7 +302,7 @@ async fn a_pass_reads_only_its_change_requests() {
 // Behaviour (#3108 ruling 1): an abandoned convoy's submitted PR still resolves by the world. Its
 // pass reads that change request, noting it so the change request's changes wake the convoy, and
 // the merge becomes the observer's accepting verdict.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_abandoned_convoys_merged_pr_is_the_observers_verdict() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let mut convoy = ledger_convoy(&backend).await;
@@ -315,13 +315,13 @@ async fn an_abandoned_convoys_merged_pr_is_the_observers_verdict() {
         submission: Submission {
             reference: "cr/github.com/org/repo/1".into(),
             metadata: BTreeMap::new(),
-            submitted_at: Some(chrono::Utc::now()),
+            submitted_at: Some(flotilla_resources::clock::now()),
             verdict: None,
         },
     };
     promises::apply(status, "work", "coder", &submit);
     status.phase = ConvoyPhase::Abandoned;
-    status.finished_at = Some(chrono::Utc::now());
+    status.finished_at = Some(flotilla_resources::clock::now());
     publish_merged_change_request(&backend, 1).await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&backend, Arc::clone(&engine))
@@ -366,7 +366,7 @@ fn reconciler_messaging(
 
 // Behaviour: the observed ledger is the engine's Submit by an observer, and the controller writes
 // no status.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_observation_is_the_engines_edge() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoy = ledger_convoy(&backend).await;
@@ -383,7 +383,7 @@ async fn an_observation_is_the_engines_edge() {
 // Behaviour: an observer edge is written only when the observation changes what the engine
 // holds. Each recorded edge is applied as the engine applies it; once the launch's promise
 // stands where the evidence puts it, further passes over the same evidence write nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unchanged_observation_writes_no_edge() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let mut convoy = ledger_convoy(&backend).await;
@@ -408,7 +408,7 @@ async fn an_unchanged_observation_writes_no_edge() {
 
 // Behaviour: a convoy held at another home is that home's to judge: this home asks its engine
 // nothing and notes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_held_elsewhere_is_left_to_its_home() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoy = ledger_convoy(&backend).await;
@@ -423,7 +423,7 @@ async fn a_convoy_held_elsewhere_is_left_to_its_home() {
 // Behaviour: a convoy whose view reads Failed before its launch has ended (a work failed) ends
 // Failed on the engine, with the view's reason; once it has ended, its home's notes on it are
 // dropped, and it is not ended again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let mut convoy = ledger_convoy(&backend).await;
@@ -436,7 +436,7 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     assert_eq!(*engine.failures.lock().expect("failures"), ["coder failed"]);
 
     engine.memory.update("c", |notes| notes.branch_subject_scan_error = Some("held".into()));
-    convoy.status.as_mut().expect("status").finished_at = Some(chrono::Utc::now());
+    convoy.status.as_mut().expect("status").finished_at = Some(flotilla_resources::clock::now());
     reconciler.pass(&convoy).await.expect("prepare ended");
     assert_eq!(engine.failures.lock().expect("failures").len(), 1, "an ended launch is not ended again");
     assert_eq!(engine.memory.get("c"), Default::default(), "an ended launch's notes are dropped");
@@ -446,7 +446,7 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
 // memory and sets no timer: a change wakes it (a_host_change_wakes_only_the_convoys_waiting_on_it).
 // A sleeping host's wake is its one deadline. Once the host has room the stall is cleared.
 // Nothing is written to the convoy.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_capacity_wait_is_a_note() {
     use flotilla_protocol::{CanonicalHostId, FulfilmentAllocation, FulfilmentAllocationCandidate, PlacementDecision, PlacementTargetHost};
     use flotilla_resources::{HostStatus, StallCause};
@@ -493,7 +493,7 @@ async fn a_capacity_wait_is_a_note() {
     assert!(engine.promises.lock().expect("promises").is_empty(), "a waiting convoy observes nothing yet");
 
     // The host sleeps for an hour: its wake is the deadline.
-    let asleep = HostStatus { sleeping_until: Some(chrono::Utc::now() + chrono::Duration::hours(1)), ..slots(1) };
+    let asleep = HostStatus { sleeping_until: Some(flotilla_resources::clock::now() + chrono::Duration::hours(1)), ..slots(1) };
     hosts.put(at(asleep));
     let prepared = reconciler.pass(&convoy).await.expect("prepare asleep");
     let requeue = prepared.requeue_after().expect("the host's wake");
@@ -544,10 +544,10 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
     use flotilla_resources::{FulfilmentFacts, HostConnection, HostStatus};
     let status = HostStatus {
         ready: true,
-        heartbeat_at: Some(chrono::Utc::now()),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
         fulfilment_facts: BTreeMap::from([(
             "docker".to_string(),
-            FulfilmentFacts { free_vessel_slots: Some(free), observed_at: chrono::Utc::now(), ..Default::default() },
+            FulfilmentFacts { free_vessel_slots: Some(free), observed_at: flotilla_resources::clock::now(), ..Default::default() },
         )]),
         ..Default::default()
     };
@@ -556,7 +556,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
 
 // Behaviour: a capacity wait notes in its home's memory the host it waits on, so that host's
 // changes wake it, and a pass that no longer waits notes none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let hosts = Arc::new(HeldHosts::default());
@@ -603,7 +603,7 @@ fn submit_pr(convoy: &mut ResourceObject<Convoy>, number: u64) {
         submission: Submission {
             reference: format!("cr/github.com/org/repo/{number}"),
             metadata: BTreeMap::new(),
-            submitted_at: Some(chrono::Utc::now()),
+            submitted_at: Some(flotilla_resources::clock::now()),
             verdict: None,
         },
     };
@@ -613,7 +613,7 @@ fn submit_pr(convoy: &mut ResourceObject<Convoy>, number: u64) {
 /// An engine path holding `engine`, for a wake beside the reconciler that reads through it.
 // Behaviour: a pass notes in its home's memory the evidence records it reads, the change request
 // its PR promise names and the artifact its ledger promise names, and an ended convoy reads none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pass_notes_the_evidence_it_reads() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let mut convoy = pr_ledger_convoy(&backend, 1).await;
@@ -634,7 +634,7 @@ async fn a_pass_notes_the_evidence_it_reads() {
 // artifact created later under one of them wakes the convoy, and a convoy that read other records
 // is not woken. A ledger's artifact is looked up by its slot's record name (convoy, role, kind
 // and subject), so an artifact the convoy has never seen reaches it under that name.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pass_notes_the_records_it_looked_for_and_found_none() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     // The convoy's view is built on a backend of its own, so neither its ledger nor its PR exists
@@ -655,7 +655,7 @@ async fn a_pass_notes_the_records_it_looked_for_and_found_none() {
 // pass wakes nothing; that pass, which the controller queues for every convoy from its initial
 // listing (store-testkit controller_loop_reconciles_existing_primary_objects_from_initial_list),
 // reads the change, and notes the record so the next change wakes it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn after_a_restart_the_first_pass_reads_what_changed_before_it() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     // Only the PR promise, so the pass's one observation is its verdict.
@@ -714,7 +714,7 @@ impl flotilla_resources::forge_records::ForgeRecords for Forges {
 // Behaviour: a convoy whose pass fails before it has noted which change requests it reads, and
 // that no earlier pass noted, is woken by any change request, as every open convoy once was; a
 // pass that completes notes only the ones it reads, and a later failing pass keeps that note.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_failing_before_its_first_note_is_woken_by_any_change_request() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let forges = Arc::new(Forges { failing: true.into() });
@@ -903,7 +903,7 @@ impl flotilla_messaging::CharterNotices for NoCharterNotices {
 // undelivered; while one is, delivery holds, noted in its home's memory so a Message change wakes
 // it, with the hold's end as its one deadline. The engine's reading of the session's launch
 // decides whether it is live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_undelivered_turn_holds_delivery() {
     use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
     for (awaiting, live) in [(true, true), (false, true), (true, false)] {
@@ -928,7 +928,7 @@ async fn an_undelivered_turn_holds_delivery() {
         if !live {
             fixture.release(&launch);
         }
-        let held_until = awaiting.then(|| chrono::Utc::now() + chrono::Duration::minutes(5));
+        let held_until = awaiting.then(|| flotilla_resources::clock::now() + chrono::Duration::minutes(5));
         let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until, inbox: None });
         let engine = Arc::new(Recording { holds: true, ..Default::default() });
         let reconciler = reconciler_messaging(&backend, Arc::clone(&engine), fixture.reads.clone(), messages);
@@ -950,7 +950,7 @@ async fn an_undelivered_turn_holds_delivery() {
 // Behaviour: a landing convoy is delivered on what settlement read after the engine's log
 // position, its crews' inboxes among it, so the engine can refuse delivery when any of it was written
 // since. A refused delivery is judged again at once, on what is there then.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn delivery_is_asked_on_the_evidence_settlement_read() {
     let inbox: flotilla_address::Address = "fleet:lab/role:coder".parse().expect("inbox");
     for moved in [false, true] {
@@ -991,7 +991,7 @@ impl flotilla_resources::Clock for TickingClock {
 // That observation is confirmed as it is read, so the pass ages it against a clock read after the
 // read: a request closed unmerged, whose state can still change and so can age, settles the
 // convoy, never reading as stale.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_closed_change_request_this_home_observes_settles_landing() {
     let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(TickingClock(Default::default()));
     let observed = flotilla_provisioning_testkit::EngineBackend::open_with("home-a", NAMESPACE, Arc::clone(&clock));

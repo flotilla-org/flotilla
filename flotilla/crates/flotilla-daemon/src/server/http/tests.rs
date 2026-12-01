@@ -190,7 +190,7 @@ async fn resource_api_serves_user_callers_with_its_existing_contract() {
 }
 
 // A collection watch streams the initial list and later changes as JSON lines.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_watch_streams_newline_delimited_events() {
     let daemon = Incarnation::new();
     let deliveries = daemon.backend.using::<AccessDelivery>("flotilla");
@@ -227,7 +227,7 @@ async fn listed_version(daemon: &Incarnation, path: &str) -> String {
 
 // #3108: one name's copies carry the kind's position, as a listing does: a watch resumes from it
 // with the change made since as its first event.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
     let daemon = Incarnation::new();
     let deliveries = daemon.backend.using::<AccessDelivery>("flotilla");
@@ -256,7 +256,7 @@ async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
 
 // #3108: a collection watch resumes from a listing's resourceVersion, with or without the other
 // homes' copies: it sends no snapshot, and its first event is the change made since the listing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_watch_resumes_from_a_listing_resource_version() {
     for replicas in ["", "&includeReplicas=true"] {
         let daemon = Incarnation::new();
@@ -288,7 +288,7 @@ async fn resource_watch_resumes_from_a_listing_resource_version() {
 
 // #3108: a watch from a resourceVersion is gone (410) once the log no longer holds what followed
 // it: another home's Forges reached this store as a snapshot, which logs nothing to read since.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_watch_from_before_a_snapshot_catch_up_is_gone() {
     use flotilla_resources::{Forge, ForgeKind, ForgeSpec};
     let daemon = Incarnation::new();
@@ -722,7 +722,7 @@ async fn token_directory_is_narrowed_and_never_followed() {
     let linked = tempfile::tempdir().expect("state dir");
     std::os::unix::fs::symlink(elsewhere.path(), linked.path().join(TOKEN_DIRECTORY)).expect("symlink");
     let listen = ListenAddress::resolve_with("127.0.0.1:0", |_, _| async { Ok(Vec::new()) }).await.expect("listen address");
-    let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
+    let logins = Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start())));
     let refused = TcpListener::bind(&listen, linked.path(), logins, super::hooks::HookKey::generate().expect("key")).await;
     assert!(refused.is_err_and(|error| error.contains("symlinks are refused")));
     assert_eq!(std::fs::metadata(elsewhere.path()).expect("target").permissions().mode() & 0o777, 0o755, "the target was not touched");

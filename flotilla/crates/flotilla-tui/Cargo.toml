@@ -77,6 +77,7 @@ flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
 flotilla-provisioning = { path = "../flotilla-provisioning" }
 flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
+flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
 
 [lints]

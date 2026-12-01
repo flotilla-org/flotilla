@@ -106,7 +106,7 @@ pub(super) async fn resume_staging_fixture() -> (Arc<InProcessDaemon>, ResourceB
 pub(super) async fn resume_staging_fixture_with_backend(
     backend: ResourceBackend,
 ) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_with_clock(backend, Arc::new(flotilla_resources::SystemClock)).await
+    resume_staging_fixture_with_clock(backend, Arc::new(flotilla_store_testkit::PausedClock::start())).await
 }
 
 pub(super) async fn resume_staging_fixture_with_clock(
@@ -118,7 +118,7 @@ pub(super) async fn resume_staging_fixture_with_clock(
 
 /// [`resume_staging_fixture`] whose coder's work is still open: the convoy is Active.
 pub(super) async fn resume_staging_fixture_open() -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_shaped(engine_home_backend(), Arc::new(flotilla_resources::SystemClock), false, |_, _| {}).await
+    resume_staging_fixture_shaped(engine_home_backend(), Arc::new(flotilla_store_testkit::PausedClock::start()), false, |_, _| {}).await
 }
 
 /// The resume-staging convoy, its coder's work `complete` (Landing) or open (Active), its spec and
@@ -519,7 +519,7 @@ pub(super) async fn create_host_direct_host<'a>(at: impl Into<HostsAt<'a>>, host
             ]
             .into_iter()
             .collect(),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             disk_free_bytes: Some(PLACEMENT_DISK_FREE_BYTES),
             admission_free_space_floor_bytes: Some(PLACEMENT_FREE_SPACE_FLOOR_BYTES),
@@ -684,7 +684,7 @@ pub(super) async fn create_docker_placement<'a>(
             ]
             .into_iter()
             .collect(),
-            heartbeat_at: Some(Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             disk_free_bytes: Some(PLACEMENT_DISK_FREE_BYTES),
             admission_free_space_floor_bytes: Some(PLACEMENT_FREE_SPACE_FLOOR_BYTES),
@@ -695,7 +695,7 @@ pub(super) async fn create_docker_placement<'a>(
                         "codex".to_string(),
                         HarnessFacts { version: "0.160.0".to_string(), models: BTreeMap::new() },
                     )]),
-                    observed_at: Utc::now(),
+                    observed_at: flotilla_resources::clock::now(),
                     ..Default::default()
                 },
             )]),
@@ -731,7 +731,7 @@ pub(super) async fn set_host_credential_expiry<'a>(at: impl Into<HostsAt<'a>>, h
 pub(super) type StallTestDaemon = (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir, tokio::task::JoinHandle<()>, TestEngine);
 
 pub(super) async fn stall_test_daemon() -> StallTestDaemon {
-    stall_test_daemon_with_clock(Arc::new(flotilla_resources::SystemClock)).await
+    stall_test_daemon_with_clock(Arc::new(flotilla_store_testkit::PausedClock::start())).await
 }
 
 pub(super) async fn stall_test_daemon_with_clock(clock: Arc<dyn flotilla_resources::Clock>) -> StallTestDaemon {
@@ -883,7 +883,7 @@ impl SuspendedBoardProvider {
             .title("Shared issue".into())
             .labels(vec!["ready".into()])
             .state(flotilla_protocol::IssueState::Open)
-            .as_of(Utc::now())
+            .as_of(flotilla_resources::clock::now())
             .provider_name("test".into())
             .provider_display_name("Test".into())
             .build()

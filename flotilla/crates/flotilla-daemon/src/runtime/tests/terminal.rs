@@ -372,7 +372,7 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     // recorded it is what a reader of the running session sees.
     let reads = flotilla_core::in_process::DecidedAgentSessions::new(
         Arc::clone(&service),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(flotilla_resources::clock::now())),
     );
     let crew_attention = |observation: &flotilla_provisioning::engine::terminal_actuator::ScreenReading| {

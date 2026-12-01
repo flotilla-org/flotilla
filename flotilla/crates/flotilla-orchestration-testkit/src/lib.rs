@@ -110,7 +110,7 @@ async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioCont
         second
             .resource_backend()
             .replica_writer::<FulfilmentKind>(first.node_id().clone(), "flotilla")
-            .replace(&snapshots, Utc::now())
+            .replace(&snapshots, flotilla_resources::clock::now())
             .await
             .expect("replicate before second admission");
     }
@@ -124,7 +124,7 @@ async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioCont
         snapshots.items.retain(|kind| kind.metadata.name.starts_with("placement-snapshot-"));
         destination
             .replica_writer::<FulfilmentKind>(root, "flotilla")
-            .replace(&snapshots, Utc::now())
+            .replace(&snapshots, flotilla_resources::clock::now())
             .await
             .expect("exchange placement snapshots");
     }
@@ -605,7 +605,7 @@ async fn create_placement_host(
     capabilities: BTreeMap<String, serde_json::Value>,
     facts: BTreeMap<String, flotilla_resources::FulfilmentFacts>,
 ) {
-    let fresh_until = Utc::now() + ChronoDuration::days(365);
+    let fresh_until = flotilla_resources::clock::now() + ChronoDuration::days(365);
     let spec = HostSpec { display_name: host_ref.to_string(), connection: Default::default(), ..HostSpec::default() };
     let mut capabilities = capabilities;
     capabilities.insert(

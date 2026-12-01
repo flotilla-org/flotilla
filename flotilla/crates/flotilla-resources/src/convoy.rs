@@ -3272,7 +3272,7 @@ mod subject_tests {
         use hegel::generators as gs;
         let unrelated = tc.draw(gs::booleans());
         let steps = tc.draw(gs::integers::<usize>().min_value(2).max_value(12));
-        let start = Utc::now();
+        let start = crate::clock::fixed();
         let now = start + chrono::Duration::seconds(301);
         let other = ConvoyAttention { source: "settlement".into(), reason: "keep this".into(), raised_at: start };
         let mut status = ConvoyStatus::default();
@@ -3379,7 +3379,7 @@ mod subject_tests {
         use hegel::generators as gs;
         // Both raise/clear operations, duplicate patches, and observation times
         // before/after the existing attention cover optimistic retry interleavings.
-        let raised_at = Utc::now();
+        let raised_at = crate::clock::fixed();
         let observed_at = raised_at + chrono::Duration::seconds(tc.draw(gs::integers::<i64>().min_value(-1).max_value(1)));
         let reason = tc.draw(gs::booleans()).then(|| "no hook".to_string());
         let mut status = ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() };
@@ -3533,7 +3533,7 @@ mod subject_tests {
         let convoy_with = |subjects: &[&Subject]| {
             let mut status = ConvoyStatus::default();
             for subject in subjects {
-                status.discover_subject((*subject).clone(), Relationship::Produces, SubjectDiscoverySource::Claim, Utc::now());
+                status.discover_subject((*subject).clone(), Relationship::Produces, SubjectDiscoverySource::Claim, crate::clock::fixed());
             }
             ResourceObject::<Convoy> {
                 metadata: crate::ObjectMeta {
@@ -3545,7 +3545,7 @@ mod subject_tests {
                     owner_references: Vec::new(),
                     finalizers: Vec::new(),
                     deletion_timestamp: None,
-                    creation_timestamp: Utc::now(),
+                    creation_timestamp: crate::clock::fixed(),
                     merge: None,
                 },
                 spec: ConvoySpec::builder().workflow_ref("interactive".to_string()).project_ref("default".to_string()).build(),
@@ -3579,9 +3579,9 @@ mod subject_tests {
         let superseded = request("flotilla-org/flotilla", "2339");
         let mut status = ConvoyStatus::default();
         for subject in [&first, &followup, &other_repo, &superseded] {
-            status.discover_subject(subject.clone(), Relationship::Produces, SubjectDiscoverySource::Claim, Utc::now());
+            status.discover_subject(subject.clone(), Relationship::Produces, SubjectDiscoverySource::Claim, crate::clock::fixed());
         }
-        status.discover_subject(superseded.clone(), Relationship::Supersedes, SubjectDiscoverySource::Operator, Utc::now());
+        status.discover_subject(superseded.clone(), Relationship::Supersedes, SubjectDiscoverySource::Operator, crate::clock::fixed());
         let convoy = ResourceObject::<Convoy> {
             metadata: crate::ObjectMeta {
                 name: "multi-cr".into(),
@@ -3592,7 +3592,7 @@ mod subject_tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: Utc::now(),
+                creation_timestamp: crate::clock::fixed(),
                 merge: None,
             },
             spec: ConvoySpec::builder().workflow_ref("interactive".to_string()).project_ref("default".to_string()).build(),
@@ -3618,7 +3618,7 @@ mod subject_tests {
         {
             let status = adopted.status.as_mut().expect("status");
             status.subjects.clear();
-            status.discover_subject(first.clone(), Relationship::Produces, source, Utc::now());
+            status.discover_subject(first.clone(), Relationship::Produces, source, crate::clock::fixed());
             assert!(subject_relationship_conflicts(&adopted).is_empty(), "declared adoption permits production from {source:?}");
         }
         let mut conflicting = convoy.clone();
@@ -3626,7 +3626,7 @@ mod subject_tests {
             first.clone(),
             Relationship::Adopts,
             SubjectDiscoverySource::Operator,
-            Utc::now(),
+            crate::clock::fixed(),
         );
         assert_eq!(subject_relationship_conflicts(&conflicting), vec![first]);
         let mut unlinked = convoy.clone();
@@ -3793,7 +3793,7 @@ mod subject_tests {
         status
             .crew_work
             .insert("work".into(), BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]));
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let report = |at| ConvoyStatusPatch::MarkCrewStalled {
             convoy: "job".into(),
             vessel: "work".into(),
@@ -3829,7 +3829,7 @@ mod subject_tests {
         status
             .crew_work
             .insert("work".into(), BTreeMap::from([(role.into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]));
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let mut report = ConvoyStatusPatch::MarkCrewStalled {
             convoy: "job".into(),
             vessel: "work".into(),
@@ -3874,7 +3874,7 @@ mod subject_tests {
             convoy: "job".into(),
             vessel: "work".into(),
             role: "coder".into(),
-            at: Utc::now(),
+            at: crate::clock::fixed(),
             reason: StallReason::Scope,
             proposed_disposition: Some(StallProposedDisposition::ReduceScope),
             message: "ship the decoder first".into(),
@@ -3892,7 +3892,7 @@ mod subject_tests {
             convoy: "job".into(),
             vessel: "work".into(),
             role: "coder".into(),
-            at: Utc::now(),
+            at: crate::clock::fixed(),
             reason: StallReason::Decision,
             proposed_disposition: Some(StallProposedDisposition::Fail),
             message: "the brief is contradictory".into(),
@@ -3904,7 +3904,7 @@ mod subject_tests {
 
     #[test]
     fn delivery_retry_preserves_original_and_unrelated_attention() {
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let failure = TurnDeliveryFailure::builder()
             .reason("missing observation".into())
             .failed_at(now)
@@ -4000,7 +4000,7 @@ mod subject_tests {
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/cleat".into() },
             id: "281".into(),
         };
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let later = now + chrono::Duration::seconds(1);
         let mut status = ConvoyStatus::default();
         status.discover_subject(subject.clone(), Relationship::Produces, SubjectDiscoverySource::Branch, now);
@@ -4426,7 +4426,7 @@ mod issue_placement_label_tests {
                 id: "3397".into(),
             },
             repository_ref: None,
-            snapshot: IssueSnapshot { title: "Example".into(), body: None, state: IssueState::Open, labels, as_of: Utc::now() },
+            snapshot: IssueSnapshot { title: "Example".into(), body: None, state: IssueState::Open, labels, as_of: crate::clock::fixed() },
         };
         let (needs, warnings) = issue.placement_needs();
         let expected = if valid { BTreeSet::from([crate::CapabilityNeed::Platform("windows".into())]) } else { BTreeSet::new() };

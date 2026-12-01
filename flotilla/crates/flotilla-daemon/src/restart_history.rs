@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn unclean_exit_is_counted_and_clean_exit_is_not() {
         let temp = TempDir::new().expect("tempdir");
-        let first_started_at = Utc::now();
+        let first_started_at = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a timestamp");
         let first = DaemonLifecycle::begin_at(temp.path(), first_started_at).expect("begin first daemon run");
         drop(first);
 

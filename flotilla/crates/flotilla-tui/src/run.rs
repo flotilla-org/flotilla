@@ -351,7 +351,7 @@ pub fn render_reconnect_frame(
 mod reconnect_tests {
     use std::{
         sync::{atomic::Ordering, Arc},
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     use flotilla_protocol::{QueryId, ViewAddress};
@@ -362,7 +362,7 @@ mod reconnect_tests {
         table_view::{PendingRowContext, RowId, RowState},
     };
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reconnect_clears_pending_rows_in_inactive_views_when_resubscription_fails() {
         let mut app = stub_app_with_daemon(Arc::new(StubDaemon::new()), vec![]);
         let address = ViewAddress::Convoys { namespace: "default".into(), scope: None };
@@ -378,7 +378,7 @@ mod reconnect_tests {
 
         let daemon = Arc::new(StubDaemon::builder().subscribe_result(Err("subscription unavailable".into())).build());
         app.reconnect_daemon(daemon, vec![]);
-        resync_subscriptions(&mut app, &mut SubscriptionRetry::default(), Instant::now()).await;
+        resync_subscriptions(&mut app, &mut SubscriptionRetry::default(), tokio::time::Instant::now().into_std()).await;
 
         assert!(app.subscriptions_dirty, "failed subscription should be retried");
         let view = app.views.iter().find(|view| view.address() == Some(&address)).expect("inactive view should remain open");
@@ -388,12 +388,12 @@ mod reconnect_tests {
         assert!(matches!(view.table_state.row_state(&row.row_id), Some(RowState::Submitting { .. })));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_subscriptions_back_off_and_recover_after_a_transient_failure() {
         let daemon = Arc::new(StubDaemon::builder().subscribe_result(Err("temporarily unavailable".into())).build());
         let mut app = stub_app_with_daemon(daemon.clone(), vec![]);
         let mut retry = SubscriptionRetry::default();
-        let start = Instant::now();
+        let start = tokio::time::Instant::now().into_std();
 
         resync_subscriptions(&mut app, &mut retry, start).await;
         assert!(app.subscriptions_dirty);
@@ -417,10 +417,10 @@ mod reconnect_tests {
         assert_eq!(retry.next_attempt, None);
     }
 
-    #[test]
-    fn repeated_failures_warn_once_per_streak_and_cap_the_delay() {
+    #[tokio::test(start_paused = true)]
+    async fn repeated_failures_warn_once_per_streak_and_cap_the_delay() {
         let mut retry = SubscriptionRetry::default();
-        let start = Instant::now();
+        let start = tokio::time::Instant::now().into_std();
         assert!(retry.failed(start));
         for attempt in 1..8 {
             assert!(!retry.failed(start + Duration::from_secs(attempt)));

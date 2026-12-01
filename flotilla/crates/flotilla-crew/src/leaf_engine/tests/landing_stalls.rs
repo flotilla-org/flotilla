@@ -20,11 +20,11 @@ async fn status_of(backend: &ResourceBackend, home: &EngineHome, launch: &str) -
 
 // #3412: satisfied settlement waits on the Convoy controller, including the
 // zero-subject claim exit. An idle controller is able regardless of row age.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn satisfied_landing_has_controller_dependency() {
     let (backend, home) = engine_backend().await;
     let mut wake = supervision_wake(&backend, &home);
-    let now = Utc::now() + chrono::Duration::days(365);
+    let now = flotilla_resources::clock::now() + chrono::Duration::days(365);
     wake.subscriptions = wake.subscriptions.with_clock(Arc::new(VirtualClock::new(now)));
     let launch = landing_launch(&backend, &home, "settled", convoy_spec(), ExitDeclaration::standard_table()).await;
     let objects = heard(&backend, &home, &wake, &launch).await;
@@ -46,16 +46,16 @@ async fn satisfied_landing_has_controller_dependency() {
     let LeafMaker::Controller { retry, .. } = row.maker else { unreachable!() };
     assert_eq!(retry.first_failure_at, now);
     assert_eq!(retry.next_attempt_at(), Some(now));
-    wake.judge_stalls_at("flotilla", &objects, Utc::now() + chrono::Duration::hours(2)).await.unwrap();
+    wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now() + chrono::Duration::hours(2)).await.unwrap();
     assert!(status_of(&backend, &home, &launch).await.stalled.is_none());
 }
 
 // #3412: landing must clear a pre-existing stall in the transition write;
 // waiting for another judge pass can leave terminal history stalled forever.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_transition_clears_stall_without_another_judge() {
     let case = project_supervision_case(&[]).await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let prior = case.status().await;
     assert!(prior.stalled.is_some(), "precondition: judge raised a stall");
     case.home.keep(&case.backend, &case.work, "work", "coder").await;
@@ -67,7 +67,8 @@ async fn landing_transition_clears_stall_without_another_judge() {
     // patches and a stale attempt to reapply the old stall after the transition.
     for phase in [ConvoyPhase::Landed, ConvoyPhase::Failed, ConvoyPhase::Abandoned] {
         let mut status = prior.clone();
-        flotilla_resources::ConvoyStatusPatch::RollUpPhase { phase, started_at: None, finished_at: Some(Utc::now()) }.apply(&mut status);
+        flotilla_resources::ConvoyStatusPatch::RollUpPhase { phase, started_at: None, finished_at: Some(flotilla_resources::clock::now()) }
+            .apply(&mut status);
         assert!(status.stalled.is_none());
         flotilla_resources::ConvoyStatusPatch::SetStall { condition: prior.stalled.clone().expect("the prior stall") }.apply(&mut status);
         assert!(status.stalled.is_none());
@@ -81,7 +82,7 @@ const FORGE_FIELDS: [&str; 4] = [".state", ".ready", ".checks", ".review.actiona
 
 // The grace boundary (19, 20, 21 seconds), absent values and Merged evidence
 // older than the 180s stale threshold, for each field.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forge_grace_boundaries_and_merged_finality() {
     for field in FORGE_FIELDS {
         for (age, missing, merged) in [(0, false, false), (19, false, false), (20, false, false), (21, true, false), (400, false, true)] {
@@ -98,14 +99,19 @@ fn forge_grace_and_merged_finality(tc: hegel::TestCase) {
     let age = tc.draw(gs::integers::<i64>().min_value(0).max_value(40));
     let missing = tc.draw(gs::booleans());
     let merged = tc.draw(gs::booleans());
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(forge_grace_case(field, age, missing, merged));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(forge_grace_case(field, age, missing, merged));
 }
 
 async fn forge_grace_case(field: &str, age: i64, missing: bool, merged: bool) {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
     let launch = landing_launch(&backend, &home, "forge", convoy_spec(), ExitDeclaration::standard_table()).await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     let records = backend.using::<ChangeRequest>("flotilla");
     let name = cr_name("github.com", "team/one", 1);
     let created = records
@@ -207,12 +213,12 @@ async fn forge_grace_case(field: &str, age: i64, missing: bool, merged: bool) {
 // #3428: finished crews do not owe another turn while branch discovery is
 // pending. Discovery and a live Vessel owe evidence before the Convoy controller
 // owes Landed; removal of a completed Vessel discharges its checkout expectation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "waits for held-checkout expectations (engine-path-2)"]
 async fn landing_discovery_window_has_an_owed_row_then_settles() {
     let (backend, home) = engine_backend().await;
     let mut wake = supervision_wake(&backend, &home);
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     let clock = Arc::new(VirtualClock::new(now));
     wake.subscriptions = wake.subscriptions.with_clock(clock.clone());
     let mut status = ledger_owed();
@@ -284,7 +290,7 @@ async fn landing_discovery_window_has_an_owed_row_then_settles() {
 
 // #3428: a Landing convoy with no exit and no evidence producer still has
 // no route forward. Keep the empty-row stall and its diagnostic evidence.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_with_nothing_owed_stalls_with_evidence() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -294,7 +300,7 @@ async fn landing_with_nothing_owed_stalls_with_evidence() {
     let objects = heard(&backend, &home, &wake, &launch).await;
     wake.sync_rows("flotilla", &objects).await.unwrap();
     assert!(wake.subscriptions.rows().await.is_empty());
-    wake.judge_stalls_at("flotilla", &objects, Utc::now()).await.unwrap();
+    wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now()).await.unwrap();
     let stall = status_of(&backend, &home, &launch).await.stalled.expect("genuine dead end stalls");
     assert_eq!(stall.source, flotilla_resources::StallEvidenceSource::LeafEngine);
     assert_eq!(stall.evidence, NO_EXIT_STALL_EVIDENCE);
@@ -319,10 +325,10 @@ fn merged_submission_entering_landing_owes_settlement_or_names_no_exit(tc: hegel
     let scanned = tc.draw(gs::booleans());
     let checkout_present = tc.draw(gs::booleans());
     let merged_age = tc.draw(gs::integers::<i64>().min_value(0).max_value(3600));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
         let (backend, home) = engine_backend().await;
         let mut wake = supervision_wake(&backend, &home);
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         wake.subscriptions = wake.subscriptions.with_clock(Arc::new(VirtualClock::new(now)));
         let workflow = flotilla_resources::single_agent_workflow_spec();
         let status = ConvoyStatus {
@@ -443,9 +449,9 @@ fn landing_session_teardown_does_not_stall(tc: hegel::TestCase) {
     // extra residence after teardown. No sleeps or process doubles.
     let residence = tc.draw(gs::integers::<i64>().min_value(1).max_value(600));
     let ending = tc.draw(gs::sampled_from(vec!["exited", "released"]));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
         let case = actor_nudge_scenario(&[]).await;
-        let start = Utc::now();
+        let start = flotilla_resources::clock::now();
         observe_actor(&case, &case.wake, TerminalAttentionState::Working, start).await;
         // The coder's work is complete: the launch is Landing.
         case.home.keep(&case.backend, &case.work, "work", "coder").await;
@@ -489,7 +495,7 @@ fn pending_stall(cause: Option<flotilla_resources::StallCause>) -> flotilla_reso
         evidence: "capacity for fulfilment `docker-crew-image` on host `feta` is unavailable (no free vessel slots)".into(),
         source: StallEvidenceSource::LeafEngine,
         cause,
-        began_at: Utc::now() - chrono::Duration::minutes(5),
+        began_at: flotilla_resources::clock::now() - chrono::Duration::minutes(5),
         rung: StallRung::Operator,
         supervisor: None,
         supervision_message: None,
@@ -508,7 +514,7 @@ async fn waiting_launch(backend: &ResourceBackend, home: &EngineHome, stall: flo
     launch
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn judge_keeps_the_convoy_controllers_capacity_stall() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -522,7 +528,7 @@ async fn judge_keeps_the_convoy_controllers_capacity_stall() {
 
 // #4038: the capacity exemption is only for the controller's stall; any other
 // stall on a convoy with nothing actionable is still cleared.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn judge_still_clears_other_stalls_on_a_convoy_with_nothing_actionable() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);

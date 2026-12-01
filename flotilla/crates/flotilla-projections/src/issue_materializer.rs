@@ -941,7 +941,7 @@ fn issue_matches_query(issue: &flotilla_protocol::Issue, query: &QueryId) -> boo
 mod tests {
     use std::{collections::VecDeque, path::Path, sync::Mutex as StdMutex};
 
-    use chrono::{Duration as ChronoDuration, Utc};
+    use chrono::Duration as ChronoDuration;
     use flotilla_daemon_api::event_sink::BroadcastEventSink;
     use flotilla_forge_github::github::GhApiClient;
     use flotilla_github_providers::issue_tracker::GitHubIssueProvider;
@@ -1091,7 +1091,7 @@ mod tests {
             let updated = if source.scope == "busy" {
                 let mut item = issue("2");
                 item.reference.source = source.clone();
-                item.as_of = Utc::now() + ChronoDuration::seconds(1);
+                item.as_of = flotilla_resources::clock::now() + ChronoDuration::seconds(1);
                 vec![item]
             } else {
                 vec![]
@@ -1339,7 +1339,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), events.recv()).await.expect("materialization event timeout").expect("event channel")
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_demand_loads_a_source_qualified_first_page() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_widget");
@@ -1394,7 +1394,7 @@ mod tests {
         assert_eq!(provider.seen_queries.lock().await.len(), 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn label_windows_share_only_complete_unfiltered_pages() {
         for has_more in [false, true] {
             let state = AggregatorProjectionState::new();
@@ -1431,7 +1431,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn provider_turnover_during_cached_refresh_invalidates_shared_pages() {
         let state = AggregatorProjectionState::new();
         let first = project_query("turnover-first");
@@ -1468,7 +1468,7 @@ mod tests {
         assert_eq!(replacement.seen_queries.lock().await.len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn remaining_demand_uses_the_replacement_provider_for_refresh_and_pagination() {
         let state = AggregatorProjectionState::new();
         let query = project_query("turnover");
@@ -1498,7 +1498,7 @@ mod tests {
         assert_eq!(ids, ["3", "2", "1"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn two_project_queries_share_initial_and_overflow_reload_pages() {
         let state = AggregatorProjectionState::new();
         let first = project_query("first");
@@ -1519,6 +1519,8 @@ mod tests {
         next_event(&mut events).await;
         next_event(&mut events).await;
         assert_eq!(provider.seen_queries.lock().await.len(), 1, "initial load belongs to the source");
+        // A refresh asks for changes since the load, so time must have passed since it.
+        tokio::time::advance(Duration::from_secs(1)).await;
         materializer.refresh(&first);
         next_event(&mut events).await;
         materializer.refresh(&second);
@@ -1649,14 +1651,14 @@ mod tests {
         assert_eq!(*provider.polls.lock().expect("polls"), polls, "no polling without demand");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn two_project_queries_for_one_repository_share_an_incremental_refresh() {
         let state = AggregatorProjectionState::new();
         let first = project_query("first-checkout");
         let second = project_query("second-checkout");
         let source = IssueSource { service: "https://github.com".into(), scope: "owner/repo".into() };
         let mut changed = issue("2");
-        changed.as_of = Utc::now() + ChronoDuration::seconds(1);
+        changed.as_of = flotilla_resources::clock::now() + ChronoDuration::seconds(1);
         let provider = Arc::new(ScriptedProvider::new(
             vec![page(&["1"], false), page(&["1"], false)],
             vec![IssueChangeset { updated: vec![changed], closed: vec![], has_more: false }],
@@ -1670,6 +1672,7 @@ mod tests {
         next_event(&mut events).await;
         next_event(&mut events).await;
 
+        tokio::time::advance(Duration::from_secs(1)).await;
         materializer.refresh(&first);
         materializer.refresh(&second);
         next_event(&mut events).await;
@@ -1682,7 +1685,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_new_query_does_not_apply_changes_older_than_its_initial_page() {
         let state = AggregatorProjectionState::new();
         let first = project_query("first");
@@ -1715,7 +1718,7 @@ mod tests {
         assert_eq!(result.rows.as_issues().expect("issue rows")[0].issue.title, "newer page");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn overlapping_query_cursors_do_not_replay_stale_updates_or_closures() {
         let state = AggregatorProjectionState::new();
         let first = project_query("first");
@@ -1760,7 +1763,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let query = project_query("rate-limited");
         let source = IssueSource { service: "https://github.com".into(), scope: "flotilla-org/flotilla".into() };
-        let reset = Utc::now().timestamp();
+        let reset = flotilla_resources::clock::now().timestamp();
         let runner = Arc::new(ApiRunner::new(vec![
             CommandOutput {
                 stdout: format!("HTTP/2 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n\r\n{{\"message\":\"API rate limit exceeded\"}}"),
@@ -1791,7 +1794,7 @@ mod tests {
         assert_eq!(resumed.rows.as_issues().expect("issue rows")[0].reference.id, "896");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refilter_republishes_loaded_issue_rows_when_convoy_representation_changes() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_widget");
@@ -1837,7 +1840,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_demand_unions_constituent_source_windows() {
         let state = AggregatorProjectionState::new();
         let query = QueryId::Issues { scope: QueryScope::new("flotilla", "platform"), search: None, label: None };
@@ -1857,7 +1860,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fetch_more_appends_rows_and_updates_metadata() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_linear");
@@ -1881,7 +1884,7 @@ mod tests {
         assert_eq!(state.result_set_for(&query).await.expect("extended window").rows.as_issues().expect("issue rows").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fetch_more_preserves_an_unavailable_source_condition() {
         let state = AggregatorProjectionState::new();
         let query = project_query("partially-available");
@@ -1902,7 +1905,7 @@ mod tests {
         )));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fetch_more_preserves_a_condition_discovered_by_incremental_refresh() {
         let state = AggregatorProjectionState::new();
         let query = project_query("refresh-unavailable");
@@ -1927,7 +1930,7 @@ mod tests {
         )));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn empty_final_page_emits_metadata_only_delta_that_clears_has_more() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_empty_final");
@@ -2070,7 +2073,7 @@ mod tests {
         assert!(shared.sources.lock().expect("sources").is_empty(), "removing demand releases the cache");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn incremental_refresh_updates_and_evicts_rows() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_refresh");
@@ -2104,7 +2107,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn incremental_refresh_reconciles_label_filter_membership() {
         let state = AggregatorProjectionState::new();
         let query = QueryId::Issues {
@@ -2147,13 +2150,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn incremental_refresh_keeps_rows_in_descending_id_order() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_stable_order");
         let source = IssueSource { service: "https://issues.example".into(), scope: "stable/order".into() };
         let mut refreshed_low_id = issue("1");
-        refreshed_low_id.as_of = Utc::now();
+        refreshed_low_id.as_of = flotilla_resources::clock::now();
         let provider = Arc::new(ScriptedProvider::new(
             vec![page(&["10", "1"], false)],
             vec![IssueChangeset { updated: vec![refreshed_low_id], closed: vec![], has_more: false }],
@@ -2174,12 +2177,12 @@ mod tests {
         assert_eq!(refreshed_ids, vec!["10", "1"], "an update timestamp must not move issue rows");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn incremental_refresh_preserves_the_loaded_page_boundary() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_boundary");
         let source = IssueSource { service: "https://issues.example".into(), scope: "boundary/repo".into() };
-        let base = Utc::now();
+        let base = flotilla_resources::clock::now();
         let initial = (0..PAGE_SIZE)
             .map(|index| {
                 let mut issue = issue(&format!("ISSUE-{index:02}"));
@@ -2207,7 +2210,7 @@ mod tests {
         assert!(rows.iter().all(|row| row.reference.id != "ISSUE-00"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn boundary_removal_reloads_to_promote_the_next_unseen_row() {
         let state = AggregatorProjectionState::new();
         let query = project_query("repo_boundary_removal");
@@ -2265,7 +2268,7 @@ mod tests {
         assert_ne!(seen[0], seen[1], "successful closed-only refresh must advance its cursor");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_provider_io_does_not_block_other_query_materializations() {
         let state = AggregatorProjectionState::new();
         let slow = project_query("slow");
@@ -2290,7 +2293,7 @@ mod tests {
         provider.release_slow.notify_one();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn coalesced_generation_replacement_cancels_the_old_provider_request() {
         let state = AggregatorProjectionState::new();
         let query = project_query("slow");
@@ -2310,7 +2313,7 @@ mod tests {
         provider.release_slow.notify_one();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stale_fetch_more_intent_is_not_delivered_to_a_recreated_lifetime() {
         let state = AggregatorProjectionState::new();
         let subscriber = Uuid::new_v4();

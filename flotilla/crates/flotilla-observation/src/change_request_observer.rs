@@ -1657,7 +1657,7 @@ mod tests {
     use flotilla_change_request::observation::parse_gh_observation;
 
     // Convoy demand discovery decodes live inventory only, regardless of retained history.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn convoy_demands_read_only_live_convoys() {
         use flotilla_store_testkit::{measure_reads, ReadCountsBackendExt};
         let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
@@ -1683,7 +1683,7 @@ mod tests {
     }
 
     // A convoy's change reads that convoy alone, by name, and leaves what the others want.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_changed_convoy_is_read_alone() {
         use flotilla_store_testkit::{measure_reads, ReadCountsBackendExt};
         let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
@@ -1716,7 +1716,7 @@ mod tests {
     // #3108 ruling 1: an abandoned convoy that something still holds is observed only for the
     // change request its Submitted pr promise names, until the promise resolves; the resolution
     // releases the demand. A landed convoy, which delivered with nothing open, demands nothing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_abandoned_convoys_submitted_pr_is_demanded_until_it_resolves() {
         use flotilla_resources::{
             promises::{Promise, PromiseKind, PromiseSource, PromiseState, Submission},
@@ -1935,7 +1935,7 @@ mod tests {
     // A landed convoy still holds a checkout to be released, and that release is judged against
     // the change request it produced: it stays demanded until the checkout ends. The convoy's
     // checkouts are read by holder once, then again only as one of them changes.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_landed_convoys_change_request_stays_demanded_until_its_checkouts_are_released() {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
@@ -1973,7 +1973,7 @@ mod tests {
 
     // Checkouts that cannot be read are not checkouts released: a landed convoy's change request
     // stays demanded while its checkouts do not read.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_landed_convoys_change_request_stays_demanded_while_its_checkouts_do_not_read() {
         let reads: Arc<dyn LifecycleReads> = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
         let (refresher, _convoys) = producing_convoy_observer(reads, ConvoyPhase::Landed).await;
@@ -1986,7 +1986,7 @@ mod tests {
     // An observer that starts after the convoy ended, its checkout not yet released (a daemon
     // restart), demands the change request again: the hold is read from the checkouts, not
     // remembered.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn after_a_restart_an_ended_convoys_unreleased_checkout_still_holds_its_change_request() {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
@@ -2089,7 +2089,7 @@ mod tests {
 
     // Later failures replace prior diagnostics and success clears every kind,
     // including NotFound, so collection cannot reuse superseded absence evidence.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn claim_time_recovery_clears_observation_errors() {
         struct RecoveringSource(Mutex<Result<ChangeRequestStatus, ObservationError>>);
         #[async_trait]
@@ -2168,7 +2168,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn concurrent_first_demands_share_one_refresh_and_write_no_placeholder() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(
@@ -2488,7 +2488,7 @@ mod tests {
 
     // An explicit-unlink pass must leave unrelated observations alone, regardless
     // of their authority. Startup GC is a separate policy for history-less rows.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unlink_reconciliation_keeps_unrelated_historyless_records() {
         for authority in ["node", "peer"] {
             let backend = ResourceBackend::new(InMemoryBackend::default());
@@ -2578,7 +2578,7 @@ mod tests {
 
     // #3633: explicit unlink releases only that convoy's claim. Other convoy
     // claims keep the request retained until the last explicit unlink.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn explicit_unlinks_release_only_their_own_retention_claims() {
         use flotilla_resources::{ConvoySpec, ConvoyStatus, SubjectDiscoverySource};
         let backend = ResourceBackend::new(InMemoryBackend::default());
@@ -2666,7 +2666,7 @@ mod tests {
 
     // An engine home refuses the kind's reads and writes until its port is installed, so backend
     // I/O fails deterministically. Cleanup errors must not retire monitoring.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_collection_keeps_retained_monitoring() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         backend.compose_as_engine_home();
@@ -2799,7 +2799,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn last_released_demand_garbage_collects_observed_record() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(
@@ -2827,7 +2827,7 @@ mod tests {
         assert!(backend.using::<ChangeRequest>("flotilla").list().await.expect("list CRs").items.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn startup_garbage_collection_covers_non_default_namespaces() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(
@@ -3140,7 +3140,7 @@ mod tests {
     // Behaviour (observation ruling): under the engine, a host that does not observe
     // a change request writes nothing for it: no local copy and no convoy history, however a
     // local convoy links it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn under_the_engine_only_the_observer_writes() {
         use flotilla_protocol::{IssueSource, NodeId, Relationship, Subject, SubjectKind};
         use flotilla_resources::{Convoy, ConvoySpec, DeclaredSubject};
@@ -3231,7 +3231,7 @@ mod tests {
     }
 
     // Behaviour: the sweep deletes this home's records nothing demands, and keeps a demanded one.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_sweep_keeps_demanded_records_and_deletes_the_rest() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(
@@ -3270,7 +3270,7 @@ mod tests {
 
     // Behaviour (age as a judgement): under the engine, the observer records a failed
     // read on its record, so readers age its values from the first failure.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn under_the_engine_a_failed_read_is_recorded() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(
@@ -3299,7 +3299,7 @@ mod tests {
         refresher.release(demand).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn observation_failure_is_available_to_settlement_diagnostics() {
         let backend = ResourceBackend::new(InMemoryBackend::default());
         let refresher = ChangeRequestRefresher::new(

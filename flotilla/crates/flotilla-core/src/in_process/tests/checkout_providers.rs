@@ -12,7 +12,7 @@ use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::{fake_discovery, FakeChangeRequest, FakeVcsFactory, FakeVcsState};
 use flotilla_admission::convoy_admission::RepositoryChangeRequestProvider;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checkout_vcs_discovery_is_cached_per_checkout() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"checkout-vcs-cache-test\"\n").expect("daemon config");
@@ -91,7 +91,7 @@ impl flotilla_discovery_api::Factory for RemoteClaiming {
 
 // A path not yet cloned has no remote to detect: discovery takes the remote from the
 // engine's clone of that path on this host, and from nothing else.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checkout_vcs_discovery_names_the_repository_a_clone_is_for() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"clone-remote-test\"\n").expect("daemon config");
@@ -127,7 +127,7 @@ async fn checkout_vcs_discovery_names_the_repository_a_clone_is_for() {
     assert!(error.contains("forge.example"), "{error}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repository_watch_evicts_deleted_providers_and_preserves_live_providers() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"provider-watch-test\"\n").expect("daemon config");

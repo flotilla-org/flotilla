@@ -778,7 +778,10 @@ mod tests {
         host::register(&mut kinds).expect("register");
         let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
         let log = PlainLog::new(service.store());
-        let change = PendingChange::new(NewChange::new(SPEC_WRITER, Timestamp::from_datetime(&Utc::now())));
+        let change = PendingChange::new(NewChange::new(
+            SPEC_WRITER,
+            Timestamp::from_datetime(&DateTime::from_timestamp(1_700_000_000, 0).expect("fixed time")),
+        ));
         log.create("kiwi", &HostRecord::new(&HostSpec::default()), &change).expect("written");
 
         let mut records: Records = [("gone", "alpha"), ("kiwi", "beta")]

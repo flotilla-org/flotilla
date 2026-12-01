@@ -22,6 +22,7 @@ rusqlite = { version = "0.37", features = ["bundled", "functions", "hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 flotilla-inbox-testkit = { path = "../flotilla-inbox-testkit" }
 hegeltest = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

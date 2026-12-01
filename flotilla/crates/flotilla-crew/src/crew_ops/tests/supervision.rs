@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_protocol::{CrewCommandContext, PrincipalRef, ResourceRef};
 use flotilla_resources::{
     convoy::engine::{EngineConvoyPath, EngineConvoys},
@@ -36,7 +35,7 @@ fn with_member(snapshot: &mut WorkflowSnapshot, member: &str) {
 }
 
 // Every combination of receiver home, publication outcome, receiver phase and repeat count.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cross_vessel_handoff_publishes_typed_messages() {
     for remote in [false, true] {
         for publication_fails in [false, true] {
@@ -140,7 +139,7 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
 // b0's relaunch: the reviewer's session of a superseded vessel launch gave up (its environment
 // was not registered after a restart) beside its successor's live session. A handoff reaches the
 // live one. With only the given-up session, the handoff is refused: its crew cannot be revived.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_handoff_passes_a_given_up_launch_for_its_relaunch() {
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::vessel_records::VesselStep;
@@ -173,7 +172,7 @@ async fn a_handoff_passes_a_given_up_launch_for_its_relaunch() {
 
 // Behaviour: a handoff no holder will come for is refused, and its sender's seat stalls with the
 // refusal as its report (source Crew, reason Other), so the sender's supervision hears of it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_handoff_no_holder_will_come_for_stalls_its_sender() {
     use flotilla_provisioning_testkit::TerminalsFixture;
 
@@ -199,7 +198,7 @@ async fn a_handoff_no_holder_will_come_for_stalls_its_sender() {
 // Behaviour: a system turn no holder will come for goes to the operator: a turn-rules turn to a
 // crew whose work is done and that holds no session relaunches nothing, so it is refused, and the
 // operator is told once however often the rule fires.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
     let (crew, backend, _probe, held) = shaped_fixture(CrewWorkPhase::Working, with_review(true)).await;
     held.engine.keep(&backend, &held.launch, "review", "reviewer").await;
@@ -235,7 +234,7 @@ async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
 }
 
 // An authenticated operator can send supervisor guidance to crew that has no stall.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn operator_supervision_messages_working_crew() {
     let (crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
     let principal = PrincipalRef { namespace: "flotilla".into(), name: "operator-alice".into() };
@@ -282,7 +281,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
         1 => CrewSupervisionAction::Fail,
         _ => CrewSupervisionAction::Escalate,
     };
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         let (crew, backend, probe, held) = shaped_fixture(CrewWorkPhase::Working, operator_supervision).await;
         probe.fail.store(false, Ordering::SeqCst);
         crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
@@ -346,7 +345,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
 
 // A durable ruling survives its convoy ending after publication as a notification; Message
 // delivery never applies Fail/Escalate workflow transitions itself.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "engine admission refuses principal: supervision addresses; see decisions 03:20"]
 async fn supervisor_decision_survives_authority_disappearing_after_publication() {
     use flotilla_messaging::EngineMessages;
@@ -416,7 +415,7 @@ fn hold_state_and_single_supervisor_message(tc: hegel::TestCase) {
     let local_supervisor = tc.draw(gs::booleans());
     let address_supervisor = tc.draw(gs::booleans());
     let retries = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         let (crew, backend, _, held) = shaped_fixture(CrewWorkPhase::Done, |snapshot| {
             if local_supervisor {
                 with_member(snapshot, "bosun");
@@ -499,7 +498,7 @@ async fn read_by_a_repeated_hold(count: usize) -> (u64, u64) {
 
 // Behaviour: a repeated hold finds its crew notice and supervisor signal by their identities,
 // loading and converting neither, whatever else the crew holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_repeated_hold_finds_its_messages_without_converting_them() {
     assert_eq!(read_by_a_repeated_hold(5).await, (0, 0), "five other messages");
     assert_eq!(read_by_a_repeated_hold(60).await, (0, 0), "sixty other messages");
@@ -507,7 +506,7 @@ async fn a_repeated_hold_finds_its_messages_without_converting_them() {
 
 // All terminal convoy outcomes refuse resume and turn admission with an explicit
 // continuation path. Refusal leaves the convoy and Message inbox unchanged.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_convoys_refuse_resume_and_turn_delivery() {
     for phase in [ConvoyPhase::Landed, ConvoyPhase::Failed, ConvoyPhase::Abandoned] {
         let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
@@ -539,7 +538,7 @@ async fn terminal_convoys_refuse_resume_and_turn_delivery() {
 
 // Lost backing is recoverable work, not a provisioning failure. Resume explains
 // the unavailable rehydration path and never queues input or stages credentials.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_vessel_resume_explains_rehydration() {
     let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
     held.engine.engine.vessels.step(&held.vessel, flotilla_resources::vessel_records::VesselStep::Lost { reason: "host reboot".into() });
@@ -594,7 +593,7 @@ async fn lost_vessel_resume_explains_rehydration() {
 // Settled sessions retain their outcome, and settled crew work does not become lost merely
 // because its vessel later loses backing. The crew phase is the view's, as the engine derives it
 // for the seat from the seat's records.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
     for (session_ending, crew_phase, expected) in [
         (Some("exited"), CrewWorkPhase::Interrupted, "stopped"),
@@ -632,7 +631,7 @@ async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
 }
 
 // Escalating without a receiver must refuse and preserve the current owner's stall.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn escalation_without_receiver_preserves_owner() {
     let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
     let before = held
@@ -665,7 +664,8 @@ async fn escalation_without_receiver_preserves_owner() {
 
 // Escalation either transfers the obligation to a bound receiver, or refuses
 // without changing ownership. Repeated judgments must not return it to the caller.
-#[hegel::test]
+// Hegel charges each case's store scenario to generation time; keep the other health checks.
+#[hegel::test(suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn escalation_admission_and_ownership(tc: hegel::TestCase) {
     use hegel::generators as gs;
     // Span absent/present bindings, delivery failure/success, legacy cursors,
@@ -678,16 +678,12 @@ fn escalation_admission_and_ownership(tc: hegel::TestCase) {
     let collocated = tc.draw(gs::booleans());
     let missing_terminal = tc.draw(gs::booleans());
     let repeats = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(run_escalation_scenarios(
-        bound,
-        reachable,
-        cursor,
-        operator,
-        conflict,
-        collocated,
-        missing_terminal,
-        repeats,
-    ));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(run_escalation_scenarios(bound, reachable, cursor, operator, conflict, collocated, missing_terminal, repeats));
 }
 
 use crate::leaf_engine::{CrewTurnAdmission, CrewTurnIntent, TurnDeliveryActuator};
@@ -730,7 +726,7 @@ impl TurnDeliveryActuator for Delivery {
                 &convoy_external_patches::resume_crew_work(
                     request.vessel.clone(),
                     request.role.clone(),
-                    Utc::now(),
+                    flotilla_resources::clock::now(),
                     request.brief.clone(),
                     Some(record.record.clone()),
                     ResumeIntent::Reopen,
@@ -754,7 +750,7 @@ impl TurnDeliveryActuator for Delivery {
                 &convoy_external_patches::resume_crew_work(
                     "work".into(),
                     "coder".into(),
-                    Utc::now(),
+                    flotilla_resources::clock::now(),
                     "concurrent resume".into(),
                     None,
                     ResumeIntent::Reopen,
@@ -897,7 +893,7 @@ async fn run_escalation_scenarios(
 
 // A collocated deputy's activation clears the coder's stall, which the seat's view derives its
 // Stalled phase from; a concurrent change to the coder's seat still refuses the transfer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
     for (conflict, resume_coder) in [(true, false), (false, true)] {
         let (crew, backend, _, held) =
@@ -986,7 +982,7 @@ async fn seed_escalation_stall(held: &Held, backend: &ResourceBackend, cursor: b
 
 // A stall's recorded escalation that no read reaches leaves the supervisor's Resume unlinked
 // rather than refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
     let (crew, backend, probe, held) =
         shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "principal:operator")).await;
@@ -1015,7 +1011,7 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
 
 // Glue: resolution errors retain their command-error channel rather than claiming
 // a receiver is absent. The shared resolver validates this address before admission.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn escalation_resolution_error_is_not_a_receiver_refusal() {
     let (crew, backend, _, held) =
         shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "invalid-address")).await;
@@ -1117,7 +1113,7 @@ fn lost_environment_resume_reports_cause(tc: hegel::TestCase) {
     use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec};
     let failed_session = tc.draw(hegel::generators::booleans());
     let provisioning_failed = tc.draw(hegel::generators::booleans());
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         let (crew, _backend, probe, held) = fixture(CrewWorkPhase::Working).await;
         let environments = &held.engine.engine.environments;
         let spec = EnvironmentSpec {
@@ -1150,7 +1146,7 @@ fn lost_environment_resume_reports_cause(tc: hegel::TestCase) {
 
 // A terminal failure with no evidence of provisioning failure must not be
 // described as failed provisioning (glue: refusal text from session status).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_session_resume_does_not_invent_provisioning_failure() {
     let (crew, _backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
     held.engine.engine.terminals.failed(&held.session, "agent launch rejected");
@@ -1163,7 +1159,7 @@ async fn failed_session_resume_does_not_invent_provisioning_failure() {
 // exhausted and no supervisor recorded, yet its supervision turns still reach the Project's
 // governor, by the default ladder's governor rung. Whoever supervision reaches may rule on it:
 // the governor's resume is accepted, while a crew supervision does not reach is refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
     use flotilla_protocol::CrewSupervisionAction;
     use flotilla_resources::{StallRung, StallSupervisor};
@@ -1215,7 +1211,7 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
 
 // d10's stuck long-runners: a peer's handoff to a stalled crew gives it work but no guidance, so
 // its stall stays for its supervisors to answer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_peer_handoff_leaves_its_receivers_stall_for_guidance() {
     use flotilla_protocol::StallReason;
     let (crew, backend, probe, held) = shaped_fixture(CrewWorkPhase::Working, |snapshot| with_member(snapshot, "aide")).await;
@@ -1235,7 +1231,7 @@ async fn a_peer_handoff_leaves_its_receivers_stall_for_guidance() {
 
 // d10's 58 escalations left awaiting the governor: a stall the operator's resume ends withdraws
 // its supervision's awaiting record, and so the supervision message the governor holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
     use flotilla_engine_messages::sweep::OpenMessages;
     use flotilla_protocol::{CrewSupervisionAction, StallReason};

@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_pass_takes_the_changed_and_the_due_and_nothing_else() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let held_names = names(&["a", "b", "c"]);
         let held = live(&held_names);
         let mut schedule = StallSchedule::default();
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_heard_home_judges_again_what_its_silence_left() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let held_names = names(&["a", "b"]);
         let held = live(&held_names);
         let mut schedule = StallSchedule::default();
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_change_naming_no_convoy_passes_by_the_ended_already_judged() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let held_names = names(&["live", "ended", "ending"]);
         let mut held: HashMap<&String, bool> = held_names.iter().map(|name| (name, name == "ended")).collect();
         let mut schedule = StallSchedule::default();
@@ -391,7 +391,7 @@ mod tests {
     // sessions' readings stay held, and its own deadline is left as it was.
     #[test]
     fn a_session_due_reads_only_that_session_again() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let held_names = names(&["a"]);
         let held = live(&held_names);
         let mut schedule = StallSchedule::default();
@@ -417,7 +417,7 @@ mod tests {
     // A reading no judged convoy read any more is not held.
     #[test]
     fn a_reading_no_convoy_reads_is_dropped() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let held_names = names(&["a", "b"]);
         let held = live(&held_names);
         let mut schedule = StallSchedule::default();

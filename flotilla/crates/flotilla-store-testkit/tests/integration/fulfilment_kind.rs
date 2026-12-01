@@ -20,7 +20,7 @@ async fn contract(backend: ResourceBackend) {
     kinds.delete("docker-crew-image-feta").await.expect("delete kind");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn in_memory_contract() {
     contract(ResourceBackend::new(InMemoryBackend::default())).await;
 }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::observation::ChangeRequestObservationSource;
 use flotilla_config::ConfigStore;
@@ -28,7 +27,7 @@ use crate::testkits::discovery::fake_discovery_with_runner;
 // secondary, missing-base and successful reads; multiple limits retain all ID
 // diagnostics. A branch lookup no longer reaches the forge here: the forge
 // observer's branch probe does, and resolution reads its records (#3108).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rest_admission_lookup_selection_matrix() {
     use RestAdmissionReply::*;
     use RestAdmissionSelection::{Ambiguous, Failure, Found};
@@ -112,7 +111,7 @@ async fn rest_admission_lookup_selection_matrix() {
 // #2510: admission must prioritize a classified limit over an ordinary error
 // whose diagnostic happens to mention rate limiting. Exercise real discovery,
 // provider classification and admission; fake only the GitHub subprocess boundary.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
     let runner = Arc::new(BatchedObservationRunner {
         calls: std::sync::Mutex::new(Vec::new()),
@@ -156,7 +155,7 @@ async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
     assert_eq!(runner.calls.lock().expect("calls").len(), 2, "consult both repositories");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit() {
     let runner = Arc::new(BatchedObservationRunner {
         calls: std::sync::Mutex::new(Vec::new()),
@@ -273,7 +272,7 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
         .expect_err("second repository remains rate limited");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn submission_discovers_pr_without_refusal_or_escalation() {
     pr_submission_observation_case(false, false, false).await;
 }
@@ -452,7 +451,11 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
     super::support::observe_attention(
         &engine,
         &session,
-        TerminalAttention { state: TerminalAttentionState::Idle, as_of: Utc::now(), source: TerminalAttentionSource::Hook },
+        TerminalAttention {
+            state: TerminalAttentionState::Idle,
+            as_of: flotilla_resources::clock::now(),
+            source: TerminalAttentionSource::Hook,
+        },
     );
     let context = CrewCommandContext {
         crew_id: None,

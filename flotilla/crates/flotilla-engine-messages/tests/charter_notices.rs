@@ -124,7 +124,7 @@ async fn read_by_a_charter_pass(count: usize) -> (u64, u64) {
 }
 
 // Behaviour: a second revision's notice supersedes the first, and a repeated pass admits nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn charter_revisions_coalesce_to_the_latest_notice() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     designate_fleet(&backend, NAMESPACE).await;
@@ -147,7 +147,7 @@ async fn charter_revisions_coalesce_to_the_latest_notice() {
 // Behaviour (ported from messaging's malformed_adopted_claim_does_not_block_healthy_charter_notifications):
 // bad claims are isolated to their terminal; the healthy holder still receives its revision on
 // the same pass, including after a reconciler restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn malformed_adopted_claim_does_not_block_healthy_charter_notifications() {
     for claim in ["root/guide/extra", "root/", "missing-slash", "unknown/guide", "root/undeclared"] {
         let backend = ResourceBackend::new(InMemoryBackend::default());
@@ -194,7 +194,7 @@ async fn malformed_adopted_claim_does_not_block_healthy_charter_notifications() 
 // structured revision evidence suppresses the initial revision; prose cannot suppress a changed
 // revision. Rendering may admit unrelated input under the admission lock, and repeated passes do
 // not call a custom renderer again even if it omits revision text.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn custom_charter_renderer_uses_structured_revision_and_does_not_lock_admission() {
     struct Renderer {
         primitives: Arc<MessagePrimitives>,
@@ -264,7 +264,7 @@ async fn custom_charter_renderer_uses_structured_revision_and_does_not_lock_admi
 
 // Behaviour: a charter pass picks the notice it supersedes without converting the receiver's
 // open messages; the scan loads them through the inbox's index, and nothing converts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_charter_pass_picks_its_predecessor_without_converting_open_messages() {
     let (five, sixty) = (read_by_a_charter_pass(5).await, read_by_a_charter_pass(60).await);
     assert_eq!(five.1, 0, "five other messages: {five:?}");

@@ -44,7 +44,7 @@ fn router(backend: ResourceBackend, store: &EngineStore) -> Router {
         .reads(super::reads_over(&backend))
         .backend(backend)
         .table_store(Arc::clone(&store.service))
-        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .build()
         .into_router()
 }
@@ -335,7 +335,7 @@ async fn a_cursor_moves_only_with_its_tables_kinds_at_any_home() {
     assert_eq!(resumed(&mut client, "another-kind", &cursor).await, ["synced"]);
     let projects = flotilla_provisioning::engine::projects::EngineProjects::open(
         Arc::clone(other.service()),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .unwrap();
     projects.apply("remote", None, &BTreeMap::new(), &BTreeMap::new(), &project("demo")).await.unwrap();
@@ -448,7 +448,7 @@ async fn the_upgrade_admits_users_offering_a_surface_subprotocol() {
 async fn the_upgrade_refuses_foreign_and_missing_origins() {
     let (backend, store) = engine_backend();
     let router = router(backend, &store);
-    let logins = LoginStore::new(Arc::new(flotilla_resources::SystemClock));
+    let logins = LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()));
     let (session, _) = logins.redeem(&logins.mint_code().unwrap().code).unwrap().unwrap();
     let session = CallerAuth::Session(session);
     let same = format!("http://{HOST}");
@@ -521,7 +521,7 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
             _ => Op::Edit(tc.draw(names())),
         })
         .collect();
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async move {
         let (backend, store) = engine_backend();
         let projects = backend.using::<Project>("test");
@@ -710,7 +710,7 @@ fn issues() -> QueryId {
 // #3249: connection-owned state lives on the socket: a named query held by a connection is
 // released from the aggregator when it closes, and `fetch_more` is refused for a query the
 // connection does not hold. The aggregator's demand is watched, not polled.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_the_connection_releases_its_named_queries() {
     let daemon = Daemon::start().await;
     let query = issues();
@@ -727,7 +727,7 @@ async fn closing_the_connection_releases_its_named_queries() {
 
 // Review of #4298: a GET of an issues query returns its rows with no subscription holding it;
 // the read takes the query's demand and releases it when it ends.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_get_reads_an_issues_query_no_subscription_holds() {
     let daemon = Daemon::start().await;
     let query = issues();
@@ -755,7 +755,7 @@ async fn a_get_reads_an_issues_query_no_subscription_holds() {
 // cursor resumes with `synced`. Once an issues query's last subscriber has left and it is
 // materialised again, its sequence restarts and its incarnation changes, so a cursor from the
 // earlier materialisation gets `resync` at whatever sequence it names.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn named_query_cursors_resume_only_their_own_materialisation() {
     let daemon = Daemon::start().await;
     let mut client = user(&daemon.router, surface::JSON).await;
@@ -954,7 +954,7 @@ fn named_query_summaries_match_fresh_reads(tc: hegel::TestCase) {
     let convoys: Vec<usize> =
         (0..tc.draw(gs::integers::<usize>().max_value(6))).map(|_| tc.draw(gs::integers::<usize>().max_value(1))).collect();
     let (scope, wheres) = (clauses(&tc, FIELDS, 2), clauses(&tc, FIELDS, 3));
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async move {
         let daemon = Daemon::start().await;
         for (index, workflow) in convoys.iter().enumerate() {

@@ -265,7 +265,6 @@ mod tests {
     use flotilla_protocol::{Issue, IssueSource, IssueState, QueryScope};
 
     use super::*;
-    use chrono::Utc;
 
     fn issues(name: &str) -> QueryId {
         QueryId::Issues { scope: QueryScope::new("flotilla", name), search: None, label: None }
@@ -295,7 +294,7 @@ mod tests {
                 state: IssueState::Open,
                 labels: Vec::new(),
                 assignees: vec![],
-                as_of: Utc::now(),
+                as_of: flotilla_store_testkit::fixed_now(),
                 observed_at: None,
                 provider_name: "github".into(),
                 provider_display_name: "GitHub".into(),
@@ -347,7 +346,7 @@ mod tests {
         registry.replace(Uuid::new_v4(), &[cursor(query.clone())]);
         let generation = registry.generation(&query);
         let ready = ResultSetState {
-            demand: Some(DemandBackedMetadata { as_of: Utc::now(), has_more: true }),
+            demand: Some(DemandBackedMetadata { as_of: flotilla_store_testkit::fixed_now(), has_more: true }),
             conditions: vec![],
             truncated: false,
         };
@@ -382,7 +381,7 @@ mod tests {
 
         assert!(second_generation > first_generation);
         let ready = ResultSetState {
-            demand: Some(DemandBackedMetadata { as_of: Utc::now(), has_more: false }),
+            demand: Some(DemandBackedMetadata { as_of: flotilla_store_testkit::fixed_now(), has_more: false }),
             conditions: vec![],
             truncated: false,
         };
@@ -437,7 +436,7 @@ mod tests {
             registry.generation(&query),
             vec![],
             ResultSetState {
-                demand: Some(DemandBackedMetadata { as_of: Utc::now(), has_more: true }),
+                demand: Some(DemandBackedMetadata { as_of: flotilla_store_testkit::fixed_now(), has_more: true }),
                 conditions: vec![],
                 truncated: false,
             },
@@ -462,7 +461,7 @@ mod tests {
             first_generation,
             vec![],
             ResultSetState {
-                demand: Some(DemandBackedMetadata { as_of: Utc::now(), has_more: true }),
+                demand: Some(DemandBackedMetadata { as_of: flotilla_store_testkit::fixed_now(), has_more: true }),
                 conditions: vec![],
                 truncated: false,
             },

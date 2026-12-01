@@ -3,7 +3,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use flotilla_core::in_process::InProcessDaemon;
@@ -14,6 +14,7 @@ use flotilla_store::load_metrics::ReplicationLoadMetrics;
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinSet,
+    time::Instant,
 };
 use tracing::{debug, info, warn, Instrument};
 
@@ -711,16 +712,16 @@ pub(super) async fn forward_with_keepalive_for_test(
     ping_interval_duration: Duration,
     keepalive_timeout: Duration,
 ) -> ForwardResult {
-    let mut ping_interval = tokio::time::interval_at(tokio::time::Instant::now() + ping_interval_duration, ping_interval_duration);
+    let mut ping_interval = tokio::time::interval_at(Instant::now() + ping_interval_duration, ping_interval_duration);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_message_at = tokio::time::Instant::now();
+    let mut last_message_at = Instant::now();
 
     loop {
         tokio::select! {
             msg = inbound_rx.recv() => {
                 match msg {
                     Some(peer_msg) => {
-                        last_message_at = tokio::time::Instant::now();
+                        last_message_at = Instant::now();
                         if matches!(&peer_msg, PeerWireMessage::Pong { .. }) {
                             continue;
                         }
@@ -746,8 +747,7 @@ pub(super) async fn forward_with_keepalive_for_test(
                     return ForwardResult::KeepaliveTimeout;
                 }
 
-                let timestamp =
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                let timestamp = u64::try_from(flotilla_resources::clock::now().timestamp()).unwrap_or_default();
                 if let Err(e) = sender.send(PeerWireMessage::Ping { timestamp }).await {
                     debug!(peer = %peer_name, err = %e, "failed to send keepalive ping");
                 }

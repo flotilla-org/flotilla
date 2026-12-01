@@ -1521,7 +1521,7 @@ mod clone_retry_tests {
     // progress", a launch that gave up its cause, and a ready clone no row.
     #[test]
     fn clone_readings_judge_as_controller_retries() {
-        let now = Utc::now();
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
         let ceiling = RetryCeiling::default();
         let stall = |reading: LifecycleReading| clone_retry(&reading, now).map(|retry| retry.stall_reason(now, ceiling));
         assert_eq!(stall(LifecycleReading::Retrying { failures: 1, next: now, cause: "network".into() }), Some(None));

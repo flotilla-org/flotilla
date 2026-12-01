@@ -12,7 +12,8 @@ use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading};
 use flotilla_resources::agent_activity::{
     home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
 };
-use flotilla_resources::{Clock, SystemClock};
+use flotilla_resources::Clock;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 use tokio::sync::broadcast;
 
@@ -47,7 +48,7 @@ impl AgentSessionsFixture {
             progress: Arc::new(ProgressFacts::new(watched_from)),
             changes: broadcast::channel(64).0,
             heard: Mutex::default(),
-            clock: Mutex::new(Arc::new(SystemClock)),
+            clock: Mutex::new(Arc::new(PausedClock::start())),
             reads: Mutex::default(),
         }
     }

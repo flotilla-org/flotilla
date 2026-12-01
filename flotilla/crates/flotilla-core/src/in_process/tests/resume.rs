@@ -19,7 +19,7 @@ use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewSupervisionRequest};
 
 // Working crews already own staged credentials. Operator input is admitted as
 // durable intent; ordinary attention changes cannot fabricate its delivery receipt.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn working_resume_uses_message_delivery_instead_of_pending_brief_release() {
     let (daemon, backend, probe) = resume_staging_fixture_open().await;
     let convoys = backend.using::<ResourceConvoy>("flotilla");
@@ -42,7 +42,7 @@ async fn working_resume_uses_message_delivery_instead_of_pending_brief_release()
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_stages_credentials_before_message_and_retries_failure() {
     let (daemon, backend, probe) = resume_staging_fixture().await;
     let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
@@ -63,7 +63,7 @@ async fn resume_stages_credentials_before_message_and_retries_failure() {
     assert_eq!(records[0].spec.sender, "principal:operator");
 }
 
-/// System time plus an offset the test only ever moves forward.
+/// The runtime's time plus an offset the test only ever moves forward.
 #[derive(Default)]
 struct SkippingClock(std::sync::Mutex<chrono::Duration>);
 impl SkippingClock {
@@ -73,11 +73,11 @@ impl SkippingClock {
 }
 impl Clock for SkippingClock {
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc::now() + *self.0.lock().expect("clock offset")
+        flotilla_resources::clock::now() + *self.0.lock().expect("clock offset")
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     #[derive(Default)]
     struct AcceptSupervision {
@@ -380,7 +380,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
 
 // #3145: information after a claim neither stages credentials nor changes the
 // completion, even if no terminal session remains intact. Explicit reopen does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn claimed_resume_delivers_information_without_reopening() {
     let (daemon, backend, probe) = resume_staging_fixture().await;
     let convoys = backend.using::<ResourceConvoy>("flotilla");
@@ -405,7 +405,7 @@ async fn claimed_resume_delivers_information_without_reopening() {
 
 // #3145: the command reports information-only delivery without a lifecycle
 // mutation; --reopen records the principal and time through the existing audit.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, PrincipalRef};

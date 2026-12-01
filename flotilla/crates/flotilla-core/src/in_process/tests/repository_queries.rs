@@ -1,7 +1,6 @@
 use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
 use flotilla_protocol::{CliListKind, Command, CommandAction, CommandValue, HostName, RepoIdentity};
@@ -18,7 +17,7 @@ use crate::testkits::discovery::fake_discovery;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery::registry::ProviderRegistry;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
@@ -66,7 +65,7 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
             )
             .await
             .expect("change request");
-        let observed_at = Utc::now();
+        let observed_at = flotilla_resources::clock::now();
         change_requests
             .update_status(
                 name,
@@ -109,7 +108,7 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
     assert_eq!(crs.items[0].name, "PR 42");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cli_lists_include_active_provider_sessions() {
     use flotilla_cloud_agent::{CloudAgentService, RepoCriteria};
 
@@ -200,7 +199,7 @@ async fn cli_lists_include_active_provider_sessions() {
 
 // CLI rows and explanations read the engine's checkouts. An ended checkout cannot reappear
 // through an observed shadow of its name.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cli_checkout_rows_follow_engine_checkouts() {
     use flotilla_resources::{CheckoutWorktreeSpec, RepositorySpec};
 
