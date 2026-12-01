@@ -858,11 +858,7 @@ async fn a_convoy_ended_before_a_restart_retires_once_its_change_request_closes(
         .await;
     let name = abandoned_with_its_change_request_open(&fleet).await;
     let fleet = fleet.restart().await;
-    fleet
-        .wait_reached("Retired", "convoy", "Retired", |row| {
-            row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name.as_str())
-        })
-        .await;
+    retired(&fleet, &name).await;
 }
 
 // A delete of an ended convoy that its open change request still holds does not answer ok: it
@@ -898,6 +894,38 @@ async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
     fleet.wait("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
     name
+}
+
+/// Waits until convoy `name` has retired.
+async fn retired(fleet: &TestDaemon, name: &str) {
+    fleet
+        .wait_reached("Retired", "convoy", "Retired", |row| row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name))
+        .await;
+}
+
+// An operator's retraction of an ended convoy's submitted promise is the operator's verdict on its
+// submission, and the convoy it held retires.
+#[tokio::test(start_paused = true)]
+async fn retracting_an_ended_convoys_submitted_promise_retires_it() {
+    use flotilla_resources::promises::PromiseState;
+
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000").start().await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let retracted = fleet
+        .execute(CommandAction::ConvoyPromiseVerdict {
+            convoy: name.clone(),
+            promise: "template/pr".into(),
+            keep: false,
+            reason: "its PR is not going anywhere".into(),
+        })
+        .await;
+    assert_eq!(retracted, CommandValue::Ok);
+    let promises = promises(&fleet, &name, "coder", "coder").await;
+    let promise = promises.iter().find(|promise| promise.id == "template/pr").expect("the pr promise");
+    assert_eq!(promise.state, PromiseState::Retracted);
+    let verdict = promise.submissions.last().and_then(|submission| submission.verdict.as_ref()).expect("a verdict on the submission");
+    assert_eq!((verdict.accepted, verdict.who.as_str(), verdict.why.as_str()), (false, "operator", "its PR is not going anywhere"));
+    retired(&fleet, &name).await;
 }
 
 // A daemon restart in the middle of a long runner's exchange, with the crews' processes

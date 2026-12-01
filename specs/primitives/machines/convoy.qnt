@@ -241,19 +241,22 @@ module convoy {
   // An ended convoy takes Retire, and a retired one nothing. An abandoned
   // convoy's submitted promise still resolves by the world (#3108 ruling 1): a
   // rejection or an observed keep, writing only the promise, so a submission
-  // holding it is released when its PR closes or merges. No decision edge
-  // (verdict, retraction, submission, reassignment) runs once it ended.
+  // holding it is released when its PR closes or merges. Of the decision edges
+  // only an operator's verdict or retraction runs once it ended: the operator
+  // can always release what an abandoned convoy's promise holds.
   def ended(id: int, e: Event): Outcome = match e {
     | Retire(h) => if (phase.get(id) == Retired) Refused(NotOpen) else match h {
         | Unread => Refused(HoldsUnread)
         | Read(held) => if (held.size() > 0) Refused(Held(held)) else Accepted
       }
     | Reject(a) => if (isAbandoned(id)) rejected(id, a.promise) else Refused(NotOpen)
-    | Keep(k) => if (isAbandoned(id) and observed(k)) kept(id, k) else Refused(NotOpen)
+    | Keep(k) => if (isAbandoned(id) and not(byOthers(k))) kept(id, k) else Refused(NotOpen)
+    | Retract(a) => if (isAbandoned(id) and a.authority == Operator) retracted(id, a) else Refused(NotOpen)
     | _ => Refused(NotOpen)
   }
   def isAbandoned(id: int): bool = match phase.get(id) { | Abandoned(_) => true | _ => false }
-  pure def observed(k: Keeping): bool = match k { | Observed(_) => true | Verdict(_) => false }
+  // A verdict by anyone but an operator.
+  pure def byOthers(k: Keeping): bool = match k { | Observed(_) => false | Verdict(v) => v.authority != Operator }
   // What convoy `id` does with `e`. Only an open convoy takes a work edge.
   def outcome(id: int, e: Event): Outcome = if (not(isOpen(id))) ended(id, e) else match e {
     | Declare(d) => declared(id, d)
