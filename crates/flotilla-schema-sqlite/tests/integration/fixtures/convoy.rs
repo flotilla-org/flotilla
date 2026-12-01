@@ -148,6 +148,15 @@ pub fn generate(tc: &TestCase, pick: Pick) -> Resource<Convoy> {
 
 /// A fixed open convoy for example tests: one pending template promise owned by its one seat.
 pub fn sample() -> Resource<Convoy> {
+    linking([])
+}
+
+/// [`sample`], linking each of `subjects` by an operator.
+pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> Resource<Convoy> {
+    let mut links = Records::new();
+    for subject in subjects {
+        links.append(0, SubjectLink { subject, source: LinkSource::Operator, unlinked: false }).expect("room");
+    }
     let owner = SeatName::new("coder", "");
     let mut seats = Records::new();
     seats
@@ -185,7 +194,7 @@ pub fn sample() -> Resource<Convoy> {
         project: "project:p".parse().expect("address"),
         priority: Priority(1),
         kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
-        subjects: Records::new(),
+        subjects: links,
         duties: BTreeMap::new(),
         seats,
         promises,
