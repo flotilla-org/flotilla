@@ -244,7 +244,6 @@ impl CleatTerminalPool {
             AttachMode::Take => args.push(Arg::Literal("--take".into())),
         }
         // A session name is any text (`work#52`, `project:p/role:r`): quote it for the shell.
-        // Attach follows a liveness listing, from which the pool has learned any legacy id.
         args.push(Arg::Quoted(session_name.to_string()));
         args
     }
