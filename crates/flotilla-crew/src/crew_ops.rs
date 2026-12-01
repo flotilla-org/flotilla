@@ -549,6 +549,16 @@ impl CrewService {
         *self.resource_intent_publisher.write().expect("resource intent publisher lock") = Some(publisher);
     }
 
+    /// What admits a message at its receiver's home.
+    fn publisher(&self) -> Result<Arc<dyn ResourceIntentPublisher>, String> {
+        self.resource_intent_publisher
+            .read()
+            .expect("resource intent publisher lock")
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| "no message publisher is installed".to_owned())
+    }
+
     /// How long change-request and issue observations stay fresh for gates and outcomes: the
     /// observers' windows.
     pub fn message_observation_staleness(&self) -> (std::time::Duration, std::time::Duration) {
@@ -2920,22 +2930,10 @@ impl CrewService {
         if let Some(reason) = self.addressed_holder_will_not_come(request, holder.as_ref()).await? {
             return Err(self.refuse_undeliverable(request, reason).await);
         }
-        let publisher = self.resource_intent_publisher.read().expect("resource intent publisher lock").as_ref().and_then(Weak::upgrade);
-        let (message, new_turn) = if let Some(publisher) = publisher {
-            let (reference, home) =
-                publisher.publish_admitted(&request.namespace, message_document(&request.namespace, &name, &intent)).await?;
-            self.record_awaiting(&request.namespace, &name, &intent, home, request.stall_of.as_ref()).await?;
-            (reference, true)
-        } else {
-            if holder.as_ref().is_some_and(|holder| matches!(holder.provenance, ResourceProvenance::Replica { .. })) {
-                return Err("receiver-home resource mutation router unavailable".into());
-            }
-            let existing = self.admitted_message(&intent, &name).await.map_err(|error| error.to_string())?.is_some();
-            let admitted = self.admit_message(&name, &intent).await.map_err(|error| error.to_string())?;
-            self.record_awaiting(&request.namespace, &admitted.record, &intent, Some(admitted.home), request.stall_of.as_ref()).await?;
-            (ResourceRef::new("flotilla.work/v1", "Message", &request.namespace, admitted.record), !existing)
-        };
-        Ok(CrewTurnAdmission { message, new_turn, rung: TurnDeliveryRung::WarmSession })
+        let (message, home) =
+            self.publisher()?.publish_admitted(&request.namespace, message_document(&request.namespace, &name, &intent)).await?;
+        self.record_awaiting(&request.namespace, &name, &intent, home, request.stall_of.as_ref()).await?;
+        Ok(CrewTurnAdmission { message, new_turn: true, rung: TurnDeliveryRung::WarmSession })
     }
 
     /// Refuses `request`'s turn, which no holder will come for, for `reason`, and tells whoever
@@ -3320,24 +3318,11 @@ impl CrewService {
 
     /// Publishes the turn's message at its receiver's home.
     async fn publish_turn_message(&self, request: &CrewTurnIntent, turn: &CrewTurn) -> Result<ResourceRef, String> {
-        let CrewTurn { target, intent, name, holder, .. } = turn;
-        let publisher = self.resource_intent_publisher.read().expect("resource intent publisher lock").as_ref().and_then(Weak::upgrade);
-        let message = if let Some(publisher) = publisher {
-            let (reference, home) =
-                publisher.publish_admitted(&request.namespace, message_document(&request.namespace, name, intent)).await?;
-            // A suppressed turn answers with the message that suppressed it: the sender awaits that.
-            self.record_awaiting(&request.namespace, &reference.name, intent, home, request.stall_of.as_ref()).await?;
-            reference
-        } else {
-            if matches!(target.provenance, ResourceProvenance::Replica { .. })
-                || holder.as_ref().is_some_and(|holder| matches!(holder.provenance, ResourceProvenance::Replica { .. }))
-            {
-                return Err("receiver-home resource mutation router unavailable".into());
-            }
-            let admitted = self.admit_message(name, intent).await.map_err(|error| error.to_string())?;
-            self.record_awaiting(&request.namespace, &admitted.record, intent, Some(admitted.home), request.stall_of.as_ref()).await?;
-            ResourceRef::new("flotilla.work/v1", "Message", &request.namespace, admitted.record)
-        };
+        let CrewTurn { intent, name, .. } = turn;
+        let (message, home) =
+            self.publisher()?.publish_admitted(&request.namespace, message_document(&request.namespace, name, intent)).await?;
+        // A suppressed turn answers with the message that suppressed it: the sender awaits that.
+        self.record_awaiting(&request.namespace, &message.name, intent, home, request.stall_of.as_ref()).await?;
         Ok(message)
     }
 
@@ -3450,31 +3435,9 @@ impl CrewService {
             self.record_awaiting(namespace, name, intent, Some(existing.home), None).await?;
             return Ok(ResourceRef::new("flotilla.work/v1", "Message", namespace, name));
         }
-        let publisher = self.resource_intent_publisher.read().expect("resource intent publisher lock").as_ref().and_then(Weak::upgrade);
-        if let Some(publisher) = publisher {
-            let (reference, home) = publisher.publish_admitted(namespace, message_document(namespace, name, intent)).await?;
-            self.record_awaiting(namespace, name, intent, home, None).await?;
-            return Ok(reference);
-        }
-        if self.inbox_held_elsewhere(namespace, &intent.inbox).await? {
-            return Err("receiver-home resource mutation router unavailable".into());
-        }
-        let admitted = self.admit_message(name, intent).await.map_err(|error| error.to_string())?;
-        self.record_awaiting(namespace, &admitted.record, intent, Some(admitted.home), None).await?;
-        Ok(ResourceRef::new("flotilla.work/v1", "Message", namespace, admitted.record))
-    }
-
-    /// Whether another home holds `inbox`'s receiver, so that only the router reaches it.
-    async fn inbox_held_elsewhere(&self, namespace: &str, inbox: &flotilla_address::Address) -> Result<bool, String> {
-        let Some(receiver) =
-            flotilla_messaging::inbox_receiver(&*self.reads.convoys, namespace, inbox).await.map_err(|error| error.to_string())?
-        else {
-            return Ok(false);
-        };
-        let holder = flotilla_messaging::resolve_message_receiver(&self.reads.receivers(), namespace, &receiver)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(holder.is_some_and(|holder| matches!(holder.provenance, ResourceProvenance::Replica { .. })))
+        let (reference, home) = self.publisher()?.publish_admitted(namespace, message_document(namespace, name, intent)).await?;
+        self.record_awaiting(namespace, name, intent, home, None).await?;
+        Ok(reference)
     }
 
     /// Records the sender's half of a send expecting a reply or an outcome,

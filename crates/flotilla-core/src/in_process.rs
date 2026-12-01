@@ -763,6 +763,12 @@ pub struct InProcessDaemon {
     change_request_branches: std::sync::OnceLock<Arc<dyn flotilla_resources::engine_records::ChangeRequestBranches>>,
     /// The forge observations' records (ChangeRequest and Issue), whose changes wake the aggregator.
     observation_records: std::sync::OnceLock<Arc<dyn flotilla_resources::engine_records::KindRecords<flotilla_resources::ChangeRequest>>>,
+    /// Which home writes each record: work about one is asked of its owner.
+    owners: Arc<dyn flotilla_resources::ownership::Owners>,
+    /// The way to another home, once the runtime installs it.
+    owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// What admits a message at its receiver's home; the crew refers to it weakly.
+    message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
     /// provisioning homes; none before.
     lifecycle_reads: Arc<flotilla_projections::ports::LateLifecycleReads>,
@@ -1615,6 +1621,9 @@ impl InProcessDaemon {
             decided_store_metrics: Default::default(),
             change_request_branches: Default::default(),
             observation_records: Default::default(),
+            owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
+            message_publisher: std::sync::OnceLock::new(),
+            owner_calls: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -1668,6 +1677,9 @@ impl InProcessDaemon {
         daemon.change_request_observer.install_branch_probe(Arc::new(ForgeBranchProbe(Arc::downgrade(&daemon))))?;
         crew.set_checkout_inspector(Arc::new(CheckoutInspector(Arc::downgrade(&daemon))));
         crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
+        let publisher: Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher> = Arc::new(HomeMessages(Arc::downgrade(&daemon)));
+        crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
+        daemon.message_publisher.set(publisher).map_err(|_| "the message publisher is already installed".to_owned())?;
 
         let weak = Arc::downgrade(&daemon);
         let mut namespace_changes = daemon.checkout_namespace_changes.subscribe();
@@ -3238,15 +3250,18 @@ impl InProcessDaemon {
 
     /// Whether `branch` may be made new in `repo_ref`: refused when a change request merges from
     /// the repository's own branch of that name, unless `continuing` it and that request is still
-    /// open (#3108). The lookup is fresh: this host's forge observer is asked to look the branch up
-    /// and record what it finds, and only once it has answered are the records read, through their
-    /// `by_branch` index. A fork's branch of the same name is another branch and never counts.
+    /// open (#3108). The lookup is fresh: the forge observer at the home that observes the
+    /// repository's change requests is asked to look the branch up and record what it finds, and
+    /// only once it has answered are the records read, through their `by_branch` index. `asking`
+    /// names the question, so asking it again is the request already admitted. A fork's branch of
+    /// the same name is another branch and never counts.
     #[tracing::instrument(name = "checkout_branch_validation", skip_all)]
     pub async fn validate_new_branch(
         &self,
         repo_ref: &RepositoryKey,
         branch: &str,
         continuing: bool,
+        asking: &str,
     ) -> Result<Option<String>, BranchLookupError> {
         let failed = BranchLookupError::Failed;
         if !self.repository_has_network_forge(repo_ref).await.map_err(failed)? {
@@ -3254,26 +3269,38 @@ impl InProcessDaemon {
         }
         let namespace = self.provisioning_namespace().await;
         let (repository, _) = self.repository_address_of(&namespace, repo_ref).await.map_err(failed)?;
-        let primitives = self.message_primitives();
-        primitives.observe_branch(&namespace, &repository, branch).await.map_err(|unanswered| match unanswered {
-            flotilla_engine_messages::Unanswered::Dropped(reason) => BranchLookupError::Undelivered(reason),
-            flotilla_engine_messages::Unanswered::Failed(reason) => BranchLookupError::Failed(reason),
-        })?;
+        let records = self.observation_records.get().ok_or_else(|| failed("the change request records are not open yet".into()))?;
+        let owner = self
+            .owners
+            .owner(&records.ownership(), flotilla_resources::ownership::Subject::Address(&repository))
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| failed(format!("no home observes the change requests of {repository}")))?;
         let (service, scope) = flotilla_resources::address::stored_service_scope(&repository)
             .ok_or_else(|| BranchLookupError::Failed(format!("{repository} names no forge repository")))?;
+        let owner_named = self.home_named(&owner).await;
+        let primitives = self.message_primitives();
+        primitives.observe_branch(&namespace, &owner, &repository, branch, asking).await.map_err(|unanswered| match unanswered {
+            flotilla_engine_messages::Unanswered::Unreached { home, reason } => {
+                BranchLookupError::Unreached { home, host: owner_named.clone(), repository: format!("{service} {scope}"), reason }
+            }
+            flotilla_engine_messages::Unanswered::Dropped(reason) | flotilla_engine_messages::Unanswered::Failed(reason) => {
+                BranchLookupError::Failed(reason)
+            }
+        })?;
         let found = self
             .change_request_branches()
             .map_err(failed)?
             .on_branch(&service, &scope, branch)
             .await
             .map_err(|error| BranchLookupError::Failed(error.to_string()))?;
-        // One copy per change request: this home's, which its observer has just written, before
+        // One copy per change request: the owner's, which its observer has just written, before
         // another home's.
         let mut by_number = BTreeMap::<u64, flotilla_resources::engine_records::BranchChangeRequest>::new();
         for copy in found {
-            let ours = copy.home == self.node_id.as_str();
+            let owners = copy.home == owner;
             match by_number.get(&copy.number) {
-                Some(held) if held.home == self.node_id.as_str() || !ours => {}
+                Some(held) if held.home == owner || !owners => {}
                 _ => {
                     by_number.insert(copy.number, copy);
                 }
@@ -5081,7 +5108,10 @@ impl InProcessDaemon {
             .into_values()
             .filter(|checkout| checkout.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
         for checkout in worked_in {
-            primitives.inspect_checkout(namespace, &checkout.home, checkout.checkout_name()).await?;
+            primitives
+                .inspect_checkout(namespace, &checkout.home, checkout.checkout_name())
+                .await
+                .map_err(|unanswered| unanswered.to_string())?;
         }
         Ok(())
     }
@@ -5164,8 +5194,40 @@ impl InProcessDaemon {
         self.crew.reconcile_crew_stalls_once(namespace).await
     }
 
-    pub fn set_resource_intent_publisher(&self, publisher: Weak<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>) {
-        self.crew.set_resource_intent_publisher(publisher);
+    /// The daemon Host homed at `home`: the host that home's daemon runs on, as its records say.
+    pub async fn home_host(&self, home: &str) -> Result<Option<ResourceObject<flotilla_resources::Host>>, String> {
+        let namespace = self.provisioning_namespace().await;
+        let hosts =
+            self.resource_reads.listed::<flotilla_resources::Host>().sources(&namespace).await.map_err(|error| error.to_string())?;
+        Ok(hosts
+            .into_iter()
+            .filter(|host| matches!(host.object.spec.connection, flotilla_resources::HostConnection::Daemon))
+            .find(|host| match &host.provenance {
+                ResourceProvenance::Local => self.node_id.as_str() == home,
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str() == home,
+            })
+            .map(|host| host.object))
+    }
+
+    /// How `home` is named to a person: its daemon's host, or the home itself while no Host of it
+    /// is held here.
+    pub async fn home_named(&self, home: &str) -> String {
+        match self.home_host(home).await {
+            Ok(Some(host)) if !host.spec.display_name.is_empty() => host.spec.display_name,
+            _ => home.to_owned(),
+        }
+    }
+
+    /// Installs the way to other homes: operator commands about their records run there, and
+    /// messages to their inboxes are admitted there.
+    pub fn install_owner_calls(&self, calls: Arc<dyn crate::owner_calls::OwnerCalls>) -> Result<(), String> {
+        self.owner_calls.set(Arc::clone(&calls)).map_err(|_| "the way to other homes is already installed".to_owned())?;
+        self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))
+    }
+
+    /// The way to other homes, once installed.
+    pub fn owner_calls(&self) -> Result<Arc<dyn crate::owner_calls::OwnerCalls>, String> {
+        self.owner_calls.get().cloned().ok_or_else(|| "no way to other homes is installed".to_owned())
     }
 
     /// Sends a Message intent as producers do: deduplicated by its name and
@@ -5345,6 +5407,10 @@ impl InProcessDaemon {
             return off_frame(|| self.fleet_role_reply_origin(&primitives, namespace, &intent, original_id)).await.map(Some);
         }
         let inbox = &intent.inbox;
+        // A service's inbox is placed under the host whose daemon serves it.
+        if let Some(home) = flotilla_resources::ownership::placed_home(inbox) {
+            return Ok(Some(NodeId::new(home)));
+        }
         let (Some(project), flotilla_address::Kind::Role) = (inbox.get(flotilla_address::Kind::Project), inbox.kind()) else {
             return Err(format!("inbox `{inbox}` has no declared home yet"));
         };
@@ -6601,6 +6667,43 @@ impl ProjectOperations for InProcessDaemon {
         }
     }
 }
+/// Admits a Message as its producers send one: here when this is its receiver's home, and
+/// otherwise through the delivery to that home.
+struct HomeMessages(Weak<InProcessDaemon>);
+
+#[async_trait]
+impl flotilla_crew::leaf_engine::ResourceIntentPublisher for HomeMessages {
+    async fn publish(self: Arc<Self>, namespace: &str, document: serde_json::Value) -> Result<ResourceRef, String> {
+        Ok(self.publish_admitted(namespace, document).await?.0)
+    }
+
+    async fn publish_admitted(
+        self: Arc<Self>,
+        namespace: &str,
+        document: serde_json::Value,
+    ) -> Result<(ResourceRef, Option<String>), String> {
+        let daemon = self.0.upgrade().ok_or("the daemon is shutting down")?;
+        let apply = flotilla_protocol::CommandAction::ResourceApply { namespace: namespace.to_owned(), document };
+        let home = daemon.resource_mutation_origin(&apply).await?.filter(|home| home != daemon.node_id());
+        let flotilla_protocol::CommandAction::ResourceApply { namespace, document } = apply else { unreachable!("the Message apply") };
+        let admitted = match home {
+            None => {
+                let object = daemon.admit_message_document(&namespace, &document).await.map_err(|error| error.to_string())?;
+                let record =
+                    object.value.pointer("/metadata/name").and_then(serde_json::Value::as_str).ok_or("the admission named no message")?;
+                flotilla_messaging::Admitted { record: record.to_owned(), home: daemon.node_id().to_string() }
+            }
+            Some(home) => {
+                daemon.message_primitives().deliver(home.as_str(), &namespace, document).await.map_err(|undelivered| match undelivered {
+                    flotilla_engine_messages::ports::Undelivered::Unreachable(reason)
+                    | flotilla_engine_messages::ports::Undelivered::Refused(reason) => reason,
+                })?
+            }
+        };
+        Ok((ResourceRef::new("flotilla.work/v1", "Message", &namespace, &admitted.record), Some(admitted.home)))
+    }
+}
+
 /// The forge observer's branch probe (#3108): this daemon's lookup of a branch with its
 /// repository's change request provider, recorded on the change requests' records.
 struct ForgeBranchProbe(Weak<InProcessDaemon>);
@@ -6621,7 +6724,7 @@ impl flotilla_crew::ports::CheckoutIntegrationInspector for CheckoutInspector {
     async fn inspect_now(&self, namespace: &str, checkout: &flotilla_resources::checkout_records::CheckoutRecord) -> Result<(), String> {
         let daemon = self.0.upgrade().ok_or("checkout inspector daemon unavailable")?;
         let primitives = daemon.message_primitives();
-        primitives.inspect_checkout(namespace, &checkout.home, checkout.checkout_name()).await
+        primitives.inspect_checkout(namespace, &checkout.home, checkout.checkout_name()).await.map_err(|unanswered| unanswered.to_string())
     }
 }
 

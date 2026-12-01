@@ -213,6 +213,7 @@ async fn spawn_request_graph(
     if hosts.is_empty() {
         return Err("request mesh needs at least one host".into());
     }
+    super::front_door::install_in_memory_delivery(&hosts.iter().collect::<Vec<_>>());
     let peer_managers: Vec<_> = hosts.iter().map(|host| Arc::new(Mutex::new(PeerManager::new(host.node_id().clone())))).collect();
     for (index, peer_manager) in peer_managers.iter().enumerate() {
         for (other_index, other) in hosts.iter().enumerate() {
@@ -367,6 +368,7 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
 ) -> Result<InMemoryRequestTopology, String> {
     let HomedDaemon { daemon: leader, home: leader_home } = leader.into();
     let HomedDaemon { daemon: follower, home: follower_home } = follower.into();
+    super::front_door::install_in_memory_delivery(&[&leader, &follower]);
     let leader_host = leader.host_name().clone();
     let follower_host = follower.host_name().clone();
 

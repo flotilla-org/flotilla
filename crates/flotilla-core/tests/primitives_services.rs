@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use flotilla_engine_messages::{
-    roles::{checkout_inspector, CHECKOUT_INSPECTOR},
+    ports::{Delivery, Undelivered},
+    roles::{checkout_inspector, forge_observer, CHECKOUT_INSPECTOR, FORGE_OBSERVER},
     sweep::OpenMessages,
-    MessagePrimitives, RequestAnswer,
+    MessagePrimitives, RequestAnswer, Unanswered,
 };
 use flotilla_inbox::InboxBackend;
 use flotilla_provisioning_testkit::EngineReads;
@@ -36,7 +37,13 @@ async fn primitives(dir: &tempfile::TempDir) -> Served<MessagePrimitives> {
 }
 
 async fn primitives_on(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resources::Clock>) -> Served<MessagePrimitives> {
-    let home = EngineReads::open(HOME);
+    let (primitives, engine) = primitives_at(dir, HOME, clock).await;
+    Served::holding(primitives, engine)
+}
+
+/// The primitives of home `at`, with the engine whose kinds they read.
+async fn primitives_at(dir: &tempfile::TempDir, at: &str, clock: Arc<dyn flotilla_resources::Clock>) -> (MessagePrimitives, EngineReads) {
+    let home = EngineReads::open(at);
     let resources = home.reads.clone();
     resources
         .keyed::<Project>()
@@ -57,12 +64,9 @@ async fn primitives_on(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resource
         .await
         .expect("designation");
     let service = Arc::new(
-        Service::open(&dir.path().join("decided.sqlite"), HOME, flotilla_engine_store::registry().expect("registry")).expect("store"),
+        Service::open(&dir.path().join(format!("{at}.sqlite")), at, flotilla_engine_store::registry().expect("registry")).expect("store"),
     );
-    Served::holding(
-        MessagePrimitives::open(HOME, service, flotilla_engine_messages_testkit::message_kinds(&resources), clock).expect("primitives"),
-        home,
-    )
+    (MessagePrimitives::open(at, service, flotilla_engine_messages_testkit::message_kinds(&resources), clock).expect("primitives"), home)
 }
 
 /// A request for an inspection, from the teardown role to `host`'s inspector.
@@ -167,4 +171,82 @@ async fn a_sweep_names_when_an_unbound_request_falls_due() {
     let late = primitives.sweep(NAMESPACE, due, &mut open).await.expect("sweep at the due time");
     assert_eq!(late.undeliverable, 1, "dropped at the time the sweep named");
     assert_eq!(late.next_due, None);
+}
+
+/// Delivery to `owner` as its front door admits there: the document's intent admitted at its
+/// receiver's home.
+struct AdmitAt(Arc<MessagePrimitives>);
+
+#[async_trait::async_trait]
+impl Delivery for AdmitAt {
+    async fn admit(&self, home: &str, _: &str, document: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered> {
+        assert_eq!(home, self.0.home(), "delivered to the owner's home");
+        let name = document.pointer("/metadata/name").and_then(serde_json::Value::as_str).expect("named").to_owned();
+        let intent = serde_json::from_value(document["spec"].clone()).expect("an intent");
+        self.0.admit(&name, &intent).await.map_err(|error| Undelivered::Refused(error.to_string()))
+    }
+}
+
+/// No home is reachable.
+struct Unreachable;
+
+#[async_trait::async_trait]
+impl Delivery for Unreachable {
+    async fn admit(&self, home: &str, _: &str, _: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered> {
+        Err(Undelivered::Unreachable(format!("{home}'s front door: no route reaches it")))
+    }
+}
+
+fn repository() -> flotilla_address::Address {
+    flotilla_address::Address::repository(&flotilla_address::Forge::github(), "org/shared").expect("repository address")
+}
+
+/// A home's primitives, shared, with the engine whose kinds they read.
+async fn shared_at(dir: &tempfile::TempDir, at: &str) -> (Arc<MessagePrimitives>, EngineReads) {
+    let (primitives, engine) = primitives_at(dir, at, Arc::new(flotilla_store_testkit::PausedClock::start())).await;
+    (Arc::new(primitives), engine)
+}
+
+// Behaviour (#4472): a branch lookup is admitted at the home that observes the repository, in its
+// forge observer's inbox, and answered there: the asker reads the answer once that home's log
+// reaches it.
+#[tokio::test(start_paused = true)]
+async fn a_branch_lookup_is_admitted_and_answered_at_its_owner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (asker, _asker_engine) = shared_at(&dir, "home-a").await;
+    let (owner, _owner_engine) = shared_at(&dir, "home-b").await;
+    asker.install_delivery(Arc::new(AdmitAt(Arc::clone(&owner)))).expect("delivery");
+    let observer = owner.register_service(FORGE_OBSERVER, now()).await.expect("registered");
+    let inbox = forge_observer("home-b").expect("the owner's forge observer");
+    owner.inbox().bind(inbox.clone(), observer.clone()).await.expect("bind");
+    let repository = repository();
+    let asked = asker.observe_branch(NAMESPACE, "home-b", &repository, "topic", "launch#0");
+    let answering = async {
+        let pending = loop {
+            if let Some((_, message)) = owner.pending_in(&inbox).expect("pending").into_iter().next() {
+                break message.name().to_owned();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        owner.inbox().receive(&observer, &pending, Transport::Turn).await.expect("receipt");
+        owner.inbox().deliver(&pending, Deliver { receiver: observer.clone(), transport: Transport::Turn }).await.expect("deliver");
+        flotilla_provisioning_testkit::replicate_home(owner.service(), "home-b", asker.service());
+    };
+    let (asked, ()) = tokio::join!(asked, answering);
+    asked.expect("answered at its owner");
+    assert!(asker.pending_in(&forge_observer("home-a").expect("inbox")).expect("pending").is_empty(), "nothing was asked here");
+}
+
+// Behaviour (#4472): a lookup whose owner cannot be reached admits nothing and says which home it
+// waits for, so its asker can try again once that home is heard.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_whose_owner_is_unreachable_names_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (asker, _engine) = shared_at(&dir, "home-a").await;
+    asker.install_delivery(Arc::new(Unreachable)).expect("delivery");
+    let unanswered = asker.observe_branch(NAMESPACE, "home-b", &repository(), "topic", "launch#0").await.expect_err("unreached");
+    assert!(
+        matches!(&unanswered, Unanswered::Unreached { home, reason } if home == "home-b" && reason.contains("home-b's front door: no route reaches it")),
+        "{unanswered:?}"
+    );
 }

@@ -31,7 +31,7 @@ impl InProcessDaemon {
             CommandAction::CheckoutRecheck { .. } => {
                 let primitives = self.message_primitives();
                 let namespace = self.provisioning_namespace().await;
-                primitives.inspect_checkout(&namespace, &home, launched(&launch)).await?;
+                primitives.inspect_checkout(&namespace, &home, launched(&launch)).await.map_err(|unanswered| unanswered.to_string())?;
                 // An unchanged inspection writes nothing the release waits on: try it again.
                 self.checkout_rechecks.recheck(&launch).await
             }

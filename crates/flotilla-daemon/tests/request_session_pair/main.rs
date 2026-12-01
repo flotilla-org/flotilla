@@ -2652,9 +2652,6 @@ async fn mistargeted_convoy_reconcile_now_wakes_the_remote_home_controller() {
 
 #[tokio::test]
 async fn active_convoy_delete_names_the_host_owning_an_unreachable_checkout_environment() {
-    use flotilla_inbox::InboxBackend;
-    use futures::StreamExt;
-
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
     let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
@@ -2706,10 +2703,10 @@ async fn active_convoy_delete_names_the_host_owning_an_unreachable_checkout_envi
     owning_daemon.replicate_to(&decided);
     apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
 
-    // The inspection is asked of the owning host's checkout inspector.
-    let inspector = flotilla_engine_messages::roles::checkout_inspector(&owner_home).expect("inspector inbox");
-    let mut asked = primitives.inbox().watch(&inspector, None).await.expect("watch the owning host's inspector");
-    topology
+    // The inspection is asked of the owning host, at its front door, which no peer reaches: the
+    // delete is refused, naming it, and nothing is left waiting.
+    let mut events = topology.client.subscribe();
+    let command_id = topology
         .client
         .execute(
             Command::builder()
@@ -2723,21 +2720,21 @@ async fn active_convoy_delete_names_the_host_owning_an_unreachable_checkout_envi
         )
         .await
         .expect("dispatch convoy delete");
-
-    let change = tokio::time::timeout(Duration::from_secs(10), asked.next())
-        .await
-        .expect("delete asks the owning host for a fresh inspection")
-        .expect("inspector watch open")
-        .expect("inspector change");
-    let request = primitives.inbox().get_async(change.message.as_str()).await.expect("read request").expect("request held");
-    assert_eq!(request.spec().inbox, inspector, "the request names the host holding the checkout's environment");
-    let subject = request.spec().references.iter().find(|reference| reference.subject).expect("subject").address.to_string();
-    assert_eq!(subject, format!("host:{owner_home}/checkout:checkout-remote"));
-    // Unreachable, the host never answers: the delete waits on the request, it does not proceed.
-    assert!(matches!(
-        primitives.request_answer(change.message.as_str()).await.expect("answer"),
-        flotilla_engine_messages::RequestAnswer::Waiting
-    ));
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let DaemonEvent::CommandFinished { command_id: id, result, .. } = events.recv().await.expect("command event") {
+                if id == command_id {
+                    return result;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the delete finishes");
+    let CommandValue::Error { message } = result else { panic!("the delete is refused: {result:?}") };
+    assert!(message.contains(&format!("inspection at {owner_home} failed")), "{message}");
+    let inspector = flotilla_engine_messages::roles::checkout_inspector(&owner_home).expect("inspector inbox");
+    assert!(primitives.pending_in(&inspector).expect("read the inspector's inbox").is_empty(), "nothing was admitted here for it");
     convoys.get(namespace, convoy_name).await.expect("an unanswered inspection keeps the convoy at its home");
 }
 

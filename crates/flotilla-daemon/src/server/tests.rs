@@ -2275,7 +2275,14 @@ async fn query_commands_return_directed_response_instead_of_remote_dispatch() {
 
     // Local query commands (host=None) execute directly and return QueryResult.
     let response = request_dispatcher
-        .dispatch(401, Request::Execute { command: Command::builder().action(CommandAction::QueryHostList {}).build(), request_key: None })
+        .dispatch(
+            401,
+            Request::Execute {
+                command: Command::builder().action(CommandAction::QueryHostList {}).build(),
+                request_key: None,
+                trace_context: Default::default(),
+            },
+        )
         .await;
 
     match ok_response(response, 401) {
@@ -2340,6 +2347,7 @@ async fn request_dispatcher_forwards_daemon_log_query_through_peer_manager() {
                             })
                             .node_id(node("feta"))
                             .build(),
+                        trace_context: Default::default(),
                     },
                 )
                 .await
@@ -5019,6 +5027,7 @@ async fn remote_command_mutations_route_remote_step_requests() {
                     })
                     .node_id(NodeId::new("feta"))
                     .build(),
+                trace_context: Default::default(),
             },
         )
         .await;
@@ -5467,6 +5476,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
             command: Command::builder()
                 .action(CommandAction::QueryCrewList { context: CrewCommandContext { convoy: Some("other".into()), ..Default::default() } })
                 .build(),
+            trace_context: Default::default(),
         },
     ]
     .into_iter()
@@ -5511,6 +5521,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
                         operation: CrewPromiseOperation::Promise { id: "relay-proof".into(), kind: "pr".into() },
                     })
                     .build(),
+                trace_context: Default::default(),
             },
         })
         .await
@@ -5620,7 +5631,11 @@ async fn environment_supervisor_authority_is_project_bound_and_revocable() {
     let mut ordinary = crew.clone();
     ordinary.role = "governor".into(); // A name alone is never a binding.
     ordinary.terminal_session = None;
-    let request = |action| Request::Execute { command: Command::builder().action(action).build(), request_key: None };
+    let request = |action| Request::Execute {
+        command: Command::builder().action(action).build(),
+        request_key: None,
+        trace_context: Default::default(),
+    };
     for (of, allowed) in [("target", true), ("foreign", false)] {
         let convoy = current_launch(&daemon, of);
         let convoy = convoy.as_str();

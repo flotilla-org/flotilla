@@ -29,6 +29,28 @@ use flotilla_observation::change_request_observer::ChangeRequestRefresher;
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
 use flotilla_resources::ConvoyPhase;
 
+/// Admits a Message at this home, as the composition root's publisher does for a receiver homed
+/// here: every receiver of these fixtures is.
+struct HomePublisher(crate::ports::MessagePath);
+
+#[async_trait]
+impl crate::leaf_engine::ResourceIntentPublisher for HomePublisher {
+    async fn publish(self: Arc<Self>, namespace: &str, document: serde_json::Value) -> Result<flotilla_protocol::ResourceRef, String> {
+        Ok(self.publish_admitted(namespace, document).await?.0)
+    }
+
+    async fn publish_admitted(
+        self: Arc<Self>,
+        namespace: &str,
+        document: serde_json::Value,
+    ) -> Result<(flotilla_protocol::ResourceRef, Option<String>), String> {
+        let intent: flotilla_messaging::Intent = serde_json::from_value(document["spec"].clone()).map_err(|error| error.to_string())?;
+        let name = document["metadata"]["name"].as_str().ok_or("the Message names no record")?;
+        let admitted = self.0.admit(name, &intent).await.map_err(|error| error.to_string())?;
+        Ok((flotilla_protocol::ResourceRef::new("flotilla.work/v1", "Message", namespace, admitted.record), Some(admitted.home)))
+    }
+}
+
 // Stand-in for forge I/O; these crew scenarios never request forge observations.
 struct UnusedForge;
 
@@ -101,6 +123,8 @@ struct Held {
     prelude: Vec<(String, String)>,
     /// The crew service's clock, which a test may run ahead of the engine's.
     clock: Arc<AheadClock>,
+    /// What admits the crew's messages; the crew service refers to it weakly.
+    publisher: Arc<dyn crate::leaf_engine::ResourceIntentPublisher>,
 }
 
 /// The system clock, `ahead` seconds on: what the crew service reads as now when time has passed
@@ -288,6 +312,7 @@ async fn build_fixture(
     let reads = engine.surface().clone();
     designate_fleet(&reads, "flotilla").await;
     let message_path = message_path.unwrap_or_else(|| engine.message_path());
+    let published_on = message_path.clone();
     let refresher = ChangeRequestRefresher::new(
         engine.change_request_reads(),
         "host".into(),
@@ -386,7 +411,9 @@ async fn build_fixture(
         CrewWorkPhase::Interrupted => engine.fixture().terminals.lost(&session, "pool lost the session"),
         other => panic!("no fixture for a {other:?} coder"),
     }
-    let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, clock };
+    let publisher: Arc<dyn crate::leaf_engine::ResourceIntentPublisher> = Arc::new(HomePublisher(published_on));
+    crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
+    let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, clock, publisher };
     assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["coder"].phase, phase);
     (crew, reads, probe, held)
 }

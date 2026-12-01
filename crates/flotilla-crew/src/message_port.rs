@@ -3,7 +3,7 @@
 //! the old shape.
 
 use flotilla_address::Address;
-use flotilla_messaging::{Admitted, Intent, SentMessage};
+use flotilla_messaging::{Intent, SentMessage};
 use flotilla_resources::ResourceError;
 
 use crate::{crew_ops::CrewService, leaf_engine::Party};
@@ -82,14 +82,6 @@ impl CrewService {
         named: &[(String, String)],
     ) -> Result<Vec<flotilla_messaging::SentMessage>, ResourceError> {
         self.message_primitives().sent_messages(namespace, named).await
-    }
-
-    /// Admits a Message at this home, the receiver's. A message's name is
-    /// its producer key's digest, so a repeated name is the message already
-    /// admitted; admission answers with another message when a delivered one
-    /// about the same subject suppresses it (ADR 0055).
-    pub(crate) async fn admit_message(&self, name: &str, intent: &Intent) -> Result<Admitted, ResourceError> {
-        self.message_primitives().admit(name, intent).await
     }
 
     /// Records the sender's half of a send expecting a reply or an outcome once it is admitted at

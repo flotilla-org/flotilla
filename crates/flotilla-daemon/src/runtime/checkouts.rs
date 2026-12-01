@@ -132,8 +132,14 @@ pub(super) struct ForgeBranchValidation {
 
 #[async_trait]
 impl BranchValidation for ForgeBranchValidation {
-    async fn validate_new_branch(&self, repository: &str, branch: &str, continuing: bool) -> Result<Option<String>, BranchLookupError> {
-        self.daemon.validate_new_branch(&RepositoryKey(repository.to_owned()), branch, continuing).await
+    async fn validate_new_branch(
+        &self,
+        repository: &str,
+        branch: &str,
+        continuing: bool,
+        asking: &str,
+    ) -> Result<Option<String>, BranchLookupError> {
+        self.daemon.validate_new_branch(&RepositoryKey(repository.to_owned()), branch, continuing, asking).await
     }
 }
 

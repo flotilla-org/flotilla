@@ -221,6 +221,12 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         },
     });
     placement_engine.terminals.ready(&governor_session, "governor-sid", &Default::default());
+    // The home learns where the governor's session runs as the placement host's log reaches it.
+    flotilla_provisioning_testkit::replicate_home(
+        &placement_daemon.decided_store(),
+        placement_daemon.node_id().as_str(),
+        &daemon.decided_store(),
+    );
     let request = flotilla_crew::leaf_engine::CrewTurnIntent::builder()
         .namespace("flotilla".to_string())
         .convoy(governor.clone())
@@ -232,24 +238,28 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         .sender(flotilla_crew::leaf_engine::Party::fleet("stall-judge"))
         .relation(flotilla_resources::MessageRelation::Supervisor)
         .build();
-    // Boundary fake for publication to the owning host; receiver admission
-    // still runs through the real daemon's ordinary resource mutation handler.
-    struct PlacementPublisher(Arc<InProcessDaemon>);
+    // Boundary fake for the delivery to the owning host's front door; receiver admission still
+    // runs through the real daemon's admission there.
+    struct PlacementFrontDoor(Arc<InProcessDaemon>);
     #[async_trait]
-    impl flotilla_crew::leaf_engine::ResourceIntentPublisher for PlacementPublisher {
-        async fn publish(self: Arc<Self>, namespace: &str, document: serde_json::Value) -> Result<flotilla_protocol::ResourceRef, String> {
-            let admitted = self.0.apply_intent_document(namespace, document).await.map_err(|error| error.to_string())?;
-            Ok(flotilla_protocol::ResourceRef::new(
-                "flotilla.work/v1",
-                admitted.kind,
-                admitted.namespace,
-                admitted.value["metadata"]["name"].as_str().expect("admitted resource name"),
-            ))
+    impl flotilla_engine_messages::ports::Delivery for PlacementFrontDoor {
+        async fn admit(
+            &self,
+            home: &str,
+            namespace: &str,
+            document: serde_json::Value,
+        ) -> Result<flotilla_messaging::Admitted, flotilla_engine_messages::ports::Undelivered> {
+            assert_eq!(home, self.0.node_id().as_str(), "delivered to the governor's home");
+            let admitted = self
+                .0
+                .admit_message_document(namespace, &document)
+                .await
+                .map_err(|error| flotilla_engine_messages::ports::Undelivered::Refused(error.to_string()))?;
+            let record = admitted.value["metadata"]["name"].as_str().expect("admitted resource name").to_owned();
+            Ok(flotilla_messaging::Admitted { record, home: home.to_owned() })
         }
     }
-    let publisher: Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher> =
-        Arc::new(PlacementPublisher(Arc::clone(&placement_daemon)));
-    daemon.set_resource_intent_publisher(Arc::downgrade(&publisher));
+    daemon.message_primitives().install_delivery(Arc::new(PlacementFrontDoor(Arc::clone(&placement_daemon)))).expect("delivery");
     daemon.deliver_standing_turn(&request).await.expect("remote governor intent accepted");
     let messages = crew_messages(&placement_daemon, "flotilla").await;
     assert_eq!(messages.len(), 1);

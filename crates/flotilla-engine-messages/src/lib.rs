@@ -51,8 +51,8 @@ use flotilla_state_machines::{
         agent_session::{AgentSession, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
         consumer::{ConsumerKind, Receiver},
         message::{
-            Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageBody, MessageLabel, MessageRef, MessageReference,
-            MessageSpec, MessageState, Relation, RequestBody, Supersedes,
+            Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
+            Supersedes,
         },
         person::{self, Person},
         service::{self as service_machine, Service as ServiceMachine},
@@ -450,16 +450,30 @@ pub enum RequestAnswer {
 /// Why a request to a service was not answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unanswered {
+    /// Its inbox's home could not be reached: nothing was admitted, and nothing is learned of
+    /// what it asked about until that home is heard again.
+    Unreached { home: String, reason: String },
     /// It was dropped, or is gone: it says nothing of what it asked about.
     Dropped(String),
     /// Anything else.
     Failed(String),
 }
 
+impl Unanswered {
+    /// The same, its reason put as `reword` puts it.
+    fn reworded(self, reword: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Self::Unreached { home, reason } => Self::Unreached { home, reason: reword(reason) },
+            Self::Dropped(reason) => Self::Dropped(reword(reason)),
+            Self::Failed(reason) => Self::Failed(reword(reason)),
+        }
+    }
+}
+
 impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Dropped(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Unreached { reason, .. } | Self::Dropped(reason) | Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -561,6 +575,8 @@ pub struct MessagePrimitives {
     /// The observers' freshness windows the conditions judge by, once installed.
     observation_staleness: Arc<std::sync::OnceLock<(std::time::Duration, std::time::Duration)>>,
     home_reads: std::sync::OnceLock<Arc<dyn ports::HomeReads>>,
+    /// How a message reaches its inbox at another home, once installed.
+    delivery: std::sync::OnceLock<Arc<dyn ports::Delivery>>,
     /// The records messages name, each read by its key; the ports read through them too.
     keyed: Arc<keyed_reads::KeyedReads>,
     /// Signalled after an attention here is raised, cleared or acknowledged, and after another
@@ -656,6 +672,7 @@ impl MessagePrimitives {
             }),
             observation_staleness,
             home_reads: std::sync::OnceLock::new(),
+            delivery: std::sync::OnceLock::new(),
             keyed,
             attention_changes,
             acknowledgements: tokio::sync::broadcast::channel(16).0,
@@ -724,6 +741,23 @@ impl MessagePrimitives {
     /// the peers' record sockets.
     pub fn install_home_reads(&self, reads: Arc<dyn ports::HomeReads>) -> Result<(), String> {
         self.home_reads.set(reads).map_err(|_| "home reads are already installed".to_owned())
+    }
+
+    /// Installs the delivery of messages to other homes; the daemon's server owns the way there.
+    pub fn install_delivery(&self, delivery: Arc<dyn ports::Delivery>) -> Result<(), String> {
+        self.delivery.set(delivery).map_err(|_| "the delivery is already installed".to_owned())
+    }
+
+    /// Admits the Message `document` at `home`, another home, through the installed delivery.
+    pub async fn deliver(
+        &self,
+        home: &str,
+        namespace: &str,
+        document: serde_json::Value,
+    ) -> Result<flotilla_messaging::Admitted, ports::Undelivered> {
+        let delivery =
+            self.delivery.get().ok_or_else(|| ports::Undelivered::Unreachable("no delivery to another home is installed".into()))?;
+        delivery.admit(home, namespace, document).await
     }
 
     /// Installs the engine's convoy, vessel and terminal session reads; the composition root owns them.
@@ -909,34 +943,42 @@ impl MessagePrimitives {
     /// branch's remote ref, and waits for its answer (#3108): a CheckoutInspection request to
     /// `host:<home>/role:checkout-inspector` from the teardown role, about
     /// `host:<home>/checkout:<checkout>`. Answered, the inspection is on the checkout's launch.
-    /// It waits on the inbox's changes only; a request that will never be answered fails.
-    pub async fn inspect_checkout(&self, namespace: &str, home: &str, checkout: &str) -> Result<(), String> {
+    /// A request that will never be answered fails.
+    pub async fn inspect_checkout(&self, namespace: &str, home: &str, checkout: &str) -> Result<(), Unanswered> {
         let subject = Address::root(AddressKind::Host, home)
             .and_then(|host| host.child(AddressKind::Checkout, checkout))
             .map_err(|error| format!("checkout {checkout} at {home} has no address: {error}"))?;
-        let body = RequestBody::CheckoutInspection { remote: true };
-        self.ask(namespace, roles::checkout_inspector(home)?, subject, body)
+        let body = flotilla_messaging::IntentRequest::CheckoutInspection { remote: true };
+        self.ask(namespace, home, roles::checkout_inspector(home)?, subject, body, None)
             .await
-            .map_err(|unanswered| format!("checkout {checkout}'s inspection at {home} failed: {unanswered}"))
+            .map_err(|unanswered| unanswered.reworded(|reason| format!("checkout {checkout}'s inspection at {home} failed: {reason}")))
     }
 
-    /// Asks this host's forge observer to look for a change request from `branch` of
-    /// `repository`, and waits for its answer (#3108): a ChangeRequestBranch request to
-    /// `host:<home>/role:forge-observer` from the teardown role, about the repository. Answered,
-    /// what it found is on the change requests' records, read through their `by_branch` index.
-    /// While the FleetDesignation is missing or invalid the request waits for it, as message
-    /// delivery does: a checkout's branch validation then goes on once it is designated.
-    pub async fn observe_branch(&self, namespace: &str, repository: &Address, branch: &str) -> Result<(), Unanswered> {
+    /// Asks the forge observer at `owner`, the home that observes `repository`'s change requests,
+    /// to look for a change request from `branch` of it, and waits for its answer (#3108): a
+    /// ChangeRequestBranch request to `host:<owner>/role:forge-observer` from the teardown role,
+    /// about the repository. `asking` names the question for whoever asks it, so asking it again
+    /// is the request already admitted. Answered, what it found is on the change requests'
+    /// records, read through their `by_branch` index. While the FleetDesignation is missing or
+    /// invalid the request waits for it, as message delivery does: a checkout's branch validation
+    /// then goes on once it is designated.
+    pub async fn observe_branch(
+        &self,
+        namespace: &str,
+        owner: &str,
+        repository: &Address,
+        branch: &str,
+        asking: &str,
+    ) -> Result<(), Unanswered> {
         let looked_up = async {
             self.designated_roles(namespace).await?;
-            let body = RequestBody::ChangeRequestBranch { branch: branch.to_owned() };
-            self.ask(namespace, roles::forge_observer(&self.home)?, repository.clone(), body).await
+            let body = flotilla_messaging::IntentRequest::ChangeRequestBranch { branch: branch.to_owned() };
+            let key = format!("branch\0{repository}\0{branch}\0{asking}");
+            self.ask(namespace, owner, roles::forge_observer(owner)?, repository.clone(), body, Some(key)).await
         };
-        let unlooked = |reason| format!("branch {branch} of {repository} could not be looked up: {reason}");
-        looked_up.await.map_err(|unanswered| match unanswered {
-            Unanswered::Dropped(reason) => Unanswered::Dropped(unlooked(reason)),
-            Unanswered::Failed(reason) => Unanswered::Failed(unlooked(reason)),
-        })
+        looked_up
+            .await
+            .map_err(|unanswered| unanswered.reworded(|reason| format!("branch {branch} of {repository} could not be looked up: {reason}")))
     }
 
     /// The fleet roles once the FleetDesignation is designated: while it is missing or invalid,
@@ -956,39 +998,63 @@ impl MessagePrimitives {
         }
     }
 
-    /// Sends `body` about `subject` to the service inbox `inbox` as the teardown role, and
-    /// waits for its answer on the inbox's changes only. The error is why it was not answered.
-    async fn ask(&self, namespace: &str, inbox: Address, subject: Address, body: RequestBody) -> Result<(), Unanswered> {
+    /// Sends `body` about `subject` to the service inbox `inbox` at `home` as the teardown role,
+    /// and waits for its answer: the request as `home` writes it, read here at each commit of a
+    /// Message. The request is named by `key`, so asking again is the request already admitted;
+    /// with none, each ask is a request of its own. The error is why it was not answered.
+    async fn ask(
+        &self,
+        namespace: &str,
+        home: &str,
+        inbox: Address,
+        subject: Address,
+        body: flotilla_messaging::IntentRequest,
+        key: Option<String>,
+    ) -> Result<(), Unanswered> {
         use futures::StreamExt;
         let roles = self.roles(namespace).await?;
-        let mut spec = MessageSpec::new(
-            roles.address("teardown").ok_or("the teardown role is not declared")?,
-            inbox.clone(),
-            Relation::System,
-            flotilla_schema::Frozen::new(MessageBody::Request(body)).map_err(|error| error.to_string())?,
-        );
-        spec.references.push(MessageReference { address: subject, revision: "1".into(), subject: true });
-        // The watch is opened before the request, so its answer cannot be missed.
-        let mut watch = self.inbox.watch(&inbox, None).await.map_err(|error| error.to_string())?;
-        let message = self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?;
+        let sender = roles.address("teardown").ok_or("the teardown role is not declared")?;
+        let key = key.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let name = flotilla_inbox::keyed_id(&inbox, &sender, &key);
+        let mut intent = flotilla_messaging::Intent::new(sender, inbox.clone(), flotilla_resources::MessageRelation::System, "");
+        // The request's own name is the revision it is about, so another question about the same
+        // subject neither replaces it nor is suppressed by it.
+        let revision = flotilla_address::Revision::new(name.clone()).map_err(|error| error.to_string())?;
+        intent.references.push(flotilla_messaging::IntentReference::subject(subject, revision));
+        intent.request = Some(body);
+        // Followed before the request is sent, so its answer cannot be missed.
+        let mut changes = self.changes.subscribe().map_err(|error| format!("follow the Message changes: {error}"))?;
+        let admitted = if home == self.home {
+            self.admit(&name, &intent).await.map_err(|error| error.to_string())?
+        } else {
+            self.deliver(home, namespace, message_document(namespace, &name, &intent)).await.map_err(|undelivered| match undelivered {
+                ports::Undelivered::Unreachable(reason) => Unanswered::Unreached { home: home.to_owned(), reason },
+                ports::Undelivered::Refused(reason) => Unanswered::Failed(format!("{home} refused it: {reason}")),
+            })?
+        };
+        let message = Address::message(&inbox, &admitted.record).map_err(|error| error.to_string())?.as_str().to_owned();
         loop {
-            match self.request_answer(&message).await? {
-                RequestAnswer::Answered { .. } => return Ok(()),
-                RequestAnswer::Dropped { reason } => return Err(Unanswered::Dropped(reason)),
-                RequestAnswer::Failed { reason } => return Err(Unanswered::Failed(reason)),
-                RequestAnswer::Waiting => {}
+            match self.answer_at(&admitted.home, &message)? {
+                Some(RequestAnswer::Answered { .. }) => return Ok(()),
+                Some(RequestAnswer::Dropped { reason }) => return Err(Unanswered::Dropped(reason)),
+                Some(RequestAnswer::Failed { reason }) => return Err(Unanswered::Failed(reason)),
+                // Admitted at another home, it is here once that home's log is.
+                Some(RequestAnswer::Waiting) | None => {}
             }
-            match watch.next().await {
-                Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(format!("watch {inbox}: {error}").into()),
-                None => {
-                    return match self.request_answer(&message).await? {
-                        RequestAnswer::Answered { .. } => Ok(()),
-                        _ => Err(format!("the watch of {inbox} ended before the request was answered").into()),
-                    }
-                }
-            }
+            changes.next().await.ok_or_else(|| format!("the Message changes ended before request `{message}` was answered"))?;
         }
+    }
+
+    /// What request `message`, homed at `home`, has come to as this home holds it; none while
+    /// this home holds none.
+    fn answer_at(&self, home: &str, message: &str) -> Result<Option<RequestAnswer>, String> {
+        self.service
+            .with_store(|store| {
+                let mut read = store.read()?;
+                let Some(stored) = read.resolve(Resource::<Message>::CODE, message, home)? else { return Ok(None) };
+                Ok(read.load::<Resource<Message>>(stored)?.map(|loaded| RequestAnswer::of(loaded.value.state())))
+            })
+            .map_err(|error| error.to_string())
     }
 
     /// A service here could not do what request `message` asked, for `reason` (#3108, #4478): it
@@ -2368,6 +2434,14 @@ fn delivered_to(state: &MessageState, receiver: &Receiver) -> bool {
 /// record's reference interned (a reply's `in_reply_to`): no event about the message has arrived.
 fn held(version: u64) -> bool {
     version > 0
+}
+
+/// The Message document `intent` is admitted from at its receiver's home, named `name`.
+pub fn message_document(namespace: &str, name: &str, intent: &flotilla_messaging::Intent) -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "flotilla.work/v1", "kind": "Message",
+        "metadata": { "name": name, "namespace": namespace }, "spec": intent
+    })
 }
 
 #[cfg(test)]

@@ -26,6 +26,10 @@ module lifecycle {
   // A retry is pending: the last attempt failed, and the failures are not spent.
   // A try made before it was due (timing is the caller's) fails without counting.
   pure def pending(h: List[AttemptOutcome]): bool = h.length() > 0 and failed(h[h.length() - 1]) and not(exhausted(h))
+  // The last attempt failed. A try that says nothing of the resource (the caller's judgement),
+  // with no failure since the last success, counts none: its cause is recorded outside the
+  // attempts, which are unchanged.
+  pure def failedLast(h: List[AttemptOutcome]): bool = h.length() > 0 and failed(h[h.length() - 1])
   pure def step(s: State, e: Event): Next = match s {
     | Gone(_) => Refused(Ended)
     | GaveUp(_) => Refused(Ended)
@@ -44,7 +48,10 @@ module lifecycle {
           | _ => Refused(WrongState)
         }
       | FailedEarly(o) => match s {
-          | Requested(h) => if (pending(h)) Moved(Requested(h.replaceAt(h.length() - 1, AttemptFailed(o)))) else Refused(MissingEvidence)
+          | Requested(h) =>
+              if (pending(h)) Moved(Requested(h.replaceAt(h.length() - 1, AttemptFailed(o))))
+              else if (not(failedLast(h))) Moved(Requested(h))
+              else Refused(MissingEvidence)
           | _ => Refused(WrongState)
         }
       | GiveUp(o) => match s {

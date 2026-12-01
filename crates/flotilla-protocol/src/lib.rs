@@ -354,6 +354,9 @@ pub enum Request {
         /// same key, from the same caller, follows the first execution rather than repeating it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_key: Option<String>,
+        /// The caller's trace, which the command's work at this daemon continues.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        trace_context: std::collections::BTreeMap<String, String>,
     },
     Cancel {
         command_id: u64,

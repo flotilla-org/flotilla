@@ -19,6 +19,7 @@ flotilla-observation = { path = "../flotilla-observation" }
 flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
 flotilla-engine-store = { path = "../flotilla-engine-store" }
 flotilla-engine-convoys = { path = "../flotilla-engine-convoys" }
+flotilla-client = { path = "../flotilla-client" }
 flotilla-engine-messages = { path = "../flotilla-engine-messages" }
 flotilla-inbox = { path = "../flotilla-inbox" }
 flotilla-state-machines = { path = "../flotilla-state-machines" }
@@ -132,7 +133,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 bytes = { workspace = true }
 flotilla-core = { path = "../flotilla-core" }
-flotilla-client = { path = "../flotilla-client" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-test-support = { path = "../flotilla-test-support" }

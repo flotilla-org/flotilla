@@ -578,6 +578,7 @@ async fn lost_vessel_resume_explains_rehydration() {
         .message_path(held.engine.message_path())
         .convoy_engine(held.engine.path())
         .build();
+    restarted.set_resource_intent_publisher(Arc::downgrade(&held.publisher));
     drop(crew);
     let before = held.convoy().await;
     let error = restarted.resume("flotilla", &held.launch, "resume", Some("work"), Some("coder")).await.expect_err("no rehydration");

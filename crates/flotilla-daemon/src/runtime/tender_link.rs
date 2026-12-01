@@ -15,7 +15,7 @@ use reqwest::{header, Method, Request, StatusCode, Url};
 use rigging_http_wire::Encoding;
 use serde::{de::DeserializeOwned, Serialize};
 use tender_types::{
-    api::{ErrorBody, Instance, PublicationList, PublishEndpoint, IDENTITY, PUBLICATIONS, PUBLISH, WITHDRAW},
+    api::{BindingEntry, ErrorBody, Instance, PublicationList, PublishEndpoint, BINDINGS, IDENTITY, PUBLICATIONS, PUBLISH, WITHDRAW},
     paths::control_socket,
     Publication, PublicationId, Scope,
 };
@@ -156,7 +156,7 @@ impl fmt::Display for ControlError {
 pub(super) struct TenderControl(ReqwestHttpClient);
 
 impl TenderControl {
-    fn open(runtime: &Path) -> Result<Self, String> {
+    pub(super) fn open(runtime: &Path) -> Result<Self, String> {
         ReqwestHttpClient::local(&control_socket(runtime)).map(Self)
     }
 
@@ -166,6 +166,11 @@ impl TenderControl {
 
     pub(super) async fn publications(&self) -> Result<PublicationList, ControlError> {
         self.call(Method::GET, PUBLICATIONS, None::<&()>).await
+    }
+
+    /// This machine's Bindings, as this instance lists them.
+    pub(super) async fn bindings(&self) -> Result<Vec<BindingEntry>, ControlError> {
+        self.call(Method::GET, BINDINGS, None::<&()>).await
     }
 
     pub(super) async fn publish(&self, request: &PublishEndpoint) -> Result<Publication, ControlError> {

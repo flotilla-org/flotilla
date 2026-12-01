@@ -227,9 +227,11 @@ pub struct Attempted {
     pub outcome: Outcome,
 }
 
-/// A try made before the pending retry was due failed (spec `FailedEarly`). It is not counted:
-/// its cause replaces the last failure's, which keeps its time, so the retry stays when it was.
-/// When a try is early is the caller's judgement: backoff timing is outside this machine.
+/// A try that is not counted failed (spec `FailedEarly`): one made before the pending retry was
+/// due, whose cause replaces the last failure's, which keeps its time, so the retry stays when it
+/// was; or one with no failure since the last success, whose cause is recorded with the tally
+/// still none. When a try is early, or says nothing of the resource, is the caller's judgement:
+/// backoff timing is outside this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedEarly {
     pub cause: Cause,
@@ -455,7 +457,7 @@ pub fn attempt_history<'a>(edges: impl IntoIterator<Item = &'a LifecycleEdge>) -
         match edge {
             LifecycleEdge::Attempted(attempted) => history.push(attempted.outcome.clone()),
             LifecycleEdge::FailedEarly(early) => {
-                if let Some(last) = history.last_mut() {
+                if let Some(last @ Outcome::Failed { .. }) = history.last_mut() {
                     *last = Outcome::Failed { cause: early.cause.clone(), retryable: early.retryable };
                 }
             }
@@ -465,7 +467,8 @@ pub fn attempt_history<'a>(edges: impl IntoIterator<Item = &'a LifecycleEdge>) -
     history
 }
 
-// Spec: `pending(h)`: the last attempt failed, may be retried, and the failures are not spent.
+// Spec: `pending(h) or not(failedLast(h))`: the last attempt failed, may be retried, and the
+// failures are not spent; or no attempt has failed since the last success.
 fn gate_failed_early<K: LifecycleKind>(h: &mut Handle<'_, Lifecycle<K>>, _: &FailedEarly) -> Result<(), LifecycleRefusal> {
     match h.state() {
         LifecycleState::Requested { failures, last_failure: Some(last) }
@@ -473,17 +476,22 @@ fn gate_failed_early<K: LifecycleKind>(h: &mut Handle<'_, Lifecycle<K>>, _: &Fai
         {
             Ok(())
         }
+        LifecycleState::Requested { failures: 0, .. } => Ok(()),
         _ => Err(LifecycleRefusal::MissingEvidence),
     }
 }
 
-fn failed_early<K: LifecycleKind>(_: &mut Handle<'_, Lifecycle<K>>, state: LifecycleState, edge: &FailedEarly) -> LifecycleState {
+fn failed_early<K: LifecycleKind>(h: &mut Handle<'_, Lifecycle<K>>, state: LifecycleState, edge: &FailedEarly) -> LifecycleState {
     match state {
-        LifecycleState::Requested { failures, last_failure: Some(last) } => LifecycleState::Requested {
+        LifecycleState::Requested { failures, last_failure: Some(last) } if failures > 0 => LifecycleState::Requested {
             failures,
             last_failure: Some(Failure { at: last.at, cause: edge.cause.clone(), retryable: edge.retryable }),
         },
-        // The gate admits only a pending failure.
+        LifecycleState::Requested { failures: 0, .. } => LifecycleState::Requested {
+            failures: 0,
+            last_failure: Some(Failure { at: h.now(), cause: edge.cause.clone(), retryable: edge.retryable }),
+        },
+        // The gate admits only these.
         other => other,
     }
 }

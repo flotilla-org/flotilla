@@ -342,6 +342,7 @@ mod tests {
                 command: flotilla_protocol::Command::builder()
                     .action(CommandAction::CrewComplete { context: CrewCommandContext::default(), message: None, disposition: None })
                     .build(),
+                trace_context: Default::default(),
             },
             Request::Execute {
                 request_key: None,
@@ -354,6 +355,7 @@ mod tests {
                         reassign: Vec::new(),
                     })
                     .build(),
+                trace_context: Default::default(),
             },
             Request::ArtifactList { convoy: Some("other-convoy".into()), kind: None, subject: None },
             Request::Execute {
@@ -361,6 +363,7 @@ mod tests {
                 command: flotilla_protocol::Command::builder()
                     .action(CommandAction::QueryExplainConvoy { namespace: None, name: "other-convoy".into() })
                     .build(),
+                trace_context: Default::default(),
             },
         ] {
             assert!(authorize(&mut request, &placed).is_err());
@@ -379,6 +382,7 @@ mod tests {
                         reassign: Vec::new(),
                     })
                     .build(),
+                trace_context: Default::default(),
             };
             assert!(authorize(&mut request, &placed).is_ok());
         }
@@ -394,6 +398,7 @@ mod tests {
                         reassign: Vec::new(),
                     })
                     .build(),
+                trace_context: Default::default(),
             };
             assert!(authorize(&mut request, &placed).is_err(), "malformed handoff {target}");
         }

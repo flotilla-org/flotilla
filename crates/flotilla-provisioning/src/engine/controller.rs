@@ -101,22 +101,21 @@ pub struct ProviderFailure {
     /// reset, a credential minted again. None waits for an event. Held in memory only: a restart
     /// starts again from its observation.
     pub retry_at: Option<Timestamp>,
-    /// Whether the failure says anything about the resource, and so counts toward its failure
-    /// limit. One that does not, such as a request that never reached who could answer it, is
-    /// tried again on the kind's backoff without being counted.
-    pub counted: bool,
+    /// The home a request never reached, when that is why it failed: the failure says nothing
+    /// about the resource, so it is not counted, and it is tried again once that home is heard.
+    pub unreached: Option<String>,
 }
 
 impl ProviderFailure {
     /// A failure that only an event, or nothing, could change.
     pub fn new(cause: Cause, retryable: bool) -> Self {
-        Self { cause, retryable, retry_at: None, counted: true }
+        Self { cause, retryable, retry_at: None, unreached: None }
     }
 
-    /// A retryable failure that says nothing about the resource: not counted, and tried again on
-    /// the kind's backoff.
-    pub fn uncounted(cause: Cause) -> Self {
-        Self { cause, retryable: true, retry_at: None, counted: false }
+    /// A request to `home` that never reached it: not counted, and tried again once `home` is
+    /// heard.
+    pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
+        Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()) }
     }
 }
 
@@ -327,7 +326,8 @@ fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Tr
             // Holdings are read only for an event that would try again: their read judges the try.
             Judgement::Retrying { .. }
                 if usable
-                    && (matches!(trigger, Trigger::Dependency | Trigger::Retry | Trigger::Recheck | Trigger::Held) || usable_again) =>
+                    && (matches!(trigger, Trigger::Dependency | Trigger::Heard | Trigger::Retry | Trigger::Recheck | Trigger::Held)
+                        || usable_again) =>
             {
                 Action::Realise
             }
@@ -611,6 +611,8 @@ where
 
     /// Decides and acts for each touched resource, in a span of its kind.
     async fn evaluate(&mut self, runner: &mut Runner<Done>, mut touched: BTreeMap<String, Trigger>) {
+        // One waiting to hear from a home recorded why itself: its own commit is no news.
+        touched.retain(|name, trigger| !(*trigger == Trigger::Own && runner.waits_to_hear(name)));
         let now = runner.now();
         for (name, trigger) in touched.iter_mut().filter(|(_, trigger)| **trigger == Trigger::Retry) {
             let Some(Requeued { trigger: requeued, displaced }) = self.requeued.remove(name) else { continue };
@@ -981,8 +983,8 @@ where
     /// Records a try at `name`, made in `state`, that failed so, and schedules the next. A try
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
-    /// how often something woke the resource. True when the next try waits for its time: a
-    /// failure that is not counted is tried again on the backoff, not at once.
+    /// how often something woke the resource. True when the next try waits: a request that never
+    /// reached its home is tried again once that home is heard, not at once.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
@@ -994,19 +996,15 @@ where
         let retry_at = failure.retry_at.filter(|_| failure.retryable);
         let (cause, retryable) = (failure.cause, failure.retryable);
         let now = runner.now();
-        if !failure.counted {
-            // Nothing is learned of the resource: a pending counted failure takes its cause, and
-            // the next try is due on the kind's backoff from now, the tally as it was.
-            let failures = match state {
-                LifecycleState::Requested { failures, .. } => *failures,
-                _ => 0,
-            };
-            if matches!(judge::<K>(state), Judgement::Retrying { .. }) {
-                self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
+        if let Some(home) = failure.unreached {
+            // Nothing is learned of the resource: the try is recorded with its cause and counts
+            // none, and a retry a counted failure had stays due.
+            self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
+            warn!(kind = K::NAME, name, %home, cause = %cause.detail, "a try never reached its home; tried again once it is heard");
+            if let Some(at) = scheduled {
+                runner.retry_at(name, at);
             }
-            warn!(kind = K::NAME, name, cause = %cause.detail, "a try failed without learning anything of it; tried again on its backoff");
-            let due = now.saturating_add(K::policy().backoff(failures.max(1)));
-            runner.retry_at(name, retry_at.map_or(due, |at| at.max(due)));
+            runner.when_heard(name, &home);
             return true;
         }
         match judge::<K>(state) {

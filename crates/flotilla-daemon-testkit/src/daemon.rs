@@ -38,9 +38,8 @@ use flotilla_config::{ConfigStore, DaemonConfig};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::{
     dummy_fleet::{dummy_fleet_component, install_dummy_fleet},
-    peer::PeerManager,
     runtime::{engine_opener, DaemonRuntime, RuntimeOptions},
-    server::{build_remote_command_router, EnvironmentFrontDoor, HookEndpoint, PeerConnectionEvent},
+    server::{EnvironmentFrontDoor, HookEndpoint},
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
@@ -57,7 +56,7 @@ use flotilla_github_providers::factories::{change_request::GitHubChangeRequestFa
 use flotilla_protocol::{
     commands::CommandValue,
     table::{Message as TableMessage, Row},
-    CommandAction, CommandCaller, DaemonEvent, HostName, PrincipalRef, QueryCursor, QueryId, RepoSelector, ResultSet,
+    CommandAction, DaemonEvent, HostName, QueryCursor, QueryId, RepoSelector, ResultSet,
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
@@ -65,7 +64,7 @@ use flotilla_resources::{
 };
 use flotilla_transport::traffic::Tracked;
 use futures::{FutureExt, StreamExt};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::watch;
 
 /// The namespace every test daemon provisions in.
 pub const NAMESPACE: &str = "flotilla";
@@ -332,7 +331,7 @@ async fn compose(
         let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
         tokio::spawn(async move {
             tokio::select! {
-                () = flotilla_daemon::stopped_store::serve_resource_socket(listener, serving) => {}
+                () = super::front_door::serve_socket(listener, serving) => {}
                 _ = ended.changed() => {}
             }
         });
@@ -353,14 +352,16 @@ impl TestDaemon {
     }
 
     /// Make `a`'s and `b`'s Tender instances each a Trusted Group member of the other's, with a
-    /// route there, as an operator joins two hosts: each then holds a Binding of the other's
-    /// publications.
+    /// route there, as an operator joins two hosts, and wait until each holds an available Binding
+    /// of the other's front door.
     pub async fn trust(a: &TestDaemon, b: &TestDaemon) {
         let tender = |daemon: &TestDaemon| Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"));
         let (a, b) = (tender(a), tender(b));
         let (a_instance, b_instance) = (a.identity().await, b.identity().await);
         a.trust(&b_instance).await;
         b.trust(&a_instance).await;
+        a.bound_to_front_door_of(&b_instance).await;
+        b.bound_to_front_door_of(&a_instance).await;
     }
 
     /// Restart the daemon over the same store, as a process restart does.
@@ -1065,34 +1066,9 @@ async fn see_convoys(resources: ResourceClient, seen: Arc<Mutex<BTreeSet<String>
 
 impl Operator {
     async fn connect(daemon: &Arc<InProcessDaemon>) -> Self {
-        let peer_manager = Arc::new(tokio::sync::Mutex::new(PeerManager::new(daemon.node_id().clone())));
-        let router = build_remote_command_router(daemon, &peer_manager);
         let (client_session, server_session) = flotilla_transport::message::message_session_pair();
-        let (shutdown, shutdown_rx) = watch::channel(false);
-        let (shutdown_request_tx, _shutdown_requests) = mpsc::unbounded_channel();
-        let (inbound_peer_tx, _inbound_peers) = mpsc::channel(16);
-        let (peer_connected_tx, _peer_connections) = mpsc::unbounded_channel::<PeerConnectionEvent>();
-        let namespace = daemon.provisioning_namespace().await;
-        let caller = CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace(&namespace), process: None, crew: None };
-        let daemon = Arc::clone(daemon);
-        let session = tokio::spawn(async move {
-            flotilla_daemon::server::handle_client_session_with_caller(
-                server_session,
-                daemon,
-                shutdown_request_tx,
-                shutdown_rx,
-                inbound_peer_tx,
-                peer_manager,
-                router,
-                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                Arc::new(Notify::new()),
-                peer_connected_tx,
-                flotilla_agent::shared_in_memory_agent_state_store(),
-                None,
-                Some(caller),
-            )
-            .await;
-        });
+        let (shutdown, _) = watch::channel(false);
+        let session = tokio::spawn(super::front_door::serve_session(server_session, Arc::clone(daemon)));
         let client = SocketDaemon::from_session_stateful(client_session).await.expect("client handshake");
         let resources = ResourceClient::new(Arc::clone(&client) as Arc<dyn DaemonHandle>);
         let convoys_seen = Arc::default();
