@@ -151,7 +151,7 @@ async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
             if status.phase == ConvoyPhase::Landed {
                 break status;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -160,7 +160,7 @@ async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
     // The wake follows the landing in its own task: once it has, no leaf stays armed.
     tokio::time::timeout(Duration::from_secs(2), async {
         while !table.rows().await.is_empty() {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -168,7 +168,9 @@ async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
     controller.abort();
 }
 
-#[tokio::test(start_paused = true)]
+// The merged release must reach the controller as a pass after the refresher's last write, an
+// ordering only the real clock's pacing gives; on paused time the pass never follows it.
+#[tokio::test]
 async fn change_request_bound_after_claims_instantiates_and_settles() {
     let (backend, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
