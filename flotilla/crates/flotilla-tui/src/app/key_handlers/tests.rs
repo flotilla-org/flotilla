@@ -135,7 +135,7 @@ fn convoy_delete_confirms_then_routes_to_origin_host() {
     assert_eq!(command.node_id, Some(NodeId::new("remote-host")));
     assert_eq!(
         command.action,
-        CommandAction::ConvoyDelete { namespace: Some("other-team".into()), name: "failed-convoy".into(), force: false }
+        CommandAction::ConvoyDelete { namespace: Some("other-team".into()), name: "failed-convoy".into(), force: false, reason: None }
     );
     assert_eq!(pending.expect("pending context").table_row_context().map(|context| &context.row_id), Some(&row_id));
 }

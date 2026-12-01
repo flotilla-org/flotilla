@@ -3544,10 +3544,20 @@ impl CrewService {
     /// retires in the delete when nothing holds it, so a read after the delete does not list it.
     /// Its vessels, checkouts and sessions are released by their controllers once it has ended,
     /// and a convoy they still hold retires as they release it. A delete of an ended convoy that
-    /// is still held is refused, naming what holds it.
-    pub async fn reap(&self, namespace: &str, name: &str, force: bool, principal: Option<&PrincipalRef>) -> Result<(), String> {
+    /// is still held is refused, naming what holds it. Forced with the operator's `reason`, it
+    /// first retracts each promise that holds the ended convoy as the operator's verdict, and is
+    /// refused naming only what else holds it.
+    pub async fn reap(
+        &self,
+        namespace: &str,
+        name: &str,
+        force: bool,
+        reason: Option<&str>,
+        principal: Option<&PrincipalRef>,
+    ) -> Result<(), String> {
         let convoy = self.resource_backend.clone().using::<ResourceConvoy>(namespace).get(name).await.map_err(|error| error.to_string())?;
         let ended = convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal());
+
         // Forcing ends an open convoy as abandoned, which its reclaim sanctions. An ended convoy
         // has nothing left to end: its vessels are released once its checkouts' work is safe, as
         // the gate judges it, so that judgement answers the delete, naming what it waits on.
@@ -3563,12 +3573,17 @@ impl CrewService {
             return if ended { Ok(()) } else { Err(format!("convoy `{name}` is not held at this home")) };
         };
         let principal = principal.map_or("operator", |principal| principal.name.as_str());
-        let holds = engine.delete(&convoy, principal).await?;
+        let release = reason.map(str::trim).filter(|reason| force && ended && !reason.is_empty());
+        let holds = engine.delete(&convoy, principal, release).await?;
         // An open convoy's delete ends it, and its vessels and checkouts release after. An ended
         // one still held is what the delete could not change, so the holds answer it.
         if ended && !holds.is_empty() {
             let holds = holds.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}"));
+            let hint = match release {
+                None if force => "; --force retracts the promises among them only with the operator's --reason",
+                _ => "",
+            };
+            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}{hint}"));
         }
         Ok(())
     }

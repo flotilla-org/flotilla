@@ -478,8 +478,8 @@ fn written_at(
 }
 
 /// What the log at `home` records of launch `convoy`'s (resource `id`) promises beyond its
-/// record: each submission's write time, the Reject or Keep that settled a submission, and each
-/// Retract's reason. Entries this store does not hold (a replica restored from a later snapshot)
+/// record: each submission's write time, the Reject, Keep or Retract that settled a submission,
+/// and each Retract's reason. Entries this store does not hold (a replica restored from a later snapshot)
 /// leave their values absent.
 pub(crate) fn promise_history(
     read: &mut Read<'_>,
@@ -533,6 +533,13 @@ pub(crate) fn promise_history(
                 }
             }
             ConvoyEdge::Retract(retract) => {
+                // A retraction settles a submission no earlier verdict did: the decider's refusal.
+                if let Some(position) = settled(retract.promise, entry.home_seq) {
+                    history
+                        .verdicts
+                        .entry((retract.promise, position))
+                        .or_insert_with(|| verdict(false, retract.by.role.clone(), retract.reason.clone()));
+                }
                 history.retractions.insert(retract.promise, retract.reason);
             }
             _ => {}

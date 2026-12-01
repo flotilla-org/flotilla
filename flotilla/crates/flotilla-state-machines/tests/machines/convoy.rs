@@ -454,9 +454,9 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
 
 // An abandoned convoy's submitted promise still resolves by the world (#3108
 // ruling 1): a rejection returns it to Pending and evidence of its current
-// submission keeps it, the convoy staying Abandoned. No decision runs once it
-// ended: a verdict, a retraction, a submission or a reassignment is NotOpen.
-// A delivered convoy has nothing open and takes neither.
+// submission keeps it, the convoy staying Abandoned. No crew or supervisor
+// decision runs once it ended: a verdict, a retraction, a submission or a
+// reassignment is NotOpen. A delivered convoy has nothing open and takes neither.
 #[test]
 fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
     let mut home = convoy(request(&[(0, PromiseSource::Template), (1, PromiseSource::Template)]));
@@ -469,8 +469,8 @@ fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
         for promise in [0, 1] {
             let reassign = Reassign { promise: PromiseId(promise), to: seat("coder"), by: seat("lead"), authority: Authority::Operator };
             let decisions: [(&str, Result<(), WriteError<Convoy>>); 4] = [
-                ("verdict", apply(home, verdict(promise, Authority::Operator))),
-                ("retract", apply(home, retract(promise, "lead", Authority::Operator))),
+                ("verdict", apply(home, verdict(promise, Authority::ConvoySupervisor))),
+                ("retract", apply(home, retract(promise, "lead", Authority::ConvoySupervisor))),
                 ("submit", apply(home, submit(promise, "coder", YES))),
                 ("reassign", apply(home, reassign)),
             ];
@@ -494,6 +494,21 @@ fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
     apply(&mut delivered, merged()).expect("delivered");
     assert_eq!(apply(&mut delivered, Reject { promise: PromiseId(0) }), refused(ConvoyRefusal::NotOpen));
     assert_eq!(apply(&mut delivered, Keep::Observed { promise: PromiseId(0), submission: 0 }), refused(ConvoyRefusal::NotOpen));
+}
+
+// An operator still decides an abandoned convoy's unsettled promises, Submitted
+// or Pending, the convoy staying Abandoned; a settled one is refused as settled.
+#[test]
+fn an_operator_decides_an_abandoned_convoys_promises() {
+    let mut home = convoy(request(&[(0, PromiseSource::Template), (1, PromiseSource::Template)]));
+    apply(&mut home, submit(0, "coder", YES)).expect("submitted");
+    let abandon = Abandon { by: seat("lead"), cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
+    apply(&mut home, abandon).expect("abandoned");
+    apply(&mut home, retract(0, "operator", Authority::Operator)).expect("the submitted promise retracted");
+    apply(&mut home, verdict(1, Authority::Operator)).expect("the pending promise kept");
+    assert_eq!((progress(&home, 0), progress(&home, 1)), (Progress::Retracted, Progress::Kept));
+    assert_eq!(home.newest_launch("c", None).expect("exists").state().label(), ConvoyLabel::Abandoned);
+    assert_eq!(apply(&mut home, retract(0, "operator", Authority::Operator)), refused(ConvoyRefusal::PromiseSettled));
 }
 
 // A Fail verdict is authorised, has a reason, names a known seat and is

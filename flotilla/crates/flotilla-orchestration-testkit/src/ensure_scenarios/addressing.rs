@@ -5,7 +5,12 @@ use super::*;
 pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refuses_multiple(factory: &dyn EnsureScenarioController) {
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
-    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer@flotilla".to_string(), force: false };
+    let action = flotilla_protocol::CommandAction::ConvoyDelete {
+        namespace: None,
+        name: "reviewer@flotilla".to_string(),
+        force: false,
+        reason: None,
+    };
 
     let target = daemon.resolve_existing_convoy_target(&action).await.expect("route sole terminal generation").expect("routing target");
     assert_eq!(target.home, daemon.host_name().clone());
@@ -21,7 +26,8 @@ pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refus
 pub async fn convoy_routing_places_a_plain_role_name_in_its_project(factory: &dyn EnsureScenarioController) {
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
-    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false };
+    let action =
+        flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false, reason: None };
 
     let target = daemon.resolve_existing_convoy_target(&action).await.expect("route a plain name").expect("routing target");
     assert_eq!(target.record_name, "convoy-one");
@@ -32,7 +38,8 @@ pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects(f
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
     seed_convoy_routing_row(&daemon, "convoy-two", Some("reviewer"), "other", flotilla_protocol::ConvoyPhase::Active).await;
-    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false };
+    let action =
+        flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer".to_string(), force: false, reason: None };
 
     assert_eq!(
         daemon.resolve_existing_convoy_target(&action).await,
@@ -43,7 +50,12 @@ pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects(f
 pub async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record(factory: &dyn EnsureScenarioController) {
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "pre-identity-record", None, "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
-    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "pre-identity-record".to_string(), force: false };
+    let action = flotilla_protocol::CommandAction::ConvoyDelete {
+        namespace: None,
+        name: "pre-identity-record".to_string(),
+        force: false,
+        reason: None,
+    };
 
     let target = daemon.resolve_existing_convoy_target(&action).await.expect("route exact terminal record").expect("routing target");
     assert_eq!(target.home, daemon.host_name().clone());
@@ -53,7 +65,12 @@ pub async fn convoy_routing_does_not_treat_a_legacy_display_name_as_role_identit
     let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
     seed_convoy_routing_row(&daemon, "reviewer", None, "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
-    let action = flotilla_protocol::CommandAction::ConvoyDelete { namespace: None, name: "reviewer@flotilla".to_string(), force: false };
+    let action = flotilla_protocol::CommandAction::ConvoyDelete {
+        namespace: None,
+        name: "reviewer@flotilla".to_string(),
+        force: false,
+        reason: None,
+    };
 
     let target = daemon.resolve_existing_convoy_target(&action).await.expect("route explicit role identity").expect("routing target");
     assert_eq!(target.home, daemon.host_name().clone());

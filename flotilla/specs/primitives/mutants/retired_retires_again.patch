@@ -1,8 +1,8 @@
 --- a/machines/convoy.qnt
 +++ b/machines/convoy.qnt
-@@ -244,7 +244,7 @@
-   // holding it is released when its PR closes or merges. No decision edge
-   // (verdict, retraction, submission, reassignment) runs once it ended.
+@@ -245,7 +245,7 @@
+   // only an operator's verdict or retraction runs once it ended: the operator
+   // can always release what an abandoned convoy's promise holds.
    def ended(id: int, e: Event): Outcome = match e {
 -    | Retire(h) => if (phase.get(id) == Retired) Refused(NotOpen) else match h {
 +    | Retire(h) => if (false) Refused(NotOpen) else match h {

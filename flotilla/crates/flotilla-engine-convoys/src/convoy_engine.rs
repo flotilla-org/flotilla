@@ -192,6 +192,29 @@ impl ConvoyEngine {
         .await
     }
 
+    /// Retracts each pr promise that holds abandoned `convoy`, its submission still unresolved, as
+    /// `principal`'s verdict for `reason`.
+    async fn release(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, reason: &str) -> Result<(), String> {
+        let (by, reason) = (operator(principal), reason.to_owned());
+        self.edit(convoy, move |current, _| {
+            if current.label() != ConvoyLabel::Abandoned {
+                return Ok((Vec::new(), ()));
+            }
+            let edges = current
+                .spec()
+                .promises
+                .iter()
+                .map(|row| &row.record)
+                .filter(|promise| promise.kind == OldKind::Pr.as_str() && promise.progress.value == Progress::Submitted)
+                .map(|promise| {
+                    Retract { promise: promise.id, by: by.clone(), authority: Authority::Operator, reason: reason.clone() }.into()
+                })
+                .collect();
+            Ok((edges, ()))
+        })
+        .await
+    }
+
     /// Retires `convoy` in the deleter's call when it has ended and nothing holds it, so a read
     /// after the delete does not still list it, and returns what still holds it; one still held
     /// is left to the home's retirement follower ([`super::retire`]), which tries it again as its
@@ -514,8 +537,11 @@ impl EngineConvoys for ConvoyEngine {
         self.end(convoy, principal, reason, AbandonCause::Operator).await
     }
 
-    async fn delete(&self, convoy: &ResourceObject<OldConvoy>, principal: &str) -> Result<BTreeSet<String>, String> {
+    async fn delete(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, release: Option<&str>) -> Result<BTreeSet<String>, String> {
         self.end(convoy, principal, "deleted", AbandonCause::Operator).await?;
+        if let Some(reason) = release {
+            self.release(convoy, principal, reason).await?;
+        }
         Ok(self.retire(convoy).await)
     }
 

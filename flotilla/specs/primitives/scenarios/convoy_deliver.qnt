@@ -96,19 +96,23 @@ module convoy_deliver {
     Set(C::Retire(C::Read(Set())), C::Deliver({ disposition: "merged" }), C::Abandon({ authorised: true, cause: C::OperatorDecision, reason: "decision" }))
       .forall(e => not(C::accepts(id, e))),
   })
-  // An ended convoy takes no decision on a promise, and only an abandoned one
-  // takes the world's resolution of a submission (#3108 ruling 1), which
-  // writes only the promise.
+  // An ended convoy takes no crew or supervisor decision on a promise. Only an
+  // abandoned one takes an operator's verdict or retraction, or the world's
+  // resolution of a submission (#3108 ruling 1), each writing only the promise.
   val endedDecidesNothing = everyConvoy(id => C::isOpen(id) or C::promises.get(id).keys().forall(p => {
     val r = C::promiseRecord(id, p)
     Set(
       C::Submit({ promise: p, by: r.owner, reference: "ref", durable: true }),
-      C::Keep(C::Verdict({ promise: p, by: "operator", authority: C::Operator, reason: "decision" })),
-      C::Retract({ promise: p, by: "operator", authority: C::Operator, reason: "decision" }),
+      C::Keep(C::Verdict({ promise: p, by: "supervisor", authority: C::ConvoySupervisor, reason: "decision" })),
+      C::Retract({ promise: p, by: "supervisor", authority: C::ConvoySupervisor, reason: "decision" }),
       C::Reassign({ promise: p, to: r.owner, by: "operator", authority: C::Operator })
     ).forall(e => not(C::accepts(id, e))) and (C::isAbandoned(id) or
-      Set(C::Reject({ promise: p }), C::Keep(C::Observed({ promise: p, submission: r.submissions.length() })))
-        .forall(e => not(C::accepts(id, e))))
+      Set(
+        C::Reject({ promise: p }),
+        C::Keep(C::Observed({ promise: p, submission: r.submissions.length() })),
+        C::Keep(C::Verdict({ promise: p, by: "operator", authority: C::Operator, reason: "decision" })),
+        C::Retract({ promise: p, by: "operator", authority: C::Operator, reason: "decision" })
+      ).forall(e => not(C::accepts(id, e))))
   }))
   // A Submitted promise has a current submission.
   val submittedHasSubmission = everyConvoy(id => C::promises.get(id).keys().forall(p =>

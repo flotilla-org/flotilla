@@ -157,8 +157,12 @@ impl App {
                 let Ok(node_id) = self.table_intent_node_id(host.as_ref()) else {
                     return;
                 };
-                let mut command =
-                    self.command(CommandAction::ConvoyDelete { namespace: Some(namespace.clone()), name: name.clone(), force: false });
+                let mut command = self.command(CommandAction::ConvoyDelete {
+                    namespace: Some(namespace.clone()),
+                    name: name.clone(),
+                    force: false,
+                    reason: None,
+                });
                 command.node_id = node_id;
                 let Some(address) = self.views.active_address().cloned() else {
                     self.set_error_message("Cannot delete convoy: active view has no address".into());
