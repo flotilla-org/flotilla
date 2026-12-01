@@ -26,7 +26,7 @@ const NS: &str = "flotilla";
 
 /// The engine path at one daemon: its decided store homed at its node id.
 pub(super) async fn engine(daemon: &Arc<InProcessDaemon>) -> (Arc<Service>, Arc<MessagePrimitives>) {
-    seed_fleet(&daemon.resource_backend()).await;
+    seed_fleet(&daemon.resource_reads()).await;
     // The daemon's Message path, opened over its decided store with the daemon.
     let service = daemon.decided_store();
     let primitives = daemon.message_primitives();
@@ -46,8 +46,8 @@ async fn homed(
 }
 
 /// The fleet the engine's Message delivery reads its roles from: Project `fleet`, designated.
-pub(super) async fn seed_fleet(backend: &flotilla_store::ResourceBackend) {
-    flotilla_engine_messages_testkit::designate_fleet(backend, NS).await;
+pub(super) async fn seed_fleet(reads: &flotilla_read_surface::ResourceReads) {
+    flotilla_engine_messages_testkit::designate_fleet(reads, NS).await;
 }
 
 /// A home read served by another home's store, as its record socket serves one.

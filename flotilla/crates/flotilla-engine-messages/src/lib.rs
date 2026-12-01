@@ -39,8 +39,7 @@ use flotilla_inbox::{sqlite::SqliteInbox, ConsumerLog, ConsumerPort, InboxBacken
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
-    vessel_records::VesselRecords, Convoy, Message as OldMessage, Project, ReadResourceObject, ResourceError, ResourceObject,
-    ResourceProvenance,
+    vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::{
     reads::{self, carry},
@@ -60,7 +59,6 @@ use flotilla_state_machines::{
     },
     Home, Resource, Transport,
 };
-use flotilla_store::{ResourceBackend, WeakResourceBackend};
 use flotilla_verbs::{Duplicate, SubjectTable, VerbRegistry};
 
 /// The world the Message gates read at this home: a snapshot the delivery
@@ -551,8 +549,6 @@ pub struct MessagePrimitives {
     world: Arc<GateWorld>,
     /// Where the inbox sends its dead letters, from the fleet roles each sweep learns.
     dead_letters: Arc<DeadLetters>,
-    /// Weak: the backend holds this path as its Message port and attentions.
-    backend: WeakResourceBackend,
     consumers: Mutex<BTreeSet<Receiver>>,
     receipts: StoreLog,
     charter_pass: Arc<tokio::sync::Mutex<()>>,
@@ -564,8 +560,6 @@ pub struct MessagePrimitives {
     conditions: Arc<dyn ports::ConditionReads>,
     /// The observers' freshness windows the conditions judge by, once installed.
     observation_staleness: Arc<std::sync::OnceLock<(std::time::Duration, std::time::Duration)>>,
-    /// The person roles' inboxes under each declared project, followed from the Projects' changes.
-    principal_roles: principal_roles::PrincipalRoles,
     home_reads: std::sync::OnceLock<Arc<dyn ports::HomeReads>>,
     /// The records messages name, each read by its key; the ports read through them too.
     keyed: Arc<keyed_reads::KeyedReads>,
@@ -584,11 +578,11 @@ impl MessagePrimitives {
     pub fn open(
         home: &str,
         service: Arc<Service>,
-        backend: ResourceBackend,
+        kinds: keyed_reads::MessageKinds,
         clock: Arc<dyn flotilla_resources::Clock>,
     ) -> Result<Self, String> {
         let open = awaiting::OpenAwaiting::open(&service)?;
-        Self::open_over(home, service, backend, clock, open)
+        Self::open_over(home, service, kinds, clock, open)
     }
 
     /// [`Self::open`], its AwaitingReply writer keeping `open`, the store's one set of open
@@ -596,7 +590,7 @@ impl MessagePrimitives {
     pub fn open_over(
         home: &str,
         service: Arc<Service>,
-        backend: ResourceBackend,
+        kinds: keyed_reads::MessageKinds,
         clock: Arc<dyn flotilla_resources::Clock>,
         open: Arc<awaiting::OpenAwaiting>,
     ) -> Result<Self, String> {
@@ -636,7 +630,7 @@ impl MessagePrimitives {
         }));
         let changes =
             flotilla_engine_store::watch::SharedChanges::new(Arc::clone(&service), [<Resource<Message> as StoredKind>::CODE], "messages");
-        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), backend.downgrade()));
+        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
         let observation_staleness = Arc::new(std::sync::OnceLock::new());
         Ok(Self {
             home: home.to_owned(),
@@ -661,17 +655,11 @@ impl MessagePrimitives {
                 clock: Arc::clone(&clock),
             }),
             observation_staleness,
-            principal_roles: principal_roles::PrincipalRoles::default(),
             home_reads: std::sync::OnceLock::new(),
             keyed,
             attention_changes,
             acknowledgements: tokio::sync::broadcast::channel(16).0,
-            backend: backend.downgrade(),
         })
-    }
-
-    fn backend(&self) -> Result<ResourceBackend, String> {
-        ports::upgrade(&self.backend)
     }
 
     pub fn home(&self) -> &str {
@@ -957,16 +945,14 @@ impl MessagePrimitives {
         if let Ok(roles) = self.roles_or_wait(namespace).await? {
             return Ok(roles);
         }
-        let designations = flotilla_store::WatchView::<flotilla_resources::FleetDesignation>::start(self.backend()?, namespace)
-            .await
-            .map_err(|error| format!("watch the FleetDesignation: {error}"))?;
-        let mut changes = designations.subscribe();
+        let mut changes =
+            self.keyed.kinds().designations.changes().await.map_err(|error| format!("follow the FleetDesignation: {error}"))?;
         loop {
-            // Read after subscribing, so a designation made in between is not missed.
+            // Read after following, so a designation made in between is not missed.
             if let Ok(roles) = self.roles_or_wait(namespace).await? {
                 return Ok(roles);
             }
-            changes.changed().await.map_err(|_| "the FleetDesignation watch ended".to_owned())?;
+            futures::StreamExt::next(&mut changes).await.ok_or("the FleetDesignation's changes ended")?;
         }
     }
 
@@ -1023,7 +1009,9 @@ impl MessagePrimitives {
     pub async fn person_inboxes(&self, namespace: &str) -> Result<BTreeSet<Address>, String> {
         let roles = self.roles(namespace).await?;
         let mut inboxes: BTreeSet<Address> = roles::PERSON_ROLES.iter().filter_map(|role| roles.person(role.name)).collect();
-        inboxes.extend(self.principal_roles.inboxes(&self.backend()?, namespace).await.map_err(|error| error.to_string())?);
+        inboxes.extend(
+            principal_roles::inboxes(&*self.keyed.kinds().project_declarations, namespace).await.map_err(|error| error.to_string())?,
+        );
         Ok(inboxes)
     }
 
@@ -1116,7 +1104,7 @@ impl MessagePrimitives {
 
     /// The fleet roles, or the plain-words reason delivery waits when the FleetDesignation is missing or invalid.
     pub async fn roles_or_wait(&self, namespace: &str) -> Result<Result<FleetRoles, String>, String> {
-        let roles = match designated_fleet_roles(&self.backend()?, namespace).await {
+        let roles = match designated_fleet_roles(&*self.keyed.kinds().designations, namespace).await {
             Ok(roles) => roles,
             Err(ResourceError::NotFound { .. }) => {
                 return Ok(Err(format!(
@@ -1161,7 +1149,7 @@ impl MessagePrimitives {
             return Ok(None);
         }
         if let Some(project) = inbox.get(AddressKind::Project) {
-            let declared = self.keyed_reads().declared::<Project>(namespace, project).await.map_err(|error| error.to_string())?;
+            let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
             let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.principal.as_deref());
             if let Some(principal) = principal {
                 return Ok(Some(principal.strip_prefix("principal:").unwrap_or(principal).to_owned()));
@@ -1496,7 +1484,7 @@ impl MessagePrimitives {
         }
         let by = roles.address("turn-rules").ok_or("turn-rules is not declared")?;
         // The convoy's own record names its project: one keyed read.
-        let project = match self.backend()?.including_replicas::<Convoy>(namespace).get(convoy).await {
+        let project = match self.keyed.kinds().convoys.get_read(namespace, convoy).await {
             Ok(read) => read.object.spec.project_ref,
             Err(ResourceError::NotFound { .. }) => return Err(format!("convoy `{convoy}` is not held here")),
             Err(error) => return Err(error.to_string()),

@@ -1,11 +1,10 @@
 use flotilla_admission::support::placement_host_ref;
-use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
     Convoy as ResourceConvoy, CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
@@ -31,12 +30,11 @@ use flotilla_admission::convoy_admission::{
 async fn placement_daemon(machine: &str) -> (Arc<InProcessDaemon>, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"{machine}\"\n")).expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new(machine),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -61,30 +59,31 @@ async fn put_kind_at_home(daemon: &InProcessDaemon, home: &str, name: &str, spec
 async fn remote_placement_resolves_replicated_credentials_before_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("kiwi"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
-    backend
-        .definitions::<Project>("flotilla")
+    resources
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &test_meta("andamento"),
-            &ProjectSpec::builder().display_name("Andamento".to_string()).default_workflow_ref("govern".to_string()).build(),
+            ProjectSpec::builder().display_name("Andamento".to_string()).default_workflow_ref("govern".to_string()).build(),
         )
         .await
         .expect("project");
-    backend
-        .definitions::<CredentialSpec>("flotilla")
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "governor@example.com".to_string() },
                 source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -94,22 +93,24 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
         )
         .await
         .expect("credential declaration");
-    backend
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("andamento-governor"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["andamento".to_string()])).build())
                 .credentials(BTreeSet::from(["claude-max".to_string()]))
                 .build(),
         )
         .await
         .expect("credential grant");
-    backend
-        .using::<WorkflowTemplate>("flotilla")
+    resources
+        .keyed::<WorkflowTemplate>()
         .create(
+            "flotilla",
             &test_meta("govern"),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .vessels(vec![VesselRequirement::builder()
                     .name("work".to_string())
                     .crew(vec![CrewSpec::builder()
@@ -183,21 +184,20 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
         .resolve_workflow(
             "flotilla",
             "andamento",
-            &backend.definitions::<Project>("flotilla").get("andamento").await.expect("project").spec,
+            &resources.keyed::<Project>().get("flotilla", "andamento").await.expect("project").spec,
             &[],
             &intent,
         )
         .await
         .expect("resolve admission workflow");
-    let placement =
-        backend.including_replicas::<FulfilmentKind>("flotilla").get("docker-udder-id").await.expect("placement replica").object;
-    resolve_workflow_credentials(&backend, "flotilla", Some("andamento"), &[], &mut resolved_workflow)
+    let placement = resources.keyed::<FulfilmentKind>().get_read("flotilla", "docker-udder-id").await.expect("placement replica").object;
+    resolve_workflow_credentials(&super::support::account_access(&resources), "flotilla", Some("andamento"), &[], &mut resolved_workflow)
         .await
         .expect("resolve replicated credential grant");
     // #3907: a subscription credential reaches its requester only through a binding.
     assert!(resolved_workflow.vessels[0].credential_refs.is_empty());
     let alternatives = flotilla_admission::account_access::validate_account_access(
-        &backend,
+        &super::support::account_access(&resources),
         "flotilla",
         Some("andamento"),
         &[],
@@ -207,22 +207,28 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
     .await
     .expect("the replicated grant authorizes a held Claude account");
     assert_eq!(alternatives[0].usable().into_iter().map(|name| name.0.as_str()).collect::<Vec<_>>(), ["claude-max"]);
-    validate_workflow_agent_adapters(&backend, "flotilla", &resolved_workflow, Some(&placement), false)
-        .await
-        .expect("placement should provide agent adapter");
-    validate_workflow_credentials(&backend, "flotilla", &resolved_workflow, Some(&placement))
+    validate_workflow_agent_adapters(
+        &*resources.listed::<flotilla_resources::Host>(),
+        "flotilla",
+        &resolved_workflow,
+        Some(&placement),
+        false,
+    )
+    .await
+    .expect("placement should provide agent adapter");
+    validate_workflow_credentials(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &resolved_workflow, Some(&placement))
         .await
         .expect("placement should hold resolved credential");
 
-    assert!(matches!(backend.using::<ResourceConvoy>("flotilla").list().await, Ok(list) if list.items.is_empty()));
+    assert!(matches!(resources.listed::<ResourceConvoy>().local("flotilla").await, Ok(list) if list.is_empty()));
 }
 
 #[tokio::test(start_paused = true)]
 async fn placement_candidates_and_refusals_agree_across_roots() {
     let (kiwi, _kiwi_dir) = placement_daemon("kiwi-root").await;
     let (feta, _feta_dir) = placement_daemon("feta-root").await;
-    host_direct_kind(&kiwi.resource_backend(), "kiwi-kind", "kiwi").await;
-    host_direct_kind(&feta.resource_backend(), "feta-kind", "feta").await;
+    host_direct_kind(&kiwi.resource_reads(), "kiwi-kind", "kiwi").await;
+    host_direct_kind(&feta.resource_reads(), "feta-kind", "feta").await;
     let synced_at = flotilla_resources::clock::now();
     for (destination, source) in [(&kiwi, &feta), (&feta, &kiwi)] {
         flotilla_provisioning_testkit::replicate_home_at(
@@ -238,10 +244,9 @@ async fn placement_candidates_and_refusals_agree_across_roots() {
     assert_eq!(left, right);
     assert!(left.find("feta-kind").expect("feta refused") < left.find("kiwi-kind").expect("kiwi refused"), "{left}");
     for daemon in [&kiwi, &feta] {
-        assert_eq!(daemon.resource_backend().using::<FulfilmentKind>("flotilla").list().await.expect("controller view").items.len(), 1);
+        assert_eq!(daemon.resource_reads().listed::<FulfilmentKind>().local("flotilla").await.expect("controller view").len(), 1);
     }
-    let replica =
-        kiwi.resource_backend().including_replicas::<FulfilmentKind>("flotilla").get("feta-kind").await.expect("replica provenance");
+    let replica = kiwi.resource_reads().keyed::<FulfilmentKind>().get_read("flotilla", "feta-kind").await.expect("replica provenance");
     // The engine keeps no per-record sync time: a replica's provenance names its home.
     assert!(
         matches!(&replica.provenance, ResourceProvenance::Replica { origin_root, .. } if origin_root == feta.node_id()),
@@ -267,28 +272,32 @@ async fn placement_decision_prefers_local_home_copy_over_same_name_replica() {
 
 #[tokio::test(start_paused = true)]
 async fn placement_target_host_rejects_unknown_display_name() {
-    let backend = EngineBackend::open("home");
-    let policy = host_direct_kind(&backend, "unknown-host", "missing-host").await;
-    let error = placement_target_host(&backend, "flotilla", &policy).await.expect_err("unknown host alias must be rejected");
+    let resources = EngineReads::open("home");
+    let policy = host_direct_kind(&resources, "unknown-host", "missing-host").await;
+    let error = placement_target_host(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &policy)
+        .await
+        .expect_err("unknown host alias must be rejected");
     assert_eq!(error, "placement `unknown-host` references unknown host `missing-host`");
 }
 
 #[tokio::test(start_paused = true)]
 async fn placement_target_host_rejects_ambiguous_display_name() {
-    let backend = EngineBackend::open("home");
+    let resources = EngineReads::open("home");
     for host_id in ["host-id-a", "host-id-b"] {
         let spec = HostSpec { display_name: "shared-name".to_string(), connection: Default::default(), ..HostSpec::default() };
-        backend.put_host_at_its_home(host_id, &spec, None).await;
+        resources.put_host_at_its_home(host_id, &spec, None).await;
     }
-    let policy = host_direct_kind(&backend, "ambiguous-host", "shared-name").await;
-    let error = placement_target_host(&backend, "flotilla", &policy).await.expect_err("ambiguous host alias must be rejected");
+    let policy = host_direct_kind(&resources, "ambiguous-host", "shared-name").await;
+    let error = placement_target_host(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &policy)
+        .await
+        .expect_err("ambiguous host alias must be rejected");
     assert_eq!(error, "placement `ambiguous-host` host reference `shared-name` is ambiguous");
 }
 
 #[tokio::test(start_paused = true)]
 async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
-    let backend = daemon.resource_backend();
+    let resources = daemon.resource_reads();
     let spec = HostSpec {
         display_name: "beaufort".to_string(),
         connection: flotilla_resources::HostConnection::SshHost {
@@ -319,7 +328,7 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
         },
     )
     .await;
-    let policy = host_direct_kind(&backend, "host-direct-ssh-host", "ssh-host").await;
+    let policy = host_direct_kind(&resources, "host-direct-ssh-host", "ssh-host").await;
     let trusted = WorkflowTemplateSpec::builder()
         .vessels(vec![flotilla_resources::VesselRequirement::builder()
             .name("work".to_string())
@@ -332,16 +341,25 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
     let unpinned = created_convoy_placement(&daemon, &trusted).await.expect_err("an unpinned convoy must not land on an SSH host");
     assert!(unpinned.contains(&policy.metadata.name), "{unpinned}");
     assert!(unpinned.contains("SSH host takes only convoys that pin its placement"), "{unpinned}");
-    validate_workflow_agent_adapters(&backend, "flotilla", &trusted, Some(&policy), false)
+    validate_workflow_agent_adapters(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &trusted, Some(&policy), false)
         .await
         .expect("pinned trusted work is admissible");
-    let target = placement_target_host(&backend, "flotilla", &policy).await.expect("target host");
-    assert_eq!(placement_actuator_host_ref(&backend, "flotilla", &target).await.expect("owner").as_str(), "owner-host");
+    let target = placement_target_host(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &policy).await.expect("target host");
+    assert_eq!(
+        placement_actuator_host_ref(&*resources.keyed::<flotilla_resources::Host>(), "flotilla", &target).await.expect("owner").as_str(),
+        "owner-host"
+    );
 
     let agent_workflow = flotilla_resources::single_agent_workflow_spec();
-    let refused = validate_workflow_agent_adapters(&backend, "flotilla", &agent_workflow, Some(&policy), false)
-        .await
-        .expect_err("SSH host has no central Codex login to copy");
+    let refused = validate_workflow_agent_adapters(
+        &*resources.listed::<flotilla_resources::Host>(),
+        "flotilla",
+        &agent_workflow,
+        Some(&policy),
+        false,
+    )
+    .await
+    .expect_err("SSH host has no central Codex login to copy");
     assert!(refused.contains("agent adapter `codex`"), "{refused}");
 
     // Unreachable is the owner's blocking condition: readiness is judged from it.
@@ -358,7 +376,9 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
             .build(),
     );
     put_host(&daemon, "ssh-host", &observed.spec, &unreachable).await;
-    let unavailable = placement_agent_adapters(&backend, "flotilla", &policy, false).await.expect_err("unreachable host is not ready");
+    let unavailable = placement_agent_adapters(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &policy, false)
+        .await
+        .expect_err("unreachable host is not ready");
     assert!(unavailable.contains("not ready"), "{unavailable}");
 }
 
@@ -370,13 +390,14 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
 async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_login() {
     for central_login in [None, Some(false), Some(true)] {
         // The SSH host is homed at its owning daemon.
-        let backend = EngineBackend::open("owner-host");
-        let hosts = backend.using::<ResourceHost>("flotilla");
+        let resources = EngineReads::open("owner-host");
+        let hosts = resources.listed::<ResourceHost>();
         let connection = flotilla_resources::HostConnection::SshHost {
             owning_daemon: "owner-host".to_string(),
             destination: "crew@beaufort.example".to_string(),
         };
-        let host = hosts.create(&test_meta("ssh-host"), &HostSpec { connection, ..HostSpec::default() }).await.expect("SSH Host");
+        let host =
+            hosts.create("flotilla", &test_meta("ssh-host"), HostSpec { connection, ..HostSpec::default() }).await.expect("SSH Host");
         let mut capabilities = BTreeMap::from([
             (
                 flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
@@ -389,12 +410,17 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
             .extend(central_login.map(|held| (flotilla_resources::CODEX_CENTRAL_LOGIN_CAPABILITY.to_string(), serde_json::json!(held))));
         let status =
             HostStatus { capabilities, heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() };
-        hosts.update_status(&host.metadata.name, &host.metadata.resource_version, &status).await.expect("SSH observation");
-        let policy = host_direct_kind(&backend, "host-direct-ssh-host", "ssh-host").await;
+        hosts.set_status("flotilla", &host.metadata.name, &host.metadata.resource_version, &status).await.expect("SSH observation");
+        let policy = host_direct_kind(&resources, "host-direct-ssh-host", "ssh-host").await;
 
-        let placed =
-            validate_workflow_agent_adapters(&backend, "flotilla", &flotilla_resources::single_agent_workflow_spec(), Some(&policy), false)
-                .await;
+        let placed = validate_workflow_agent_adapters(
+            &*resources.listed::<flotilla_resources::Host>(),
+            "flotilla",
+            &flotilla_resources::single_agent_workflow_spec(),
+            Some(&policy),
+            false,
+        )
+        .await;
 
         let claude = WorkflowTemplateSpec::builder()
             .vessels(vec![VesselRequirement::builder()
@@ -414,7 +440,7 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
                     .build()])
                 .build()])
             .build();
-        validate_workflow_agent_adapters(&backend, "flotilla", &claude, Some(&policy), false)
+        validate_workflow_agent_adapters(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &claude, Some(&policy), false)
             .await
             .expect("the pinned Claude harness is offered without a host install");
 
@@ -432,7 +458,7 @@ async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_log
 #[tokio::test(start_paused = true)]
 async fn placement_refuses_unknown_host_without_blocking_tool_workflow() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
-    host_direct_kind(&daemon.resource_backend(), "a-unknown-host", "deleted-host").await;
+    host_direct_kind(&daemon.resource_reads(), "a-unknown-host", "deleted-host").await;
     create_host_direct_placement(&daemon, "z-clean", "clean-host", BTreeSet::new()).await;
     let workflow = flotilla_resources::WorkflowTemplateSpec::builder()
         .vessels(vec![flotilla_resources::VesselRequirement::builder()
@@ -499,12 +525,11 @@ RestartBudgetExhausted: resource controller stopped after repeated failures",
 async fn fleet_list_falls_back_per_row_for_an_ambiguous_host_alias() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -530,12 +555,11 @@ async fn fleet_list_falls_back_per_row_for_an_ambiguous_host_alias() {
 async fn fleet_list_scopes_rows_to_the_live_convoy_project() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;

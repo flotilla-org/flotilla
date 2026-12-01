@@ -15,7 +15,7 @@ use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
 use flotilla_resources::{Convoy, RepositoryTrust, ResourceError, Vessel};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use tracing::{info, warn};
 
 use super::state::ControllerRuntimeState;
@@ -161,7 +161,8 @@ fn told(reason: &str) -> BTreeSet<String> {
 /// attention is acknowledged begins a new episode, so the person is told again.
 pub(super) async fn reconcile_credential_refresh_attention_in(
     attentions: &dyn Attentions,
-    backend: &ResourceBackend,
+    vessels: &dyn KindListed<Vessel>,
+    convoy_records: &dyn KindKeyed<Convoy>,
     namespace: &str,
     errors: &[CredentialRefreshError],
 ) -> Result<(), String> {
@@ -171,12 +172,11 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
         .into_iter()
         .map(|open| (open.subject, told(&open.reason)))
         .collect();
-    let vessels = backend.using::<Vessel>(namespace).list().await.map_err(|error| error.to_string())?;
+    let vessels = vessels.local(namespace).await.map_err(|error| error.to_string())?;
     // Only a convoy with a vessel whose environment a credential failed in, or with an attention
     // open, has one to raise or clear: each is read by its name, and a terminal one is passed over.
     let failed: BTreeSet<&str> = errors.iter().map(|error| error.environment_ref.as_str()).collect();
     let mut named: BTreeSet<String> = vessels
-        .items
         .iter()
         .filter(|vessel| {
             vessel
@@ -193,7 +193,7 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     }));
     let mut convoys = BTreeMap::new();
     for name in named {
-        match backend.using::<Convoy>(namespace).get(&name).await {
+        match convoy_records.get(namespace, &name).await {
             Ok(convoy) if !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) => {
                 convoys.insert(name, convoy);
             }
@@ -205,7 +205,7 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     let mut held: BTreeMap<(String, String), BTreeMap<String, (String, bool)>> = BTreeMap::new();
     // When each vessel's credentials began failing: the episode its attention tells.
     let mut since: BTreeMap<(String, String), DateTime<Utc>> = BTreeMap::new();
-    for vessel in &vessels.items {
+    for vessel in &vessels {
         let Some(convoy) = convoys.get(&vessel.spec.convoy_ref) else { continue };
         let Some(requirement) = convoy
             .status

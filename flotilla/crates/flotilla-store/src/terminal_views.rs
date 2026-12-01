@@ -969,11 +969,7 @@ impl TerminalViews {
     }
 }
 
-impl crate::EnginePort for TerminalViews {
-    fn install(self: Arc<Self>, backend: &crate::ResourceBackend) {
-        backend.install_engine_kind::<TerminalSession>(self);
-    }
-
+impl crate::ServesKinds for TerminalViews {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<TerminalSession>(self.clone())]
     }

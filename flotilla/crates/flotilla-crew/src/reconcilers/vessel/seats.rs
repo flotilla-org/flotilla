@@ -304,7 +304,7 @@ impl VesselPlanning {
         render_options.has_credential_scope = !requirement.credential_scopes.is_empty();
         let brief = if convoy.metadata.annotations.contains_key(BRIEF_ARTIFACTS_ANNOTATION) {
             let name = artifact_slot_record_name(&context.convoy, role, "brief", &context.convoy).map_err(ResourceError::invalid)?;
-            let artifact = match self.artifacts.get(&name).await {
+            let artifact = match self.reads.artifacts.get_read(&self.namespace, &name).await {
                 Ok(artifact) => artifact.object,
                 Err(ResourceError::NotFound { .. }) => {
                     return Ok(Err(seating.waiting(format!("brief artifact {name} to replicate"))));
@@ -339,7 +339,7 @@ impl VesselPlanning {
             );
             let address =
                 flotilla_resources::crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, &obj.spec.vessel_name, role);
-            let book = flotilla_messaging::crew_address_book(&self.backend, &self.namespace, &address).await?;
+            let book = flotilla_messaging::crew_address_book(&self.reads.receivers, &self.reads.cascade, &self.namespace, &address).await?;
             brief.content.push('\n');
             brief.content.push_str(&book.render());
             brief

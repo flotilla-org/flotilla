@@ -3,76 +3,43 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler};
+use flotilla_admission::convoy_ensure::ConvoyEnsureReconciler;
 use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_orchestration_testkit as ensure_scenarios;
 use flotilla_orchestration_testkit::EnsureScenarioController;
-use flotilla_resources::manifest_roots::ManifestRoots;
-use flotilla_resources::{Clock, ConvoyEnsure, ResourceObject};
-use flotilla_store::ResourceBackend;
+use flotilla_orchestration_testkit::InProcessDaemon;
+use flotilla_resources::{ConvoyEnsure, ResourceObject};
 use flotilla_store_testkit::MemoryStandingRoles;
 
-/// The scenarios' manifest roots, over the backend each scenario gives.
-fn roots(backend: &ResourceBackend) -> Arc<dyn ManifestRoots> {
-    Arc::new(flotilla_store_testkit::OldStoreManifestRoots::new(backend.clone()))
+/// The controller over `daemon`'s ports, as the runtime composes it.
+fn reconciler(daemon: &InProcessDaemon) -> EnsureReconciler {
+    EnsureReconciler::builder()
+        .teardown(daemon.convoy_teardown())
+        .reads(ensure_scenarios::ensure_reads(daemon))
+        .attentions(daemon.attentions())
+        .home(daemon.node_id().clone())
+        .manifest_roots(daemon.manifest_roots())
+        .standing_roles(Arc::new(MemoryStandingRoles::default()))
+        .clock(daemon.clock_for_scenarios())
+        .build()
 }
 
 struct Controller;
 #[async_trait]
 impl EnsureScenarioController for Controller {
-    fn create(
-        &self,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
-    ) -> Arc<dyn ConvoyEnsureReconciler> {
-        Arc::new(
-            EnsureReconciler::builder()
-                .teardown(teardown)
-                .manifest_roots(roots(&backend))
-                .standing_roles(Arc::new(MemoryStandingRoles::default()))
-                .resource_backend(backend)
-                .clock(clock)
-                .build(),
-        )
+    fn create(&self, daemon: &InProcessDaemon) -> Arc<dyn ConvoyEnsureReconciler> {
+        Arc::new(reconciler(daemon))
     }
     async fn dependency_hash(
         &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
+        daemon: &InProcessDaemon,
         namespace: &str,
         ensure: &ResourceObject<ConvoyEnsure>,
     ) -> Result<String, String> {
-        EnsureReconciler::builder()
-            .teardown(teardown)
-            .manifest_roots(roots(&backend))
-            .standing_roles(Arc::new(MemoryStandingRoles::default()))
-            .resource_backend(backend)
-            .clock(clock)
-            .build()
-            .ensure_admission_dependency_hash(admission, namespace, ensure)
-            .await
+        reconciler(daemon).ensure_admission_dependency_hash(ensure_scenarios::admission(daemon), namespace, ensure).await
     }
-    async fn start(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<String, String> {
-        EnsureReconciler::builder()
-            .teardown(teardown)
-            .manifest_roots(roots(&backend))
-            .standing_roles(Arc::new(MemoryStandingRoles::default()))
-            .resource_backend(backend)
-            .clock(clock)
-            .build()
-            .start_ensured_convoy(admission, namespace, ensure)
-            .await
+    async fn start(&self, daemon: &InProcessDaemon, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<String, String> {
+        reconciler(daemon).start_ensured_convoy(ensure_scenarios::admission(daemon), namespace, ensure).await
     }
 }
 

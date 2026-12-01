@@ -423,11 +423,7 @@ fn skip_unencoded(held: Object) -> Option<Record<Project>> {
     held.map_err(|error| tracing::warn!(%error, "skipping a project record that does not encode")).ok()
 }
 
-impl flotilla_store::EnginePort for EngineProjects {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<Project>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineProjects {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<Project>(self.clone())]
     }

@@ -16,7 +16,7 @@ use flotilla_resources::Convoy as ResourceConvoy;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use flotilla_resources::WorkPhase;
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 
 use crate::crew_ops;
 use crate::crew_ops::resolve_convoy_record;
@@ -36,7 +36,8 @@ pub trait CrewActionPort: Send + Sync {
 pub struct CrewActions<'a> {
     pub port: &'a dyn CrewActionPort,
     pub crew: &'a crew_ops::CrewService,
-    pub resource_backend: &'a ResourceBackend,
+    /// Convoys, listed to resolve the convoy an operator names.
+    pub convoys: &'a dyn KindListed<ResourceConvoy>,
     pub clock: &'a Arc<dyn Clock>,
     pub events: ActionEvents<'a>,
 }
@@ -82,7 +83,7 @@ impl CrewActions<'_> {
             let intent = if *reopen { ResumeIntent::Reopen } else { ResumeIntent::Reminder };
             let mutation_action = if *reopen { "reopened" } else { "convoy_resume" };
             let namespace = namespace.clone().unwrap_or(self.crew.provisioning_namespace().await);
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => {
                     match Box::pin(self.crew.convoy_resume_with_sender_internal(
                         &namespace,
@@ -120,7 +121,7 @@ impl CrewActions<'_> {
         if let CommandAction::ConvoyWithdrawPendingBrief { namespace, name } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let namespace = namespace.clone().unwrap_or(self.crew.provisioning_namespace().await);
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => match self.crew.withdraw_pending_brief(&namespace, &record_name).await {
                     Ok(withdrawn) => CommandValue::ConvoyBriefWithdrawn { withdrawn },
                     Err(message) => CommandValue::Error { message },
@@ -202,7 +203,7 @@ impl CrewActions<'_> {
         if let CommandAction::CrewSupervise { namespace, convoy, vessel, role, operation, message, actor_crew_id } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let namespace = namespace.clone().unwrap_or(self.crew.provisioning_namespace().await);
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, convoy).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, convoy).await {
                 Ok(name) => match self
                     .crew
                     .supervise(
@@ -247,7 +248,7 @@ impl CrewActions<'_> {
                 Some(namespace) => namespace.clone(),
                 None => self.crew.provisioning_namespace().await,
             };
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => self.port.link_convoy_subject(&namespace, &record_name, reference).await,
                 Err(error) => Err(error),
             };
@@ -264,7 +265,7 @@ impl CrewActions<'_> {
                 Some(namespace) => namespace.clone(),
                 None => self.crew.provisioning_namespace().await,
             };
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => self.port.unlink_convoy_subject(&namespace, &record_name, reference).await,
                 Err(error) => Err(error),
             };
@@ -289,7 +290,7 @@ impl CrewActions<'_> {
                 Some(namespace) => namespace.clone(),
                 None => self.crew.provisioning_namespace().await,
             };
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => {
                     match self.crew.reap(&namespace, &record_name, *force, reason.as_deref(), dispatching_principal_ref.as_ref()).await {
                         Ok(()) => {
@@ -322,7 +323,7 @@ impl CrewActions<'_> {
                 Some(namespace) => namespace.clone(),
                 None => self.crew.provisioning_namespace().await,
             };
-            let result = match resolve_convoy_record(self.resource_backend, &namespace, name).await {
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => match self.crew.abandon(&namespace, &record_name, reason, dispatching_principal_ref.as_ref()).await {
                     Ok(archives) => {
                         self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_abandon", caller.as_ref());
@@ -347,8 +348,7 @@ impl CrewActions<'_> {
         if let CommandAction::ConvoyWorkForceComplete { convoy, work, message } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let namespace = self.crew.provisioning_namespace().await;
-            let convoys = self.resource_backend.clone().using::<ResourceConvoy>(&namespace);
-            let record_name = match resolve_convoy_record(self.resource_backend, &namespace, convoy).await {
+            let record_name = match resolve_convoy_record(self.convoys, &namespace, convoy).await {
                 Ok(record_name) => record_name,
                 Err(message) => {
                     self.events.finish(id, empty_identity, CommandValue::Error { message });
@@ -368,7 +368,7 @@ impl CrewActions<'_> {
             // Forcing work complete is an operator's attributed verdict on its crews' open
             // promises (#3574 decision 8): the work completes as its promises do.
             let result = async {
-                let current = convoys.get(&record_name).await.map_err(|error| error.to_string())?;
+                let current = self.convoys.get(&namespace, &record_name).await.map_err(|error| error.to_string())?;
                 check_work_is_completable(&current).map_err(|error| error.to_string())?;
                 let engine = flotilla_resources::convoy::engine::deciding(&self.crew.convoy_engine, &current)
                     .ok_or_else(|| format!("convoy `{convoy}` is not held at this home"))?;
@@ -405,14 +405,8 @@ impl CrewActions<'_> {
                     return Err("a promise verdict requires a non-empty reason".to_string());
                 }
                 let namespace = self.crew.provisioning_namespace().await;
-                let record_name = resolve_convoy_record(self.resource_backend, &namespace, convoy).await?;
-                let current = self
-                    .resource_backend
-                    .clone()
-                    .using::<ResourceConvoy>(&namespace)
-                    .get(&record_name)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let record_name = resolve_convoy_record(self.convoys, &namespace, convoy).await?;
+                let current = self.convoys.get(&namespace, &record_name).await.map_err(|error| error.to_string())?;
                 let engine = flotilla_resources::convoy::engine::deciding(&self.crew.convoy_engine, &current)
                     .ok_or_else(|| format!("convoy `{convoy}` is not decided by the engine here"))?;
                 engine.verdict(&current, promise, *keep, &principal.name, reason).await

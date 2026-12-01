@@ -11,17 +11,19 @@ use flotilla_store::{CascadeDeclarations, StoreQuery};
 /// The Project the caller supervises: its own convoy's, when supervision reaches the caller's
 /// seat there as stall supervision turns are routed, or reached it for a stall in `target`.
 async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&str>) -> Result<String, String> {
-    let backend = daemon.resource_backend();
-    let convoy = backend.using::<Convoy>(&crew.namespace).get(&crew.convoy).await.map_err(|e| e.to_string())?;
+    let reads = daemon.resource_reads();
+    let convoy = reads.keyed::<Convoy>().get(&crew.namespace, &crew.convoy).await.map_err(|e| e.to_string())?;
     let project = convoy.spec.project_ref;
     let terminal = crew.terminal_session.as_ref().ok_or("EnvironmentCommandDenied: no terminal binding")?;
-    let session = backend.using::<TerminalSession>(&crew.namespace).get(terminal).await.map_err(|e| e.to_string())?;
+    let session = reads.keyed::<TerminalSession>().get(&crew.namespace, terminal).await.map_err(|e| e.to_string())?;
     let label = |key: &str| session.metadata.labels.get(key).cloned().ok_or("EnvironmentCommandDenied: terminal has no crew seat");
     let seat = StallSupervisor { convoy: label(CONVOY_LABEL)?, vessel: label(VESSEL_LABEL)?, role: session.spec.role.clone() };
-    let projects = backend.including_replicas::<Project>(&crew.namespace).list().await.map_err(|e| e.to_string())?.items;
-    let convoys = backend.including_replicas::<Convoy>(&crew.namespace).list().await.map_err(|e| e.to_string())?.items;
-    let declarations = CascadeDeclarations::load(&backend, &crew.namespace).await.map_err(|e| e.to_string())?;
-    let receivers = MessageReceiverSnapshot::load(&backend, &crew.namespace).await.map_err(|e| e.to_string())?;
+    let projects = reads.listed::<Project>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
+    let convoys = reads.listed::<Convoy>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
+    let declarations =
+        CascadeDeclarations::load(&crate::kind_reads::cascade_sources(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
+    let receivers =
+        MessageReceiverSnapshot::load(&crate::kind_reads::receiver_reads(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
     let target = target.and_then(|name| convoys.iter().map(|source| &source.object).find(|convoy| convoy.metadata.name == name));
     if flotilla_crew::leaf_engine::supervises(&receivers, &declarations, &project, &projects, &convoys, target, &seat)? {
         return Ok(project);
@@ -39,7 +41,7 @@ async fn convoy_scope(
     if namespace.as_ref().is_some_and(|ns| ns != &crew.namespace) {
         return Err("EnvironmentIdentityMismatch: foreign namespace".into());
     }
-    let convoy = daemon.resource_backend().including_replicas::<Convoy>(&crew.namespace).get(name).await.map_err(|e| e.to_string())?;
+    let convoy = daemon.resource_reads().keyed::<Convoy>().get_read(&crew.namespace, name).await.map_err(|e| e.to_string())?;
     if convoy.object.spec.project_ref != project {
         return Err("EnvironmentIdentityMismatch: foreign project".into());
     }
@@ -49,14 +51,12 @@ async fn convoy_scope(
 async fn context_scope(daemon: &InProcessDaemon, crew: &CallerCrew, project: &str, context: &mut CrewCommandContext) -> Result<(), String> {
     if let Some(id) = &context.crew_id {
         let sessions = daemon
-            .resource_backend()
-            .query_declared::<TerminalSession>(
-                &crew.namespace,
-                &StoreQuery { fields: BTreeMap::from([("status.crew.id".into(), id.clone())]), ..Default::default() },
-            )
+            .resource_reads()
+            .listed::<TerminalSession>()
+            .query(&crew.namespace, &StoreQuery { fields: BTreeMap::from([("status.crew.id".into(), id.clone())]), ..Default::default() })
             .await
             .map_err(|e| e.to_string())?;
-        let mut sessions = sessions.items.into_iter();
+        let mut sessions = sessions.into_iter();
         let session = sessions.next().ok_or("EnvironmentIdentityMismatch: unknown target crew")?;
         if sessions.next().is_some() {
             return Err("EnvironmentIdentityMismatch: ambiguous target crew".into());
@@ -78,9 +78,9 @@ async fn context_scope(daemon: &InProcessDaemon, crew: &CallerCrew, project: &st
     convoy_scope(daemon, crew, project, &context.namespace, &convoy).await?;
     if let Some(vessel) = &context.vessel_ref {
         let vessel = daemon
-            .resource_backend()
-            .including_replicas::<flotilla_resources::Vessel>(&crew.namespace)
-            .get(vessel)
+            .resource_reads()
+            .keyed::<flotilla_resources::Vessel>()
+            .get_read(&crew.namespace, vessel)
             .await
             .map_err(|e| e.to_string())?;
         if vessel.object.spec.convoy_ref != convoy {
@@ -144,9 +144,9 @@ pub(super) async fn authorize(daemon: &InProcessDaemon, request: &mut Request, c
             context_scope(daemon, crew, &project, context).await?;
             let reference = context.vessel_ref.as_ref().ok_or("EnvironmentIdentityMismatch: missing target vessel")?;
             let vessel = daemon
-                .resource_backend()
-                .including_replicas::<flotilla_resources::Vessel>(&crew.namespace)
-                .get(reference)
+                .resource_reads()
+                .keyed::<flotilla_resources::Vessel>()
+                .get_read(&crew.namespace, reference)
                 .await
                 .map_err(|e| e.to_string())?;
             // CrewFail's native handler is operator-only. A bound supervisor

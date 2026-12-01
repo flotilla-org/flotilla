@@ -2,6 +2,7 @@
 use async_trait::async_trait;
 use flotilla_core::in_process::discover_repo_for_environment;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_core::in_process::ProviderBagReads;
 use flotilla_discovery::DiscoveryResult;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::EnvironmentHandle;
@@ -77,22 +78,18 @@ impl InProcessDiscoveryExt for InProcessDaemon {
         repo_path: &Path,
         environment_id: &EnvironmentId,
     ) -> Result<DiscoveryResult, String> {
+        let namespace = self.provisioning_namespace().await;
+        let reads = self.resource_reads();
         let repository = match self.repository_key_for_path(repo_path).await {
-            Some(key) => self
-                .resource_backend()
-                .including_replicas::<Repository>(&self.provisioning_namespace().await)
-                .get(&key.to_string())
-                .await
-                .ok()
-                .map(|source| source.object),
+            Some(key) => reads.keyed::<Repository>().get_read(&namespace, &key.to_string()).await.ok().map(|source| source.object),
             None => None,
         };
         discover_repo_for_environment(
             self.environment_manager(),
             self.discovery_runtime(),
             &self.config_store(),
-            &self.resource_backend(),
-            &self.provisioning_namespace().await,
+            &ProviderBagReads::of(&reads),
+            &namespace,
             self.local_environment_id(),
             environment_id,
             repo_path,

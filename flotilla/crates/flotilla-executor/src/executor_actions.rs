@@ -32,7 +32,6 @@ use flotilla_resources::Repository;
 use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
-use flotilla_store::ResourceBackend;
 use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -86,7 +85,6 @@ pub trait ExecutorActionPort: Send + Sync {
 pub struct ExecutorActions<'a> {
     pub port: &'a dyn ExecutorActionPort,
     pub namespace: &'a std::sync::RwLock<String>,
-    pub resource_backend: &'a ResourceBackend,
     /// The generic resource read surface, through which the resource verbs write each kind.
     pub resource_reads: &'a flotilla_read_surface::ResourceReads,
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
@@ -131,19 +129,21 @@ impl ExecutorActions<'_> {
     pub async fn execute_action_repository_remote_remove(&self, id: u64, command: &Command) -> Result<u64, String> {
         if let CommandAction::RepositoryRemoteRemove { namespace, name, remote } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
-            let repositories = self.resource_backend.clone().using::<Repository>(namespace);
-            let result = match repositories.get(name).await {
-                Ok(repository) => match repository.spec.clone().remove_remote(remote) {
-                    Ok(spec) => match repositories
-                        .update(&InputMeta::from(&repository.metadata), &repository.metadata.resource_version, &spec)
-                        .await
-                    {
-                        Ok(_) => CommandValue::Ok,
-                        Err(error) => CommandValue::Error { message: error.to_string() },
-                    },
-                    Err(message) => CommandValue::Error { message },
-                },
+            let result = match self.resource_reads.of::<Repository>() {
                 Err(error) => CommandValue::Error { message: error.to_string() },
+                Ok(repositories) => match repositories.get(namespace, name).await {
+                    Ok(repository) => match repository.spec.clone().remove_remote(remote) {
+                        Ok(spec) => match repositories
+                            .update(namespace, &InputMeta::from(&repository.metadata), &repository.metadata.resource_version, spec)
+                            .await
+                        {
+                            Ok(_) => CommandValue::Ok,
+                            Err(error) => CommandValue::Error { message: error.to_string() },
+                        },
+                        Err(message) => CommandValue::Error { message },
+                    },
+                    Err(error) => CommandValue::Error { message: error.to_string() },
+                },
             };
             self.events.finish(id, empty_identity, result);
             return Ok(id);
@@ -259,12 +259,12 @@ impl ExecutorActions<'_> {
     pub async fn execute_action_refresh_all(&self, id: u64, command: &Command) -> Result<u64, String> {
         if matches!(command.action, CommandAction::Refresh { repo: None }) {
             let repositories = self
-                .resource_backend
-                .including_replicas::<Repository>(&self.provisioning_namespace().await)
-                .list()
-                .await
+                .resource_reads
+                .of::<Repository>()
                 .map_err(|error| error.to_string())?
-                .items;
+                .listed(&self.provisioning_namespace().await)
+                .await
+                .map_err(|error| error.to_string())?;
             let repo_identity = empty_repo_identity();
             let description = command.description().to_string();
             self.events.sink.emit(DaemonEvent::CommandStarted {

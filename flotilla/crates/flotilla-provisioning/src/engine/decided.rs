@@ -11,7 +11,7 @@ use flotilla_resources::{
     Clock,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::EnginePort;
+use flotilla_store::ServesKinds;
 
 use super::{
     access_deliveries::EngineAccessDeliveries, account::EngineAccounts, artifacts::EngineArtifacts, definitions::EngineDefinitions,
@@ -22,7 +22,7 @@ use super::{
 /// The ports over one decided store, each also held as the reader its other consumers take.
 pub struct DecidedPorts {
     /// Every port but the observations', to install on a backend before anything reads it.
-    pub records: Vec<Arc<dyn EnginePort>>,
+    pub records: Vec<Arc<dyn ServesKinds>>,
     /// ChangeRequest and Issue, which the forge observers write only on change; installed beside
     /// `records`.
     pub observations: Arc<EngineObservations>,
@@ -65,19 +65,19 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
     let repositories = Arc::new(EngineRepositories::open(Arc::clone(service), clock())?);
     let projects = Arc::new(EngineProjects::open(Arc::clone(service), clock())?);
     let artifacts = Arc::new(EngineArtifacts::open(Arc::clone(service), clock())?);
-    let records: Vec<Arc<dyn EnginePort>> = vec![
-        Arc::clone(&accounts) as Arc<dyn EnginePort>,
-        Arc::clone(&manifest_roots) as Arc<dyn EnginePort>,
+    let records: Vec<Arc<dyn ServesKinds>> = vec![
+        Arc::clone(&accounts) as Arc<dyn ServesKinds>,
+        Arc::clone(&manifest_roots) as Arc<dyn ServesKinds>,
         // #3824 layer 2b-ii: the definition kinds.
-        Arc::clone(&definitions) as Arc<dyn EnginePort>,
+        Arc::clone(&definitions) as Arc<dyn ServesKinds>,
         // #3824 layer 3a and 3b: Repository, and Project with its operations' record.
-        Arc::clone(&repositories) as Arc<dyn EnginePort>,
-        Arc::clone(&projects) as Arc<dyn EnginePort>,
-        Arc::clone(&artifacts) as Arc<dyn EnginePort>,
+        Arc::clone(&repositories) as Arc<dyn ServesKinds>,
+        Arc::clone(&projects) as Arc<dyn ServesKinds>,
+        Arc::clone(&artifacts) as Arc<dyn ServesKinds>,
         Arc::new(EngineAccessDeliveries::open(Arc::clone(service), clock())?),
         // FulfilmentKind, which admission and the vessel reconciler read and admission's snapshots write.
         Arc::new(EngineKinds::open(Arc::clone(service), clock())?),
-        Arc::clone(&hosts) as Arc<dyn EnginePort>,
+        Arc::clone(&hosts) as Arc<dyn ServesKinds>,
     ];
     Ok(DecidedPorts {
         records,

@@ -12,11 +12,12 @@ use std::{
 use flotilla_resources::{
     artifact_records::ArtifactRecords, feeder_records::FeederRecord, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
     observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
-    terminal_records::newest_launches, vessel_records::VesselRecord, Convoy, Resource, ResourceError, ResourceObject, ResourceProvenance,
+    terminal_records::newest_launches, vessel_records::VesselRecord, Convoy, ConvoyEnsure, FleetDesignation, Project, ResourceError,
+    ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::reads::carry;
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{ResourceBackend, WeakResourceBackend};
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
 use crate::ports::SeatLaunch;
 
@@ -34,12 +35,23 @@ pub struct HeldConvoy {
 pub struct KeyedReads {
     home: String,
     service: Arc<Service>,
-    /// Weak: the backend holds the Message path, which holds these reads.
-    backend: WeakResourceBackend,
+    kinds: MessageKinds,
     /// The engine's convoy, vessel and terminal session records; the composition root installs them.
     lifecycle: OnceLock<Arc<dyn LifecycleReads>>,
     /// The engine's definition and artifact records; the composition root installs them.
     records: OnceLock<RecordPorts>,
+}
+
+/// The declarations and convoys a message's delivery reads, each by its name; the Projects and
+/// ensures are also read whole, for the person roles and the standing roles they declare.
+#[derive(Clone)]
+pub struct MessageKinds {
+    pub convoys: Arc<dyn KindKeyed<Convoy>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub project_declarations: Arc<dyn KindListed<Project>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub ensures: Arc<dyn KindKeyed<ConvoyEnsure>>,
+    pub ensure_declarations: Arc<dyn KindListed<ConvoyEnsure>>,
 }
 
 /// The engine's ports for the records a message names that are not lifecycle records, each read
@@ -54,8 +66,8 @@ pub struct RecordPorts {
 }
 
 impl KeyedReads {
-    pub fn new(home: &str, service: Arc<Service>, backend: WeakResourceBackend) -> Self {
-        Self { home: home.to_owned(), service, backend, lifecycle: OnceLock::new(), records: OnceLock::new() }
+    pub fn new(home: &str, service: Arc<Service>, kinds: MessageKinds) -> Self {
+        Self { home: home.to_owned(), service, kinds, lifecycle: OnceLock::new(), records: OnceLock::new() }
     }
 
     /// Installs the engine's record ports; the composition root owns them.
@@ -76,8 +88,8 @@ impl KeyedReads {
         &self.home
     }
 
-    pub(crate) fn backend(&self) -> Result<ResourceBackend, String> {
-        crate::ports::upgrade(&self.backend)
+    pub(crate) fn kinds(&self) -> &MessageKinds {
+        &self.kinds
     }
 
     fn lifecycle(&self) -> Result<Arc<dyn LifecycleReads>, String> {
@@ -120,14 +132,12 @@ impl KeyedReads {
         namespace: &str,
         name: &str,
     ) -> Result<Vec<flotilla_resources::ReadResourceObject<Convoy>>, ResourceError> {
-        let backend = self.backend().map_err(ResourceError::other)?;
-        Ok(found(backend.including_replicas::<Convoy>(namespace).get_all(name).await)?.map(|copies| copies.items).unwrap_or_default())
+        self.kinds.convoys.get_all(namespace, name).await
     }
 
-    /// Declaration `name` of a definition kind (a project, a standing role's ensure).
-    pub async fn declared<K: Resource>(&self, namespace: &str, name: &str) -> Result<Option<ResourceObject<K>>, ResourceError> {
-        let backend = self.backend().map_err(ResourceError::other)?;
-        found(backend.definitions::<K>(namespace).get(name).await)
+    /// Project `name`'s declaration.
+    pub async fn project(&self, namespace: &str, name: &str) -> Result<Option<ResourceObject<Project>>, ResourceError> {
+        found(self.kinds.projects.get(namespace, name).await)
     }
 
     /// The sessions holding `role` in work `work` of `convoy` ([`seat_launches`]).

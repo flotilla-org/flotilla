@@ -1,16 +1,16 @@
-//! Artifact's reads and writes through the store's typed paths, served by the engine's records,
-//! the daemon's only path for the kind. Artifact's writers (put, the brief, a build log, the
-//! reaper) and readers hold to one contract; it also runs against the plain in-memory store that
-//! tests stand in with.
+//! Artifact's reads and writes through the read surface, served by the engine's records, the
+//! daemon's only path for the kind. Artifact's writers (put, the brief, a build log, the reaper) and
+//! readers hold to one contract.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{TimeZone, Utc};
 use flotilla_provisioning::engine::artifacts::EngineArtifacts;
+use flotilla_provisioning_testkit::serve;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{Artifact, ArtifactSpec, Clock, InputMeta};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
@@ -32,46 +32,44 @@ fn spec(convoy: &str, digest: &str) -> ArtifactSpec {
 }
 
 /// The contract. Each step states the behaviour it checks.
-async fn contract(backend: &ResourceBackend) {
-    let artifacts = backend.using::<Artifact>(NS);
-    let mut watch = watch_resource_kind_including_replicas(backend, NS, "Artifact").await.expect("watch");
+async fn contract(artifacts: &dyn KindListed<Artifact>) {
+    let mut watch = artifacts.watch(NS).await.expect("watch");
 
     // Each body's digest, as a put names it.
     let [one, two, three, four] = ["1", "2", "3", "4"].map(|digit| digit.repeat(64));
 
     // A put creates the slot's record; every read finds it with its spec.
-    let created = artifacts.create(&InputMeta::builder().name("ledger".into()).build(), &spec("demo", &one)).await.expect("put");
-    artifacts.create(&InputMeta::builder().name("other".into()).build(), &spec("elsewhere", &two)).await.expect("put another");
-    tokio::time::timeout(Duration::from_secs(10), watch.stream.next()).await.expect("a watch event").expect("open").expect("event");
-    let read = backend.including_replicas::<Artifact>(NS).get("ledger").await.expect("read").object;
+    let created = artifacts.create(NS, &InputMeta::builder().name("ledger".into()).build(), spec("demo", &one)).await.expect("put");
+    artifacts.create(NS, &InputMeta::builder().name("other".into()).build(), spec("elsewhere", &two)).await.expect("put another");
+    tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("a watch event").expect("open").expect("event");
+    let read = artifacts.get_read(NS, "ledger").await.expect("read").object;
     assert_eq!(read.spec, spec("demo", &one));
 
     // A convoy's artifacts are found by its name.
     let query = StoreQuery { fields: BTreeMap::from([("spec.convoy".into(), "demo".into())]), ..Default::default() };
-    let found = artifacts.query_declared(&query).await.expect("query");
-    assert_eq!(found.items.iter().map(|item| item.object.metadata.name.as_str()).collect::<Vec<_>>(), ["ledger"]);
+    let found = artifacts.query(NS, &query).await.expect("query");
+    assert_eq!(found.iter().map(|item| item.object.metadata.name.as_str()).collect::<Vec<_>>(), ["ledger"]);
 
     // A later put publishes the latest body at the same address.
-    let replaced = artifacts.update(&InputMeta::from(&created.metadata), &created.metadata.resource_version, &spec("demo", &three)).await;
+    let replaced =
+        artifacts.update(NS, &InputMeta::from(&created.metadata), &created.metadata.resource_version, spec("demo", &three)).await;
     let replaced = replaced.expect("replace");
-    assert_eq!(artifacts.get("ledger").await.expect("get").spec.digest, three);
+    assert_eq!(artifacts.get(NS, "ledger").await.expect("get").spec.digest, three);
 
     // A put at a version that moved on, or one that changes the address, is refused.
-    assert!(artifacts.update(&InputMeta::from(&created.metadata), &created.metadata.resource_version, &spec("demo", &four)).await.is_err());
+    assert!(artifacts
+        .update(NS, &InputMeta::from(&created.metadata), &created.metadata.resource_version, spec("demo", &four))
+        .await
+        .is_err());
     let mut moved = spec("demo", &four);
     moved.subject = "another".into();
-    assert!(artifacts.update(&InputMeta::from(&replaced.metadata), &replaced.metadata.resource_version, &moved).await.is_err());
+    assert!(artifacts.update(NS, &InputMeta::from(&replaced.metadata), &replaced.metadata.resource_version, moved).await.is_err());
 
     // The reaper deletes a record; it is gone from every read.
-    artifacts.delete("ledger").await.expect("delete");
-    assert!(artifacts.get("ledger").await.is_err());
-    assert!(backend.including_replicas::<Artifact>(NS).get("ledger").await.is_err());
-    assert_eq!(artifacts.list().await.expect("list").items.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_old_store_keeps_the_artifact_contract() {
-    contract(&ResourceBackend::new(InMemoryBackend::default())).await;
+    artifacts.delete(NS, "ledger").await.expect("delete");
+    assert!(artifacts.get(NS, "ledger").await.is_err());
+    assert!(artifacts.get_read(NS, "ledger").await.is_err());
+    assert_eq!(artifacts.local(NS).await.expect("list").len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -81,10 +79,8 @@ async fn the_engine_keeps_the_artifact_contract() {
     flotilla_provisioning::stored::artifact::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
     let records = EngineArtifacts::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(records));
-    contract(&backend).await;
-    assert!(backend.store().list_raw(flotilla_store::ResourceKind::of::<Artifact>(), NS).await.expect("old rows").items.is_empty());
+    let reads = surface(records);
+    contract(&*reads.listed::<Artifact>()).await;
 }
 
 fn home(directory: &tempfile::TempDir, home: &str) -> (Arc<Service>, Arc<EngineArtifacts>) {
@@ -110,15 +106,21 @@ impl Clock for ManualClock {
     }
 }
 
-/// `home`'s engine artifacts behind a backend, written at the time `clock` says.
-fn backend_at(directory: &tempfile::TempDir, home: &str, clock: &Arc<ManualClock>) -> (Arc<Service>, ResourceBackend) {
+/// `records` served through a read surface, as the composition root serves them.
+fn surface(records: EngineArtifacts) -> ResourceReads {
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    serve(&reads, Arc::new(records));
+    reads
+}
+
+/// `home`'s engine artifacts behind a read surface, written at the time `clock` says.
+fn surface_at(directory: &tempfile::TempDir, home: &str, clock: &Arc<ManualClock>) -> (Arc<Service>, ResourceReads) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::artifact::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join(format!("{home}.sqlite")), home, kinds).expect("store"));
     let records = EngineArtifacts::open(Arc::clone(&service), Arc::clone(clock) as Arc<dyn Clock>).expect("open");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(records));
-    (service, backend)
+    (service, surface(records))
 }
 
 // Behaviour (#3108 creation time): an engine record reads the time it was created as its
@@ -129,22 +131,25 @@ async fn an_engine_record_reads_its_creation_time_at_every_home() {
     let directory = tempfile::tempdir().expect("temp dir");
     let created_at = Utc.timestamp_opt(1_000, 0).single().expect("time");
     let clock = Arc::new(ManualClock(std::sync::Mutex::new(created_at)));
-    let (beta, beta_backend) = backend_at(&directory, "beta", &clock);
-    let (zeta, zeta_backend) = backend_at(&directory, "zeta", &clock);
-    let artifacts = beta_backend.using::<Artifact>(NS);
+    let (beta, beta_reads) = surface_at(&directory, "beta", &clock);
+    let (zeta, zeta_reads) = surface_at(&directory, "zeta", &clock);
+    let artifacts = beta_reads.listed::<Artifact>();
     let [one, two] = ["1", "2"].map(|digit| digit.repeat(64));
 
-    let created = artifacts.create(&InputMeta::builder().name("ledger".into()).build(), &spec("demo", &one)).await.expect("put");
+    let created = artifacts.create(NS, &InputMeta::builder().name("ledger".into()).build(), spec("demo", &one)).await.expect("put");
     assert_eq!(created.metadata.creation_timestamp, created_at);
     clock.set(2_000);
-    artifacts.update(&InputMeta::from(&created.metadata), &created.metadata.resource_version, &spec("demo", &two)).await.expect("replace");
-    assert_eq!(artifacts.get("ledger").await.expect("get").metadata.creation_timestamp, created_at);
-    let listed = artifacts.list().await.expect("list").items;
+    artifacts
+        .update(NS, &InputMeta::from(&created.metadata), &created.metadata.resource_version, spec("demo", &two))
+        .await
+        .expect("replace");
+    assert_eq!(artifacts.get(NS, "ledger").await.expect("get").metadata.creation_timestamp, created_at);
+    let listed = artifacts.local(NS).await.expect("list");
     assert_eq!(listed.iter().map(|item| item.metadata.creation_timestamp).collect::<Vec<_>>(), [created_at]);
 
     clock.set(5_000);
     pump(&beta, "beta", &zeta, None);
-    let replica = zeta_backend.including_replicas::<Artifact>(NS).get("ledger").await.expect("read at zeta").object;
+    let replica = zeta_reads.keyed::<Artifact>().get_read(NS, "ledger").await.expect("read at zeta").object;
     assert_eq!(replica.metadata.creation_timestamp, created_at);
 }
 

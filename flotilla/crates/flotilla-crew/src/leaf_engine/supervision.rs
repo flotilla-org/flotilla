@@ -220,11 +220,11 @@ impl super::LeafSubscriptionTable {
     ) -> Result<EscalationAdmission, String> {
         use flotilla_protocol::CommandValue;
         use flotilla_resources::{LeafMaker, StallSupervisor};
-        let backend = &self.inner.backend;
-        let projects = backend.including_replicas::<Project>(namespace).list().await.map_err(|error| error.to_string())?.items;
-        let convoys = backend.including_replicas::<Convoy>(namespace).list().await.map_err(|error| error.to_string())?.items;
-        let declarations = CascadeDeclarations::load(backend, namespace).await.map_err(|error| error.to_string())?;
-        let receivers = MessageReceiverSnapshot::load(backend, namespace).await.map_err(|error| error.to_string())?;
+        let reads = &self.inner.reads;
+        let projects = reads.projects.listed(namespace).await.map_err(|error| error.to_string())?;
+        let convoys = reads.convoys.listed(namespace).await.map_err(|error| error.to_string())?;
+        let declarations = CascadeDeclarations::load(&reads.cascade_sources(), namespace).await.map_err(|error| error.to_string())?;
+        let receivers = MessageReceiverSnapshot::load(&reads.receiver_reads(), namespace).await.map_err(|error| error.to_string())?;
         let stalled = convoy
             .status
             .as_ref()

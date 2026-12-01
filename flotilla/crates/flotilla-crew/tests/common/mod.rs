@@ -1,15 +1,16 @@
 #![allow(dead_code)]
 
-use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, time::Duration};
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_convoys_testkit::EngineHome;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    canonicalize_repo_url, repo_key, CheckoutSpec, CloneSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
+    canonicalize_repo_url, repo_key, CheckoutSpec, CloneSpec, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
     DockerEnvironmentSpec, EnvironmentSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec,
-    InputMeta, Repository, RepositorySpec, TerminalSession, TerminalSessionPhase, TerminalSessionSpec, TerminalSessionStatus,
-    VesselRequirement, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot,
+    InputMeta, Repository, RepositorySpec, VesselRequirement, WorkflowSnapshot,
 };
-use flotilla_store::{ensure_repository, ResourceBackend};
+use flotilla_store::ensure_repository;
 use tokio::{
     task::JoinHandle,
     time::{sleep, Instant},
@@ -38,109 +39,89 @@ pub fn meta(name: &str) -> InputMeta {
     controller_meta().name(name).call()
 }
 
-pub fn labeled_meta(name: &str, labels: impl IntoIterator<Item = (String, String)>) -> InputMeta {
-    controller_meta().name(name).labels(labels.into_iter().collect()).call()
-}
-
-#[bon::builder]
-pub fn work_state(
-    phase: WorkPhase,
-    ready_at: Option<DateTime<Utc>>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
-    message: Option<String>,
-) -> WorkState {
-    WorkState { phase, completion_authority: WorkCompletionAuthority::CrewRollup, ready_at, started_at, finished_at, message }
-}
-
-pub async fn create_convoy_with_single_task(
-    backend: &ResourceBackend,
+/// The convoy spec and admitted status of a convoy `name` of project `namespace` on `repo_url` at
+/// `git_ref`, whose frozen workflow has one vessel `task` crewed by a tool, with its repository
+/// declared at `home`. The status is what admission freezes; the rest of a view is derived.
+pub async fn single_task_convoy(
+    home: &EngineHome,
     namespace: &str,
-    name: &str,
     task: &str,
     repo_url: &str,
     git_ref: &str,
-) -> flotilla_resources::ResourceObject<Convoy> {
+) -> (ConvoySpec, ConvoyStatus) {
     let canonical_repo = canonicalize_repo_url(repo_url).expect("repository URL should canonicalize");
     let repository_spec = RepositorySpec::remote(canonical_repo).expect("canonical repository identity should be valid");
     let repository_key = repository_spec.key();
-    ensure_repository(&backend.clone().using::<Repository>(namespace), &repository_key, &repository_spec)
+    ensure_repository(&*home.keyed::<Repository>(), namespace, &repository_key, &repository_spec)
         .await
         .expect("repository create should succeed");
-    let convoys = backend.clone().using::<Convoy>(namespace);
-    let convoy = convoys
-        .create(
-            &meta(name),
-            &ConvoySpec {
-                continuation: None,
-                subjects: Vec::new(),
-                role: String::new(),
-                generation: 1,
-                workflow_ref: "wf".to_string(),
-                dispatching_principal_ref: Default::default(),
-                inputs: Default::default(),
-                placement_policy: None,
-                repositories: vec![ConvoyRepositorySpec {
-                    url: repo_url.to_string(),
-                    repo_ref: repository_key,
-                    source_ref: git_ref.to_string(),
-                    target_ref: git_ref.to_string(),
-                    workspace_slug: repository_spec.leaf_slug(),
-                    subpaths: Vec::new(),
-                }],
-                r#ref: Some(git_ref.to_string()),
-                project_ref: namespace.to_string(),
-                adopted_checkout_refs: BTreeMap::new(),
-                issues: Vec::new(),
-                change_request: None,
-                instruction: None,
-                promises: Vec::new(),
-            },
-        )
-        .await
-        .expect("convoy create should succeed");
-    convoys
-        .update_status(
-            name,
-            &convoy.metadata.resource_version,
-            &ConvoyStatus {
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    // This generic fixture has no exit. Tests that expect a dispatched
-                    // agent brief must declare one on their pinned workflow snapshot.
-                    exit: None,
-                    turn_delivery: Default::default(),
-                    vessels: vec![VesselRequirement {
-                        needs: Default::default(),
-                        name: task.to_string(),
-                        depends_on: Vec::new(),
-                        repository_refs: None,
-                        credential_refs: Default::default(),
-                        credential_scopes: Default::default(),
-                        credential_permissions: Default::default(),
-                        crew: vec![CrewSpec::builder()
-                            .role("coder".to_string())
-                            .source(CrewSource::Tool { command: "cargo test".to_string() })
-                            .build()],
-                    }],
-                }),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("convoy status update should succeed");
-    convoys.get(name).await.expect("convoy get should succeed")
+    let spec = ConvoySpec {
+        continuation: None,
+        subjects: Vec::new(),
+        role: String::new(),
+        generation: 1,
+        workflow_ref: "wf".to_string(),
+        dispatching_principal_ref: Default::default(),
+        inputs: Default::default(),
+        placement_policy: None,
+        repositories: vec![ConvoyRepositorySpec {
+            url: repo_url.to_string(),
+            repo_ref: repository_key,
+            source_ref: git_ref.to_string(),
+            target_ref: git_ref.to_string(),
+            workspace_slug: repository_spec.leaf_slug(),
+            subpaths: Vec::new(),
+        }],
+        r#ref: Some(git_ref.to_string()),
+        project_ref: namespace.to_string(),
+        adopted_checkout_refs: BTreeMap::new(),
+        issues: Vec::new(),
+        change_request: None,
+        instruction: None,
+        promises: Vec::new(),
+    };
+    let status = ConvoyStatus {
+        workflow_snapshot: Some(WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            // This generic fixture has no exit. Tests that expect a dispatched
+            // agent brief must declare one on their pinned workflow snapshot.
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement {
+                needs: Default::default(),
+                name: task.to_string(),
+                depends_on: Vec::new(),
+                repository_refs: None,
+                credential_refs: Default::default(),
+                credential_scopes: Default::default(),
+                credential_permissions: Default::default(),
+                crew: vec![owing_tool("coder", "cargo test")],
+            }],
+        }),
+        ..Default::default()
+    };
+    (spec, status)
 }
 
-pub async fn create_kind(backend: &ResourceBackend, namespace: &str, name: &str, spec: FulfilmentKindSpec) {
-    backend.clone().using::<FulfilmentKind>(namespace).create(&meta(name), &spec).await.expect("fulfilment kind create should succeed");
+/// A tool crew `role` running `command`, owing a decision ledger: on the engine a convoy is
+/// admitted only when it owes something.
+pub fn owing_tool(role: &str, command: &str) -> CrewSpec {
+    CrewSpec::builder()
+        .role(role.to_string())
+        .source(CrewSource::Tool { command: command.to_string() })
+        .promises(vec![flotilla_resources::TemplatePromise::decision_ledger(role)])
+        .build()
 }
 
-pub async fn create_host_direct_kind(backend: &ResourceBackend, namespace: &str, name: &str, host_ref: &str, pool: &str) {
+pub async fn create_kind(reads: &ResourceReads, namespace: &str, name: &str, spec: FulfilmentKindSpec) {
+    reads.keyed::<FulfilmentKind>().create(namespace, &meta(name), spec).await.expect("fulfilment kind create should succeed");
+}
+
+pub async fn create_host_direct_kind(reads: &ResourceReads, namespace: &str, name: &str, host_ref: &str, pool: &str) {
     create_kind(
-        backend,
+        reads,
         namespace,
         name,
         FulfilmentKindSpec::builder()
@@ -160,9 +141,9 @@ pub struct DockerKindFixture {
     pub image: String,
 }
 
-pub async fn create_docker_kind(backend: &ResourceBackend, namespace: &str, fixture: DockerKindFixture) {
+pub async fn create_docker_kind(reads: &ResourceReads, namespace: &str, fixture: DockerKindFixture) {
     create_kind(
-        backend,
+        reads,
         namespace,
         &fixture.name,
         FulfilmentKindSpec::builder()
@@ -243,8 +224,8 @@ pub struct ReadyCheckoutFixture {
     pub fresh_clone: Option<flotilla_resources::FreshCloneCheckoutSpec>,
 }
 
-/// A checkout the engine holds ready for engine Convoy `convoy` (admitted here if it is not yet),
-/// as a vessel's earlier request left it: its latest launch, realised at its target path.
+/// A checkout the engine holds ready for convoy launch `convoy`, as a vessel's earlier request
+/// left it: its latest launch, realised at its target path.
 pub fn create_ready_checkout(
     checkouts: &flotilla_provisioning_testkit::CheckoutFixture,
     convoy: &str,
@@ -257,92 +238,17 @@ pub fn create_ready_checkout(
         (Some(_), Some(_)) => panic!("ready checkout fixture must provide exactly one checkout strategy"),
     };
     assert_eq!(spec.target_path(), Some(fixture.path.as_str()), "a checkout is realised at its target path");
-    checkouts.ensure_convoy(convoy);
-    let launch = checkouts.put_ready(&fixture.name, &spec, Some(&checkouts.holder(convoy)));
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.to_owned());
+    let launch = checkouts.put_ready(&fixture.name, &spec, Some(&holder));
     checkouts.record(&launch)
 }
 
-/// Admits a launch of engine Convoy `convoy` here unless one is held, and names it on the old
-/// record `convoy` as engine admission does. Returns the launch.
-pub async fn admit_on_engine(
-    backend: &ResourceBackend,
-    namespace: &str,
-    checkouts: &flotilla_provisioning_testkit::CheckoutFixture,
-    convoy: &str,
-) -> String {
-    checkouts.admit_for(backend, namespace, convoy, convoy).await
-}
-
-#[derive(bon::Builder)]
-pub struct StoppedTerminalFixture {
-    pub name: String,
-    pub env_ref: String,
-    pub role: String,
-    pub command: String,
-    pub cwd: String,
-    pub pool: String,
-    pub message: String,
-}
-
-pub async fn create_stopped_terminal(
-    backend: &ResourceBackend,
-    namespace: &str,
-    fixture: StoppedTerminalFixture,
-) -> flotilla_resources::ResourceObject<TerminalSession> {
-    let sessions = backend.clone().using::<TerminalSession>(namespace);
-    let created = sessions
-        .create(
-            &meta(&fixture.name),
-            &TerminalSessionSpec {
-                env_ref: fixture.env_ref,
-                role: fixture.role,
-                source: flotilla_resources::TerminalSessionSource::Tool { command: fixture.command.clone() },
-                cwd: fixture.cwd,
-                env: Default::default(),
-                pool: fixture.pool,
-            },
-        )
-        .await
-        .expect("terminal create should succeed");
-    sessions
-        .update_status(
-            &fixture.name,
-            &created.metadata.resource_version,
-            &TerminalSessionStatus {
-                codex_native_hooks: false,
-                configured_limits: None,
-                phase: TerminalSessionPhase::Stopped,
-                session_id: Some(format!("session-{}", fixture.name)),
-                cleat_endpoint: None,
-                started_at: Some(flotilla_resources::clock::now()),
-                stopped_at: Some(flotilla_resources::clock::now()),
-                inner_command_status: Some(flotilla_resources::InnerCommandStatus::Exited),
-                message: Some(fixture.message),
-                crew: None,
-                launch_command: Some(fixture.command),
-                attention: None,
-                screen_obstruction: None,
-                occupancy: Default::default(),
-                daemon_unreachable: None,
-                delivery_unconfirmed_since: None,
-                environment_unavailable: None,
-            },
-        )
-        .await
-        .expect("terminal status update should succeed");
-    sessions.get(&fixture.name).await.expect("terminal get should succeed")
-}
-
+#[derive(Default)]
 pub struct ControllerLoopHarness {
     handles: Vec<JoinHandle<()>>,
-    pub backend: ResourceBackend,
 }
 
 impl ControllerLoopHarness {
-    pub fn new(backend: ResourceBackend) -> Self {
-        Self { handles: Vec::new(), backend }
-    }
-
     pub fn spawn<F>(&mut self, future: F)
     where
         F: Future + Send + 'static,
@@ -411,23 +317,6 @@ pub fn cr_name(service: &str, scope: &str, number: u64) -> String {
 /// The engine's Messages at a home of its own, for a reader that reads no message. The home lives
 /// as long as the process.
 pub fn detached_messages() -> flotilla_crew::ports::MessagePath {
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    let home: &'static flotilla_engine_messages_testkit::EngineMessagesHome =
-        Box::leak(Box::new(flotilla_engine_messages_testkit::EngineMessagesHome::open("detached", "flotilla", &backend)));
-    home.messages()
-}
-
-/// The engine's Convoys at a home of its own, for a reader that reads no convoy. The home lives
-/// as long as the process.
-pub fn detached_convoys() -> flotilla_resources::convoy::engine::EngineConvoyPath {
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    let home: &'static flotilla_engine_convoys_testkit::EngineConvoysHome =
-        Box::leak(Box::new(flotilla_engine_convoys_testkit::EngineConvoysHome::open(
-            "detached",
-            "flotilla",
-            &backend,
-            Arc::new(flotilla_store_testkit::PausedClock::start()),
-            Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        )));
-    home.path()
+    let home: &'static EngineHome = Box::leak(Box::new(EngineHome::open("detached")));
+    home.messages.messages()
 }

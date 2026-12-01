@@ -1,4 +1,3 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeMap;
 
 use flotilla_protocol::{
@@ -21,6 +20,30 @@ use crate::{
     },
     recipe::{FlotillaRecipes, ViewerBinding, ViewerBindings},
 };
+
+/// A stored record as the store hands it to projection: the projection only reads objects.
+fn object<T: flotilla_resources::Resource>(
+    namespace: &str,
+    meta: &flotilla_resources::InputMeta,
+    spec: &T::Spec,
+) -> flotilla_resources::ResourceObject<T> {
+    flotilla_resources::ResourceObject {
+        metadata: flotilla_resources::ObjectMeta {
+            name: meta.name.clone(),
+            namespace: namespace.to_owned(),
+            resource_version: "1".to_owned(),
+            labels: meta.labels.clone(),
+            annotations: meta.annotations.clone(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: Default::default(),
+            merge: None,
+        },
+        spec: spec.clone(),
+        status: T::initial_status(meta).expect("initial status"),
+    }
+}
 
 fn mint() -> FlotillaRecipes {
     FlotillaRecipes::new("flotilla")
@@ -1760,48 +1783,38 @@ fn live_role_carries_its_attempts_vessel_attention() {
 fn replicated_subjects_publish_entities_edges_and_reference_labels() {
     use flotilla_protocol::{Relationship, RepositoryAlias, Subject, SubjectKind};
     use flotilla_resources::{ChangeRequest, ChangeRequestSpec, Forge, ForgeKind, ForgeSpec, InputMeta};
-    use flotilla_store::ResourceBackend;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let record = runtime.block_on(async {
-        backend
-            .using::<ChangeRequest>("flotilla")
-            .create(
-                &InputMeta::builder().name("cr-42".into()).build(),
-                &ChangeRequestSpec::builder()
-                    .service("github".into())
-                    .scope("org/flotilla".into())
-                    .number(42)
-                    .observing_authority("kiwi".into())
-                    .build(),
-            )
-            .await
-            .expect("record")
-    });
-    let forges = runtime.block_on(async {
+    let record = {
+        object::<ChangeRequest>(
+            "flotilla",
+            &InputMeta::builder().name("cr-42".into()).build(),
+            &ChangeRequestSpec::builder()
+                .service("github".into())
+                .scope("org/flotilla".into())
+                .number(42)
+                .observing_authority("kiwi".into())
+                .build(),
+        )
+    };
+    let forges = {
         let mut forges = Vec::new();
         // Independently authored legacy input may still overlap after federation.
         // The exact Forge ID must win, irrespective of input order.
         for id in ["aaa", "github"] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let object = backend
-                .using::<Forge>("flotilla")
-                .create(
-                    &InputMeta::builder().name(id.into()).build(),
-                    &ForgeSpec::builder()
-                        .forge_id(id.into())
-                        .kind(ForgeKind::Github)
-                        .hosts(["github.com".into(), "github".into()].into_iter().collect())
-                        .https_url("https://github.com".into())
-                        .git_ssh_host("github.com".into())
-                        .build(),
-                )
-                .await
-                .expect("forge");
+            let object = object::<Forge>(
+                "flotilla",
+                &InputMeta::builder().name(id.into()).build(),
+                &ForgeSpec::builder()
+                    .forge_id(id.into())
+                    .kind(ForgeKind::Github)
+                    .hosts(["github.com".into(), "github".into()].into_iter().collect())
+                    .https_url("https://github.com".into())
+                    .git_ssh_host("github.com".into())
+                    .build(),
+            );
             forges.push(object);
         }
         forges
-    });
+    };
     let source = IssueSource { service: "github".into(), scope: "org/flotilla".into() };
     let subject = Subject { kind: SubjectKind::ChangeRequest, source: source.clone(), id: "42".into() };
     let mut convoy = ConvoyRow::builder()
@@ -1855,22 +1868,16 @@ fn replicated_subjects_publish_entities_edges_and_reference_labels() {
 fn subject_window_and_successive_role_attempts_exclude_unlinked_records() {
     use flotilla_protocol::{Relationship, Subject, SubjectKind};
     use flotilla_resources::{ChangeRequest, ChangeRequestSpec, InputMeta};
-    use flotilla_store::ResourceBackend;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let mut record = runtime
-        .block_on(
-            backend.using::<ChangeRequest>("flotilla").create(
-                &InputMeta::builder().name("cr-42".into()).build(),
-                &ChangeRequestSpec::builder()
-                    .service("github.com".into())
-                    .scope("org/flotilla".into())
-                    .number(42)
-                    .observing_authority("kiwi".into())
-                    .build(),
-            ),
-        )
-        .expect("record");
+    let mut record = object::<ChangeRequest>(
+        "flotilla",
+        &InputMeta::builder().name("cr-42".into()).build(),
+        &ChangeRequestSpec::builder()
+            .service("github.com".into())
+            .scope("org/flotilla".into())
+            .number(42)
+            .observing_authority("kiwi".into())
+            .build(),
+    );
     let now = "2026-10-02T12:00:00Z".parse().expect("time");
     record.status = Some(ChangeRequestStatus {
         title: Observation::known("ship it".into(), now),
@@ -2001,23 +2008,18 @@ fn standing_attempt_edges_and_crew_sessions_survive_re_admission() {
     assert!(facts.unset.contains(&"flotilla.role.crew_sessions".into()));
 }
 
-#[tokio::test]
-async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo_graph() {
-    use flotilla_protocol::{NodeId, ReferenceContext, Relationship, RepositoryAlias, Subject, SubjectKind};
+#[test]
+fn declared_and_discovered_subjects_publish_one_multi_repo_graph() {
+    use flotilla_protocol::{ReferenceContext, Relationship, RepositoryAlias, Subject, SubjectKind};
     use flotilla_resources::{
         convoy_subject_rows, ChangeRequest, ChangeRequestSpec, Convoy, ConvoySpec, ConvoyStatus, DeclaredSubject, Forge, ForgeKind,
         ForgeSpec, InputMeta, Issue, IssueSpec, IssueStatus, ObservedIssueState, Resource, ResourceObject, SubjectDiscoverySource,
-        WatchEvent,
     };
-    use flotilla_store::ResourceBackend;
-    async fn create<T: Resource>(backend: &ResourceBackend, name: &str, spec: &T::Spec) -> ResourceObject<T> {
-        backend.using::<T>("flotilla").create(&InputMeta::builder().name(name.into()).build(), spec).await.expect("create fixture")
+    fn create<T: Resource>(name: &str, spec: &T::Spec) -> ResourceObject<T> {
+        object::<T>("flotilla", &InputMeta::builder().name(name.into()).build(), spec)
     }
-    let author = ResourceBackend::new(InMemoryBackend::default());
-    let replica = ResourceBackend::new(InMemoryBackend::default());
     let now = "2026-10-02T12:00:00Z".parse().expect("time");
     let gh = create::<Forge>(
-        &author,
         "github",
         &ForgeSpec::builder()
             .forge_id("github".into())
@@ -2026,10 +2028,8 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
             .https_url("https://github.com".into())
             .git_ssh_host("github.com".into())
             .build(),
-    )
-    .await;
+    );
     let lab = create::<Forge>(
-        &author,
         "lab",
         &ForgeSpec::builder()
             .forge_id("lab".into())
@@ -2038,8 +2038,7 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
             .https_url("https://forge.example/git/".into())
             .git_ssh_host("forge.example".into())
             .build(),
-    )
-    .await;
+    );
     let first_source = IssueSource { service: "github.com".into(), scope: "org/flotilla".into() };
     let second_source = IssueSource { service: "lab".into(), scope: "team/cleat".into() };
     let first = Subject { kind: SubjectKind::ChangeRequest, source: first_source.clone(), id: "42".into() };
@@ -2065,8 +2064,7 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
     };
     let mut requests = Vec::new();
     for (name, subject) in [("first", &first), ("second", &second)] {
-        let record = create::<ChangeRequest>(
-            &author,
+        let mut record = create::<ChangeRequest>(
             name,
             &ChangeRequestSpec::builder()
                 .service(subject.source.service.clone())
@@ -2074,8 +2072,7 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
                 .number(subject.id.parse().expect("number"))
                 .observing_authority("kiwi".into())
                 .build(),
-        )
-        .await;
+        );
         let status = ChangeRequestStatus {
             title: Observation::known(format!("Ship {name}"), now),
             author: Observation::known("alice".into(), now),
@@ -2087,53 +2084,21 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
             review_decision: Observation::known(ObservedReviewDecision::Approved, now),
             review_requested_from_owner: Observation::known(true, now),
         };
-        let record = author
-            .using::<ChangeRequest>("flotilla")
-            .update_status(name, &record.metadata.resource_version, &status)
-            .await
-            .expect("observe request");
-        replica
-            .replica_writer::<ChangeRequest>(NodeId::new("kiwi"), "flotilla")
-            .apply(WatchEvent::Added(record.clone()), now)
-            .await
-            .expect("replicate request");
+        record.status = Some(status);
         requests.push(record);
     }
-    let issue_record = create::<Issue>(
-        &author,
+    let mut issue_record = create::<Issue>(
         "issue",
         &IssueSpec::builder().service("lab".into()).scope("team/cleat".into()).number(7).observing_authority("kiwi".into()).build(),
-    )
-    .await;
-    let issue_record = author
-        .using::<Issue>("flotilla")
-        .update_status(
-            "issue",
-            &issue_record.metadata.resource_version,
-            &IssueStatus {
-                title: Observation::known("Make it work".into(), now),
-                assignees: Observation::known(vec!["alice".into()], now),
-                state: Observation::known(ObservedIssueState::Open, now),
-                labels: Observation::known(vec!["ready".into()], now),
-                updated_at: Observation::known(now, now),
-            },
-        )
-        .await
-        .expect("observe issue");
-    replica
-        .replica_writer::<Issue>(NodeId::new("kiwi"), "flotilla")
-        .apply(WatchEvent::Added(issue_record.clone()), now)
-        .await
-        .expect("replicate issue");
-    for forge in [&gh, &lab] {
-        replica
-            .replica_writer::<Forge>(NodeId::new("kiwi"), "flotilla")
-            .apply(WatchEvent::Added(forge.clone()), now)
-            .await
-            .expect("replicate forge");
-    }
-    let convoy = create::<Convoy>(
-        &author,
+    );
+    issue_record.status = Some(IssueStatus {
+        title: Observation::known("Make it work".into(), now),
+        assignees: Observation::known(vec!["alice".into()], now),
+        state: Observation::known(ObservedIssueState::Open, now),
+        labels: Observation::known(vec!["ready".into()], now),
+        updated_at: Observation::known(now, now),
+    });
+    let mut convoy = create::<Convoy>(
         "ship-it",
         &ConvoySpec::builder()
             .workflow_ref("dev".into())
@@ -2143,36 +2108,21 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
                 DeclaredSubject { subject: issue.clone(), relationship: Relationship::WorksOn, issue: None, change_request: None },
             ])
             .build(),
-    )
-    .await;
+    );
     let mut status = ConvoyStatus { phase: flotilla_resources::ConvoyPhase::Active, ..Default::default() };
     status.discover_subject(first, Relationship::Produces, SubjectDiscoverySource::Claim, now);
     status.discover_subject(second, Relationship::Produces, SubjectDiscoverySource::Branch, now);
-    let convoy = author
-        .using::<Convoy>("flotilla")
-        .update_status("ship-it", &convoy.metadata.resource_version, &status)
-        .await
-        .expect("discover subjects");
-    replica
-        .replica_writer::<Convoy>(NodeId::new("kiwi"), "flotilla")
-        .apply(WatchEvent::Added(convoy.clone()), now)
-        .await
-        .expect("replicate convoy");
-    let project = |convoy: &ResourceObject<Convoy>, observations: &SubjectCatalogInput| {
-        let rows = [ConvoyRow::builder()
-            .home(convoy_ref("flotilla", "ship-it").host.clone().expect("test convoy is homed"))
-            .resource(convoy_ref("flotilla", "ship-it"))
-            .name("ship-it")
-            .workflow_ref("dev")
-            .phase(ConvoyPhase::Active)
-            .project_ref("project/dev/platform")
-            .subjects(convoy_subject_rows(convoy, &references))
-            .build()];
-        let mut input = catalog_input(&rows);
-        input.subjects = Some(observations);
-        project_catalog(&input, &mint())
-    };
-    let local_observations = SubjectCatalogInput {
+    convoy.status = Some(status);
+    let rows = [ConvoyRow::builder()
+        .home(convoy_ref("flotilla", "ship-it").host.clone().expect("test convoy is homed"))
+        .resource(convoy_ref("flotilla", "ship-it"))
+        .name("ship-it")
+        .workflow_ref("dev")
+        .phase(ConvoyPhase::Active)
+        .project_ref("project/dev/platform")
+        .subjects(convoy_subject_rows(&convoy, &references))
+        .build()];
+    let observations = SubjectCatalogInput {
         change_requests: requests,
         issues: vec![issue_record],
         forges: vec![gh, lab],
@@ -2180,49 +2130,15 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
         now: Some(now),
         ..Default::default()
     };
-    let remote_observations = SubjectCatalogInput {
-        change_requests: replica
-            .including_replicas::<ChangeRequest>("flotilla")
-            .list()
-            .await
-            .expect("replicated requests")
-            .items
-            .into_iter()
-            .map(|item| item.object)
-            .collect(),
-        issues: replica
-            .including_replicas::<Issue>("flotilla")
-            .list()
-            .await
-            .expect("replicated issues")
-            .items
-            .into_iter()
-            .map(|item| item.object)
-            .collect(),
-        forges: replica
-            .including_replicas::<Forge>("flotilla")
-            .list()
-            .await
-            .expect("replicated forges")
-            .items
-            .into_iter()
-            .map(|item| item.object)
-            .collect(),
-        references: references.clone(),
-        now: Some(now),
-        ..Default::default()
-    };
-    let remote_convoy = replica.including_replicas::<Convoy>("flotilla").get("ship-it").await.expect("replicated convoy").object;
-    let local = project(&convoy, &local_observations);
-    assert_eq!(local, project(&remote_convoy, &remote_observations));
-    let patches = local.reassert_patches();
+    let mut input = catalog_input(&rows);
+    input.subjects = Some(&observations);
+    let patches = project_catalog(&input, &mint()).reassert_patches();
     let convoy = find_entity(&patches, &entity::convoy("kiwi", "ship-it").expect("valid address"));
     assert_eq!(
         convoy.set["flotilla.subject.produces"].value,
         MetadataValue::EntityRefs(vec![cr_entity("github.com", "org/flotilla", "42"), cr_entity("lab", "team/cleat", "281")])
     );
     let first = find_entity(&patches, &cr_entity("github.com", "org/flotilla", "42"));
-    // Replicated subjects join the same shared project on every host.
     assert_eq!(text(first, SEGMENT_PROJECT), "project:platform");
     assert_eq!(text(first, KEY_DISPLAY_LABEL), "flotilla/c!42");
     assert_eq!(text(first, "flotilla.change_request.title"), "Ship first");
@@ -2250,7 +2166,6 @@ async fn replicated_declared_and_discovered_subjects_publish_the_same_multi_repo
 fn subject_project_is_unambiguous(tc: hegel::TestCase) {
     use flotilla_protocol::{result_set::ConvoySubjectRow, Relationship, Subject, SubjectKind};
     use flotilla_resources::{ChangeRequest, ChangeRequestSpec, InputMeta, Issue, IssueSpec};
-    use flotilla_store::ResourceBackend;
     use hegel::generators as gs;
 
     // Empty through repeated and conflicting projects, missing project refs,
@@ -2263,39 +2178,31 @@ fn subject_project_is_unambiguous(tc: hegel::TestCase) {
         Subject { kind: SubjectKind::ChangeRequest, source: source.clone(), id: "42".into() },
         Subject { kind: SubjectKind::Issue, source: source.clone(), id: "42".into() },
     ];
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let observations = runtime.block_on(async {
+    let observations = {
         SubjectCatalogInput {
-            change_requests: vec![backend
-                .using::<ChangeRequest>("dev")
-                .create(
-                    &InputMeta::builder().name("cr".into()).build(),
-                    &ChangeRequestSpec::builder()
-                        .service("github".into())
-                        .scope("org/repo".into())
-                        .number(42)
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("request")],
-            issues: vec![backend
-                .using::<Issue>("dev")
-                .create(
-                    &InputMeta::builder().name("issue".into()).build(),
-                    &IssueSpec::builder()
-                        .service("github".into())
-                        .scope("org/repo".into())
-                        .number(42)
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("issue")],
+            change_requests: vec![object::<ChangeRequest>(
+                "dev",
+                &InputMeta::builder().name("cr".into()).build(),
+                &ChangeRequestSpec::builder()
+                    .service("github".into())
+                    .scope("org/repo".into())
+                    .number(42)
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
+            issues: vec![object::<Issue>(
+                "dev",
+                &InputMeta::builder().name("issue".into()).build(),
+                &IssueSpec::builder()
+                    .service("github".into())
+                    .scope("org/repo".into())
+                    .number(42)
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
             ..Default::default()
         }
-    });
+    };
     let mut expected = std::collections::BTreeSet::new();
     let mut convoys = Vec::new();
     for index in 0..count {
@@ -2394,7 +2301,6 @@ fn subject_project_is_unambiguous(tc: hegel::TestCase) {
 fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
     use flotilla_protocol::Relationship;
     use flotilla_resources::{select_change_requests, ChangeRequest, ChangeRequestSpec, ChangeRequestSubjectHistory, InputMeta};
-    use flotilla_store::ResourceBackend;
     use hegel::generators as gs;
 
     // Cover empty/single/many records, equal and unequal timestamps, multiple
@@ -2402,8 +2308,6 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
     let offset = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
     let now: Timestamp = "2026-10-02T12:00:00Z".parse().expect("time");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
     let mut records = Vec::new();
     let mut expected = BTreeMap::new();
     for index in 0..count {
@@ -2421,27 +2325,24 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
         } else {
             format!("duplicate-{index}")
         };
-        let mut record = runtime
-            .block_on(
-                backend.using::<ChangeRequest>("dev").create(
-                    &InputMeta::builder().name(name.clone()).build(),
-                    &ChangeRequestSpec::builder()
-                        .service("github".into())
-                        .scope("org/repo".into())
-                        .number(number)
-                        .observing_authority(authority.clone())
-                        .subject_of(vec![ChangeRequestSubjectHistory::builder()
-                            .namespace("dev".into())
-                            .convoy(format!("convoy-{index}"))
-                            .origin("kiwi".into())
-                            .relationship(Relationship::Produces)
-                            .role("coder".into())
-                            .last_seen(now)
-                            .build()])
-                        .build(),
-                ),
-            )
-            .expect("record");
+        let mut record = object::<ChangeRequest>(
+            "dev",
+            &InputMeta::builder().name(name.clone()).build(),
+            &ChangeRequestSpec::builder()
+                .service("github".into())
+                .scope("org/repo".into())
+                .number(number)
+                .observing_authority(authority.clone())
+                .subject_of(vec![ChangeRequestSubjectHistory::builder()
+                    .namespace("dev".into())
+                    .convoy(format!("convoy-{index}"))
+                    .origin("kiwi".into())
+                    .relationship(Relationship::Produces)
+                    .role("coder".into())
+                    .last_seen(now)
+                    .build()])
+                .build(),
+        );
         let at = now + std::time::Duration::from_secs(stamp as u64);
         record.status = Some(ChangeRequestStatus {
             title: if known { Observation::known(name.clone(), at) } else { Observation::unknown(at) },
@@ -2551,31 +2452,25 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
 fn orphaned_request_keeps_departed_convoy_edge_until_terminal() {
     use flotilla_protocol::Relationship;
     use flotilla_resources::{ChangeRequest, ChangeRequestSpec, ChangeRequestSubjectHistory, InputMeta};
-    use flotilla_store::ResourceBackend;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
     let now = "2026-10-02T12:00:00Z".parse().expect("time");
-    let mut record = runtime
-        .block_on(
-            backend.using::<ChangeRequest>("dev").create(
-                &InputMeta::builder().name("noncanonical".into()).build(),
-                &ChangeRequestSpec::builder()
-                    .service("github".into())
-                    .scope("org/repo".into())
-                    .number(42)
-                    .observing_authority("node".into())
-                    .subject_of(vec![ChangeRequestSubjectHistory::builder()
-                        .namespace("dev".into())
-                        .convoy("departed".into())
-                        .origin("kiwi".into())
-                        .relationship(Relationship::Produces)
-                        .role("coder".into())
-                        .last_seen(now)
-                        .build()])
-                    .build(),
-            ),
-        )
-        .expect("record");
+    let mut record = object::<ChangeRequest>(
+        "dev",
+        &InputMeta::builder().name("noncanonical".into()).build(),
+        &ChangeRequestSpec::builder()
+            .service("github".into())
+            .scope("org/repo".into())
+            .number(42)
+            .observing_authority("node".into())
+            .subject_of(vec![ChangeRequestSubjectHistory::builder()
+                .namespace("dev".into())
+                .convoy("departed".into())
+                .origin("kiwi".into())
+                .relationship(Relationship::Produces)
+                .role("coder".into())
+                .last_seen(now)
+                .build()])
+            .build(),
+    );
     let cr = cr_entity("github", "org/repo", "42");
     for state in [
         ObservedChangeRequestState::Open,
@@ -2618,7 +2513,6 @@ fn orphaned_request_keeps_departed_convoy_edge_until_terminal() {
 fn builtin_github_forge_resolves_subjects(tc: hegel::TestCase) {
     use flotilla_protocol::{result_set::ConvoySubjectRow, Relationship, Subject, SubjectKind};
     use flotilla_resources::{ChangeRequestSpec, ForgeKind, ForgeSpec, InputMeta, IssueSpec};
-    use flotilla_store::ResourceBackend;
     use hegel::generators as gs;
 
     // Cover absent, unrelated, installation-URL and host-alias
@@ -2637,39 +2531,31 @@ fn builtin_github_forge_resolves_subjects(tc: hegel::TestCase) {
     }
     let mode = [Coverage::Absent, Coverage::Unrelated, Coverage::InstallationUrl, Coverage::HostAlias]
         [tc.draw(gs::integers::<usize>().min_value(0).max_value(3))];
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let mut observations = runtime.block_on(async {
+    let mut observations = {
         SubjectCatalogInput {
-            change_requests: vec![backend
-                .using::<ChangeRequest>("dev")
-                .create(
-                    &InputMeta::builder().name("cr".into()).build(),
-                    &ChangeRequestSpec::builder()
-                        .service("github.com".into())
-                        .scope("org/repo".into())
-                        .number(number.into())
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("change request")],
-            issues: vec![backend
-                .using::<Issue>("dev")
-                .create(
-                    &InputMeta::builder().name("issue".into()).build(),
-                    &IssueSpec::builder()
-                        .service("github.com".into())
-                        .scope("org/repo".into())
-                        .number(number.into())
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("issue")],
+            change_requests: vec![object::<ChangeRequest>(
+                "dev",
+                &InputMeta::builder().name("cr".into()).build(),
+                &ChangeRequestSpec::builder()
+                    .service("github.com".into())
+                    .scope("org/repo".into())
+                    .number(number.into())
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
+            issues: vec![object::<Issue>(
+                "dev",
+                &InputMeta::builder().name("issue".into()).build(),
+                &IssueSpec::builder()
+                    .service("github.com".into())
+                    .scope("org/repo".into())
+                    .number(number.into())
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
             ..Default::default()
         }
-    });
+    };
     let source = IssueSource { service: "github.com".into(), scope: "org/repo".into() };
     let subjects = [
         Subject { kind: SubjectKind::ChangeRequest, source: source.clone(), id: number.to_string() },
@@ -2711,22 +2597,19 @@ fn builtin_github_forge_resolves_subjects(tc: hegel::TestCase) {
         Coverage::HostAlias => Some(("declared", "https://declared.example", "github.com", ForgeKind::Forgejo)),
     };
     if let Some((id, url, host, kind)) = declaration {
-        observations.forges.push(runtime.block_on(async {
-            backend
-                .using::<Forge>("dev")
-                .create(
-                    &InputMeta::builder().name(id.into()).build(),
-                    &ForgeSpec::builder()
-                        .forge_id(id.into())
-                        .kind(kind)
-                        .hosts([host.into()].into_iter().collect())
-                        .https_url(url.into())
-                        .git_ssh_host(host.into())
-                        .build(),
-                )
-                .await
-                .expect("forge")
-        }));
+        observations.forges.push({
+            object::<Forge>(
+                "dev",
+                &InputMeta::builder().name(id.into()).build(),
+                &ForgeSpec::builder()
+                    .forge_id(id.into())
+                    .kind(kind)
+                    .hosts([host.into()].into_iter().collect())
+                    .https_url(url.into())
+                    .git_ssh_host(host.into())
+                    .build(),
+            )
+        });
     }
     let catalog = build(&observations);
     let patches = catalog.reassert_patches();
@@ -2764,9 +2647,6 @@ fn builtin_github_forge_resolves_subjects(tc: hegel::TestCase) {
     if matches!(mode, Coverage::InstallationUrl | Coverage::HostAlias) {
         find_entity(&patches, &EntityRef::new("forge", "forge:declared"));
     }
-    // Projection never creates a Forge resource for the fallback.
-    let stored = runtime.block_on(backend.using::<Forge>("dev").list()).expect("stored forges");
-    assert_eq!(stored.items.len(), usize::from(!matches!(mode, Coverage::Absent)), "{mode:?}");
 }
 
 // #1961: PM facts keep Active lifecycle, structured blockers and attachment
@@ -3323,7 +3203,6 @@ async fn convoy_inbox_facts_are_raw_and_retractable() {
         Artifact, ArtifactSpec, Convoy, ConvoyAttention, ConvoySpec, ConvoyStatus, InputMeta, Message, MessagePhase, MessageRelation,
         MessageSpec, MessageStatus,
     };
-    use flotilla_store::ResourceBackend;
     let phases = [
         MessagePhase::Accepted,
         MessagePhase::WaitingOnReferences,
@@ -3347,15 +3226,11 @@ async fn convoy_inbox_facts_are_raw_and_retractable() {
         }
     }
     for (held, ledger, waiting_reason, phase) in cases {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let mut convoy = backend
-            .using::<Convoy>("dev")
-            .create(
-                &InputMeta::builder().name("inbox".into()).build(),
-                &ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("dev".into()).build(),
-            )
-            .await
-            .expect("convoy");
+        let mut convoy = object::<Convoy>(
+            "dev",
+            &InputMeta::builder().name("inbox".into()).build(),
+            &ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("dev".into()).build(),
+        );
         let mut status = ConvoyStatus::default();
         let workflow = flotilla_resources::single_agent_workflow_spec();
         status.workflow_snapshot = Some(flotilla_resources::WorkflowSnapshot {
@@ -3392,40 +3267,34 @@ async fn convoy_inbox_facts_are_raw_and_retractable() {
         let now: Timestamp = "2026-10-07T12:00:00Z".parse().expect("time");
         if ledger {
             for (name, at) in [("older", now - std::time::Duration::from_secs(1)), ("latest", now)] {
-                let artifact = backend
-                    .using::<Artifact>("dev")
-                    .create(
-                        &InputMeta::builder().name(name.into()).build(),
-                        &ArtifactSpec::builder()
-                            .convoy("inbox".into())
-                            .producer("coder".into())
-                            .kind("decision-ledger".into())
-                            .subject("inbox".into())
-                            .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
-                            .size(1)
-                            .media_type("text/markdown".into())
-                            .recorded_at(at)
-                            .expires_at(now + std::time::Duration::from_secs(86400))
-                            .build(),
-                    )
-                    .await
-                    .expect("artifact");
+                let artifact = object::<Artifact>(
+                    "dev",
+                    &InputMeta::builder().name(name.into()).build(),
+                    &ArtifactSpec::builder()
+                        .convoy("inbox".into())
+                        .producer("coder".into())
+                        .kind("decision-ledger".into())
+                        .subject("inbox".into())
+                        .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
+                        .size(1)
+                        .media_type("text/markdown".into())
+                        .recorded_at(at)
+                        .expires_at(now + std::time::Duration::from_secs(86400))
+                        .build(),
+                );
                 records.artifacts.insert(0, artifact);
             }
         }
-        let mut message = backend
-            .using::<Message>("dev")
-            .create(
-                &InputMeta::builder().name("signal".into()).build(),
-                &MessageSpec::builder()
-                    .sender("system:test".into())
-                    .receiver("p/inbox/work/coder".into())
-                    .relation(MessageRelation::System)
-                    .body("held".into())
-                    .build(),
-            )
-            .await
-            .expect("message");
+        let mut message = object::<Message>(
+            "dev",
+            &InputMeta::builder().name("signal".into()).build(),
+            &MessageSpec::builder()
+                .sender("system:test".into())
+                .receiver("p/inbox/work/coder".into())
+                .relation(MessageRelation::System)
+                .body("held".into())
+                .build(),
+        );
         message.status = Some(MessageStatus { phase, reason: waiting_reason.then(|| "raw reason".into()), ..Default::default() });
         records.messages.push(message.clone());
         message.metadata.namespace = "other".into();

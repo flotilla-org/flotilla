@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use flotilla_admission::repository_inspection::RepositoryInspector;
 use flotilla_charter::charter_store::{LayerDirectorySnapshot, PROJECT_IMAGE_LAYER_PATH, PROJECT_IMAGE_MANAGER};
 use flotilla_core::in_process::check_image;
+use flotilla_core::in_process::ImageCheckReads;
 use flotilla_core::in_process::ImageCheckSources;
 use flotilla_core::repository_inspection::GitRepositoryInspector;
 use flotilla_discovery_testkit::test_vcs_resolver;
@@ -19,17 +20,17 @@ use flotilla_protocol::image_check::{ImageBuildReportPhase, ImageCheckAgentSourc
 use flotilla_protocol::{EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, ProcessCommandRunner};
 use flotilla_provisioning::engine::image_build_actuator::build_log_name;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     image_build_records::ImageBuildRecords, parse_layer_directory, resolve_image, CharterSource, Host, HostSpec, HostStatus,
     ImageBuildCapacity, ImageBuildFailureClass, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageProbeOutcome,
     ImageRequest, ImageSelection, InputMeta, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, Repository,
     RepositorySpec, RepositoryStatus, MANAGED_BY_LABEL,
 };
-use flotilla_store::ResourceBackend;
 
 use flotilla_provisioning_testkit::{
     image_build::{builder, Behaviour, BuildService, Builder, Materials, HOST, NS},
-    EngineBackend,
+    EngineReads,
 };
 
 const PROJECT: &str = "app";
@@ -90,19 +91,23 @@ fn project_layer_files(version: &str, fragment: &str) -> BTreeMap<String, Vec<u8
     ])
 }
 
-async fn apply_layer(backend: &ResourceBackend, layer: &ImageLayerSpec, labels: BTreeMap<String, String>) {
-    backend
-        .definitions::<ImageLayer>(NS)
-        .apply(&InputMeta::builder().name(layer.resource_name()).labels(labels).build(), &layer.clone().into())
+async fn apply_layer(resources: &ResourceReads, layer: &ImageLayerSpec, labels: BTreeMap<String, String>) {
+    resources
+        .keyed::<ImageLayer>()
+        .apply(
+            NS,
+            flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name(layer.resource_name()).labels(labels).build()),
+            layer.clone().into(),
+        )
         .await
         .expect("layer");
 }
 
 /// The builder host as admission reads it: amd64, building locally.
-async fn host(backend: &ResourceBackend, architecture: &str, capacity: Option<ImageBuildCapacity>) {
-    let hosts = backend.using::<Host>(NS);
+async fn host(resources: &ResourceReads, architecture: &str, capacity: Option<ImageBuildCapacity>) {
+    let hosts = resources.listed::<Host>();
     let obj = hosts
-        .create(&InputMeta::builder().name(HOST.into()).build(), &HostSpec { image_build_capacity: capacity, ..Default::default() })
+        .create(NS, &InputMeta::builder().name(HOST.into()).build(), HostSpec { image_build_capacity: capacity, ..Default::default() })
         .await
         .expect("host");
     let status = HostStatus::builder()
@@ -116,26 +121,27 @@ async fn host(backend: &ResourceBackend, architecture: &str, capacity: Option<Im
                 .build(),
         )
         .build();
-    hosts.update_status(HOST, &obj.metadata.resource_version, &status).await.expect("host status");
+    hosts.set_status(NS, HOST, &obj.metadata.resource_version, &status).await.expect("host status");
 }
 
 /// A project whose primary repository's default branch carries layer 1.0
 /// (already synced), selecting `rust` over a stdlib catalogue with one
 /// harness, on a single amd64 host that builds locally. Its builder is idle
 /// until a test runs it.
-async fn fixture() -> (EngineBackend, Arc<Branches>, Builder) {
+async fn fixture() -> (EngineReads, Arc<Branches>, Builder) {
     // The builder's own engine: its Host is written at its home.
-    let backend = EngineBackend::open_in(HOST, NS);
-    host(&backend, "x86_64", builder(1)).await;
+    let resources = EngineReads::open_in(HOST, NS);
+    host(&resources, "x86_64", builder(1)).await;
     let repository = RepositorySpec::remote(REPO).expect("repository");
-    let created = backend
-        .using::<Repository>(NS)
-        .create(&InputMeta::builder().name(repository.key().0.clone()).build(), &repository)
+    let created = resources
+        .keyed::<Repository>()
+        .create(NS, &InputMeta::builder().name(repository.key().0.clone()).build(), repository.clone())
         .await
         .expect("repository");
-    backend
-        .using::<Repository>(NS)
-        .update_status(
+    resources
+        .keyed::<Repository>()
+        .set_status(
+            NS,
             &created.metadata.name,
             &created.metadata.resource_version,
             &RepositoryStatus { default_branch: Some("main".into()), ..Default::default() },
@@ -154,7 +160,7 @@ async fn fixture() -> (EngineBackend, Arc<Branches>, Builder) {
             (flotilla_resources::definition_provenance::BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "declared".to_string()),
         ]))
         .build();
-    backend.using::<Project>(NS).create(&meta, &project).await.expect("project");
+    resources.keyed::<Project>().create(NS, &meta, project).await.expect("project");
 
     for layer in [
         shared("base-ubuntu-24.04", ImageLayerTier::Base, &[]),
@@ -162,38 +168,41 @@ async fn fixture() -> (EngineBackend, Arc<Branches>, Builder) {
         shared("harness-codex", ImageLayerTier::AgentRuntime, &["harness:codex"]),
         shared("crew-utilities", ImageLayerTier::AgentRuntime, &["crew:utilities"]),
     ] {
-        apply_layer(&backend, &layer, BTreeMap::new()).await;
+        apply_layer(&resources, &layer, BTreeMap::new()).await;
     }
     let main = project_layer_files("1.0", "RUN app-install");
     let synced = parse_layer_directory(&main, ImageLayerSource::Project, Some(PROJECT)).expect("main layer");
     // The project's layer as its image sync wrote it: managed for the project, from the commit it read.
-    backend
-        .definitions::<ImageLayer>(NS)
+    resources
+        .keyed::<ImageLayer>()
         .apply(
-            &InputMeta::builder()
-                .name(synced.resource_name())
-                .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]))
-                .annotations(BTreeMap::from([
-                    (flotilla_resources::definition_provenance::MATERIALIZED_PROJECT_ANNOTATION.to_string(), PROJECT.to_string()),
-                    (flotilla_resources::definition_provenance::SOURCE_COMMIT_ANNOTATION.to_string(), "synced".to_string()),
-                ]))
-                .build(),
-            &synced.clone().into(),
+            NS,
+            flotilla_store::kind_ports::ApplyMeta::of(
+                &InputMeta::builder()
+                    .name(synced.resource_name())
+                    .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]))
+                    .annotations(BTreeMap::from([
+                        (flotilla_resources::definition_provenance::MATERIALIZED_PROJECT_ANNOTATION.to_string(), PROJECT.to_string()),
+                        (flotilla_resources::definition_provenance::SOURCE_COMMIT_ANNOTATION.to_string(), "synced".to_string()),
+                    ]))
+                    .build(),
+            ),
+            synced.clone().into(),
         )
         .await
         .expect("project layer");
     let branches = Arc::new(Branches::default());
     branches.layers.lock().expect("layers").insert("main".into(), main);
     let builder = Builder::idle("amd64", builder(1), BuildService::new(Behaviour::Succeed), Arc::new(Materials::default()));
-    (backend, branches, builder)
+    (resources, branches, builder)
 }
 
 fn request(git_ref: &str) -> ImageCheckRequest {
     ImageCheckRequest::builder().project(PROJECT.into()).git_ref(git_ref.into()).build()
 }
 
-async fn check(backend: &ResourceBackend, branches: &Branches, builder: &Builder, request: &ImageCheckRequest) -> ImageCheckReport {
-    check_image(backend, NS, HOST, branches, request, builder.reads.clone()).await.expect("check")
+async fn check(resources: &ResourceReads, branches: &Branches, builder: &Builder, request: &ImageCheckRequest) -> ImageCheckReport {
+    check_image(&ImageCheckReads::of(resources), NS, HOST, branches, request, builder.reads.clone()).await.expect("check")
 }
 
 /// Runs the builder over every build demanded so far and waits for `name` to settle.
@@ -219,12 +228,12 @@ struct ImageCheckBuild {
 // through the build service, reported per layer.
 #[tokio::test]
 async fn a_branch_layer_change_builds_a_new_identity() {
-    let (backend, branches, mut builder) = fixture().await;
+    let (resources, branches, mut builder) = fixture().await;
     branches.layers.lock().expect("layers").insert("feature/native".into(), project_layer_files("1.1", "RUN app-install --native"));
 
-    let main = check(&backend, &branches, &builder, &request("main")).await;
+    let main = check(&resources, &branches, &builder, &request("main")).await;
     let admitted = resolve_image(
-        &flotilla_admission::image_build::read_image_catalogue(&backend, NS).await.expect("catalogue"),
+        &flotilla_admission::image_build::read_image_catalogue(&*resources.listed::<ImageLayer>(), NS).await.expect("catalogue"),
         &ImageRequest::builder()
             .project(PROJECT.into())
             .selection(ImageSelection { base: None, layers: vec!["rust".into()] })
@@ -236,7 +245,7 @@ async fn a_branch_layer_change_builds_a_new_identity() {
     assert_eq!(main_build.identity, admitted.identity, "checking the default branch reproduces admission's identity");
     assert_eq!((main.agents.as_slice(), main.agents_from), (["codex".to_string()].as_slice(), ImageCheckAgentSource::DefaultWorkflow));
 
-    let feature = check(&backend, &branches, &builder, &request("feature/native")).await;
+    let feature = check(&resources, &branches, &builder, &request("feature/native")).await;
     assert_eq!(
         branches.reads.lock().expect("reads").last(),
         Some(&CharterSource::Repository { repo: REPO.into(), branch: "feature/native".into(), path: PROJECT_IMAGE_LAYER_PATH.into() }),
@@ -252,7 +261,7 @@ async fn a_branch_layer_change_builds_a_new_identity() {
     assert!(build.layers.iter().all(|layer| layer.probe == ImageProbeReport::Pending));
 
     let executed = execute(&mut builder, &build.name).await;
-    let built = check(&backend, &branches, &builder, &request("feature/native")).await;
+    let built = check(&resources, &branches, &builder, &request("feature/native")).await;
     assert!(built.reused);
     let built = built.build.expect("feature build");
     assert_eq!((built.phase, built.settled), (ImageBuildReportPhase::Built, true));
@@ -277,7 +286,7 @@ async fn a_branch_layer_change_builds_a_new_identity() {
 
     // A ref without `.flotilla/image/` composes no project layer, even
     // though the default branch's layer is synced.
-    let bare = check(&backend, &branches, &builder, &request("no-layer")).await;
+    let bare = check(&resources, &branches, &builder, &request("no-layer")).await;
     assert_eq!(bare.project_layer, None);
     assert!(bare.build.expect("bare build").layers.iter().all(|layer| layer.layer != "app-native"));
 }
@@ -287,9 +296,9 @@ async fn a_branch_layer_change_builds_a_new_identity() {
 // identity reuses that build and its result: nothing is retried.
 #[tokio::test]
 async fn a_recipe_failure_is_reported_per_layer_and_reused_on_recheck() {
-    let (backend, branches, mut builder) = fixture().await;
+    let (resources, branches, mut builder) = fixture().await;
     branches.layers.lock().expect("layers").insert("broken".into(), project_layer_files("1.2", "RUN false"));
-    let first = check(&backend, &branches, &builder, &request("broken")).await;
+    let first = check(&resources, &branches, &builder, &request("broken")).await;
     let name = first.build.expect("build").name;
     *builder.build_service.behaviour.lock().expect("behaviour") = Behaviour::Fail {
         class: ImageBuildFailureClass::Recipe,
@@ -303,7 +312,7 @@ async fn a_recipe_failure_is_reported_per_layer_and_reused_on_recheck() {
     };
     let executed = execute(&mut builder, &name).await;
 
-    let again = check(&backend, &branches, &builder, &request("broken")).await;
+    let again = check(&resources, &branches, &builder, &request("broken")).await;
     assert!(again.reused, "an identical identity reuses its build");
     assert!(again.failed());
     let report = again.build.expect("build");
@@ -332,9 +341,9 @@ async fn a_recipe_failure_is_reported_per_layer_and_reused_on_recheck() {
 // directory at the ref, and an unknown harness.
 #[tokio::test]
 async fn refusals_create_no_build() {
-    let (backend, branches, builder) = fixture().await;
+    let (resources, branches, builder) = fixture().await;
     for name in ["dup-a", "dup-b"] {
-        apply_layer(&backend, &shared(name, ImageLayerTier::Shared, &["toolchain:dup"]), BTreeMap::new()).await;
+        apply_layer(&resources, &shared(name, ImageLayerTier::Shared, &["toolchain:dup"]), BTreeMap::new()).await;
     }
     let mut invalid = project_layer_files("1.3", "RUN true");
     invalid.insert("Dockerfile.fragment".into(), b"FROM ubuntu\n".to_vec());
@@ -352,7 +361,7 @@ async fn refusals_create_no_build() {
         (ImageCheckRequest { agents: vec!["claude".into()], ..request("main") }, &[], "unresolvable image need `harness:claude`"),
     ];
     for (request, layers, message) in cases {
-        let report = check(&backend, &branches, &builder, &request).await;
+        let report = check(&resources, &branches, &builder, &request).await;
         assert!(report.failed() && report.build.is_none(), "{report:?}");
         let refusal =
             report.refusals.iter().find(|refusal| refusal.message.contains(message)).unwrap_or_else(|| panic!("{message}: {report:?}"));
@@ -361,7 +370,7 @@ async fn refusals_create_no_build() {
     assert!(builder.demands().is_empty(), "no refused check demands a build");
 
     // A duplicate provider the composition does not touch is not its refusal.
-    let unrelated = check(&backend, &branches, &builder, &request("main")).await;
+    let unrelated = check(&resources, &branches, &builder, &request("main")).await;
     assert!(unrelated.refusals.is_empty() && unrelated.build.is_some(), "{unrelated:?}");
 }
 
@@ -369,9 +378,9 @@ async fn refusals_create_no_build() {
 // architecture is refused before anything is created.
 #[tokio::test]
 async fn another_architecture_needs_the_fleet_image_cache() {
-    let (backend, branches, builder) = fixture().await;
+    let (resources, branches, builder) = fixture().await;
     let error = check_image(
-        &backend,
+        &ImageCheckReads::of(&resources),
         NS,
         HOST,
         &*branches,
@@ -417,7 +426,7 @@ async fn fixture_git(root: &std::path::Path, args: &[&str]) {
 // fetch-and-read the daemon uses.
 #[tokio::test]
 async fn a_missing_ref_is_an_error_not_an_absent_layer() {
-    let (backend, _, builder) = fixture().await;
+    let (resources, _, builder) = fixture().await;
     let repository = tempfile::tempdir().expect("repository");
     let cache = tempfile::tempdir().expect("cache");
     let root = repository.path();
@@ -438,17 +447,19 @@ async fn a_missing_ref_is_an_error_not_an_absent_layer() {
         repository: root.to_str().expect("repository path").to_string(),
     };
 
-    let main = check_image(&backend, NS, HOST, &sources, &request("main"), builder.reads.clone()).await.expect("main");
+    let main =
+        check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("main"), builder.reads.clone()).await.expect("main");
     assert_eq!(main.project_layer.as_deref(), Some("app-native@1.0"));
     assert!(main.revision.is_some());
 
-    let bare =
-        check_image(&backend, NS, HOST, &sources, &request("no-layer"), builder.reads.clone()).await.expect("a branch without a layer");
+    let bare = check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("no-layer"), builder.reads.clone())
+        .await
+        .expect("a branch without a layer");
     assert_eq!(bare.project_layer, None);
     assert!(bare.revision.is_none() && bare.refusals.is_empty() && bare.build.is_some(), "{bare:?}");
 
     let builds = builder.demands();
-    let error = check_image(&backend, NS, HOST, &sources, &request("no-such-branch"), builder.reads.clone())
+    let error = check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("no-such-branch"), builder.reads.clone())
         .await
         .expect_err("a missing ref is an error");
     assert!(error.contains(&format!("`{PROJECT_IMAGE_LAYER_PATH}/` at no-such-branch")), "{error}");

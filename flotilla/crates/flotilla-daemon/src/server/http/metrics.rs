@@ -238,12 +238,11 @@ mod tests {
         let mut discovery = flotilla_discovery_testkit::fake_discovery_with_host_directories(dir.path());
         let fleet = crate::dummy_fleet::install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery).unwrap().unwrap();
         let metrics = Arc::new(LoadMetrics::default());
-        let daemon = flotilla_core::in_process::InProcessDaemon::new_with_resource_backend(
+        let daemon = flotilla_core::in_process::InProcessDaemon::new(
             vec![],
             config.clone(),
             discovery,
             flotilla_protocol::HostName::new("metrics-host"),
-            crate::server::build_embedded_resource_backend(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
@@ -266,9 +265,9 @@ mod tests {
             .await;
         let forge = flotilla_dummy_fleet::catalog::forge(&fleet.config().forge_service_url);
         daemon
-            .resource_backend()
-            .using::<flotilla_resources::Forge>("flotilla")
-            .create(&flotilla_resources::InputMeta::builder().name(forge.forge_id.clone()).build(), &forge)
+            .resource_reads()
+            .keyed::<flotilla_resources::Forge>()
+            .create("flotilla", &flotilla_resources::InputMeta::builder().name(forge.forge_id.clone()).build(), forge.clone())
             .await
             .unwrap();
         // Run one real dummy crew before scraping, through the same catalog
@@ -279,41 +278,47 @@ mod tests {
             FleetDesignation, FleetDesignationSpec, FulfilmentKind, Host, InputMeta, Project, Repository, WorkflowTemplate,
             FLEET_DESIGNATION_NAME,
         };
-        let backend = daemon.resource_backend();
+        let reads = daemon.resource_reads();
         // The fleet is designated, as the dummy catalog designates it: a checkout's branch is
         // looked up through the fleet's forge observer role.
         let repository = catalog::repository(&forge).unwrap();
-        backend
-            .definitions::<Project>("flotilla")
-            .create(&InputMeta::builder().name(catalog::FLEET_PROJECT.into()).build(), &catalog::fleet_project(&repository))
+        reads
+            .keyed::<Project>()
+            .create("flotilla", &InputMeta::builder().name(catalog::FLEET_PROJECT.into()).build(), catalog::fleet_project(&repository))
             .await
             .unwrap();
-        backend
-            .definitions::<FleetDesignation>("flotilla")
+        reads
+            .keyed::<FleetDesignation>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+                FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
             )
             .await
             .unwrap();
-        let host = backend.clone().using::<Host>("flotilla").list().await.unwrap().items.remove(0);
-        let repositories = backend.clone().using::<Repository>("flotilla");
-        repositories.create(&InputMeta::builder().name(repository.key().to_string()).build(), &repository).await.unwrap();
-        backend
-            .clone()
-            .using::<FulfilmentKind>("flotilla")
-            .create(&InputMeta::builder().name(DUMMY_FULFILMENT_KIND.into()).build(), &catalog::fulfilment_kind(&host.metadata.name))
+        let host = reads.listed::<Host>().local("flotilla").await.unwrap().remove(0);
+        let repositories = reads.keyed::<Repository>();
+        repositories
+            .create("flotilla", &InputMeta::builder().name(repository.key().to_string()).build(), repository.clone())
             .await
             .unwrap();
-        backend
-            .clone()
-            .using::<WorkflowTemplate>("flotilla")
-            .create(&InputMeta::builder().name(CrewMix::Coder.workflow_name().into()).build(), &CrewMix::Coder.workflow(1))
+        reads
+            .keyed::<FulfilmentKind>()
+            .create(
+                "flotilla",
+                &InputMeta::builder().name(DUMMY_FULFILMENT_KIND.into()).build(),
+                catalog::fulfilment_kind(&host.metadata.name),
+            )
+            .await
+            .unwrap();
+        reads
+            .keyed::<WorkflowTemplate>()
+            .create("flotilla", &InputMeta::builder().name(CrewMix::Coder.workflow_name().into()).build(), CrewMix::Coder.workflow(1))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                if repositories.get(&repository.key().to_string()).await.ok().and_then(|r| r.status?.default_branch).is_some() {
+                if repositories.get("flotilla", &repository.key().to_string()).await.ok().and_then(|r| r.status?.default_branch).is_some() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -321,9 +326,9 @@ mod tests {
         })
         .await
         .unwrap();
-        let hosts = backend.clone().using::<Host>("flotilla");
+        let hosts = reads.keyed::<Host>();
         tokio::time::timeout(Duration::from_secs(30), async {
-            while !hosts.get(&host.metadata.name).await.ok().and_then(|host| host.status).is_some_and(|status| {
+            while !hosts.get("flotilla", &host.metadata.name).await.ok().and_then(|host| host.status).is_some_and(|status| {
                 status
                     .fulfilment_facts
                     .get(DUMMY_FULFILMENT_KIND)
@@ -438,12 +443,11 @@ mod tests {
         std::fs::write(dir.path().join("daemon.toml"), "machine_id = \"metrics-policy\"\n").unwrap();
         let config = Arc::new(flotilla_config::ConfigStore::with_base(dir.path().to_path_buf()));
         let metrics = Arc::new(LoadMetrics::default());
-        let daemon = flotilla_core::in_process::InProcessDaemon::new_with_resource_backend(
+        let daemon = flotilla_core::in_process::InProcessDaemon::new(
             vec![],
             config,
             flotilla_discovery_testkit::fake_discovery(false),
             flotilla_protocol::HostName::new("metrics-policy"),
-            crate::server::build_embedded_resource_backend(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
@@ -503,12 +507,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("daemon.toml"), "machine_id = \"metrics-local\"\n").unwrap();
         let config = Arc::new(flotilla_config::ConfigStore::with_base(dir.path().to_path_buf()));
-        let daemon = flotilla_core::in_process::InProcessDaemon::new_with_resource_backend(
+        let daemon = flotilla_core::in_process::InProcessDaemon::new(
             vec![],
             config,
             flotilla_discovery_testkit::fake_discovery(false),
             flotilla_protocol::HostName::new("metrics-local"),
-            crate::server::build_embedded_resource_backend(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;

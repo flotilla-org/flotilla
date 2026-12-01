@@ -19,7 +19,7 @@ use flotilla_resources::{
     Convoy, ConvoyPhase, CrewWorkPhase, Forge, InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, StatusPatch,
     TerminalAttentionSource, TerminalSession, TurnDeliveryOutcome, Vessel, WorkPhase,
 };
-use flotilla_store::{load_metrics::carry, ResourceBackend, StoreQuery, WatchView};
+use flotilla_store::{load_metrics::carry, StoreQuery, WatchView};
 use futures::StreamExt;
 use tokio::sync::{broadcast, OnceCell};
 
@@ -106,16 +106,17 @@ pub(super) struct LeafViews {
     pub(super) row_evaluations: std::sync::atomic::AtomicUsize,
 }
 impl LeafViews {
-    async fn start(backend: &ResourceBackend, namespace: &str) -> Result<Self, ResourceError> {
+    async fn start(reads: &super::LeafReads, namespace: &str) -> Result<Self, ResourceError> {
+        let home = &reads.home;
         Ok(Self {
-            defaults: WatchView::start(backend.clone(), namespace).await?,
-            fleet: WatchView::start(backend.clone(), namespace).await?,
-            projects: WatchView::start(backend.clone(), namespace).await?,
-            convoys: WatchView::start(backend.clone(), namespace).await?,
-            sessions: WatchView::start(backend.clone(), namespace).await?,
-            change_requests: WatchView::start(backend.clone(), namespace).await?,
-            vessels: WatchView::start(backend.clone(), namespace).await?,
-            forges: WatchView::start(backend.clone(), namespace).await?,
+            defaults: WatchView::start(Arc::clone(&reads.crew_defaults), namespace, home.clone()).await?,
+            fleet: WatchView::start(Arc::clone(&reads.designations), namespace, home.clone()).await?,
+            projects: WatchView::start(Arc::clone(&reads.projects), namespace, home.clone()).await?,
+            convoys: WatchView::start(Arc::clone(&reads.convoys), namespace, home.clone()).await?,
+            sessions: WatchView::start(Arc::clone(&reads.terminals), namespace, home.clone()).await?,
+            change_requests: WatchView::start(Arc::clone(&reads.change_requests), namespace, home.clone()).await?,
+            vessels: WatchView::start(Arc::clone(&reads.vessels), namespace, home.clone()).await?,
+            forges: WatchView::start(Arc::clone(&reads.forges), namespace, home.clone()).await?,
             local_convoys: Default::default(),
             row_dependencies: Default::default(),
             standing_rows: Default::default(),
@@ -145,7 +146,7 @@ impl ReconcilerWake {
 
     pub(super) async fn views(&self, namespace: &str) -> Result<Arc<OnceCell<LeafViews>>, String> {
         let cell = self.subscriptions.inner.watch_views.lock().await.entry(namespace.into()).or_default().clone();
-        cell.get_or_try_init(|| LeafViews::start(&self.subscriptions.inner.backend, namespace)).await.map_err(|error| error.to_string())?;
+        cell.get_or_try_init(|| LeafViews::start(&self.subscriptions.inner.reads, namespace)).await.map_err(|error| error.to_string())?;
         Ok(cell)
     }
 
@@ -233,7 +234,8 @@ impl ReconcilerWake {
         if next != *status {
             flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &self.subscriptions.inner.backend.clone().using::<Convoy>(namespace),
+                &*self.subscriptions.inner.reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &patch,
             )

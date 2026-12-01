@@ -41,7 +41,6 @@ use flotilla_resources::Repository;
 use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
 use flotilla_store::resolve_project_issue_sources;
-use flotilla_store::ResourceBackend;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -108,8 +107,9 @@ pub trait ProjectionsActionPort: Send + Sync {
 
 pub struct ProjectionsActions<'a> {
     pub port: &'a dyn ProjectionsActionPort,
-    pub resource_backend: &'a ResourceBackend,
-    /// The generic resource read surface the resource verbs read.
+    /// The open attentions crew stalls read.
+    pub attentions: &'a dyn flotilla_resources::attentions::Attentions,
+    /// The generic resource read surface the resource verbs and views read.
     pub resource_reads: &'a flotilla_read_surface::ResourceReads,
     /// The ManifestRoots the views read (#3824 layer 2c).
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
@@ -241,7 +241,9 @@ impl ProjectionsActions<'_> {
                 }
             }
             CommandAction::QueryCrewStalls { full } => {
-                match read_projections::ReadProjections::crew_stalls(self.resource_backend, *full, self.clock.now()).await {
+                let reads = read_projections::ProjectionReads::live(self.resource_reads);
+                let namespace = self.port.provisioning_namespace().await;
+                match read_projections::ReadProjections::crew_stalls(&reads, self.attentions, &namespace, *full, self.clock.now()).await {
                     Ok(value) => Ok(CommandValue::CrewStalls(Box::new(value))),
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
@@ -350,9 +352,7 @@ impl ProjectionsActions<'_> {
                 if visible.kind == "Project" {
                     match serde_json::from_value::<ProjectSpec>(value["spec"].clone()) {
                         Ok(spec) => {
-                            match resolve_project_issue_sources(&self.resource_backend.including_replicas::<Repository>(namespace), &spec)
-                                .await
-                            {
+                            match resolve_project_issue_sources(&*self.resource_reads.keyed::<Repository>(), namespace, &spec).await {
                                 IssueSourceResolution::Available { bindings } => {
                                     value["resolvedIssueSources"] = serde_json::Value::Array(
                                         bindings

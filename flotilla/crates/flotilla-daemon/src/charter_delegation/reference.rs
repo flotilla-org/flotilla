@@ -13,13 +13,12 @@ use flotilla_charter::{
     },
     ops_entry::MATERIALIZED_PROJECT_ANNOTATION,
 };
-use flotilla_resources::{CharterPointer, CharterSource, FleetDesignation, Project, ProjectSpec, ResourceError, FLEET_DESIGNATION_NAME};
-use flotilla_store::ResourceBackend;
+use flotilla_resources::{CharterPointer, CharterSource, ProjectSpec, ResourceError, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
 
 use super::{
-    inherit_namespace, is_kind, name, namespace, parse_charter_file, CharterReader, Document, CHARTER_REVISION, CHARTER_SCOPE,
-    CHARTER_SOURCE, MAX_REPOSITORY_FETCHES,
+    inherit_namespace, is_kind, name, namespace, parse_charter_file, CharterCatalogReads, CharterReader, Document, CHARTER_REVISION,
+    CHARTER_SCOPE, CHARTER_SOURCE, MAX_REPOSITORY_FETCHES,
 };
 use crate::resource_manifest::LoadedManifestFile;
 
@@ -29,7 +28,7 @@ pub(super) async fn expand_registered_charters(
     files: &[LoadedManifestFile],
     revision: &str,
     default_namespace: &str,
-    backend: &ResourceBackend,
+    stored: &CharterCatalogReads,
     reader: &dyn CharterReader,
 ) -> Result<Option<Vec<LoadedManifestFile>>, String> {
     let active = files
@@ -81,15 +80,15 @@ pub(super) async fn expand_registered_charters(
                         ));
                     }
                     if !registration_catalogs.contains_key(scope_ns) {
-                        let mut catalog = backend
-                            .definitions::<Project>(scope_ns)
-                            .list()
+                        let mut catalog = stored
+                            .projects
+                            .definitions(scope_ns)
                             .await
                             .map_err(|error| error.to_string())?
                             .into_iter()
                             .map(|project| (project.metadata.name, project.spec))
                             .collect::<BTreeMap<_, _>>();
-                        match backend.definitions::<FleetDesignation>(scope_ns).get(FLEET_DESIGNATION_NAME).await {
+                        match stored.designations.get(scope_ns, FLEET_DESIGNATION_NAME).await {
                             Ok(fleet) => {
                                 registration_fleets.insert(scope_ns.clone(), fleet.spec.project);
                             }
@@ -192,15 +191,21 @@ pub(super) async fn expand_registered_charters(
                             .map_err(|error| format!("{source}/{CHARTER_IMAGE_LAYER_PATH}: charter scope `{ns}/{project}`: {error}"))?;
                     // One project, one layer source: the primary repository's
                     // `.flotilla/image/` as well is a within-source clash.
-                    let primaries = backend
-                        .definitions::<flotilla_resources::ImageLayer>(&ns)
-                        .list_selected(flotilla_store::StoreQuery {
-                            labels: BTreeMap::from([(flotilla_resources::MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]),
-                            ..Default::default()
-                        })
+                    let primaries = stored
+                        .image_layers
+                        .query(
+                            &ns,
+                            &flotilla_store::StoreQuery {
+                                labels: BTreeMap::from([(
+                                    flotilla_resources::MANAGED_BY_LABEL.to_string(),
+                                    PROJECT_IMAGE_MANAGER.to_string(),
+                                )]),
+                                ..Default::default()
+                            },
+                        )
                         .await
                         .map_err(|error| error.to_string())?;
-                    for other in primaries {
+                    for other in primaries.into_iter().map(|read| read.object) {
                         let primary = other.metadata.deletion_timestamp.is_none()
                             && other.metadata.labels.get(flotilla_resources::MANAGED_BY_LABEL).map(String::as_str)
                                 == Some(PROJECT_IMAGE_MANAGER)
@@ -270,9 +275,9 @@ pub(super) async fn expand_registered_charters(
     let mut catalogs = BTreeMap::<String, BTreeMap<String, ProjectSpec>>::new();
     let mut fleets = BTreeMap::new();
     for ns in namespaces {
-        let projects = backend.definitions::<Project>(&ns).list().await.map_err(|error| error.to_string())?;
+        let projects = stored.projects.definitions(&ns).await.map_err(|error| error.to_string())?;
         catalogs.insert(ns.clone(), projects.into_iter().map(|project| (project.metadata.name, project.spec)).collect());
-        match backend.definitions::<FleetDesignation>(&ns).get(FLEET_DESIGNATION_NAME).await {
+        match stored.designations.get(&ns, FLEET_DESIGNATION_NAME).await {
             Ok(fleet) => {
                 fleets.insert(ns, fleet.spec.project);
             }

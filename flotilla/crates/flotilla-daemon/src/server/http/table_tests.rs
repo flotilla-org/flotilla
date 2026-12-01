@@ -10,7 +10,8 @@ use binnacle_described::{decode_json_line, DescribedSource, Endpoint, Listing, O
 use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
-use flotilla_provisioning_testkit::TerminalsFixture;
+use flotilla_provisioning_testkit::{serve, TerminalsFixture};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     access_delivery::access_key,
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
@@ -22,8 +23,6 @@ use flotilla_state_machines::{
     machines::agent_session::{AgentSession, AgentSessionRequest, MemoryAgentSessionWorld},
     Home,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::engine_home_backend;
 use futures::StreamExt;
 use serde_json::json;
 use std::{
@@ -32,41 +31,45 @@ use std::{
 };
 use tower::ServiceExt;
 
-/// The router over `backend`, whose resource tables are positioned in `store`'s log.
-fn router(backend: ResourceBackend, store: &EngineStore) -> Router {
+/// The router over `reads`, whose resource tables are positioned in `store`'s log.
+fn router(reads: ResourceReads, store: &EngineStore) -> Router {
     HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
+        .reads(reads)
         .table_store(Arc::clone(&store.service))
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
         .into_router()
 }
-/// The decided store an engine backend serves from, living as long as its directory.
+/// The decided store an engine read surface serves from, living as long as its directory.
 pub(super) struct EngineStore {
     pub(super) service: Arc<flotilla_schema_sqlite::stream::Service>,
     _directory: tempfile::TempDir,
 }
-/// A daemon's resource backend as production composes it, the engine's home, serving AccessDelivery
-/// and Project from a decided store in `test`. The carrier tests read `projects`, a resource table
-/// a subject registration reads, because the engine's home takes a Project's creates, updates and
-/// deletes through the backend; a Convoy is admitted, never written, so only its own case seeds
-/// one, by launch.
-pub(super) fn engine_backend() -> (ResourceBackend, EngineStore) {
-    engine_backend_in("test")
+/// A daemon's read surface as production composes it, serving AccessDelivery and Project from a
+/// decided store in `test`. The carrier tests read `projects`, a resource table a subject
+/// registration reads, because the engine takes a Project's creates, updates and deletes through
+/// its port; a Convoy is admitted, never written, so only its own case seeds one, by launch.
+pub(super) fn engine_reads() -> (ResourceReads, EngineStore) {
+    engine_reads_in("test")
 }
-/// [`engine_backend`] serving in `namespace`, with the definition and Project kinds a fleet's
+/// [`engine_reads`] serving in `namespace`, with the definition and Project kinds a fleet's
 /// designation is written to.
-pub(super) fn engine_backend_in(namespace: &str) -> (ResourceBackend, EngineStore) {
-    engine_backend_over(namespace, tempfile::tempdir().unwrap())
+pub(super) fn engine_reads_in(namespace: &str) -> (ResourceReads, EngineStore) {
+    engine_reads_over(namespace, tempfile::tempdir().unwrap())
+}
+/// An empty read surface serving `namespace`, which a test installs the paths it needs into.
+fn surface_in(namespace: &str) -> ResourceReads {
+    let reads = ResourceReads::new();
+    reads.serve_in(namespace);
+    reads
 }
 impl EngineStore {
     /// The daemon restarted over this store: its ports reopened in `namespace` from what the
     /// store holds. Every reader of the old ports is dropped first.
-    pub(super) fn restart(self, namespace: &str) -> (ResourceBackend, EngineStore) {
+    pub(super) fn restart(self, namespace: &str) -> (ResourceReads, EngineStore) {
         let Self { service, _directory: directory } = self;
         drop(service);
-        engine_backend_over(namespace, directory)
+        engine_reads_over(namespace, directory)
     }
 }
 /// Wall time on the test's paused runtime.
@@ -74,8 +77,8 @@ fn paused_clock() -> Arc<dyn flotilla_resources::Clock> {
     Arc::new(flotilla_store_testkit::PausedClock::start())
 }
 
-/// [`engine_backend_in`] over the decided store in `directory`, created or reopened.
-fn engine_backend_over(namespace: &str, directory: tempfile::TempDir) -> (ResourceBackend, EngineStore) {
+/// [`engine_reads_in`] over the decided store in `directory`, created or reopened.
+fn engine_reads_over(namespace: &str, directory: tempfile::TempDir) -> (ResourceReads, EngineStore) {
     use flotilla_provisioning::engine::{
         access_deliveries::EngineAccessDeliveries, definitions::EngineDefinitions, projects::EngineProjects,
     };
@@ -88,12 +91,11 @@ fn engine_backend_over(namespace: &str, directory: tempfile::TempDir) -> (Resour
         .unwrap(),
     );
     let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
-    let backend = engine_home_backend();
-    backend.serve_engine_in(namespace);
-    backend.install_engine_records(Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
-    backend.install_engine_records(Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
-    backend.install_engine_records(Arc::new(EngineProjects::open(Arc::clone(&service), clock).unwrap()));
-    (backend, EngineStore { service, _directory: directory })
+    let reads = surface_in(namespace);
+    serve(&reads, Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    serve(&reads, Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    serve(&reads, Arc::new(EngineProjects::open(Arc::clone(&service), clock).unwrap()));
+    (reads, EngineStore { service, _directory: directory })
 }
 /// A delivery whose convoy label reads `convoy`.
 pub(super) fn delivery(convoy: &str) -> AccessDeliverySpec {
@@ -110,14 +112,17 @@ pub(super) fn delivery(convoy: &str) -> AccessDeliverySpec {
 pub(super) fn project(caption: &str) -> ProjectSpec {
     ProjectSpec::builder().display_name(caption.into()).build()
 }
-async fn seed(backend: &ResourceBackend, name: &str, caption: &str) {
-    backend.using::<Project>("test").create(&InputMeta::builder().name(name.into()).build(), &project(caption)).await.unwrap();
+async fn seed(reads: &ResourceReads, name: &str, caption: &str) {
+    reads.keyed::<Project>().create("test", &InputMeta::builder().name(name.into()).build(), project(caption)).await.unwrap();
 }
 /// Moves `name`'s display name to `caption`.
-async fn recaption(backend: &ResourceBackend, name: &str, caption: &str) {
-    let projects = backend.using::<Project>("test");
-    let current = projects.get(name).await.unwrap();
-    projects.update(&InputMeta::builder().name(name.into()).build(), &current.metadata.resource_version, &project(caption)).await.unwrap();
+async fn recaption(reads: &ResourceReads, name: &str, caption: &str) {
+    let projects = reads.keyed::<Project>();
+    let current = projects.get("test", name).await.unwrap();
+    projects
+        .update("test", &InputMeta::builder().name(name.into()).build(), &current.metadata.resource_version, project(caption))
+        .await
+        .unwrap();
 }
 /// A `where` on the display name [`seed`] gives.
 fn captioned(caption: &str) -> String {
@@ -178,11 +183,11 @@ async fn messages(router: &Router, path: &str, cbor: bool) -> Vec<Message> {
 // pages and resync have identical decoded meaning in JSON Lines and CBOR sequences.
 #[tokio::test(start_paused = true)]
 async fn table_carriers_share_paging_filter_count_and_resync_contract() {
-    let (backend, store) = engine_backend();
+    let (reads, store) = engine_reads();
     for (name, label) in [("a", "yes"), ("z", "no"), ("b", "yes")] {
-        seed(&backend, name, label).await;
+        seed(&reads, name, label).await;
     }
-    let router = router(backend, &store);
+    let router = router(reads, &store);
     let listed = call(&router, "/tables", false).await;
     let listed: serde_json::Value = serde_json::from_slice(&to_bytes(listed.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert!(listed["kinds"].as_array().unwrap().iter().any(|kind| kind["root"] == "projects"));
@@ -241,11 +246,11 @@ async fn table_carriers_share_paging_filter_count_and_resync_contract() {
 // null cell is absent: `!=` does not keep it (the condition is unknown), and `!has` selects it.
 #[tokio::test(start_paused = true)]
 async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
-    let (backend, store) = engine_backend();
+    let (reads, store) = engine_reads();
     for name in ["a", "b", "c", "d", "e"] {
-        seed(&backend, name, "yes").await;
+        seed(&reads, name, "yes").await;
     }
-    let router = router(backend, &store);
+    let router = router(reads, &store);
     let names = |messages: &[Message]| -> Vec<serde_json::Value> {
         messages
             .iter()
@@ -282,9 +287,9 @@ async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
 // Table reads inherit the exact user-caller gate of the resource routes.
 #[tokio::test(start_paused = true)]
 async fn tables_do_not_bypass_resource_caller_access() {
-    let (backend, store) = engine_backend();
-    seed(&backend, "private", "yes").await;
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    seed(&reads, "private", "yes").await;
+    let router = router(reads, &store);
     for path in ["/tables", "/tables/projects", "/tables/projects/rows?namespace=test", "/apis/flotilla.work/v1/namespaces/test/projects"] {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
@@ -301,11 +306,11 @@ async fn tables_do_not_bypass_resource_caller_access() {
 // whole, and it narrows every other field's.
 #[tokio::test(start_paused = true)]
 async fn scope_totals_and_values_answer_a_filtered_view() {
-    let (backend, store) = engine_backend();
+    let (reads, store) = engine_reads();
     for (name, convoy) in [("one", "flotilla"), ("two", "flotilla"), ("three", "flotilla"), ("four", "other")] {
-        seed(&backend, name, convoy).await;
+        seed(&reads, name, convoy).await;
     }
-    let router = router(backend, &store);
+    let router = router(reads, &store);
     let path = format!(
         "/tables/projects/rows?namespace=test&scope={}&where={}&count=exact&values=metadata.name,spec.display_name",
         captioned("flotilla"),
@@ -336,21 +341,21 @@ async fn scope_totals_and_values_answer_a_filtered_view() {
 #[tokio::test(start_paused = true)]
 async fn table_watch_delivers_live_changes_on_both_carriers() {
     for cbor in [false, true] {
-        let (backend, store) = engine_backend();
-        seed(&backend, "before", "yes").await;
-        let router = router(backend.clone(), &store);
+        let (reads, store) = engine_reads();
+        seed(&reads, "before", "yes").await;
+        let router = router(reads.clone(), &store);
         let response = call(&router, "/tables/projects/rows?namespace=test&watch&count=exact", cbor).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
         for _ in 0..4 {
             stream.next().await.unwrap().unwrap();
         }
-        seed(&backend, "after", "yes").await;
+        seed(&reads, "after", "yes").await;
         let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&bytes,cbor)[0],Message::Upsert{key,..} if key==&vec![json!("after")]));
         let bytes = stream.next().await.unwrap().unwrap();
         assert!(matches!(decode(&bytes, cbor)[0], Message::Count { count: 2, .. }));
-        backend.using::<Project>("test").delete("after").await.unwrap();
+        reads.keyed::<Project>().delete("test", "after").await.unwrap();
         let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&bytes,cbor)[0],Message::Delete{key,..} if key==&vec![json!("after")]));
     }
@@ -371,9 +376,9 @@ async fn convoys_table_watch_delivers_a_launch_on_both_carriers() {
             .unwrap(),
         );
         let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
-        let backend = engine_home_backend();
+        let reads = ResourceReads::new();
         let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
-        let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &backend, paused_clock(), engine.reads());
+        let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
         let launch = |name: &str| {
             let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).build();
             convoys.launch(flotilla_engine_convoys_testkit::convoy(
@@ -384,7 +389,7 @@ async fn convoys_table_watch_delivers_a_launch_on_both_carriers() {
             ))
         };
         launch("before").await;
-        let router = router(backend.clone(), &store);
+        let router = router(reads.clone(), &store);
         let response = call(&router, "/tables/convoys/rows?namespace=test&watch&count=exact", cbor).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
@@ -413,14 +418,14 @@ async fn a_notes_change_reaches_a_convoys_table_watch_and_moves_its_sequence() {
         .unwrap(),
     );
     let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
-    let backend = engine_home_backend();
+    let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &backend, paused_clock(), engine.reads());
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).build();
     let launched = convoys
         .launch(flotilla_engine_convoys_testkit::convoy("test", "noted", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
         .await;
-    let router = router(backend.clone(), &store);
+    let router = router(reads.clone(), &store);
     let response = call(&router, "/tables/convoys/rows?namespace=test&watch", false).await;
     assert_eq!(response.status(), StatusCode::OK);
     let mut stream = response.into_body().into_data_stream();
@@ -520,8 +525,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         })
         .unwrap();
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
-        .reads(flotilla_read_surface::ResourceReads::new())
+        .reads(ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -632,8 +636,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
     sessions.create("session", agent_session_request(), &world, flotilla_schema::Timestamp(1)).unwrap();
     sessions.apply("session", End { reason: EndReason::Completed, observed }, &world, flotilla_schema::Timestamp(2)).unwrap();
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
-        .reads(flotilla_read_surface::ResourceReads::new())
+        .reads(ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -699,7 +702,6 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     let (_daemon_dir, daemon) = daemon_with_decided_store("home", Arc::clone(&service)).await;
     engine(&daemon);
     let router = HttpRouter::builder()
-        .backend(daemon.resource_backend())
         .reads(daemon.resource_reads())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
@@ -791,8 +793,8 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
 // A quiet watch proves liveness without requiring any resource mutation.
 #[tokio::test(start_paused = true)]
 async fn quiet_table_watch_sends_progress() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let response = call(&router, "/tables/projects/rows?namespace=test&watch", false).await;
     let mut stream = response.into_body().into_data_stream();
     let mut synced = None;
@@ -810,8 +812,8 @@ async fn quiet_table_watch_sends_progress() {
 // unacceptable carriers are distinct public refusals, independent of stored rows.
 #[tokio::test(start_paused = true)]
 async fn table_request_errors_and_content_negotiation_are_explicit() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     for (query, code) in [
         (format!("where={}", condition(r#"unknown == "x""#)), "unknown_column"),
         (format!("where={}", condition(r#"spec == "x""#)), "unsupported_filter"),
@@ -869,18 +871,18 @@ async fn table_request_errors_and_content_negotiation_are_explicit() {
 #[tokio::test(start_paused = true)]
 async fn table_watch_interleaving_preserves_filter_membership() {
     for cbor in [false, true] {
-        let (backend, store) = engine_backend();
-        seed(&backend, "before", "yes").await;
-        let router = router(backend.clone(), &store);
+        let (reads, store) = engine_reads();
+        seed(&reads, "before", "yes").await;
+        let router = router(reads.clone(), &store);
         let response =
             call(&router, &format!("/tables/projects/rows?namespace=test&watch&count=exact&where={}", captioned("yes")), cbor).await;
         let mut stream = response.into_body().into_data_stream();
         for _ in 0..4 {
             stream.next().await.unwrap().unwrap();
         }
-        recaption(&backend, "before", "no").await;
-        seed(&backend, "transient", "yes").await;
-        backend.using::<Project>("test").delete("transient").await.unwrap();
+        recaption(&reads, "before", "no").await;
+        seed(&reads, "transient", "yes").await;
+        reads.keyed::<Project>().delete("test", "transient").await.unwrap();
         let event = stream.next().await.unwrap().unwrap();
         assert!(matches!(&decode(&event,cbor)[0],Message::Delete{key,..}if key==&vec![json!("before")]));
         let event = stream.next().await.unwrap().unwrap();
@@ -894,11 +896,11 @@ async fn table_watch_interleaving_preserves_filter_membership() {
 // lexicographic sorting as though it were version ordering (review finding 1).
 #[tokio::test(start_paused = true)]
 async fn resource_version_sort_is_explicitly_unsupported() {
-    let (backend, store) = engine_backend();
+    let (reads, store) = engine_reads();
     for number in 0..12 {
-        seed(&backend, &format!("row-{number}"), "yes").await;
+        seed(&reads, &format!("row-{number}"), "yes").await;
     }
-    let router = router(backend, &store);
+    let router = router(reads, &store);
     let response = call(&router, "/tables/projects/rows?namespace=test&sort=metadata.resourceVersion", false).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = error_body(response).await;
@@ -916,17 +918,17 @@ async fn resource_version_sort_is_explicitly_unsupported() {
 #[tokio::test(start_paused = true)]
 async fn table_watch_tracks_rows_outside_its_initial_page() {
     for cbor in [false, true] {
-        let (backend, store) = engine_backend();
-        seed(&backend, "a", "yes").await;
-        seed(&backend, "z", "yes").await;
-        let router = router(backend.clone(), &store);
+        let (reads, store) = engine_reads();
+        seed(&reads, "a", "yes").await;
+        seed(&reads, "z", "yes").await;
+        let router = router(reads.clone(), &store);
         let response = call(&router, "/tables/projects/rows?namespace=test&limit=1&watch", cbor).await;
         let mut stream = response.into_body().into_data_stream();
         stream.next().await.unwrap().unwrap();
         let page = stream.next().await.unwrap().unwrap();
         assert!(matches!(&decode(&page,cbor)[0],Message::Rows{rows,partial:true,..}if rows.len()==1&&rows[0]["metadata.name"]=="a"));
         stream.next().await.unwrap().unwrap();
-        recaption(&backend, "z", "changed").await;
+        recaption(&reads, "z", "changed").await;
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&event,cbor)[0],Message::Upsert{row,..}if row["metadata.name"]=="z"));
     }
@@ -1109,8 +1111,7 @@ async fn messages_filter_under_a_convoy_address() {
         mail.create(name.as_str(), spec, &world, Timestamp(1)).unwrap();
     }
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
-        .reads(flotilla_read_surface::ResourceReads::new())
+        .reads(ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1183,9 +1184,9 @@ async fn convoy_rows_name_their_subject_by_address() {
         .unwrap(),
     );
     let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
-    let backend = engine_home_backend();
+    let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &backend, paused_clock(), engine.reads());
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
     let mut launched = Vec::new();
     for (name, project) in [("convoy-1", "flotilla"), ("convoy-2", "flotilla2"), ("convoy-3", "test")] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
@@ -1198,7 +1199,7 @@ async fn convoy_rows_name_their_subject_by_address() {
             .unwrap()
             .to_string()
     };
-    let router = router(backend.clone(), &store);
+    let router = router(reads.clone(), &store);
     let schema = json(&router, "/tables/convoys").await;
     assert_eq!(schema["subject"], json!({"kind": "convoy", "field": "address"}));
     let field = schema["fields"].as_array().unwrap().iter().find(|field| field["name"] == "address").unwrap().clone();
@@ -1218,8 +1219,7 @@ async fn convoy_rows_name_their_subject_by_address() {
             (json!(launched[2]), json!(address("test", &launched[2]))),
         ]
     );
-    let subjects =
-        StoredSubjects::new(Catalog::stores(super::reads_over(&backend), Some(decided), SubjectTables::registered(), "test".into()));
+    let subjects = StoredSubjects::new(Catalog::stores(reads.clone(), Some(decided), SubjectTables::registered(), "test".into()));
     for row in &all {
         let address: flotilla_schema::Address = row["address"].as_str().unwrap().parse().unwrap();
         let resolved = subjects.row("test", &address).await.unwrap().expect("the row's address names a convoy");
@@ -1283,8 +1283,7 @@ async fn a_session_without_an_endpoint_has_an_unreachable_cleat_facet_with_a_rea
     let unobserved = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
     terminals.ready(&unobserved, "cleat-7", &TerminalLaunchFacts::default());
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
-        .reads(flotilla_read_surface::ResourceReads::new())
+        .reads(ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1306,8 +1305,7 @@ async fn the_cleat_facet_names_the_fields_wheelhouses_publication_recipe_reads()
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
-        .reads(flotilla_read_surface::ResourceReads::new())
+        .reads(ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
@@ -1329,7 +1327,6 @@ async fn a_feeders_conversation_facet_names_its_publication_and_thread() {
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
         .reads(flotilla_read_surface::ResourceReads::new())
         .table_store(service)
         .logins(Arc::new(LoginStore::new(paused_clock())))
@@ -1373,9 +1370,9 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     };
     let standalone = terminals.request(&tool);
     terminals.ready(&standalone, "cleat-9", &cleat);
-    let backend = engine_home_backend();
+    let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, paused_clock(), engine.reads());
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let launched = convoys
         .launch(flotilla_engine_convoys_testkit::convoy(
@@ -1399,13 +1396,8 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
-    let router = HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
-        .table_store(service)
-        .logins(Arc::new(LoginStore::new(paused_clock())))
-        .build()
-        .into_router();
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "agent_session"));
@@ -1483,11 +1475,11 @@ async fn watched_rows(router: &Router, table: &str) -> String {
 // listed and watched; naming a namespace still filters the resource view.
 #[tokio::test(start_paused = true)]
 async fn a_rows_read_with_no_namespace_holds_every_table_s_rows() {
-    let (backend, store) = engine_backend();
-    seed(&backend, "alpha", "yes").await;
+    let (reads, store) = engine_reads();
+    seed(&reads, "alpha", "yes").await;
     let terminals = TerminalsFixture::over_service(&store.service);
     let session = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
-    let router = router(backend, &store);
+    let router = router(reads, &store);
 
     let projects = described(&router, "projects").await;
     assert!(projects.row_key(&[Wire::Text("alpha".into())]).is_some(), "a resource view lists its rows");
@@ -1526,15 +1518,14 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
-    let backend = engine_home_backend();
-    backend.serve_engine_in("default");
-    backend.install_engine_records(Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
-    backend.install_engine_records(Arc::new(EngineProjects::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    let reads = surface_in("default");
+    serve(&reads, Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    serve(&reads, Arc::new(EngineProjects::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
     let project = flotilla_resources::ProjectSpec::builder().display_name("Flotilla".into()).build();
     let meta = InputMeta::builder().name("flotilla".into()).build();
-    backend.using::<flotilla_resources::Project>("default").create(&meta, &project).await.unwrap();
+    reads.keyed::<flotilla_resources::Project>().create("default", &meta, project).await.unwrap();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, clock, engine.reads());
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, clock, engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("subject-facets".into()).build();
     let launched = convoys
         .launch(flotilla_engine_convoys_testkit::convoy(
@@ -1549,18 +1540,13 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
         id: "5".into(),
     };
-    let convoy_resource = backend.using::<flotilla_resources::Convoy>("default").get(&launched).await.unwrap();
+    let convoy_resource = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
     convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
-    let router = HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
-        .table_store(service)
-        .logins(Arc::new(LoginStore::new(paused_clock())))
-        .build()
-        .into_router();
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "projects"), "{listing:?}");
@@ -1610,20 +1596,19 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     let service =
         Arc::new(Service::open(&directory.path().join("subjects.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
-    let backend = engine_home_backend();
-    backend.serve_engine_in("default");
+    let reads = surface_in("default");
     let definitions =
         flotilla_provisioning::engine::definitions::EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap();
-    backend.install_engine_records(Arc::new(definitions));
+    serve(&reads, Arc::new(definitions));
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, clock, engine.reads());
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, clock, engine.reads());
     let mut launched = vec![];
     for (name, role) in [("convoy-a", "first"), ("convoy-b", "second")] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role(role.into()).build();
         let name = convoys
             .launch(flotilla_engine_convoys_testkit::convoy("default", name, spec, flotilla_engine_convoys_testkit::single_agent("coder")))
             .await;
-        launched.push(backend.using::<flotilla_resources::Convoy>("default").get(&name).await.unwrap());
+        launched.push(reads.keyed::<flotilla_resources::Convoy>().get("default", &name).await.unwrap());
     }
     let subject = |kind, id: &str| flotilla_protocol::Subject {
         kind,
@@ -1640,13 +1625,8 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
         convoys.path().link(convoy, linked, operator, "alice").await.unwrap();
     }
     convoys.path().unlink(&launched[0], &dropped, "alice").await.unwrap();
-    let router = HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
-        .table_store(service)
-        .logins(Arc::new(LoginStore::new(paused_clock())))
-        .build()
-        .into_router();
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
@@ -1686,16 +1666,11 @@ async fn the_listing_names_each_kind_once() {
     let directory = tempfile::tempdir().unwrap();
     let service =
         Arc::new(Service::open(&directory.path().join("listing.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
-    let backend = engine_home_backend();
+    let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
-    let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &backend, paused_clock(), engine.reads());
-    let router = HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
-        .table_store(service)
-        .logins(Arc::new(LoginStore::new(paused_clock())))
-        .build()
-        .into_router();
+    let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let kinds: Vec<&str> = listing.kinds.iter().map(|kind| kind.kind.as_str()).collect();

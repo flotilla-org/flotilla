@@ -2,17 +2,13 @@
 //! engine's convoy, vessel and terminal records: the convoy's snapshot names the seat's work, the
 //! work's newest vessel launch at each home names its sessions, wherever the vessel is homed.
 
-use std::sync::Arc;
-
 use flotilla_address::{Address, Kind, Revision};
-use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
-use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
+use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+use flotilla_engine_messages_testkit::{designate_fleet, intent};
 use flotilla_messaging::IntentReference;
 use flotilla_protocol::ResourceRef;
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{vessel_records::VesselLaunchRequest, ConvoySpec, MessageReference, MessageRelation};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 
@@ -20,60 +16,53 @@ const NAMESPACE: &str = "flotilla";
 /// store, or at a third home whose log arrives here, beside `others` other convoys' vessels at
 /// each home.
 struct Seated {
-    messages: EngineMessagesHome,
-    here: EngineFixture,
+    home: EngineHome,
     inbox: Address,
     session: String,
-    _convoys: EngineConvoysHome,
-    _stores: (OtherHome, OtherHome),
+    _third: OtherHome,
     _placed: EngineFixture,
 }
 
 async fn seated(at_third: bool, others: usize) -> Seated {
-    let store = OtherHome::open("home");
+    let home = EngineHome::open_in("home", NAMESPACE);
     let third = OtherHome::open("third");
-    let here = EngineFixture::over_service(store.service());
     let placed = EngineFixture::over_service(third.service());
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let convoys =
-        EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(flotilla_store_testkit::PausedClock::start()), here.reads());
+    designate_fleet(home.reads(), NAMESPACE).await;
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-    let crew = convoys.launch(convoy(NAMESPACE, "crew", spec, single_agent("coder"))).await;
-    let (fixture, host) = if at_third { (&placed, "third") } else { (&here, "home") };
+    let crew = home.admit("crew", spec, single_agent("coder")).await;
+    let here = &home.engine.engine;
+    let (fixture, host) = if at_third { (&placed, "third") } else { (here, "home") };
     let vessel = fixture.vessels.request_for(&VesselLaunchRequest {
         convoy: crew.clone(),
-        convoy_home: store.home().into(),
+        convoy_home: home.engine.home().into(),
         work: "work".into(),
         host: host.into(),
     });
     let launch = fixture.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
     let session = fixture.terminals.record(&launch).session_name().to_owned();
     for other in 0..others {
-        for (fixture, host) in [(&placed, "third"), (&here, "home")] {
+        for (fixture, host) in [(&placed, "third"), (here, "home")] {
             fixture.vessels.request_for(&VesselLaunchRequest {
                 convoy: format!("other-{other}"),
-                convoy_home: store.home().into(),
+                convoy_home: home.engine.home().into(),
                 work: "work".into(),
                 host: host.into(),
             });
         }
     }
-    third.replicate_to(store.service());
-    let messages = EngineMessagesHome::over(Arc::clone(store.service()), NAMESPACE, &backend);
-    messages.primitives().install_lifecycle_reads(Arc::clone(convoys.reads())).expect("lifecycle reads");
+    third.replicate_to(home.service());
     let inbox = Address::project(NAMESPACE)
         .and_then(|project| project.child(Kind::Convoy, &crew))
         .and_then(|convoy| convoy.child(Kind::Role, "coder"))
         .expect("the coder's inbox");
-    Seated { messages, here, inbox, session, _convoys: convoys, _stores: (store, third), _placed: placed }
+    Seated { home, inbox, session, _third: third, _placed: placed }
 }
 
 impl Seated {
     /// Admits a message to the coder whose references name the coder's own seat, `subject` marking
     /// it the subject, and reads its view.
     async fn view_naming_the_seat(&self, subject: bool) -> flotilla_resources::MessageSpec {
-        let primitives = self.messages.primitives();
+        let primitives = self.home.messages.primitives();
         let mut card = intent("system:capabilities", &self.inbox.to_string(), MessageRelation::System, "## Your capabilities\n");
         let revision = Revision::new("capabilities@7".to_owned()).expect("revision");
         card.references = vec![if subject {
@@ -121,10 +110,10 @@ async fn a_seats_vessel_reads_do_not_grow_with_other_convoys() {
         let seated = seated(true, others).await;
         // The held joins fill at their first read, as a running daemon's already have.
         seated.view_naming_the_seat(false).await;
-        let before = seated.here.vessels.vessels.launches_read();
-        let primitives = seated.messages.primitives();
+        let before = seated.home.engine.engine.vessels.vessels.launches_read();
+        let primitives = seated.home.messages.primitives();
         primitives.read_view(NAMESPACE, "card", seated.inbox.clone()).await.expect("view").expect("the card's view");
-        reads.push(seated.here.vessels.vessels.launches_read() - before);
+        reads.push(seated.home.engine.engine.vessels.vessels.launches_read() - before);
     }
     assert_eq!(reads[0], reads[1], "the reads do not grow with the other convoys' vessels: {reads:?}");
 }

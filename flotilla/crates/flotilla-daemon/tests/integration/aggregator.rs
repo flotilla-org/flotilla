@@ -3,7 +3,6 @@
 //! Verifies that creating a Convoy resource causes a ResultSet event to
 //! reach subscribed clients through the daemon's broadcast event bus.
 
-use flotilla_store_memory::engine_home_backend;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -129,31 +128,29 @@ fn independent_rows(result_set: &ResultSet) -> &[IndependentRow] {
 async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     // Repository and Project are the daemon's engine records, written through its store.
-    let backend = daemon.resource_backend();
+    let backend = daemon.resource_reads();
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
     let repository_key = repository_spec.key();
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository_key.to_string()).build(), &repository_spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
         .await
         .expect("create repository");
     backend
-        .clone()
-        .using::<Project>("flotilla")
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("widgets".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Widgets".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![ProjectRepositorySpec::builder().repo(repository_key.clone()).build()])
@@ -319,12 +316,11 @@ async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
 async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstrap() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -332,9 +328,9 @@ async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstr
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
     let repository_key = repository_spec.key();
     daemon
-        .resource_backend()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository_key.to_string()).build(), &repository_spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
         .await
         .expect("create repository");
     // The engine held the adopted checkout before this start.
@@ -395,7 +391,6 @@ async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstr
 async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
     let provider = Arc::new(FakeIssueProvider::new());
     provider
         .add_issues(
@@ -410,12 +405,11 @@ async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     let discovery = fake_discovery_with_provider_set(
         FakeDiscoveryProviders::new().with_issue_tracker(Arc::clone(&provider) as Arc<dyn flotilla_issue_tracker::IssueProvider>),
     );
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         discovery,
         HostName::new("local"),
-        backend,
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -423,17 +417,18 @@ async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
     let repository_key = repository_spec.key();
     daemon
-        .resource_backend()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository_key.to_string()).build(), &repository_spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
         .await
         .expect("create repository resource");
     daemon
-        .resource_backend()
-        .using::<Project>("flotilla")
+        .resource_reads()
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("widgets".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Widgets".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![ProjectRepositorySpec::builder().repo(repository_key).build()])
@@ -513,13 +508,11 @@ async fn aggregator_emits_result_set_events() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -569,16 +562,15 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
 
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     // Held before this start.
     let readable = admit_convoy(&daemon, engine_convoy("readable", convoy_spec("w"))).await;
     let mut forged = engine_convoy("forged", convoy_spec("w"));
@@ -615,7 +607,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
         assert!(row.phase.is_some(), "{row:?}");
         assert!(!row.vessels.is_empty(), "{name} reads whole: {row:?}");
     }
-    let view = backend.clone().using::<Convoy>("flotilla").get(&forged).await.expect("the forged launch's view");
+    let view = backend.keyed::<Convoy>().get("flotilla", &forged).await.expect("the forged launch's view");
     assert!(!view.metadata.annotations.contains_key(CONVOY_UNREADABLE_ANNOTATION));
     assert_eq!(convoys.memory().unreadable(), 1);
 
@@ -644,16 +636,15 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     };
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let mut rx = daemon.subscribe();
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
@@ -668,18 +659,20 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     };
     // An attention is addressed through the fleet's roles, so the fleet is designated.
     backend
-        .definitions::<Project>("flotilla")
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &convoy_meta("fleet"),
-            &ProjectSpec::builder().display_name("Fleet".into()).default_workflow_ref("w".into()).repositories(Vec::new()).build(),
+            ProjectSpec::builder().display_name("Fleet".into()).default_workflow_ref("w".into()).repositories(Vec::new()).build(),
         )
         .await
         .expect("fleet project");
     backend
-        .definitions::<FleetDesignation>("flotilla")
+        .keyed::<FleetDesignation>()
         .create(
+            "flotilla",
             &convoy_meta(FLEET_DESIGNATION_NAME),
-            &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("designation");
@@ -711,19 +704,17 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
 async fn running_convoyless_session_emits_attachable_independent_row() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
     let pool = Arc::new(FakeTerminalPool::new());
     pool.add_sessions(vec![
         PoolTerminalSession::builder().session_name("cleat-convoy-coder".to_string()).status(TerminalStatus::Disconnected).build(),
         PoolTerminalSession::builder().session_name("cleat-yeoman".to_string()).status(TerminalStatus::Disconnected).build(),
     ])
     .await;
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_terminal_pool(pool.clone())),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -731,17 +722,18 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
     let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("repository spec");
     let repository_key = repository_spec.key();
     daemon
-        .resource_backend()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository_key.to_string()).build(), &repository_spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
         .await
         .expect("create repository");
     daemon
-        .resource_backend()
-        .using::<Project>("flotilla")
+        .resource_reads()
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("flotilla".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Flotilla".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![ProjectRepositorySpec::builder().repo(repository_key.clone()).build()])
@@ -990,13 +982,11 @@ async fn subscribe_queries_replays_result_set_after_seq() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1128,16 +1118,15 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
     use flotilla_resources::{CrewSource, CrewSpec, WorkflowTemplate, WorkflowTemplateSpec};
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let options = RuntimeOptions::builder()
         .namespace("flotilla".to_string())
         .heartbeat_interval(Duration::from_secs(300))
@@ -1148,8 +1137,8 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
     let _runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime");
     let repository = RepositorySpec::remote("https://github.com/widgets/api.git").expect("repository");
     backend
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository.key().to_string()).build(), &repository)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository.key().to_string()).build(), repository.clone())
         .await
         .expect("repository");
     let spec = CheckoutSpec::Observed(
@@ -1174,10 +1163,11 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
     if admission_conflict {
         std::fs::create_dir(tmp.path().join("checkout")).expect("checkout directory");
         backend
-            .using::<WorkflowTemplate>("flotilla")
+            .keyed::<WorkflowTemplate>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("cleanup-workflow".to_string()).build(),
-                &WorkflowTemplateSpec::builder()
+                WorkflowTemplateSpec::builder()
                     .vessels(vec![VesselRequirement::builder()
                         .name("work".to_string())
                         .crew(vec![CrewSpec::builder()
@@ -1189,7 +1179,14 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
             )
             .await
             .expect("workflow");
-        flotilla_store_testkit::fixtures::project_on_repository(&backend, "flotilla", "widgets", &repository, "main").await;
+        flotilla_store_testkit::fixtures::project_on_repository(
+            (&*backend.keyed(), &*backend.keyed()),
+            "flotilla",
+            "widgets",
+            &repository,
+            "main",
+        )
+        .await;
         daemon.set_repository_inspector(Arc::new(ConflictCheckoutInspector { daemon: Arc::downgrade(&daemon) })).await;
         let result = cleanup_command_result(
             &daemon,

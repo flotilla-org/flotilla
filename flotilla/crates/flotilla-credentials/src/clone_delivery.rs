@@ -192,10 +192,10 @@ impl CommandRunner for CloneCredentialRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credential::CredentialReads;
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_provider_runtime::ProcessCommandRunner;
-    use flotilla_store::ResourceBackend;
-    use flotilla_store_memory::InMemoryBackend;
+    use flotilla_provisioning_testkit::EngineReads;
 
     #[tokio::test]
     async fn the_environment_file_gives_git_each_value_exactly() {
@@ -218,8 +218,16 @@ mod tests {
     #[tokio::test]
     async fn a_clone_without_grants_runs_on_the_vessel_runner_and_leaves_nothing_to_remove() {
         let state = tempfile::tempdir().expect("state");
+        let engine = EngineReads::open_in("root-a", "test");
         let store = CredentialStore::new(
-            ResourceBackend::new(InMemoryBackend::default()),
+            CredentialReads {
+                credential_specs: engine.listed(),
+                credential_grants: engine.listed(),
+                hosts: engine.keyed(),
+                projects: engine.keyed(),
+                forges: engine.listed(),
+                repositories: engine.listed(),
+            },
             "test",
             Arc::new(flotilla_provider_runtime::ProcessEnvVars),
             EnvironmentBag::new(),

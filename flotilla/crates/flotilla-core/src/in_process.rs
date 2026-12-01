@@ -21,6 +21,7 @@ use flotilla_resources::address::{remote_change_request_subject, same_subject};
 #[cfg(test)]
 use flotilla_resources::{CapabilityNeed, ProjectSpec};
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
+pub use repository_discovery::ProviderBagReads;
 use repository_discovery::{discover_repository_change_request_with, DaemonForgeCredentials};
 #[cfg(test)]
 mod host_registry_tests;
@@ -34,7 +35,6 @@ use flotilla_executor::action_support::{fallback_repo_identity, AddRepoOutcome};
 use flotilla_resources::ResumeIntent;
 use flotilla_schema::reads::carry;
 use flotilla_store::off_frame;
-use flotilla_store::ResolvedCascadeStoreExt;
 pub use projection_ports::DecidedAgentSessions;
 
 use flotilla_daemon_api::action_events;
@@ -42,6 +42,7 @@ use flotilla_daemon_api::action_namespace;
 #[path = "attach.rs"]
 mod attach;
 mod checkout_providers;
+mod composed_attentions;
 pub mod decided;
 pub mod local_host;
 mod resubscribe;
@@ -96,18 +97,18 @@ use flotilla_protocol::{
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind, InputMeta,
-    IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, Repository,
-    RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
-    TerminalSessionTarget, TurnDeliveryRung, WatchEvent, WatchStart, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
+    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind,
+    Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState,
+    Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject,
+    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
     WorkflowTemplateSpec, CONVOY_LABEL,
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
+use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed};
 use flotilla_store::resolve_project_issue_sources;
-use flotilla_store::ResourceBackend;
 use futures::{FutureExt, StreamExt};
-pub use image_check::{check_image, image_build_report, ImageCheckSources};
+pub use image_check::{check_image, image_build_report, ImageCheckReads, ImageCheckSources};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -169,6 +170,7 @@ use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 
 struct ProviderChangeRequestQueryPort {
     forge_reads: flotilla_observation::forge_observation::ForgeReads,
+    bag_reads: ProviderBagReads,
     config: Arc<ConfigStore>,
     discovery: Arc<DiscoveryRuntime>,
     environment_manager: Arc<EnvironmentManager>,
@@ -189,7 +191,9 @@ struct HostIssueProviderLease {
 struct ProviderIssueQueryPort {
     forge_reads: flotilla_observation::forge_observation::ForgeReads,
     host_providers: Mutex<HashMap<flotilla_protocol::IssueSource, HostIssueProviderLease>>,
-    backend: ResourceBackend,
+    repositories: Arc<dyn KindListed<Repository>>,
+    projects: Arc<dyn KindListed<Project>>,
+    bag_reads: ProviderBagReads,
     config: Arc<ConfigStore>,
     discovery: Arc<DiscoveryRuntime>,
     environment_manager: Arc<EnvironmentManager>,
@@ -202,29 +206,31 @@ impl IssueQueryPort for ProviderIssueQueryPort {
     async fn provider_for_source(&self, source: &flotilla_protocol::IssueSource) -> Result<Arc<dyn IssueProvider>, String> {
         let namespace = action_namespace::provisioning_namespace(&self.provisioning_namespace);
         let source = flotilla_resources::normalize_issue_source(source);
-        let repositories = self.backend.including_replicas::<Repository>(&namespace);
         // Project bindings choose portable sources; local checkout presence never
         // changes which provider or credential can serve that source.
-        let projects = self.backend.definitions::<Project>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let projects = self.projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         let mut selected_source = source.clone();
         for project in projects {
-            if let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&repositories, &project.spec).await {
+            if let IssueSourceResolution::Available { bindings } =
+                resolve_project_issue_sources(&*self.repositories, &namespace, &project.spec).await
+            {
                 if let Some(binding) = bindings.into_iter().find(|binding| binding.source == source) {
                     selected_source = binding.source;
                     break;
                 }
             }
         }
-        let declared = repositories.list().await.map_err(|error| error.to_string())?.items.into_iter().map(|source| source.object).find(
-            |repository| {
-                repository.spec.issue_source_forge().is_some_and(|forge| {
-                    flotilla_resources::normalize_issue_source(&flotilla_protocol::IssueSource {
-                        service: forge.service_url,
-                        scope: forge.repository,
-                    }) == selected_source
-                })
-            },
-        );
+        let declared =
+            self.repositories.listed(&namespace).await.map_err(|error| error.to_string())?.into_iter().map(|source| source.object).find(
+                |repository| {
+                    repository.spec.issue_source_forge().is_some_and(|forge| {
+                        flotilla_resources::normalize_issue_source(&flotilla_protocol::IssueSource {
+                            service: forge.service_url,
+                            scope: forge.repository,
+                        }) == selected_source
+                    })
+                },
+            );
         let bag = match declared {
             Some(repository) => {
                 // Issue bindings can keep their canonical forge when a mirror
@@ -246,7 +252,7 @@ impl IssueQueryPort for ProviderIssueQueryPort {
                     ))?
                 };
                 repository_discovery::repository_provider_bag(
-                    &self.backend,
+                    &self.bag_reads,
                     &self.config,
                     &self.environment_manager,
                     &self.local_environment_id,
@@ -262,7 +268,7 @@ impl IssueQueryPort for ProviderIssueQueryPort {
                 match RepositorySpec::remote(format!("{}/{}", selected_source.service.trim_end_matches('/'), selected_source.scope)) {
                     Ok(intent) => {
                         repository_discovery::repository_provider_bag(
-                            &self.backend,
+                            &self.bag_reads,
                             &self.config,
                             &self.environment_manager,
                             &self.local_environment_id,
@@ -335,6 +341,7 @@ impl ChangeRequestQueryPort for ProviderChangeRequestQueryPort {
     ) -> Result<Arc<dyn ChangeRequestTracker>, String> {
         discover_repository_change_request_with(
             &self.forge_reads,
+            &self.bag_reads,
             &self.config,
             &self.discovery,
             &self.environment_manager,
@@ -551,11 +558,11 @@ async fn register_static_ssh_direct_environments(
 }
 
 async fn forge_for_remote(
-    resource_backend: &ResourceBackend,
+    forges: &dyn KindListed<Forge>,
     namespace: &str,
     remote: &str,
 ) -> Result<Option<flotilla_resources::ForgeSpec>, String> {
-    let forges = resource_backend.definitions::<flotilla_resources::Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+    let forges = forges.definitions(namespace).await.map_err(|error| error.to_string())?;
     let mut matching = Vec::new();
     for forge in forges {
         if forge.spec.repository_path(remote)?.is_some() {
@@ -625,7 +632,7 @@ pub async fn discover_repo_for_environment(
     environment_manager: &EnvironmentManager,
     discovery: &DiscoveryRuntime,
     config: &ConfigStore,
-    resource_backend: &ResourceBackend,
+    bag_reads: &ProviderBagReads,
     namespace: &str,
     local_environment_id: &EnvironmentId,
     environment_id: &EnvironmentId,
@@ -639,8 +646,7 @@ pub async fn discover_repo_for_environment(
     let mut host_bag = environment_bag.clone();
     if let Some(spec) = repository_spec {
         host_bag =
-            repository_discovery::repository_provider_bag(resource_backend, config, environment_manager, environment_id, namespace, spec)
-                .await?;
+            repository_discovery::repository_provider_bag(bag_reads, config, environment_manager, environment_id, namespace, spec).await?;
     }
     let ee_path = ExecutionEnvironmentPath::new(repo_path);
     let remote_env = StaticEnvVars::from_bag(&host_bag);
@@ -775,6 +781,8 @@ pub struct InProcessDaemon {
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
+    /// The crew commands running, which a stop waits for: each writes this daemon's store.
+    crew_commands: tokio_util::task::TaskTracker,
     repos: Arc<RwLock<HashMap<flotilla_protocol::RepoIdentity, RepoState>>>,
     repo_order: RwLock<Vec<flotilla_protocol::RepoIdentity>>,
     event_source: Arc<BroadcastEventSink>,
@@ -831,9 +839,11 @@ pub struct InProcessDaemon {
     /// Socket path for the daemon server — set by the daemon after startup.
     /// Used to inject FLOTILLA_DAEMON_SOCKET into managed terminal sessions.
     daemon_socket_path: RwLock<Option<PathBuf>>,
-    resource_backend: ResourceBackend,
-    /// The generic resource read surface: the resource verbs' and the Aggregator's reads.
+    /// The generic resource read surface: the resource verbs' and the Aggregator's reads, and
+    /// the source of every port the composition hands its readers.
     resource_reads: flotilla_read_surface::ResourceReads,
+    /// The engine Message path's attentions, once installed; refused before.
+    attentions: Arc<composed_attentions::ComposedAttentions>,
     clock: Arc<dyn Clock>,
     surfaces: Surfaces,
     /// The checkouts this host's refresh discovered: local facts, in memory.
@@ -882,11 +892,11 @@ pub struct EngineIdentity {
 }
 
 /// The decided store, opened before anything reads a resource (#3108): the
-/// store, the ports serving its kinds through the backend, and the forge observations' failures.
+/// store, the ports serving its kinds on the read surface, and the forge observations' failures.
 pub struct ComposedEngine {
     pub service: Arc<flotilla_schema_sqlite::stream::Service>,
-    /// Installed on the backend before the daemon composes anything that reads.
-    pub records: Vec<Arc<dyn flotilla_store::EnginePort>>,
+    /// Installed on the read surface before the daemon composes anything that reads.
+    pub records: Vec<Arc<dyn flotilla_store::ServesKinds>>,
     /// ChangeRequest and Issue, which the forge observers write only on change.
     pub observations: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
     pub observation_failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
@@ -967,12 +977,9 @@ pub trait SshHostVesselAccess: Send + Sync {
 #[async_trait]
 impl StandingConvoyBackingInspector for InProcessDaemon {
     async fn verify_backing_dead(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<(), String> {
-        flotilla_admission::convoy_ensure::ResourceStandingConvoyBackingInspector::new(
-            self.resource_backend.clone(),
-            self.lifecycle_reads(),
-        )
-        .verify_backing_dead(convoy)
-        .await
+        flotilla_admission::convoy_ensure::ResourceStandingConvoyBackingInspector::new(self.lifecycle_reads())
+            .verify_backing_dead(convoy)
+            .await
     }
 }
 
@@ -1021,7 +1028,6 @@ impl InProcessDaemon {
         executor_actions::ExecutorActions {
             namespace: &self.provisioning_namespace,
             port: self,
-            resource_backend: &self.resource_backend,
             resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
             config: &self.config,
@@ -1039,7 +1045,7 @@ impl InProcessDaemon {
     fn projections_actions(&self) -> projections_actions::ProjectionsActions<'_> {
         projections_actions::ProjectionsActions {
             port: self,
-            resource_backend: &self.resource_backend,
+            attentions: &*self.attentions,
             resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
             event_sink: &self.event_sink,
@@ -1061,50 +1067,31 @@ impl InProcessDaemon {
         host_name: HostName,
         peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
-        Self::new_with_resource_backend(
-            repo_paths,
-            config,
-            discovery,
-            host_name,
-            flotilla_store_memory::engine_home_backend(),
-            peer_overlay,
-        )
-        .await
+        Self::new_with_resource_backend_and_clock(repo_paths, config, discovery, host_name, Arc::new(SystemClock), peer_overlay).await
     }
 
+    /// The same as [`Self::new`].
     pub async fn new_with_resource_backend(
         repo_paths: Vec<PathBuf>,
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        resource_backend: ResourceBackend,
         peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
-        Self::new_with_resource_backend_and_clock(
-            repo_paths,
-            config,
-            discovery,
-            host_name,
-            resource_backend,
-            Arc::new(SystemClock),
-            peer_overlay,
-        )
-        .await
+        Self::new(repo_paths, config, discovery, host_name, peer_overlay).await
     }
 
-    // Construction accepts host-owned peer state alongside its existing clock and stores.
-    #[allow(clippy::too_many_arguments)]
+    // Construction accepts host-owned peer state alongside its clock.
     pub async fn new_with_resource_backend_and_clock(
         repo_paths: Vec<PathBuf>,
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        resource_backend: ResourceBackend,
         clock: Arc<dyn Clock>,
         peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
         let engine = decided::opener(config.state_dir().as_path());
-        Self::new_composed(repo_paths, config, discovery, host_name, resource_backend, clock, peer_overlay, engine)
+        Self::new_composed(repo_paths, config, discovery, host_name, clock, peer_overlay, engine)
             .await
             .expect("compose the daemon with its decided store")
     }
@@ -1118,12 +1105,11 @@ impl InProcessDaemon {
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        resource_backend: ResourceBackend,
         clock: Arc<dyn Clock>,
         peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, resource_backend, clock, peer_overlay, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, peer_overlay, engine);
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1133,7 +1119,6 @@ impl InProcessDaemon {
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        resource_backend: ResourceBackend,
         clock: Arc<dyn Clock>,
         peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
@@ -1158,14 +1143,12 @@ impl InProcessDaemon {
         let local_node_id = resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
             .await
             .expect("failed to resolve local node id");
-        let resource_backend = resource_backend.with_local_root(local_node_id.clone());
         let discovered_checkouts = DiscoveredCheckouts::default();
         let local_environment_id =
             resolve_or_create_environment_id(&local_environment_state_dir).expect("failed to resolve local direct environment id");
         let local_host_id = resolve_local_host_id(config.state_dir().as_path(), config_machine_id, &*discovery.runner)
             .await
             .expect("failed to resolve local host id");
-        resource_backend.serve_engine_in(DEFAULT_PROVISIONING_NAMESPACE);
         let resource_reads = flotilla_read_surface::ResourceReads::new();
         resource_reads.serve_in(DEFAULT_PROVISIONING_NAMESPACE);
         let identity = EngineIdentity { node_id: local_node_id.clone(), host_id: local_host_id.clone(), clock: Arc::clone(&clock) };
@@ -1178,7 +1161,7 @@ impl InProcessDaemon {
         let (convoys, open_awaiting, messages) = {
             let home = local_node_id.as_str().to_owned();
             let service = Arc::clone(&engine.service);
-            let backend = resource_backend.clone();
+            let kinds = message_kinds(&resource_reads);
             let clock = Arc::clone(&clock);
             tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
                 let convoys = Arc::new(Convoys::open(&home, &service)?);
@@ -1186,16 +1169,18 @@ impl InProcessDaemon {
                 // their seats' stalls from them, and the Message path's writer keeps them.
                 let open = flotilla_engine_messages::awaiting::OpenAwaiting::open(&service)?;
                 let messages =
-                    Arc::new(flotilla_engine_messages::MessagePrimitives::open_over(&home, service, backend, clock, Arc::clone(&open))?);
+                    Arc::new(flotilla_engine_messages::MessagePrimitives::open_over(&home, service, kinds, clock, Arc::clone(&open))?);
                 Ok::<_, String>((convoys, open, messages))
             }))
             .await
             .map_err(|error| format!("open the engine's Message path: {error}"))??
         };
         for records in &engine.records {
-            install_engine_port(&resource_backend, &resource_reads, Arc::clone(records))?;
+            install_engine_port(&resource_reads, Arc::clone(records))?;
         }
-        install_engine_port(&resource_backend, &resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::EnginePort>)?;
+        install_engine_port(&resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::ServesKinds>)?;
+        let attentions = Arc::new(composed_attentions::ComposedAttentions::default());
+        let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
             Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id.clone(), local_host_id.clone()).await);
         register_static_ssh_direct_environments(&config, &discovery, &environment_manager).await;
@@ -1216,7 +1201,7 @@ impl InProcessDaemon {
         let agent_state_store = flotilla_agent::shared_file_backed_agent_state_store(config.base_path());
         let provisioning_namespace = Arc::new(std::sync::RwLock::new(DEFAULT_PROVISIONING_NAMESPACE.to_string()));
         let forge_credentials: Arc<dyn GitHttpCredentials> = Arc::new(DaemonForgeCredentials {
-            resource_backend: resource_backend.clone(),
+            reads: bag_reads.clone(),
             config: Arc::clone(&config),
             provisioning_namespace: Arc::clone(&provisioning_namespace),
         });
@@ -1252,10 +1237,9 @@ impl InProcessDaemon {
             if let Ok(inspection) = &mut startup_inspection {
                 let mut spec = inspection.spec.clone();
                 if let Some(live_remote) = spec.live_remote() {
-                    if let Ok(repositories) = resource_backend.including_replicas::<Repository>(DEFAULT_PROVISIONING_NAMESPACE).list().await
-                    {
+                    if let Ok(repositories) = resource_reads.listed::<Repository>().listed(DEFAULT_PROVISIONING_NAMESPACE).await {
                         if let Some(declared) =
-                            repositories.items.into_iter().find(|repository| repository.object.spec.declares_remote(live_remote))
+                            repositories.into_iter().find(|repository| repository.object.spec.declares_remote(live_remote))
                         {
                             spec = declared.object.spec;
                         }
@@ -1268,7 +1252,7 @@ impl InProcessDaemon {
                 &environment_manager,
                 &discovery,
                 &config,
-                &resource_backend,
+                &bag_reads,
                 DEFAULT_PROVISIONING_NAMESPACE,
                 &local_environment_id,
                 &local_environment_id,
@@ -1317,7 +1301,8 @@ impl InProcessDaemon {
                         };
                         let key = spec.key();
                         flotilla_store::ensure_repository(
-                            &resource_backend.clone().using::<Repository>(DEFAULT_PROVISIONING_NAMESPACE),
+                            &*resource_reads.keyed::<Repository>(),
+                            DEFAULT_PROVISIONING_NAMESPACE,
                             &key,
                             &spec,
                         )
@@ -1379,14 +1364,15 @@ impl InProcessDaemon {
 
         let repos = Arc::new(RwLock::new(repos));
         // One per host: every provider this daemon builds shares its forge read cache.
+        let ownership = source_ownership(&resource_reads, &local_node_id);
         let forge_reads =
-            flotilla_observation::forge_observation::ForgeReads::new(resource_backend.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
+            flotilla_observation::forge_observation::ForgeReads::new(ownership.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
                 .with_clock(Arc::clone(&clock));
         let lifecycle_reads = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
         let checkout_providers = Arc::new(
             CheckoutProviders::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
-                .resource_backend(resource_backend.clone())
+                .repositories(resource_reads.keyed::<Repository>())
                 .discovered_checkouts(discovered_checkouts.clone())
                 .config(Arc::clone(&config))
                 .discovery(Arc::clone(&discovery))
@@ -1398,6 +1384,7 @@ impl InProcessDaemon {
         );
         let query_port: Arc<dyn ChangeRequestQueryPort> = Arc::new(ProviderChangeRequestQueryPort {
             forge_reads: forge_reads.clone(),
+            bag_reads: bag_reads.clone(),
             config: Arc::clone(&config),
             discovery: Arc::clone(&discovery),
             environment_manager: Arc::clone(&environment_manager),
@@ -1405,9 +1392,23 @@ impl InProcessDaemon {
             lifecycle_reads: lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
             checkout_vcs: checkout_providers.clone() as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>,
         });
-        let observation_source = Arc::new(ProviderChangeRequestObservationSource::new(resource_backend.clone(), Arc::clone(&query_port)));
+        let observation_source = Arc::new(ProviderChangeRequestObservationSource::new(
+            flotilla_observation::sources::ChangeRequestSourceReads {
+                change_requests: resource_reads.listed(),
+                repositories: resource_reads.listed(),
+                convoys: resource_reads.listed(),
+                forges: resource_reads.listed(),
+                credentials: resource_reads.listed(),
+            },
+            Arc::clone(&query_port),
+        ));
         let change_request_refresher = flotilla_observation::change_request_observer::ChangeRequestRefresher::clocked(
-            resource_backend.clone(),
+            flotilla_observation::change_request_observer::ChangeRequestObserverReads {
+                namespace: DEFAULT_PROVISIONING_NAMESPACE.to_owned(),
+                change_requests: resource_reads.listed(),
+                convoys: resource_reads.listed(),
+                ownership: ownership.clone(),
+            },
             local_node_id.to_string(),
             observation_source.clone(),
             flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
@@ -1421,7 +1422,9 @@ impl InProcessDaemon {
         let issue_query_port: Arc<dyn IssueQueryPort> = Arc::new(ProviderIssueQueryPort {
             forge_reads,
             host_providers: Mutex::new(HashMap::new()),
-            backend: resource_backend.clone(),
+            repositories: resource_reads.listed(),
+            projects: resource_reads.listed(),
+            bag_reads: bag_reads.clone(),
             config: Arc::clone(&config),
             discovery: Arc::clone(&discovery),
             environment_manager: Arc::clone(&environment_manager),
@@ -1429,18 +1432,39 @@ impl InProcessDaemon {
             provisioning_namespace: Arc::clone(&provisioning_namespace),
         });
         let issue_refresher = flotilla_observation::issue_observer::IssueRefresher::new(
-            resource_backend.clone(),
+            flotilla_observation::issue_observer::IssueObserverReads {
+                namespace: DEFAULT_PROVISIONING_NAMESPACE.to_owned(),
+                issues: resource_reads.listed(),
+                ownership: ownership.clone(),
+            },
             local_node_id.to_string(),
-            Arc::new(ProviderIssueObservationSource { backend: resource_backend.clone(), query_port: Arc::clone(&issue_query_port) }),
+            Arc::new(ProviderIssueObservationSource {
+                forges: resource_reads.listed(),
+                convoys: resource_reads.listed(),
+                query_port: Arc::clone(&issue_query_port),
+            }),
             flotilla_observation::issue_observer::IssueRefreshCadence::default(),
         );
         let crew_message_path: flotilla_crew::ports::MessagePath = messages.clone();
         let convoy_engine_path: flotilla_resources::convoy::engine::EngineConvoyPath =
-            Arc::new(ConvoyEngine::new(Arc::clone(&convoys), resource_backend.clone(), Arc::clone(&clock)));
+            Arc::new(ConvoyEngine::new(Arc::clone(&convoys), resource_reads.listed(), Arc::clone(&clock)));
         let change_request_observer = change_request_refresher.clone();
         let issue_observer = issue_refresher.clone();
         let leaf_subscriptions = LeafSubscriptionTable::with_issues(
-            resource_backend.clone(),
+            flotilla_crew::leaf_engine::LeafReads {
+                home: local_node_id.clone(),
+                convoys: resource_reads.listed(),
+                vessels: resource_reads.listed(),
+                terminals: resource_reads.listed(),
+                change_requests: resource_reads.listed(),
+                issues: resource_reads.listed(),
+                artifacts: resource_reads.listed(),
+                forges: resource_reads.listed(),
+                projects: resource_reads.listed(),
+                designations: resource_reads.listed(),
+                crew_defaults: resource_reads.listed(),
+                attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
+            },
             event_sink.clone(),
             change_request_refresher,
             issue_refresher,
@@ -1449,7 +1473,8 @@ impl InProcessDaemon {
         )
         .with_clock(Arc::clone(&clock))
         .with_charter_brief_renderer(Arc::new(flotilla_crew::charter_notifications::LiveCharterBriefRenderer::new(
-            resource_backend.clone(),
+            receiver_reads(&resource_reads),
+            cascade_sources(&resource_reads),
             Arc::clone(&config),
         )));
         let admission_free_space_path = config.state_dir().as_path().to_path_buf();
@@ -1479,7 +1504,19 @@ impl InProcessDaemon {
                 .capability_cards(flotilla_crew::crew_capabilities::CapabilityCardTracker::with_message_path(Arc::clone(
                     &crew_message_path,
                 )))
-                .resource_backend(resource_backend.clone())
+                .reads(flotilla_crew::crew_ops::CrewReads {
+                    convoys: resource_reads.listed(),
+                    terminals: resource_reads.listed(),
+                    vessels: resource_reads.keyed(),
+                    projects: resource_reads.listed(),
+                    designations: resource_reads.keyed(),
+                    crew_defaults: resource_reads.listed(),
+                    repositories: resource_reads.keyed(),
+                    forges: resource_reads.listed(),
+                    change_requests: resource_reads.listed(),
+                    fulfilment_kinds: resource_reads.keyed(),
+                    attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
+                })
                 .leaf_subscriptions(leaf_subscriptions.clone())
                 .clock(Arc::clone(&clock))
                 .provisioning_namespace(Arc::clone(&provisioning_namespace))
@@ -1539,7 +1576,8 @@ impl InProcessDaemon {
             admission: ConvoyAdmission::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
                 .accounts(accounts.clone() as Arc<dyn flotilla_resources::account_access::AccountRecords>)
-                .backend(resource_backend.clone())
+                .kinds(admission_kinds(&resource_reads))
+                .home(local_node_id.clone())
                 .discovered_checkouts(discovered_checkouts.clone())
                 .config(Arc::clone(&config))
                 .discovery(Arc::clone(&discovery))
@@ -1591,8 +1629,9 @@ impl InProcessDaemon {
             hosts,
             change_request_observer,
             issue_observer,
-            resource_backend: resource_backend.clone(),
+            crew_commands: tokio_util::task::TaskTracker::new(),
             resource_reads,
+            attentions,
             discovered_checkouts: discovered_checkouts.clone(),
             checkout_rechecks: Default::default(),
             observed_checkout_reconciliation: Arc::clone(&observed_checkout_reconciliation),
@@ -1617,7 +1656,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>
         )?;
         engine.source_observers.install(Arc::new(flotilla_observation::forge_observation::DaemonSourceObservers::new(
-            &daemon.resource_backend,
+            ownership,
             Arc::clone(&daemon.provisioning_namespace),
         )))?;
         daemon.install_observation_records(engine.observations, engine.observation_failures)?;
@@ -1639,11 +1678,11 @@ impl InProcessDaemon {
                 // and restarts the subscription below.
                 namespace_changes.borrow_and_update();
                 let namespace = daemon.provisioning_namespace().await;
-                let repositories = daemon.resource_backend.clone().using::<Repository>(&namespace);
+                let repositories = daemon.resource_reads.listed::<Repository>();
                 let setup = async {
                     // Watch before listing: an engine-served kind's watch cannot resume from a list.
-                    let watch = repositories.watch(WatchStart::Now).await?;
-                    let listed = repositories.list().await?;
+                    let watch = repositories.watch(&namespace).await?;
+                    let listed = repositories.local(&namespace).await?;
                     Ok::<_, flotilla_resources::ResourceError>((listed, watch))
                 }
                 .await;
@@ -1658,7 +1697,7 @@ impl InProcessDaemon {
                         continue;
                     }
                 };
-                let live = listed.items.iter().map(|repository| repository.metadata.name.as_str()).collect::<HashSet<_>>();
+                let live = listed.iter().map(|repository| repository.metadata.name.as_str()).collect::<HashSet<_>>();
                 daemon.admission.repository_change_requests().write().await.retain(|key, _| live.contains(key.to_string().as_str()));
                 daemon
                     .repository_providers
@@ -1678,8 +1717,8 @@ impl InProcessDaemon {
                         Some(Ok(event)) => {
                             restarts.delivered();
                             match event {
-                                WatchEvent::Deleted(repository) => repository.metadata.name,
-                                WatchEvent::DeletedByName(tombstone) => tombstone.name,
+                                ReadWatchEvent::Deleted(repository) => repository.object.metadata.name,
+                                ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name,
                                 _ => continue,
                             }
                         }
@@ -1818,8 +1857,7 @@ impl InProcessDaemon {
         let runner = self.local_command_runner().ok_or_else(|| "local repository inspector is unavailable".to_string())?;
         let host_ref = self.local_host_id().ok_or_else(|| "local Host identity is unavailable".to_string())?;
         let namespace = self.provisioning_namespace().await;
-        let forges =
-            self.resource_backend.definitions::<flotilla_resources::Forge>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.listed::<Forge>().definitions(&namespace).await.map_err(|error| error.to_string())?;
         Ok(Arc::new(
             GitRepositoryInspector::new(
                 runner,
@@ -1856,8 +1894,8 @@ impl InProcessDaemon {
     ) -> Result<(RepositorySpec, bool), String> {
         if let Some(repository_key) = repository_key {
             let namespace = self.provisioning_namespace().await;
-            let repositories = self.resource_backend.clone().using::<Repository>(&namespace);
-            if let Ok(stored) = repositories.get(&repository_key.to_string()).await {
+            let repositories = self.keyed::<Repository>();
+            if let Ok(stored) = repositories.get(&namespace, &repository_key.to_string()).await {
                 if !matches!(stored.spec.identity(), flotilla_resources::RepositoryIdentity::Remote { .. })
                     || !matches!(spec.identity(), flotilla_resources::RepositoryIdentity::Remote { .. })
                 {
@@ -1881,7 +1919,7 @@ impl InProcessDaemon {
                 }
                 if updated != stored.spec {
                     repositories
-                        .update(&InputMeta::from(&stored.metadata), &stored.metadata.resource_version, &updated)
+                        .update(&namespace, &InputMeta::from(&stored.metadata), &stored.metadata.resource_version, updated.clone())
                         .await
                         .map_err(|error| error.to_string())?;
                 }
@@ -1942,7 +1980,7 @@ impl InProcessDaemon {
         let Some(remote) = spec.live_remote() else {
             return Ok(spec);
         };
-        let Some(forge) = forge_for_remote(&self.resource_backend, namespace, remote).await? else { return Ok(spec) };
+        let Some(forge) = forge_for_remote(&*self.listed::<Forge>(), namespace, remote).await? else { return Ok(spec) };
         let resolved = spec.on_forge(&forge)?;
         self.sweep_split_forge_repositories(namespace, &resolved, &forge).await
     }
@@ -1953,15 +1991,14 @@ impl InProcessDaemon {
         observed: &RepositorySpec,
         forge: &flotilla_resources::ForgeSpec,
     ) -> Result<RepositorySpec, String> {
-        let repositories = self.resource_backend.clone().using::<Repository>(namespace);
+        let repositories = self.listed::<Repository>();
         let target_key = observed.key();
         let mut merged = observed.clone();
         let mut old_sources = Vec::new();
         let mut old_local = Vec::new();
         let mut replacements = BTreeSet::new();
-        let sources =
-            self.resource_backend.clone().including_replicas::<Repository>(namespace).list().await.map_err(|error| error.to_string())?;
-        for source in sources.items {
+        let sources = repositories.listed(namespace).await.map_err(|error| error.to_string())?;
+        for source in sources {
             let repository = source.object;
             let Ok(normalized) = repository.spec.clone().on_forge(forge) else { continue };
             if normalized.key() != target_key {
@@ -1980,7 +2017,7 @@ impl InProcessDaemon {
             return Ok(merged);
         }
         let target_name = target_key.to_string();
-        let existing = match repositories.get(&target_name).await {
+        let existing = match repositories.get(namespace, &target_name).await {
             Ok(existing) => Some(existing),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
@@ -2004,9 +2041,9 @@ impl InProcessDaemon {
                 target_meta.annotations.entry(annotation.clone()).or_insert_with(|| value.clone());
             }
         }
-        let projects = self.resource_backend.clone().definitions::<Project>(namespace);
+        let projects = self.listed::<Project>();
         let mut project_updates = Vec::new();
-        for project in projects.list().await.map_err(|error| error.to_string())? {
+        for project in projects.definitions(namespace).await.map_err(|error| error.to_string())? {
             let mut spec = project.spec.clone();
             let mut meta = InputMeta::from(&project.metadata);
             let mut changed = false;
@@ -2055,9 +2092,9 @@ impl InProcessDaemon {
                 project_updates.push((meta, spec));
             }
         }
-        let ensures = self.resource_backend.clone().definitions::<ConvoyEnsure>(namespace);
+        let ensures = self.listed::<ConvoyEnsure>();
         let mut ensure_updates = Vec::new();
-        for ensure in ensures.list().await.map_err(|error| error.to_string())? {
+        for ensure in ensures.definitions(namespace).await.map_err(|error| error.to_string())? {
             let mut spec = ensure.spec.clone();
             let mut meta = InputMeta::from(&ensure.metadata);
             let mut changed = rewrite_repository_keys(&mut spec.repositories, &replacements, &target_key);
@@ -2066,9 +2103,9 @@ impl InProcessDaemon {
                 ensure_updates.push((meta, spec));
             }
         }
-        let templates = self.resource_backend.clone().definitions::<WorkflowTemplate>(namespace);
+        let templates = self.listed::<WorkflowTemplate>();
         let mut template_updates = Vec::new();
-        for template in templates.list().await.map_err(|error| error.to_string())? {
+        for template in templates.definitions(namespace).await.map_err(|error| error.to_string())? {
             let mut spec = template.spec.clone();
             let mut meta = InputMeta::from(&template.metadata);
             let mut changed = rewrite_repository_annotations(&mut meta, &replacements, &target_name);
@@ -2084,9 +2121,9 @@ impl InProcessDaemon {
                 template_updates.push((meta, spec));
             }
         }
-        let grants = self.resource_backend.clone().definitions::<CredentialGrant>(namespace);
+        let grants = self.listed::<CredentialGrant>();
         let mut grant_updates = Vec::new();
-        for grant in grants.list().await.map_err(|error| error.to_string())? {
+        for grant in grants.definitions(namespace).await.map_err(|error| error.to_string())? {
             let mut spec = grant.spec.clone();
             let mut meta = InputMeta::from(&grant.metadata);
             let mut changed = rewrite_repository_annotations(&mut meta, &replacements, &target_name);
@@ -2105,10 +2142,13 @@ impl InProcessDaemon {
         }
         match existing {
             Some(existing) if existing.spec != merged || InputMeta::from(&existing.metadata) != target_meta => {
-                repositories.update(&target_meta, &existing.metadata.resource_version, &merged).await.map_err(|error| error.to_string())?;
+                repositories
+                    .update(namespace, &target_meta, &existing.metadata.resource_version, merged.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
             }
             None => {
-                repositories.create(&target_meta, &merged).await.map_err(|error| error.to_string())?;
+                repositories.create(namespace, &target_meta, merged.clone()).await.map_err(|error| error.to_string())?;
             }
             Some(_) => {}
         }
@@ -2118,26 +2158,29 @@ impl InProcessDaemon {
             }
         }
         for (meta, spec) in project_updates {
-            projects.apply(&meta, &spec).await.map_err(|error| error.to_string())?;
+            projects.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
         for (meta, spec) in ensure_updates {
-            ensures.apply(&meta, &spec).await.map_err(|error| error.to_string())?;
+            ensures.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
         for (meta, spec) in template_updates {
-            templates.apply(&meta, &spec).await.map_err(|error| error.to_string())?;
+            templates.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
         for (meta, spec) in grant_updates {
-            grants.apply(&meta, &spec).await.map_err(|error| error.to_string())?;
+            grants.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
         for source in old_local {
             let key = RepositoryKey(source.metadata.name.clone());
             if self.repository_has_live_checkouts(&key).await? {
                 let mut meta = InputMeta::from(&source.metadata);
                 meta.annotations.insert(SUPERSEDED_BY_ANNOTATION.to_string(), target_name.clone());
-                repositories.update(&meta, &source.metadata.resource_version, &source.spec).await.map_err(|error| error.to_string())?;
+                repositories
+                    .update(namespace, &meta, &source.metadata.resource_version, source.spec.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
             } else {
                 self.discovered_checkouts.forget_repository(&key);
-                repositories.delete(&source.metadata.name).await.map_err(|error| error.to_string())?;
+                repositories.delete(namespace, &source.metadata.name).await.map_err(|error| error.to_string())?;
             }
         }
         Ok(merged)
@@ -2159,13 +2202,10 @@ impl InProcessDaemon {
         };
         let namespace = self.provisioning_namespace().await;
         let matching_sources = self
-            .resource_backend
-            .clone()
-            .including_replicas::<Repository>(&namespace)
-            .list()
+            .listed::<Repository>()
+            .listed(&namespace)
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .map(|repository| repository.object)
             .filter(|repository| repository.spec.declares_remote(canonical_remote))
@@ -2234,14 +2274,11 @@ impl InProcessDaemon {
         scope: &flotilla_protocol::QueryScope,
     ) -> Result<Vec<flotilla_resources::ResolvedIssueSourceBinding>, String> {
         let project = self
-            .resource_backend
-            .clone()
-            .definitions::<Project>(&scope.namespace)
-            .get(&scope.name)
+            .keyed::<Project>()
+            .get(&scope.namespace, &scope.name)
             .await
             .map_err(|error| format!("project {}/{}: {error}", scope.namespace, scope.name))?;
-        match resolve_project_issue_sources(&self.resource_backend.including_replicas::<Repository>(&scope.namespace), &project.spec).await
-        {
+        match resolve_project_issue_sources(&*self.keyed::<Repository>(), &scope.namespace, &project.spec).await {
             IssueSourceResolution::Available { bindings } => Ok(bindings),
             IssueSourceResolution::Unavailable(IssueSourceUnavailable::RepositoryUnavailable { repository, message }) => {
                 Err(format!("repository {repository}: {message}"))
@@ -2354,6 +2391,15 @@ impl InProcessDaemon {
         &self.agent_state_store
     }
 
+    /// Stops this daemon's own work as its process stops: the forge observers' refreshes end and
+    /// the crew commands running finish, for each writes this daemon's store.
+    pub async fn stop(&self) {
+        self.change_request_observer.stop().await;
+        self.issue_observer.stop().await;
+        self.crew_commands.close();
+        self.crew_commands.wait().await;
+    }
+
     pub async fn set_daemon_socket_path(&self, path: PathBuf) {
         *self.daemon_socket_path.write().await = Some(path);
     }
@@ -2366,7 +2412,6 @@ impl InProcessDaemon {
     /// (e.g. `ConvoyWorkForceComplete`). Called by the daemon runtime at startup with
     /// `RuntimeOptions::namespace`.
     pub async fn set_provisioning_namespace(&self, namespace: String) {
-        self.resource_backend.serve_engine_in(&namespace);
         self.resource_reads.serve_in(&namespace);
         *self.provisioning_namespace.write().expect("provisioning namespace lock poisoned") = namespace;
         self.checkout_namespace_changes.send_replace(());
@@ -2436,15 +2481,15 @@ impl InProcessDaemon {
         // A convoy's change request stays demanded until the checkouts it holds are released.
         self.change_request_observer.install_lifecycle_reads(Arc::clone(&reads))?;
         // The Clone, Environment, Checkout, ImageBuild, TerminalSession, Vessel and Convoy reads of
-        // the resource verbs and the old store's typed paths are served from the engine's records.
-        let views: [Arc<dyn flotilla_store::EnginePort>; 4] = [
+        // every reader are served from the engine's records.
+        let views: [Arc<dyn flotilla_store::ServesKinds>; 4] = [
             Arc::new(flotilla_store::LifecycleViews::new(Arc::clone(&reads))),
             Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
-            Arc::new(flotilla_store::VesselViews::new(self.resource_backend.clone(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
+            Arc::new(flotilla_store::VesselViews::new(self.listed::<ResourceConvoy>(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
             Arc::new(flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
         ];
         for view in views {
-            install_engine_port(&self.resource_backend, &self.resource_reads, view)?;
+            install_engine_port(&self.resource_reads, view)?;
         }
         // A port serving no checkouts holds no checkout lifetimes to follow; the follower runs on
         // the runtime composing this daemon.
@@ -2454,9 +2499,9 @@ impl InProcessDaemon {
         Ok(())
     }
 
-    /// The attentions: the engine's once its Message path is installed, the old store's before.
+    /// The attentions: the engine's once its Message path is installed; refused before.
     pub fn attentions(&self) -> Arc<dyn flotilla_resources::attentions::Attentions> {
-        self.resource_backend.attentions()
+        Arc::clone(&self.attentions) as _
     }
 
     /// The Host port the planners read (#4413): the engine's Host records.
@@ -2468,6 +2513,16 @@ impl InProcessDaemon {
     /// through it, never a controller.
     pub fn resource_reads(&self) -> flotilla_read_surface::ResourceReads {
         self.resource_reads.clone()
+    }
+
+    /// `R`'s keyed reads and writes, through the read surface.
+    fn keyed<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindKeyed<R>> {
+        self.resource_reads.keyed::<R>()
+    }
+
+    /// `R`'s whole-kind reads, through the read surface: for operator and command paths.
+    fn listed<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindListed<R>> {
+        self.resource_reads.listed::<R>()
     }
 
     /// The Forge port: keyed and indexed reads of the declared forges, with no listing.
@@ -2509,7 +2564,7 @@ impl InProcessDaemon {
         records: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
         failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
     ) -> Result<(), String> {
-        install_engine_port(&self.resource_backend, &self.resource_reads, Arc::clone(&records) as Arc<dyn flotilla_store::EnginePort>)?;
+        install_engine_port(&self.resource_reads, Arc::clone(&records) as Arc<dyn flotilla_store::ServesKinds>)?;
         self.observation_records.set(records).map_err(|_| "the observation records are already installed".to_owned())?;
         self.change_request_observer.engine().install(Arc::clone(&failures))?;
         self.issue_observer.engine().install(failures)?;
@@ -2546,8 +2601,8 @@ impl InProcessDaemon {
         self.lifecycle_reads.clone()
     }
 
-    /// Installs the Message path opened at composition (#3317) into its readers: the resource
-    /// backend's attentions and Message records.
+    /// Installs the Message path opened at composition (#3317) into its readers: the daemon's
+    /// attentions and the Message records.
     fn install_message_path(
         &self,
         observations: Arc<dyn flotilla_resources::observation_records::ObservationRecords>,
@@ -2563,9 +2618,9 @@ impl InProcessDaemon {
         })?;
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;
-        self.resource_backend.install_attentions(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
+        self.attentions.install(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
         let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));
-        install_engine_port(&self.resource_backend, &self.resource_reads, records)?;
+        install_engine_port(&self.resource_reads, records)?;
         Ok(())
     }
 
@@ -2628,10 +2683,6 @@ impl InProcessDaemon {
         Arc::clone(&self.decided_store)
     }
 
-    pub fn resource_backend(&self) -> ResourceBackend {
-        self.resource_backend.clone()
-    }
-
     pub fn config_store(&self) -> Arc<ConfigStore> {
         Arc::clone(&self.config)
     }
@@ -2684,17 +2735,9 @@ impl InProcessDaemon {
         let subject = flotilla_protocol::ReferenceContext::default().parse(&hint_text)?;
         let Some(hint_repository) = hint.parent() else { return Ok(()) };
         let namespace = self.provisioning_namespace().await;
-        let forges = self
-            .resource_backend
-            .definitions::<Forge>(&namespace)
-            .list()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect::<Vec<_>>();
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(&namespace);
-        for convoy in convoys.list().await.map_err(|error| error.to_string())?.items {
+        let forges = self.namespace_forges(&namespace).await?;
+        let convoys = self.listed::<ResourceConvoy>();
+        for convoy in convoys.local(&namespace).await.map_err(|error| error.to_string())? {
             let matches_repository = convoy
                 .spec
                 .repositories
@@ -2708,7 +2751,7 @@ impl InProcessDaemon {
                     tracing::warn!(convoy = %convoy.metadata.name, %error, "relay hint branch discovery failed");
                 }
             }
-            let refreshed = convoys.get(&convoy.metadata.name).await.map_err(|error| error.to_string())?;
+            let refreshed = convoys.get(&namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
             let relationships = refreshed
                 .spec
                 .declared_subjects()?
@@ -2824,15 +2867,11 @@ impl InProcessDaemon {
     /// HostRegistry holds a presentation cache only: descriptions originate in
     /// the resource store, connectivity and routes originate in the transport.
     pub async fn refresh_resource_host_summaries(&self) -> Result<(), String> {
-        self.refresh_resource_host_summaries_with_backend(&self.resource_backend).await
-    }
-
-    async fn refresh_resource_host_summaries_with_backend(&self, backend: &ResourceBackend) -> Result<(), String> {
         // Serialize list-and-project passes so a slower old read cannot replace a
         // newer description published by the watch or a concurrent query.
         let _projection = self.host_registry.description_projection.lock().await;
         let namespace = self.provisioning_namespace().await;
-        let statuses = self.read_projections().with_backend(backend).host_statuses(&namespace).await?;
+        let statuses = self.read_projections().host_statuses(&namespace).await?;
         let mut summaries: HashMap<EnvironmentId, HostSummary> = statuses
             .into_values()
             .filter_map(|status| status.host_summary())
@@ -2893,19 +2932,17 @@ impl InProcessDaemon {
             return Ok(None);
         };
         let policy = self
-            .resource_backend
-            .clone()
-            .including_replicas::<FulfilmentKind>(namespace)
-            .get(policy_name)
+            .keyed::<FulfilmentKind>()
+            .get_read(namespace, policy_name)
             .await
             .map(|source| source.object)
             .map_err(|error| format!("fulfilment kind {policy_name}: {error}"))?;
-        let target_host = placement_target_host(&self.resource_backend, namespace, &policy).await?;
-        let actuator = placement_actuator_host_ref(&self.resource_backend, namespace, &target_host).await?;
+        let target_host = placement_target_host(&*self.listed::<ResourceHost>(), namespace, &policy).await?;
+        let actuator = placement_actuator_host_ref(&*self.keyed::<ResourceHost>(), namespace, &target_host).await?;
         if self.canonical_local_host_id().as_ref() == Some(&actuator) {
             return Ok(None);
         }
-        let host = authoritative_placement_host(&self.resource_backend, namespace, &target_host, &policy.metadata.name).await?;
+        let host = authoritative_placement_host(&*self.keyed::<ResourceHost>(), namespace, &target_host, &policy.metadata.name).await?;
         if let Some(reason) =
             unready_placement_refusal(&policy.metadata.name, &target_host.display_name, host.status.as_ref(), self.clock.now())
         {
@@ -3000,11 +3037,9 @@ impl InProcessDaemon {
         };
 
         let last_seen_at =
-            self.resource_backend.including_replicas::<ResourceConvoy>(&namespace).get(&record_name).await.ok().and_then(|source| {
-                match source.provenance {
-                    flotilla_resources::ResourceProvenance::Replica { last_synced_at, .. } => Some(last_synced_at),
-                    flotilla_resources::ResourceProvenance::Local => None,
-                }
+            self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
+                flotilla_resources::ResourceProvenance::Replica { last_synced_at, .. } => Some(last_synced_at),
+                flotilla_resources::ResourceProvenance::Local => None,
             });
 
         let node_id = self.host_registry.node_id_for_host_name(&home).await?.ok_or_else(|| {
@@ -3014,7 +3049,7 @@ impl InProcessDaemon {
     }
 
     pub async fn has_authoritative_convoy(&self, namespace: &str, name: &str) -> Result<bool, String> {
-        match self.resource_backend.clone().using::<ResourceConvoy>(namespace).get(name).await {
+        match self.keyed::<ResourceConvoy>().get(namespace, name).await {
             Ok(_) => Ok(true),
             Err(ResourceError::NotFound { .. }) => Ok(false),
             Err(error) => Err(error.to_string()),
@@ -3073,7 +3108,8 @@ impl InProcessDaemon {
         selector: &flotilla_protocol::RepoSelector,
     ) -> Result<Option<RepositoryKey>, String> {
         flotilla_admission::repository_addressing::resolve_repository_with_lifecycle_reads(
-            &self.resource_backend,
+            &*self.listed::<Repository>(),
+            &*self.listed::<Project>(),
             &self.discovered_checkouts,
             &self.provisioning_namespace().await,
             self.environment_manager.local_host_id().as_str(),
@@ -3192,13 +3228,8 @@ impl InProcessDaemon {
 
     async fn repository_has_network_forge(&self, repo_ref: &RepositoryKey) -> Result<bool, String> {
         let namespace = self.provisioning_namespace().await;
-        let repository = self
-            .resource_backend
-            .including_replicas::<Repository>(&namespace)
-            .get(&repo_ref.to_string())
-            .await
-            .map_err(|error| error.to_string())?
-            .object;
+        let repository =
+            self.keyed::<Repository>().get_read(&namespace, &repo_ref.to_string()).await.map_err(|error| error.to_string())?.object;
         Ok(!repository
             .spec
             .forge()
@@ -3275,12 +3306,7 @@ impl InProcessDaemon {
         namespace: &str,
         repo_ref: &RepositoryKey,
     ) -> Result<(flotilla_address::Address, Vec<flotilla_resources::ForgeSpec>), String> {
-        let repository = self
-            .resource_backend
-            .including_replicas::<Repository>(namespace)
-            .get(&repo_ref.to_string())
-            .await
-            .map_err(|error| error.to_string())?;
+        let repository = self.keyed::<Repository>().get_read(namespace, &repo_ref.to_string()).await.map_err(|error| error.to_string())?;
         let forges = self.namespace_forges(namespace).await?;
         let address = repository
             .object
@@ -3293,7 +3319,7 @@ impl InProcessDaemon {
     }
 
     async fn namespace_forges(&self, namespace: &str) -> Result<Vec<flotilla_resources::ForgeSpec>, String> {
-        let forges = self.resource_backend.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.listed::<Forge>().definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 
@@ -3305,10 +3331,8 @@ impl InProcessDaemon {
     pub async fn observe_change_request_branch(&self, repository: &flotilla_address::Address, branch: &str) -> Result<(), String> {
         let namespace = self.provisioning_namespace().await;
         let forges = self.namespace_forges(&namespace).await?;
-        let repositories =
-            self.resource_backend.including_replicas::<Repository>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let repositories = self.listed::<Repository>().listed(&namespace).await.map_err(|error| error.to_string())?;
         let repo_ref = repositories
-            .items
             .iter()
             .find(|item| {
                 item.object
@@ -3359,27 +3383,17 @@ impl InProcessDaemon {
     /// Successful lookups are written even when another repository lookup fails;
     /// the first error is returned after those writes.
     pub async fn discover_convoy_branch_subjects(&self, namespace: &str, convoy_name: &str, branch: &str) -> Result<(), String> {
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
-        let convoy = match convoys.get(convoy_name).await {
+        let convoys = self.keyed::<ResourceConvoy>();
+        let convoy = match convoys.get(namespace, convoy_name).await {
             Ok(convoy) => convoy,
-            Err(ResourceError::NotFound { .. })
-                if self.resource_backend.including_replicas::<ResourceConvoy>(namespace).get(convoy_name).await.is_ok() =>
-            {
+            Err(ResourceError::NotFound { .. }) if convoys.get_read(namespace, convoy_name).await.is_ok() => {
                 return Ok(());
             }
             Err(error) => return Err(error.to_string()),
         };
         let checkouts = self.crew.held_checkouts(&convoy).await?;
         let checkouts = flotilla_resources::checkout_records::latest_launches(checkouts);
-        let forges = self
-            .resource_backend
-            .definitions::<Forge>(namespace)
-            .list()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect::<Vec<_>>();
+        let forges = self.namespace_forges(namespace).await?;
         let mut subjects = Vec::new();
         let mut errors = Vec::new();
         let adopted = convoy
@@ -3399,13 +3413,7 @@ impl InProcessDaemon {
         // The forge observation's states of the change requests the checkouts' inspections name.
         let change_requests =
             if checkouts.values().any(|checkout| checkout.inspection().is_some_and(|inspection| inspection.change_request.is_some())) {
-                let sources = self
-                    .resource_backend
-                    .including_replicas::<ResourceChangeRequest>(namespace)
-                    .list()
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .items;
+                let sources = self.listed::<ResourceChangeRequest>().listed(namespace).await.map_err(|error| error.to_string())?;
                 flotilla_resources::change_request::select_change_requests(sources.iter().map(|source| &source.object))
                     .into_values()
                     .filter_map(|record| {
@@ -3486,26 +3494,10 @@ impl InProcessDaemon {
         namespace: &str,
         convoy: &ResourceObject<ResourceConvoy>,
     ) -> Result<flotilla_protocol::ReferenceContext, String> {
-        let forges = self
-            .resource_backend
-            .definitions::<Forge>(namespace)
-            .list()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect::<Vec<_>>();
-        let project = self
-            .resource_backend
-            .including_replicas::<Project>(namespace)
-            .get(&convoy.spec.project_ref)
-            .await
-            .ok()
-            .map(|project| project.object);
-        let repositories =
-            self.resource_backend.including_replicas::<Repository>(namespace).list().await.map_err(|error| error.to_string())?;
-        let repository_specs =
-            repositories.items.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
+        let forges = self.namespace_forges(namespace).await?;
+        let project = self.keyed::<Project>().get_read(namespace, &convoy.spec.project_ref).await.ok().map(|project| project.object);
+        let repositories = self.listed::<Repository>().listed(namespace).await.map_err(|error| error.to_string())?;
+        let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
         Ok(flotilla_resources::convoy_reference_context(
             &convoy.spec.repositories,
             Some(&convoy.spec.project_ref),
@@ -3534,8 +3526,7 @@ impl InProcessDaemon {
     /// Links the subject `reference` names to convoy `convoy_name`, as an operator. How it relates
     /// to the convoy follows from its kind: an issue is worked on, anything else produced.
     pub async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
-        let convoy = convoys.get(convoy_name).await.map_err(|error| error.to_string())?;
+        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
         let context = self.convoy_reference_context(namespace, &convoy).await?;
         let subject = context.parse(reference)?;
         // Produced and adopted PRs participate in settlement. Reject a
@@ -3550,8 +3541,7 @@ impl InProcessDaemon {
 
     /// Unlinks the subject `reference` names from convoy `convoy_name`, as an operator.
     pub async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
-        let convoy = convoys.get(convoy_name).await.map_err(|error| error.to_string())?;
+        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
         let subject = self.convoy_reference_context(namespace, &convoy).await?.parse(reference)?;
         if convoy.spec.subjects.iter().any(|entry| entry.subject == subject) {
             return Err("declared convoy subjects cannot be unlinked; change the convoy spec".to_string());
@@ -3921,20 +3911,19 @@ impl InProcessDaemon {
         name: &str,
         address: &str,
     ) -> Result<(Option<ResolvedAttach>, Option<String>), String> {
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
+        let convoys = self.listed::<ResourceConvoy>();
         // Watch before reading: an engine-served kind's watch cannot resume from a listing, so a
         // failure written between a read and a later watch would reach neither. A crew's session
         // becomes attachable by its own write, which the sessions' watch hears.
         let mut watch =
-            convoys.watch(WatchStart::Now).await.map_err(|error| format!("watch convoy {address} while waiting to attach: {error}"))?;
+            convoys.watch(namespace).await.map_err(|error| format!("watch convoy {address} while waiting to attach: {error}"))?;
         let mut sessions = self
-            .resource_backend
-            .including_replicas::<flotilla_resources::TerminalSession>(namespace)
-            .watch()
+            .listed::<flotilla_resources::TerminalSession>()
+            .watch(namespace)
             .await
             .map_err(|error| format!("watch crew sessions of convoy {address} while waiting to attach: {error}"))?;
         // Read by name: a launch that ended and retired has left the listing.
-        let held = match convoys.get(name).await {
+        let held = match convoys.get(namespace, name).await {
             Ok(convoy) => Some(convoy),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(format!("watch convoy {address} while waiting to attach: {error}")),
@@ -3972,12 +3961,17 @@ impl InProcessDaemon {
                 }
                 event = watch.next() => {
                     match event {
-                        Some(Ok(WatchEvent::Added(convoy) | WatchEvent::Modified(convoy))) if convoy.metadata.name == name => {
-                            if let Some(message) = convoy_start_failure(&convoy) {
+                        // This home's own record, as the convoy is read by name.
+                        Some(Ok(flotilla_resources::ReadWatchEvent::Added(convoy) | flotilla_resources::ReadWatchEvent::Modified(convoy)))
+                            if convoy.object.metadata.name == name && matches!(convoy.provenance, ResourceProvenance::Local) =>
+                        {
+                            if let Some(message) = convoy_start_failure(&convoy.object) {
                                 return Err(message);
                             }
                         }
-                        Some(Ok(WatchEvent::Deleted(convoy))) if convoy.metadata.name == name => {
+                        Some(Ok(flotilla_resources::ReadWatchEvent::Deleted(convoy)))
+                            if convoy.object.metadata.name == name && matches!(convoy.provenance, ResourceProvenance::Local) =>
+                        {
                             return Err(format!("convoy {address} was deleted while waiting for a crew session"));
                         }
                         Some(Ok(_)) => continue,
@@ -3988,7 +3982,7 @@ impl InProcessDaemon {
                 _ = tokio::time::sleep_until(deadline) => {
                     // Read current state: a queued watch event must not hide a failure
                     // or deletion when the attach deadline fires at the same instant.
-                    let convoy = convoys.get(name).await.map_err(|error| match error {
+                    let convoy = convoys.get(namespace, name).await.map_err(|error| match error {
                         ResourceError::NotFound { .. } => format!("convoy {address} was deleted while waiting for a crew session"),
                         error => format!("read convoy {address} while waiting to attach: {error}"),
                     })?;
@@ -4012,16 +4006,19 @@ impl InProcessDaemon {
     }
 
     async fn convoy_start_stage(&self, namespace: &str, convoy: &ResourceObject<ResourceConvoy>) -> Result<String, String> {
+        let labelled = flotilla_store::StoreQuery {
+            labels: BTreeMap::from([(CONVOY_LABEL.to_string(), convoy.metadata.name.clone())]),
+            ..Default::default()
+        };
         let vessels = self
-            .resource_backend
-            .using::<flotilla_resources::Vessel>(namespace)
-            .list_matching_labels(&BTreeMap::from([(CONVOY_LABEL.to_string(), convoy.metadata.name.clone())]))
+            .listed::<flotilla_resources::Vessel>()
+            .query(namespace, &labelled)
             .await
             .map_err(|error| format!("read convoy vessels while waiting to attach: {error}"))?;
         let mut stages = Vec::new();
         // Labels select the candidates; the spec confirms ownership before a
         // vessel's status can describe (or fail) this convoy's start.
-        for vessel in vessels.items.iter().filter(|vessel| vessel.spec.convoy_ref == convoy.metadata.name) {
+        for vessel in vessels.iter().map(|vessel| &vessel.object).filter(|vessel| vessel.spec.convoy_ref == convoy.metadata.name) {
             let stage = match vessel.status.as_ref() {
                 Some(status) => {
                     if status.phase == flotilla_resources::VesselPhase::Failed {
@@ -4065,14 +4062,13 @@ impl InProcessDaemon {
     fn project_service(&self) -> ProjectService<'_> {
         ProjectService {
             image_layer_refresh: Arc::clone(&self.image_layer_refresh),
-            resource_backend: &self.resource_backend,
+            kinds: self.admission.kinds(),
             manifest_roots: &*self.manifest_roots,
             discovered_checkouts: &self.discovered_checkouts,
             clock: &self.clock,
             namespace: &self.provisioning_namespace,
             repository_index: RepositoryIndex {
                 lifecycle_reads: self.lifecycle_reads.as_ref(),
-                backend: &self.resource_backend,
                 discovered: &self.discovered_checkouts,
                 namespace: &self.provisioning_namespace,
                 host: self.environment_manager.local_host_id().as_str(),
@@ -4165,22 +4161,22 @@ impl InProcessDaemon {
         let namespace = self.provisioning_namespace().await;
         let repository_spec = &inspection.spec;
         let repository_key = repository_spec.key();
-        ensure_repository_and_default_project_workflow(&self.resource_backend, &namespace, &repository_key, repository_spec).await?;
+        let repositories = self.listed::<Repository>();
+        ensure_repository_and_default_project_workflow(&*repositories, &namespace, &repository_key, repository_spec).await?;
         self.reconcile_project_checkouts(&namespace, &repository_key, repository_spec, inspection.checkout.clone()).await?;
-        let repositories = self.resource_backend.clone().using::<Repository>(&namespace);
-        let stored = repositories.get(&repository_key.to_string()).await.map_err(|error| error.to_string())?;
+        let stored = repositories.get(&namespace, &repository_key.to_string()).await.map_err(|error| error.to_string())?;
         if stored.spec != *repository_spec {
             // This path is authoritative for per-repository config, so it may
             // intentionally clear provenance that identity-only observations
             // preserve in `ensure_repository`.
             repositories
-                .update(&InputMeta::from(&stored.metadata), &stored.metadata.resource_version, repository_spec)
+                .update(&namespace, &InputMeta::from(&stored.metadata), &stored.metadata.resource_version, repository_spec.clone())
                 .await
                 .map_err(|error| error.to_string())?;
         }
 
-        let projects = self.resource_backend.clone().definitions::<Project>(&namespace);
-        let repository_objects = repositories.list().await.map_err(|error| error.to_string())?.items;
+        let projects = self.listed::<Project>();
+        let repository_objects = repositories.local(&namespace).await.map_err(|error| error.to_string())?;
         let repository_specs = repository_objects
             .iter()
             .map(|repository| (RepositoryKey(repository.metadata.name.clone()), repository.spec.clone()))
@@ -4227,22 +4223,25 @@ impl InProcessDaemon {
         let mut migratable_keys = superseded_keys.difference(&other_tracked_keys).cloned().collect::<BTreeSet<_>>();
         migratable_keys.extend(declared_alias_keys);
 
-        let remaining_projects = projects.list().await.map_err(|error| error.to_string())?;
+        let remaining_projects = projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         for old_key in &migratable_keys {
             let still_referenced =
                 remaining_projects.iter().any(|project| project.spec.repositories.iter().any(|entry| &entry.repo == old_key));
             let has_durable_checkout = self.repository_has_live_checkouts(old_key).await?;
             if !still_referenced && !has_durable_checkout {
                 self.discovered_checkouts.forget_repository(old_key);
-                match repositories.delete(&old_key.to_string()).await {
-                    Ok(()) | Err(ResourceError::NotFound { .. }) => {}
+                match repositories.delete(&namespace, &old_key.to_string()).await {
+                    Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                     Err(error) => return Err(error.to_string()),
                 }
             } else if !still_referenced && has_durable_checkout {
                 if let Some(old_repository) = repository_objects.iter().find(|repository| repository.metadata.name == old_key.to_string()) {
                     let mut meta = InputMeta::from(&old_repository.metadata);
                     meta.annotations.insert(SUPERSEDED_BY_ANNOTATION.to_string(), repository_key.to_string());
-                    match repositories.update(&meta, &old_repository.metadata.resource_version, &old_repository.spec).await {
+                    match repositories
+                        .update(&namespace, &meta, &old_repository.metadata.resource_version, old_repository.spec.clone())
+                        .await
+                    {
                         Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                         Err(error) => return Err(error.to_string()),
                     }
@@ -4267,14 +4266,15 @@ impl InProcessDaemon {
         repository_key: &RepositoryKey,
         repository_spec: &RepositorySpec,
     ) -> Result<(), String> {
-        let repositories = self.resource_backend.clone().using::<Repository>(namespace);
-        let stored =
-            flotilla_store::ensure_repository(&repositories, repository_key, repository_spec).await.map_err(|error| error.to_string())?;
+        let repositories = self.keyed::<Repository>();
+        let stored = flotilla_store::ensure_repository(&*repositories, namespace, repository_key, repository_spec)
+            .await
+            .map_err(|error| error.to_string())?;
         if stored.spec != *repository_spec {
             // Unlike identity-only observations, the current per-repository
             // config is authoritative and may remove a previously set stance.
             repositories
-                .update(&InputMeta::from(&stored.metadata), &stored.metadata.resource_version, repository_spec)
+                .update(namespace, &InputMeta::from(&stored.metadata), &stored.metadata.resource_version, repository_spec.clone())
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -4427,7 +4427,7 @@ impl InProcessDaemon {
             &self.environment_manager,
             &self.discovery,
             &self.config,
-            &self.resource_backend,
+            &ProviderBagReads::of(&self.resource_reads),
             &self.provisioning_namespace().await,
             &self.local_environment_id,
             &self.local_environment_id,
@@ -4598,7 +4598,7 @@ impl InProcessDaemon {
     fn read_projections(&self) -> read_projections::ReadProjections<'_> {
         read_projections::ReadProjections {
             message_receivers: &self.message_receivers,
-            backend: &self.resource_backend,
+            reads: read_projections::ProjectionReads::live(&self.resource_reads),
             config: &self.config,
             host_registry: &self.host_registry,
             environment_manager: self,
@@ -4611,7 +4611,7 @@ impl InProcessDaemon {
             convoy_engine: &self.convoy_engine_path,
             accounts: &*self.accounts,
             manifest_roots: &*self.manifest_roots,
-            attentions: self.resource_backend.attentions(),
+            attentions: self.attentions(),
         }
     }
 
@@ -4659,7 +4659,9 @@ impl InProcessDaemon {
     }
     async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
         flotilla_projections::dispatch_board::DispatchBoard {
-            backend: &self.resource_backend,
+            projects: self.listed(),
+            convoys: self.listed(),
+            repositories: self.listed(),
             cache: &self.dispatch_board_cache,
             resolver: self.self_weak.clone(),
             namespace: self.provisioning_namespace().await,
@@ -4668,7 +4670,7 @@ impl InProcessDaemon {
     pub async fn dispatch_queue_internal(&self, project_filter: Option<&str>) -> Result<DispatchQueueResponse, String> {
         let observed_at = flotilla_resources::clock::now();
         read_projections::ReadProjections::dispatch_queue(
-            &self.resource_backend,
+            &*self.listed::<Project>(),
             &self.provisioning_namespace().await,
             project_filter,
             observed_at,
@@ -4717,13 +4719,10 @@ impl InProcessDaemon {
     pub async fn fleet_health_internal(&self) -> Result<FleetHealthResponse, String> {
         let now = flotilla_resources::clock::now();
         let namespace = self.provisioning_namespace().await;
-        let reads = self.resource_backend.clone();
-        self.refresh_resource_host_summaries_with_backend(&reads).await?;
+        self.refresh_resource_host_summaries().await?;
         let host_list = self.host_registry.list_hosts(&self.local_host_counts().await).await;
-        let mut response = self
-            .read_projections()
-            .fleet_health_request(&reads, &namespace, host_list, self.local_host_id().map(|id| id.to_string()), now)
-            .await?;
+        let mut response =
+            self.read_projections().fleet_health_request(&namespace, host_list, self.local_host_id().map(|id| id.to_string()), now).await?;
         response.forge_budgets.retain(|row| row.host != self.host_name().as_str());
         response.forge_budgets.extend(self.forge_budget_rows());
         // The answering host's live figures, read in memory; other hosts' are in their metrics.
@@ -4773,7 +4772,7 @@ impl InProcessDaemon {
         &self,
         namespace: &str,
     ) -> Result<flotilla_admission::repository_inspection::OperationalEntryInventory, String> {
-        let projects = self.resource_backend.definitions::<Project>(namespace).list().await.map_err(|error| error.to_string())?;
+        let projects = self.listed::<Project>().definitions(namespace).await.map_err(|error| error.to_string())?;
         if !projects.iter().any(|project| {
             project.spec.repositories.iter().any(|member| member.roles.contains(&flotilla_resources::ProjectRepositoryRole::Ops))
         }) {
@@ -4798,8 +4797,12 @@ impl InProcessDaemon {
     }
 
     pub async fn list_projects_internal(&self) -> Result<ProjectListResponse, String> {
-        read_projections::ReadProjections::list_projects(&self.resource_backend, &self.provisioning_namespace().await, self.clock.now())
-            .await
+        read_projections::ReadProjections::list_projects(
+            &read_projections::ProjectionReads::live(&self.resource_reads),
+            &self.provisioning_namespace().await,
+            self.clock.now(),
+        )
+        .await
     }
 
     pub async fn list_cli_items_internal(&self, kind: CliListKind) -> Result<CliListResponse, String> {
@@ -4807,14 +4810,7 @@ impl InProcessDaemon {
         let mut items = BTreeMap::new();
         match kind {
             CliListKind::Repo => {
-                for source in self
-                    .resource_backend
-                    .including_replicas::<Repository>(&namespace)
-                    .list()
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .items
-                {
+                for source in self.listed::<Repository>().listed(&namespace).await.map_err(|error| error.to_string())? {
                     let repository = source.object;
                     let reference = repository.metadata.name;
                     let name = repository.spec.leaf_slug();
@@ -4828,12 +4824,10 @@ impl InProcessDaemon {
                 // The engine's checkouts of every known repository, at every home, then the
                 // observed ones it does not hold (#3108).
                 let repositories = self
-                    .resource_backend
-                    .including_replicas::<Repository>(&namespace)
-                    .list()
+                    .listed::<Repository>()
+                    .listed(&namespace)
                     .await
                     .map_err(|error| error.to_string())?
-                    .items
                     .into_iter()
                     .map(|source| source.object.spec.key())
                     .collect::<BTreeSet<_>>();
@@ -4879,14 +4873,7 @@ impl InProcessDaemon {
                 }
             }
             CliListKind::Cr => {
-                for source in self
-                    .resource_backend
-                    .including_replicas::<ResourceChangeRequest>(&namespace)
-                    .list()
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .items
-                {
+                for source in self.listed::<ResourceChangeRequest>().listed(&namespace).await.map_err(|error| error.to_string())? {
                     let change_request = source.object;
                     let Some(status) = change_request.status else { continue };
                     let state = match status.state.value {
@@ -4999,8 +4986,14 @@ impl InProcessDaemon {
     }
 
     pub async fn observe_launch_capability_card(&self, namespace: &str, name: &str, card: &str) -> Result<(), String> {
-        flotilla_crew::crew_capabilities::observe_launch_card(&self.resource_backend, namespace, name, card, self.crew.capability_cards())
-            .await
+        flotilla_crew::crew_capabilities::observe_launch_card(
+            &card_records(&self.resource_reads),
+            namespace,
+            name,
+            card,
+            self.crew.capability_cards(),
+        )
+        .await
     }
 
     /// Refreshes the capability cards of the running crew sessions `scope` names, and of those
@@ -5012,7 +5005,7 @@ impl InProcessDaemon {
     ) -> Result<(), String> {
         let source = self.crew.capability_source().read().await.clone().ok_or("session capability source unavailable")?;
         flotilla_crew::crew_capabilities::refresh_cards(
-            &self.resource_backend,
+            &card_records(&self.resource_reads),
             namespace,
             &*source,
             self.crew.capability_cards(),
@@ -5077,12 +5070,8 @@ impl InProcessDaemon {
 
     async fn inspect_session_checkouts(&self, namespace: &str, session: &str) -> Result<(), String> {
         let primitives = self.message_primitives();
-        let session = self
-            .resource_backend
-            .using::<flotilla_resources::TerminalSession>(namespace)
-            .get(session)
-            .await
-            .map_err(|error| error.to_string())?;
+        let session =
+            self.keyed::<flotilla_resources::TerminalSession>().get(namespace, session).await.map_err(|error| error.to_string())?;
         let (environment, cwd) = (session.spec.env_ref.clone(), std::path::PathBuf::from(&session.spec.cwd));
         let reads = self.lifecycle_reads();
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
@@ -5195,7 +5184,7 @@ impl InProcessDaemon {
 
     fn attach_resolver(&self) -> AttachResolver<'_> {
         AttachResolver {
-            resource_backend: &self.resource_backend,
+            resource_reads: &self.resource_reads,
             discovered_checkouts: &self.discovered_checkouts,
             aggregator_projection_state: &self.aggregator_projection_state,
             config: &self.config,
@@ -5324,7 +5313,7 @@ impl InProcessDaemon {
             })
             .unwrap_or_default();
         for name in candidates {
-            if let Ok(convoy) = self.resource_backend.including_replicas::<ResourceConvoy>(namespace).get(&name).await {
+            if let Ok(convoy) = self.keyed::<ResourceConvoy>().get_read(namespace, &name).await {
                 return Ok(match convoy.provenance {
                     ResourceProvenance::Local => self.node_id.clone(),
                     ResourceProvenance::Replica { origin_root, .. } => origin_root,
@@ -5370,7 +5359,8 @@ impl InProcessDaemon {
             (Some(format!("{project}/{role}")), None)
         };
         if let Some(receiver) = &receiver {
-            let holder = off_frame(|| flotilla_messaging::resolve_message_receiver(&self.resource_backend, namespace, receiver))
+            let receivers = receiver_reads(&self.resource_reads);
+            let holder = off_frame(|| flotilla_messaging::resolve_message_receiver(&receivers, namespace, receiver))
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(holder) = holder {
@@ -5400,7 +5390,7 @@ impl InProcessDaemon {
         project: &str,
         role: &str,
     ) -> Result<(flotilla_resources::ReadResourceObject<ResourceConvoy>, Option<String>), String> {
-        let convoy = flotilla_messaging::inbox_convoy(&self.resource_backend, namespace, inbox)
+        let convoy = flotilla_messaging::inbox_convoy(&*self.keyed::<ResourceConvoy>(), namespace, inbox)
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("inbox `{inbox}` has no admitted convoy"))?;
@@ -5428,11 +5418,11 @@ impl InProcessDaemon {
         vessel: Option<&str>,
     ) -> Result<Option<NodeId>, String> {
         if let Some(pin) = vessel.and_then(|vessel| flotilla_resources::vessel_placement_pin(&convoy.object, vessel)) {
-            let actuator = placement_actuator_host_ref(&self.resource_backend, namespace, &pin.decision.target_host).await?;
+            let actuator = placement_actuator_host_ref(&*self.keyed::<ResourceHost>(), namespace, &pin.decision.target_host).await?;
             if self.canonical_local_host_id().as_ref() == Some(&actuator) {
                 return Ok(Some(self.node_id.clone()));
             }
-            let host = canonical_placement_host_ref(&self.resource_backend, namespace, actuator.as_str())
+            let host = canonical_placement_host_ref(&*self.listed::<ResourceHost>(), namespace, actuator.as_str())
                 .await?
                 .ok_or_else(|| format!("receiver `{receiver}` has an unknown home host"))?;
             return self
@@ -5460,11 +5450,9 @@ impl InProcessDaemon {
     /// The home of the role's definition record. Several homes may hold the definition; its home
     /// is the one standing admission chooses.
     async fn project_role_definition_origin(&self, namespace: &str, project: &str, role: &str) -> Result<Option<NodeId>, String> {
-        let declarations = self.resource_backend.including_replicas::<flotilla_resources::ConvoyEnsure>(namespace);
         // Each home's copy with its home.
-        let definitions = declarations.list_replica_sources().await.map_err(|error| error.to_string())?;
+        let definitions = self.listed::<ConvoyEnsure>().sources(namespace).await.map_err(|error| error.to_string())?;
         let homes = definitions
-            .items
             .into_iter()
             .filter(|source| source.object.metadata.deletion_timestamp.is_none())
             .filter(|source| source.object.spec.project_ref == *project && source.object.spec.role == *role)
@@ -5491,15 +5479,14 @@ impl InProcessDaemon {
             fields: BTreeMap::from([("spec.project_ref".into(), project.into()), ("spec.role".into(), role.into())]),
             ..flotilla_store::live_convoys_query()
         };
-        let convoys = self.resource_backend.query_declared::<ResourceConvoy>(namespace, &query).await.map_err(|error| error.to_string())?;
-        let generations = flotilla_store::newest_live_generations(convoys.items.iter().map(|source| &source.object));
+        let convoys = self.listed::<ResourceConvoy>().query(namespace, &query).await.map_err(|error| error.to_string())?;
+        let generations = flotilla_store::newest_live_generations(convoys.iter().map(|source| &source.object));
         let mut holders = generations.values();
         let Some(holder) = holders.next() else { return Ok(None) };
         if holders.next().is_some() {
             return Err("project role has multiple holder declarations".into());
         }
         let home = convoys
-            .items
             .iter()
             .find(|source| source.object.metadata.name == holder.metadata.name)
             .ok_or_else(|| "project role generation has no stored origin".to_string())?;
@@ -5519,7 +5506,7 @@ impl InProcessDaemon {
     }
 
     pub async fn canonical_host_id_internal(&self, namespace: &str, host_ref: &str) -> Result<CanonicalHostId, String> {
-        canonical_placement_host_ref(&self.resource_backend, namespace, host_ref)
+        canonical_placement_host_ref(&*self.listed::<ResourceHost>(), namespace, host_ref)
             .await?
             .map(|target| target.reference)
             .ok_or_else(|| format!("references unknown host `{host_ref}`"))
@@ -5560,13 +5547,7 @@ impl InProcessDaemon {
             format!("no Repository matches '{selector}'; adopt a checkout with `flotilla repo add <path>` or declare a Project member")
         })?;
         let namespace = self.provisioning_namespace().await;
-        let repository = self
-            .resource_backend
-            .including_replicas::<Repository>(&namespace)
-            .get(&key.to_string())
-            .await
-            .map_err(|error| error.to_string())?
-            .object;
+        let repository = self.keyed::<Repository>().get_read(&namespace, &key.to_string()).await.map_err(|error| error.to_string())?.object;
         let forge = repository.spec.issue_source_forge().ok_or_else(|| format!("Repository {key} has no forge issue source"))?;
         let source = flotilla_protocol::IssueSource { service: forge.service_url, scope: forge.repository };
         let provider = self.issue_provider_for_source(&source).await?;
@@ -5796,7 +5777,7 @@ impl InProcessDaemon {
         dispatching_principal_ref: Option<PrincipalRef>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
-        tokio::spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, async move {
+        self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, async move {
             let description = command.description().to_string();
             if let Err(message) = Box::pin(daemon.execute_crew_action(id, &command, &caller, &dispatching_principal_ref)).await {
                 let identity = daemon.start_context_free_command(id, description);
@@ -5816,7 +5797,7 @@ impl InProcessDaemon {
         let crew = crew_actions::CrewActions {
             crew: &self.crew,
             port: self,
-            resource_backend: &self.resource_backend,
+            convoys: &*self.listed::<ResourceConvoy>(),
             clock: &self.clock,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         };
@@ -5930,7 +5911,6 @@ impl InProcessDaemon {
         let admission = AdmissionActions {
             namespace: &self.provisioning_namespace,
             port: self,
-            resource_backend: &self.resource_backend,
             admission: &self.admission,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         };
@@ -6076,10 +6056,9 @@ async fn execute_local_remote_step_batch(
 impl InProcessDaemon {
     pub async fn explain_project_internal(&self, name: &str) -> Result<serde_json::Value, String> {
         let namespace = self.provisioning_namespace().await;
-        let project = self.resource_backend.definitions::<Project>(&namespace).get(name).await.map_err(|error| error.to_string())?;
-        let cascade = flotilla_resources::ResolvedCascade::load(&self.resource_backend, &namespace, name, &project.spec)
-            .await
-            .map_err(|error| error.to_string())?;
+        let project = self.keyed::<Project>().get(&namespace, name).await.map_err(|error| error.to_string())?;
+        let cascade =
+            cascade_sources(&self.resource_reads).cascade(&namespace, name, &project.spec).await.map_err(|error| error.to_string())?;
         Ok(serde_json::json!({ "namespace": namespace, "project": name, "cascade": cascade }))
     }
 
@@ -6089,8 +6068,8 @@ impl InProcessDaemon {
         let failures = self.discovery.observation_credentials.failures();
         if !failures.is_empty() {
             let repositories = self
-                .resource_backend
-                .query_declared::<Repository>(
+                .listed::<Repository>()
+                .query(
                     &namespace,
                     &flotilla_store::StoreQuery::names(
                         convoy.spec.repositories.iter().map(|repository| repository.repo_ref.to_string()),
@@ -6099,10 +6078,9 @@ impl InProcessDaemon {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            let forges = self.resource_backend.definitions::<Forge>(&namespace).list().await.map_err(|error| error.to_string())?;
-            let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+            let forges = self.namespace_forges(&namespace).await?;
             let mut services = flotilla_discovery::observation_credentials::ObservationCredentials::repository_services(
-                repositories.items.iter().map(|repository| &repository.object.spec),
+                repositories.iter().map(|repository| &repository.object.spec),
                 &forges,
             )?;
             services.extend(convoy.spec.issues.iter().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
@@ -6148,11 +6126,11 @@ impl InProcessDaemon {
         use flotilla_admission::dispatch_missions::{issue_from_convoy, MissionBoard, MissionOccupancy};
         let project_name = &convoy.spec.project_ref;
         let projects = self
-            .resource_backend
-            .query_declared::<Project>(namespace, &flotilla_store::StoreQuery::names([project_name.clone()], true))
+            .listed::<Project>()
+            .query(namespace, &flotilla_store::StoreQuery::names([project_name.clone()], true))
             .await
             .map_err(|e| e.to_string())?;
-        let project = &projects.items.first().ok_or("convoy project unavailable")?.object;
+        let project = &projects.first().ok_or("convoy project unavailable")?.object;
         let Some(policy) = &project.spec.dispatch_policy else {
             return Ok(BTreeMap::new());
         };
@@ -6161,18 +6139,15 @@ impl InProcessDaemon {
         // one project's mission graph and reads only its live convoy subset, once:
         // the board's running issues and the occupancy both come from it.
         let convoys = self
-            .resource_backend
-            .query_declared::<ResourceConvoy>(
-                namespace,
-                &flotilla_projections::dispatch_board::live_project_convoys_query([project_name.clone()]),
-            )
+            .listed::<ResourceConvoy>()
+            .query(namespace, &flotilla_projections::dispatch_board::live_project_convoys_query([project_name.clone()]))
             .await
             .map_err(|e| e.to_string())?;
-        let running = flotilla_projections::dispatch_board::running_issues(convoys.items.iter().map(|source| &source.object));
+        let running = flotilla_projections::dispatch_board::running_issues(convoys.iter().map(|source| &source.object));
         let inputs = self.collect_dispatch_board_inputs(std::slice::from_ref(project), running).await?;
         let (_, snapshots) = inputs.get(project_name).ok_or("project board unavailable")?.as_ref().map_err(Clone::clone)?;
         let board = MissionBoard::new(&snapshots.iter().map(|(_, board)| board.as_ref().clone()).collect::<Vec<_>>())?;
-        let occupancy = MissionOccupancy::collect(&board, policy, convoys.items.iter().map(|source| &source.object))?;
+        let occupancy = MissionOccupancy::collect(&board, policy, convoys.iter().map(|source| &source.object))?;
         convoy
             .spec
             .issues
@@ -6601,7 +6576,7 @@ impl ProjectOperations for InProcessDaemon {
     ) -> Result<flotilla_protocol::image_check::ImageCheckReport, String> {
         let namespace = self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone();
         let host = self.environment_manager.local_host_id().as_str().to_string();
-        image_check::check_image(&self.resource_backend, &namespace, &host, self, request, self.lifecycle_reads()).await
+        image_check::check_image(&ImageCheckReads::of(&self.resource_reads), &namespace, &host, self, request, self.lifecycle_reads()).await
     }
     async fn image_build_retry(&self, name: &str) -> Result<String, String> {
         let (reads, owned) = (self.lifecycle_reads(), name.to_owned());
@@ -6666,16 +6641,74 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
 #[cfg(test)]
 mod admission_composition_tests;
 
-/// Installs `port`'s kinds on `backend`, for the readers still on it, and on the generic read
-/// surface.
-fn install_engine_port(
-    backend: &ResourceBackend,
-    reads: &flotilla_read_surface::ResourceReads,
-    port: Arc<dyn flotilla_store::EnginePort>,
-) -> Result<(), String> {
-    backend.install_engine_records(Arc::clone(&port));
+/// Installs `port`'s kinds on the generic read surface, which every reader's ports resolve through.
+fn install_engine_port(reads: &flotilla_read_surface::ResourceReads, port: Arc<dyn flotilla_store::ServesKinds>) -> Result<(), String> {
     for kind in port.kind_ports() {
         reads.install_port(&kind).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// The kinds the engine's Message path reads beside its own records.
+fn message_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_engine_messages::keyed_reads::MessageKinds {
+    flotilla_engine_messages::keyed_reads::MessageKinds {
+        convoys: reads.keyed(),
+        projects: reads.keyed(),
+        project_declarations: reads.listed(),
+        designations: reads.keyed(),
+        ensures: reads.keyed(),
+        ensure_declarations: reads.listed(),
+    }
+}
+
+/// What judges which home observes a forge source.
+fn source_ownership(
+    reads: &flotilla_read_surface::ResourceReads,
+    home: &NodeId,
+) -> flotilla_observation::forge_observation::SourceOwnership {
+    flotilla_observation::forge_observation::SourceOwnership {
+        home: home.clone(),
+        forges: reads.listed(),
+        projects: reads.listed(),
+        repositories: reads.keyed(),
+        hosts: reads.listed(),
+    }
+}
+
+fn receiver_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverReads {
+    flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() }
+}
+
+fn cascade_sources(reads: &flotilla_read_surface::ResourceReads) -> flotilla_store::CascadeSources {
+    flotilla_store::CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() }
+}
+
+fn card_records(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::crew_capabilities::CardRecords {
+    flotilla_crew::crew_capabilities::CardRecords {
+        convoys: reads.keyed(),
+        vessels: reads.keyed(),
+        fulfilment_kinds: reads.keyed(),
+        terminals: reads.keyed(),
+    }
+}
+
+fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_admission::kinds::AdmissionKinds {
+    flotilla_admission::kinds::AdmissionKinds {
+        projects: reads.listed(),
+        repositories: reads.listed(),
+        forges: reads.listed(),
+        hosts: reads.listed(),
+        fulfilment_kinds: reads.listed(),
+        workflow_templates: reads.listed(),
+        convoys: reads.listed(),
+        convoy_ensures: reads.listed(),
+        crew_defaults: reads.listed(),
+        designations: reads.listed(),
+        credential_grants: reads.listed(),
+        credentials: reads.listed(),
+        image_layers: reads.listed(),
+        terminals: reads.listed(),
+        change_requests: reads.listed(),
+        vessels: reads.listed(),
+    }
 }

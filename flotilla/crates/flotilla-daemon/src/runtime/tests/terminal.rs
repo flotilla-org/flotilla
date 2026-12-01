@@ -17,15 +17,16 @@ fn missing_tool_session_is_stopped_but_a_dead_generation_is_lost() {
 #[tokio::test(start_paused = true)]
 async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
     let home = EngineHome::open_in("host", NAMESPACE);
-    let backend = home.backend().clone();
-    let kinds = backend.using::<FulfilmentKind>(NAMESPACE);
+    let surface = home.reads().clone();
+    let kinds = surface.keyed::<FulfilmentKind>();
     let broad = BTreeSet::from([flotilla_resources::FulfilmentGrant::host_account_reach()]);
     let restricted = BTreeSet::from([flotilla_resources::FulfilmentGrant::platform("linux".to_string())]);
     for (name, grants) in [("broad", broad.clone()), ("restricted", restricted.clone())] {
         kinds
             .create(
+                NAMESPACE,
                 &empty_meta(name),
-                &FulfilmentKindSpec {
+                FulfilmentKindSpec {
                     host_ref: "host".to_string(),
                     pool: "test".to_string(),
                     cost_class: Default::default(),
@@ -63,7 +64,7 @@ async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
     let launch = home.convoys.launch(convoy).await;
     let vessel = home.engine.engine.vessels.request(&launch, "ops", "host");
     let context = flotilla_resources::TerminalCrewContext { namespace: NAMESPACE.to_string(), convoy: launch.clone(), vessel_ref: vessel };
-    assert_eq!(fulfilment_grants_for_terminal(&backend, &context).await, Some(restricted));
+    assert_eq!(fulfilment_grants_for_terminal(&crate::kind_reads::card_records(&surface), &context).await, Some(restricted));
 }
 
 #[tokio::test(start_paused = true)]
@@ -632,11 +633,12 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
         // #3907: even the daemon host's own Claude crew runs only in its bound home.
         daemon
-            .resource_backend()
-            .definitions::<CredentialSpec>(NAMESPACE)
+            .resource_reads()
+            .keyed::<CredentialSpec>()
             .create(
+                NAMESPACE,
                 &empty_meta("claude-max"),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
                     source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -652,7 +654,7 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         let runtime_dir = temp.path().join("runtime");
         std::fs::create_dir(&runtime_dir).expect("runtime directory");
         let credential_store = Arc::new(CredentialStore::new(
-            daemon.resource_backend(),
+            crate::kind_reads::credential_reads(&daemon.resource_reads()),
             NAMESPACE,
             Arc::new(TestEnvVars::new([
                 ("TEST_CLAUDE_TOKEN", "oauth-secret-material"),
@@ -701,7 +703,7 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             pool: "fake-terminals".to_string(),
         };
         let session_name = "terminal-demo-work-coder";
-        let backend = daemon.resource_backend();
+        let surface = daemon.resource_reads();
         let launch = request_session(&daemon, session_name, &spec);
         TerminalControllerRuntime { state }
             .ensure_session(session_name, &launch, (&spec).into(), &[])
@@ -718,7 +720,8 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         let stop = &settings["hooks"]["Stop"][0]["hooks"][0];
         match &endpoint {
             Some(endpoint) => {
-                let expected = endpoint.claude_code_launch(&backend, NAMESPACE, session_name).await.expect("endpoint");
+                let expected =
+                    endpoint.claude_code_launch(&*surface.keyed::<TerminalSession>(), NAMESPACE, session_name).await.expect("endpoint");
                 assert_eq!(value(flotilla_agent::CLAUDE_CODE_HOOK_TOKEN_ENV), Some(expected.token));
                 assert_eq!(stop["type"], "http");
                 assert_eq!(stop["url"], "http://127.0.0.1:7878/v1/hooks/claude-code/stop");

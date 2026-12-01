@@ -1,18 +1,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use common::meta;
 use flotilla_provisioning::reconcilers::{ForgeDefaultBranchResolver, RepositoryObserver};
 use flotilla_resources::{
     discovered_checkouts::{DiscoveredCheckout, DiscoveredCheckouts},
     CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, EnvironmentSpec, ForgeIdentity, FreshCloneCheckoutSpec, HostDirectEnvironmentSpec,
-    LifecycleAuthority, ObservedCheckoutSpec, Repository, RepositoryCheckoutKind, RepositorySpec,
+    LifecycleAuthority, ObservedCheckoutSpec, RepositoryCheckoutKind, RepositorySpec,
 };
-use flotilla_store::ResourceBackend;
-
-use crate::common;
-
-const NAMESPACE: &str = "flotilla";
 
 struct FixedForgeDefaultBranch(&'static str);
 
@@ -25,16 +19,9 @@ impl ForgeDefaultBranchResolver for FixedForgeDefaultBranch {
 
 #[tokio::test]
 async fn repository_status_groups_typed_checkout_associations_by_explicit_host() {
-    let durable = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
     let discovered = DiscoveredCheckouts::default();
     let repository_spec = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    let repository = durable
-        .clone()
-        .using::<Repository>(NAMESPACE)
-        .create(&meta(&repository_key.to_string()), &repository_spec)
-        .await
-        .expect("repository create");
     let store = flotilla_provisioning_testkit::CheckoutFixture::default().store;
     let environments = flotilla_provisioning_testkit::EnvironmentFixture::over("home", Arc::clone(&store));
     let clones = flotilla_provisioning_testkit::CloneFixture::over("home", Arc::clone(&store));
@@ -101,7 +88,7 @@ async fn repository_status_groups_typed_checkout_associations_by_explicit_host()
 
     let reconciler = RepositoryObserver::new(discovered, checkouts.reads.clone())
         .with_forge_default_branch_resolver(Arc::new(FixedForgeDefaultBranch("stable")));
-    let status = reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("status projection");
+    let status = reconciler.observe(&repository_key.to_string(), &repository_spec).await.expect("status projection");
 
     assert_eq!(status.checkouts_by_host["host-a"][0].checkout_ref, "managed-worktree");
     assert_eq!(status.checkouts_by_host["host-a"][0].kind, RepositoryCheckoutKind::Worktree);
@@ -114,11 +101,8 @@ async fn repository_status_groups_typed_checkout_associations_by_explicit_host()
 
 #[tokio::test]
 async fn repository_with_no_checkouts_projects_empty_status_without_deletion() {
-    let durable = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
     let discovered = DiscoveredCheckouts::default();
     let spec = RepositorySpec::remote("https://github.com/org/empty.git").expect("repository spec");
-    let repository =
-        durable.clone().using::<Repository>(NAMESPACE).create(&meta(&spec.key().to_string()), &spec).await.expect("repository create");
 
     let store = flotilla_provisioning_testkit::CheckoutFixture::default().store;
     let environments = flotilla_provisioning_testkit::EnvironmentFixture::over("home", Arc::clone(&store));
@@ -126,7 +110,7 @@ async fn repository_with_no_checkouts_projects_empty_status_without_deletion() {
     let checkouts = flotilla_provisioning_testkit::CheckoutFixture::over("home", Arc::clone(&store))
         .serving(Arc::clone(&environments.environments) as _, Arc::clone(&clones.clones) as _);
     let reconciler = RepositoryObserver::new(discovered, checkouts.reads.clone());
-    let status = reconciler.observe(&repository.metadata.name, &repository.spec).await.expect("status projection");
+    let status = reconciler.observe(&spec.key().to_string(), &spec).await.expect("status projection");
 
     assert!(status.checkouts_by_host.is_empty());
     assert_eq!(status.default_branch, None);

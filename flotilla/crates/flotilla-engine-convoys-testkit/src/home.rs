@@ -1,22 +1,22 @@
-//! A resource backend served wholly by the engine at one home (#3108): the decided store's own
-//! kinds and lifecycle views ([`EngineBackend`]), with its Convoy and Message paths over the same
-//! store, as a daemon composes them. Records reach it the ways they reach a daemon: written
-//! through the backend, admitted as launches ([`EngineHome::admit`]), or replicated from another
-//! home's log ([`EngineHome::replicate_to`], [`EngineBackend::receive`]).
+//! Every kind the engine holds at one home (#3108): the decided store's own kinds and lifecycle
+//! views ([`EngineReads`]), with its Convoy and Message paths over the same store, served through
+//! one read surface as a daemon composes them. Records reach it the ways they reach a daemon:
+//! written through the surface, admitted as launches ([`EngineHome::admit`]), or replicated from
+//! another home's log ([`EngineHome::replicate_to`], [`EngineReads::receive`]).
 
 use std::sync::Arc;
 
 use flotilla_engine_messages_testkit::EngineMessagesHome;
-use flotilla_provisioning_testkit::{EngineBackend, ENGINE_NAMESPACE};
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{Clock, Convoy, ConvoySpec, ConvoyStatus, HostSpec, HostStatus, ResourceObject};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
 
 use crate::EngineConvoysHome;
 
-/// One home's engine on a resource backend; the decided store lives as long as this value.
+/// One home's engine; the decided store lives as long as this value.
 pub struct EngineHome {
-    pub engine: EngineBackend,
+    pub engine: EngineReads,
     pub convoys: EngineConvoysHome,
     pub messages: EngineMessagesHome,
     namespace: String,
@@ -35,17 +35,17 @@ impl EngineHome {
 
     /// The engine at `home`, serving every kind in `namespace`, its records stamped by `clock`.
     pub fn open_with(home: &str, namespace: &str, clock: Arc<dyn Clock>) -> Self {
-        let engine = EngineBackend::open_with(home, namespace, Arc::clone(&clock));
-        let convoys = EngineConvoysHome::over(&engine.service, namespace, &engine.backend, Arc::clone(&clock), engine.reads());
-        let messages = EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), namespace, &engine.backend, clock);
+        let engine = EngineReads::open_with(home, namespace, Arc::clone(&clock));
+        let convoys = EngineConvoysHome::over(&engine.service, namespace, &engine.reads, Arc::clone(&clock), engine.lifecycle());
+        let messages = EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), namespace, &engine.reads, clock);
         // As the composition root installs them: a seat is read through its convoy and vessel.
         messages.primitives().install_lifecycle_reads(Arc::clone(convoys.reads())).expect("lifecycle reads");
         Self { engine, convoys, messages, namespace: namespace.to_owned() }
     }
 
-    /// The backend every kind is served on.
-    pub fn backend(&self) -> &ResourceBackend {
-        &self.engine.backend
+    /// The surface every kind is served through.
+    pub fn reads(&self) -> &ResourceReads {
+        &self.engine.reads
     }
 
     /// The decided store: another home's log is replicated into it as a peer's arrives.
@@ -70,17 +70,17 @@ impl EngineHome {
         self.engine.put_host_at_its_home(name, spec, status).await;
     }
 
-    /// The launch `launch` as the backend reads it.
+    /// The launch `launch` as the surface reads it.
     pub async fn convoy(&self, launch: &str) -> ResourceObject<Convoy> {
-        self.backend().using::<Convoy>(&self.namespace).get(launch).await.expect("read the launch")
+        self.reads().keyed::<Convoy>().get(&self.namespace, launch).await.expect("read the launch")
     }
 }
 
-/// A test reads and writes through the backend; the value keeps its store open.
+/// A test reads and writes through the surface; the value keeps its store open.
 impl std::ops::Deref for EngineHome {
-    type Target = ResourceBackend;
+    type Target = ResourceReads;
 
-    fn deref(&self) -> &ResourceBackend {
-        &self.engine.backend
+    fn deref(&self) -> &ResourceReads {
+        &self.engine.reads
     }
 }

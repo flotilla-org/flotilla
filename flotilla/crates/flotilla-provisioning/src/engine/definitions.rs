@@ -503,18 +503,7 @@ impl EngineDefinitions {
     }
 }
 
-impl flotilla_store::EnginePort for EngineDefinitions {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<Forge>(self.clone());
-        backend.install_engine_kind::<FleetDesignation>(self.clone());
-        backend.install_engine_kind::<CredentialSpec>(self.clone());
-        backend.install_engine_kind::<CredentialGrant>(self.clone());
-        backend.install_engine_kind::<CrewDefaults>(self.clone());
-        backend.install_engine_kind::<ImageLayer>(self.clone());
-        backend.install_engine_kind::<WorkflowTemplate>(self.clone());
-        backend.install_engine_kind::<ConvoyEnsure>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineDefinitions {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![
             flotilla_resources::engine_records::KindPort::of::<Forge>(self.clone()),

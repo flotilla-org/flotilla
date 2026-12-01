@@ -1,5 +1,6 @@
 #[cfg(test)]
 pub(super) mod tests {
+
     use flotilla_projections::dispatch_board::DispatchBoardCache;
     use flotilla_protocol::{DispatchBoardIssue, DispatchBoardPullRequest, DispatchBoardRepository, IssueSource, IssueState};
     use std::{sync::Arc, time::Duration};
@@ -45,13 +46,19 @@ pub(super) mod tests {
     async fn layered_deadlines_preserve_observation_timeout_and_recover() {
         use flotilla_observation::forge_observation::{ForgeReadRequest, ForgeReads};
         use flotilla_resources::Clock;
-        use flotilla_store_memory::engine_home_backend;
         use flotilla_store_testkit::VirtualClock;
         let cache = DispatchBoardCache::default();
         let source = source("org/shared");
-        let backend = engine_home_backend().with_local_root(flotilla_protocol::NodeId::new("host"));
+        let engine = flotilla_provisioning_testkit::EngineReads::open("host");
+        let ownership = flotilla_observation::forge_observation::SourceOwnership {
+            home: flotilla_protocol::NodeId::new("host"),
+            forges: engine.listed(),
+            projects: engine.listed(),
+            repositories: engine.keyed(),
+            hosts: engine.listed(),
+        };
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
-        let mut reads = ForgeReads::new(backend, "flotilla".into()).with_clock(clock.clone());
+        let mut reads = ForgeReads::new(ownership, "flotilla".into()).with_clock(clock.clone());
         reads.allow_stale = true;
         let snapshot = board(&source, 1);
         reads.read(&source, ForgeReadRequest::Board, || async { Ok(snapshot.clone()) }).await.unwrap();

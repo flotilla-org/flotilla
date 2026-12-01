@@ -26,7 +26,7 @@ use flotilla_resources::ResourceObject;
 use flotilla_resources::ResourceProvenance;
 use flotilla_resources::WorkflowTemplate;
 use flotilla_resources::WorkflowTemplateSpec;
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed};
 
 pub fn parse_and_validate_workflow_template_yaml(yaml: &str) -> Result<WorkflowTemplateSpec, String> {
     let spec: WorkflowTemplateSpec = serde_yml::from_str(yaml).map_err(|err| format!("invalid workflow template YAML: {err}"))?;
@@ -60,13 +60,13 @@ pub struct AdoptedCheckoutRequest<'a> {
 /// The checkout a convoy adopts: its name and the observed spec its vessel requests on the
 /// engine once the engine holds the convoy (#3108). Only the repository is written here.
 pub async fn adopted_checkout_spec(
-    durable_backend: &ResourceBackend,
+    repositories: &dyn KindKeyed<Repository>,
     request: AdoptedCheckoutRequest<'_>,
 ) -> Result<(String, ResourceObservedCheckoutSpec), String> {
     let AdoptedCheckoutRequest { namespace, convoy_name, checkout_path, repository_spec, git_ref, host_ref } = request;
     let path = flotilla_provider_runtime::probe::canonicalize(checkout_path).await?;
     let repository_key = repository_spec.key();
-    flotilla_store::ensure_repository(&durable_backend.clone().using::<Repository>(namespace), &repository_key, repository_spec)
+    flotilla_store::ensure_repository(repositories, namespace, &repository_key, repository_spec)
         .await
         .map_err(|error| error.to_string())?;
     let spec = ResourceObservedCheckoutSpec::builder()
@@ -110,17 +110,17 @@ pub fn provider_instance(kind: &ResourceObject<FulfilmentKind>) -> Option<&str> 
 }
 
 pub async fn placement_target_host(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     policy: &ResourceObject<FulfilmentKind>,
 ) -> Result<PlacementTargetHost, String> {
     if matches!(policy.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. }) {
-        let hosts = backend.including_replicas::<flotilla_resources::Host>(namespace).list().await.map_err(|e| e.to_string())?;
+        let host_records = hosts.listed(namespace).await.map_err(|e| e.to_string())?;
         let instance = provider_instance(policy);
-        let observed_hosts = hosts.items.iter().map(|h| h.object.metadata.name.as_str()).collect::<Vec<_>>().join(", ");
+        let observed_hosts = host_records.iter().map(|h| h.object.metadata.name.as_str()).collect::<Vec<_>>().join(", ");
         let mut controllers = Vec::new();
         let account_classes = [flotilla_protocol::provider::EnvironmentClass::CloudSandbox];
-        for record in hosts.items {
+        for record in host_records {
             let host = record.object;
             let declarations: Vec<flotilla_protocol::provider::ProviderAdvertisement> = host
                 .status
@@ -140,33 +140,32 @@ pub async fn placement_target_host(
         let [controller] = controllers.as_slice() else {
             return Err(format!("cloud provider controller is missing or ambiguous (observed hosts: {observed_hosts})"));
         };
-        return canonical_placement_host_ref(backend, namespace, controller).await?.ok_or("cloud controller host is missing".into());
+        return canonical_placement_host_ref(hosts, namespace, controller).await?.ok_or("cloud controller host is missing".into());
     }
     let host_ref = placement_host_ref(policy).ok_or_else(|| format!("placement `{}` has no target host", policy.metadata.name))?;
-    canonical_placement_host_ref(backend, namespace, host_ref)
+    canonical_placement_host_ref(hosts, namespace, host_ref)
         .await
         .and_then(|target| target.ok_or_else(|| format!("references unknown host `{host_ref}`")))
         .map_err(|error| format!("placement `{}` {error}", policy.metadata.name))
 }
 
 pub async fn canonical_placement_host_ref(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     host_ref: &str,
 ) -> Result<Option<PlacementTargetHost>, String> {
-    let hosts = backend.including_replicas::<ResourceHost>(namespace).list().await.map_err(|error| error.to_string())?;
-    canonical_placement_host_ref_from_sources(&hosts.items, host_ref)
+    let hosts = hosts.listed(namespace).await.map_err(|error| error.to_string())?;
+    canonical_placement_host_ref_from_sources(&hosts, host_ref)
 }
 
 pub async fn authoritative_placement_host(
-    backend: &ResourceBackend,
+    hosts: &dyn KindKeyed<ResourceHost>,
     namespace: &str,
     target_host: &PlacementTargetHost,
     placement_name: &str,
 ) -> Result<ResourceObject<ResourceHost>, String> {
-    backend
-        .including_replicas::<ResourceHost>(namespace)
-        .get(target_host.reference.as_str())
+    hosts
+        .get_read(namespace, target_host.reference.as_str())
         .await
         .map(|source| source.object)
         .map_err(|error| format!("placement `{placement_name}` target host is not ready: {error}"))
@@ -240,14 +239,14 @@ pub fn is_ssh_host(host: &ResourceObject<ResourceHost>) -> bool {
 
 /// Validate and freeze one provider for this vessel's placement.
 pub async fn resolve_placement_provider(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     policy: &mut ResourceObject<FulfilmentKind>,
 ) -> Result<Option<String>, String> {
     use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
     use flotilla_protocol::provider::ProviderAdvertisement;
-    let target = placement_target_host(backend, namespace, policy).await?;
-    let host = authoritative_placement_host(backend, namespace, &target, &policy.metadata.name).await?;
+    let target = placement_target_host(hosts, namespace, policy).await?;
+    let host = authoritative_placement_host(hosts, namespace, &target, &policy.metadata.name).await?;
     let value = host
         .status
         .as_ref()
@@ -275,22 +274,22 @@ pub async fn resolve_placement_provider(
 
 /// Freeze only cloud guest roots in placement decisions, never metadata labels.
 pub async fn provider_workspace_root(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     policy: &ResourceObject<FulfilmentKind>,
 ) -> Result<Option<String>, String> {
     if !matches!(policy.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. }) {
         return Ok(None);
     }
-    resolve_placement_provider(backend, namespace, &mut policy.clone()).await
+    resolve_placement_provider(hosts, namespace, &mut policy.clone()).await
 }
 
 pub async fn placement_actuator_host_ref(
-    backend: &ResourceBackend,
+    hosts: &dyn KindKeyed<ResourceHost>,
     namespace: &str,
     target: &PlacementTargetHost,
 ) -> Result<CanonicalHostId, String> {
-    let host = authoritative_placement_host(backend, namespace, target, "actuator routing").await?;
+    let host = authoritative_placement_host(hosts, namespace, target, "actuator routing").await?;
     Ok(flotilla_resources::acting_daemon_ref(&host))
 }
 
@@ -307,26 +306,31 @@ pub fn prepared_snapshot_name(kind: &str, spec: &serde_json::Value) -> Result<St
 /// Write `convoy`'s workflow snapshot: a WorkflowTemplate admission writes for that Convoy, which
 /// that Convoy's release deletes.
 pub async fn ensure_prepared_workflow_snapshot(
-    backend: &ResourceBackend,
+    templates: &dyn KindKeyed<WorkflowTemplate>,
     namespace: &str,
     name: &str,
     convoy: &str,
     spec: &WorkflowTemplateSpec,
 ) -> Result<(), String> {
-    let templates = backend.definitions::<WorkflowTemplate>(namespace);
-    match templates.get(name).await {
+    match templates.get(namespace, name).await {
         Ok(existing) if existing.spec == *spec => Ok(()),
         Ok(_) => Err(format!("prepared workflow snapshot {name} already exists with different contents")),
         Err(ResourceError::NotFound { .. }) => templates
             .apply(
-                &InputMeta::builder()
-                    .name(name.to_string())
-                    .labels(BTreeMap::from([
-                        (flotilla_resources::PREPARED_SNAPSHOT_LABEL.to_string(), flotilla_resources::WORKFLOW_SNAPSHOT_KIND.to_string()),
-                        (flotilla_resources::CONVOY_LABEL.to_string(), convoy.to_string()),
-                    ]))
-                    .build(),
-                spec,
+                namespace,
+                ApplyMeta::of(
+                    &InputMeta::builder()
+                        .name(name.to_string())
+                        .labels(BTreeMap::from([
+                            (
+                                flotilla_resources::PREPARED_SNAPSHOT_LABEL.to_string(),
+                                flotilla_resources::WORKFLOW_SNAPSHOT_KIND.to_string(),
+                            ),
+                            (flotilla_resources::CONVOY_LABEL.to_string(), convoy.to_string()),
+                        ]))
+                        .build(),
+                ),
+                spec.clone(),
             )
             .await
             .map(|_| ())
@@ -337,20 +341,18 @@ pub async fn ensure_prepared_workflow_snapshot(
 
 /// Write `convoy`'s placement snapshot: a FulfilmentKind admission writes for that Convoy.
 pub async fn ensure_prepared_placement_snapshot(
-    backend: &ResourceBackend,
+    kinds: &dyn KindKeyed<FulfilmentKind>,
     namespace: &str,
     name: &str,
     convoy: &str,
     spec: &FulfilmentKindSpec,
 ) -> Result<(), String> {
-    let kinds = backend.including_replicas::<FulfilmentKind>(namespace);
-    match kinds.get(name).await {
+    match kinds.get_read(namespace, name).await {
         Ok(existing) if existing.object.spec == *spec => Ok(()),
         Ok(_) => Err(format!("prepared placement snapshot {name} already exists with different contents")),
-        Err(ResourceError::NotFound { .. }) => backend
-            .clone()
-            .using::<FulfilmentKind>(namespace)
+        Err(ResourceError::NotFound { .. }) => kinds
             .create(
+                namespace,
                 &InputMeta::builder()
                     .name(name.to_string())
                     .labels(BTreeMap::from([
@@ -358,7 +360,7 @@ pub async fn ensure_prepared_placement_snapshot(
                         (flotilla_resources::CONVOY_LABEL.to_string(), convoy.to_string()),
                     ]))
                     .build(),
-                spec,
+                spec.clone(),
             )
             .await
             .map(|_| ())
@@ -368,12 +370,12 @@ pub async fn ensure_prepared_placement_snapshot(
 }
 
 pub async fn ensure_repository_and_default_project_workflow(
-    backend: &ResourceBackend,
+    repositories: &dyn KindKeyed<Repository>,
     namespace: &str,
     repository_key: &RepositoryKey,
     repository_spec: &RepositorySpec,
 ) -> Result<(), String> {
-    flotilla_store::ensure_repository(&backend.clone().using::<Repository>(namespace), repository_key, repository_spec)
+    flotilla_store::ensure_repository(repositories, namespace, repository_key, repository_spec)
         .await
         .map(drop)
         .map_err(|error| error.to_string())

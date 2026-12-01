@@ -4,7 +4,8 @@ use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::{ConvoyStartIntent, NodeId};
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
-use flotilla_resources::{Convoy, CrewSource, CrewSpec, VesselRequirement, WorkflowTemplateSpec};
+use flotilla_provisioning_testkit::EngineReads;
+use flotilla_resources::{Convoy, CrewSource, CrewSpec, InputMeta, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -13,14 +14,19 @@ use crate::test_support::TestProjectOperations as Worker;
 fn handlers<'a>(
     worker: &'a Worker,
     owner: &'a ConvoyAdmission,
-    backend: &'a ResourceBackend,
     events: ActionEvents<'a>,
     namespace: &'a std::sync::RwLock<String>,
 ) -> AdmissionActions<'a> {
-    AdmissionActions { port: worker, admission: owner, resource_backend: backend, namespace, events }
+    AdmissionActions { port: worker, admission: owner, namespace, events }
 }
 
-async fn create_work_template(backend: &ResourceBackend) {
+/// Project `project` on `repository`, written through the engine's keyed ports.
+async fn project_on_repository(engine: &EngineReads, project: &str, repository: &flotilla_resources::RepositorySpec) {
+    let (projects, repositories) = (engine.keyed::<flotilla_resources::Project>(), engine.keyed::<flotilla_resources::Repository>());
+    flotilla_store_testkit::fixtures::project_on_repository((&*projects, &*repositories), "flotilla", project, repository, "main").await;
+}
+
+async fn create_work_template(engine: &EngineReads) {
     let workflow = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder()
             .name("work".into())
@@ -32,25 +38,24 @@ async fn create_work_template(backend: &ResourceBackend) {
                 .build()])
             .build()])
         .build();
-    backend.using::<WorkflowTemplate>("flotilla").create(&InputMeta::builder().name("work".into()).build(), &workflow).await.unwrap();
+    engine.keyed::<WorkflowTemplate>().create("flotilla", &InputMeta::builder().name("work".into()).build(), workflow).await.unwrap();
 }
 
 // #2975: admission emits Started before Finished, freezes inputs and principal,
 // and serializes competing admissions so the duplicate creates no resources.
 #[tokio::test]
 async fn direct_admission_contract_success_and_duplicate() {
-    let HandlerContractFixture { owner, backend, namespace, temp, engine: _engine } =
-        super::super::convoy_admission::handler_contract_fixture().await;
-    super::super::convoy_admission::register_host_direct_kind(&backend, "host").await;
+    let HandlerContractFixture { owner, namespace, temp, engine } = super::super::convoy_admission::handler_contract_fixture().await;
+    super::super::convoy_admission::register_host_direct_kind(&engine.engine, "host").await;
     let remote = "https://github.com/example/project";
     let repository = flotilla_resources::RepositorySpec::remote(remote).unwrap();
-    flotilla_store_testkit::fixtures::project_on_repository(&backend, "flotilla", "contract-project", &repository, "main").await;
+    project_on_repository(&engine.engine, "contract-project", &repository).await;
     let worker = Worker { checkout_remote: Some(remote.into()), ..Worker::default() };
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let node = NodeId::new("handler");
-    let actions = handlers(&worker, &owner, &backend, ActionEvents { sink: &sink, node_id: &node }, &namespace);
-    create_work_template(&backend).await;
+    let actions = handlers(&worker, &owner, ActionEvents { sink: &sink, node_id: &node }, &namespace);
+    create_work_template(&engine.engine).await;
     let command = Command::builder()
         .action(CommandAction::ConvoyCreate {
             name: "contract".into(),
@@ -81,7 +86,7 @@ async fn direct_admission_contract_success_and_duplicate() {
         1
     );
     assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
-    let convoys = backend.using::<Convoy>("flotilla").list().await.unwrap().items;
+    let convoys = engine.reads().listed::<Convoy>().local("flotilla").await.unwrap();
     assert_eq!(convoys.len(), 1);
     assert_eq!(Some(convoys[0].spec.dispatching_principal_ref.clone()), principal);
     assert_eq!(convoys[0].spec.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
@@ -97,13 +102,12 @@ async fn direct_admission_contract_success_and_duplicate() {
 // #3108: a convoy names its project. Admission infers none and writes nothing.
 #[tokio::test]
 async fn convoy_create_naming_no_project_is_refused_and_writes_nothing() {
-    let HandlerContractFixture { owner, backend, namespace, temp, engine: _engine } =
-        super::super::convoy_admission::handler_contract_fixture().await;
+    let HandlerContractFixture { owner, namespace, temp, engine } = super::super::convoy_admission::handler_contract_fixture().await;
     let worker = Worker { checkout_remote: Some("https://github.com/example/project".into()), ..Worker::default() };
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let node = NodeId::new("handler");
-    let actions = handlers(&worker, &owner, &backend, ActionEvents { sink: &sink, node_id: &node }, &namespace);
+    let actions = handlers(&worker, &owner, ActionEvents { sink: &sink, node_id: &node }, &namespace);
     let command = Command::builder()
         .action(CommandAction::ConvoyCreate {
             name: "unhomed".into(),
@@ -121,7 +125,7 @@ async fn convoy_create_naming_no_project_is_refused_and_writes_nothing() {
         matches!(events.last(), Some(DaemonEvent::CommandFinished { command_id: 1, result: CommandValue::Error { message }, .. }) if message == "convoy `unhomed` names no project: pass --project <name>"),
         "{events:?}"
     );
-    assert!(backend.using::<Convoy>("flotilla").list().await.unwrap().items.is_empty());
+    assert!(engine.reads().listed::<Convoy>().local("flotilla").await.unwrap().is_empty());
     assert_eq!(worker.inspections.load(Ordering::SeqCst), 0, "a refused create inspects no checkout");
 }
 
@@ -129,17 +133,16 @@ async fn convoy_create_naming_no_project_is_refused_and_writes_nothing() {
 // before its repository is recorded.
 #[tokio::test]
 async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing() {
-    let HandlerContractFixture { owner, backend, namespace, temp, engine: _engine } =
-        super::super::convoy_admission::handler_contract_fixture().await;
+    let HandlerContractFixture { owner, namespace, temp, engine } = super::super::convoy_admission::handler_contract_fixture().await;
     let repository = flotilla_resources::RepositorySpec::remote("https://github.com/example/project").unwrap();
-    flotilla_store_testkit::fixtures::project_on_repository(&backend, "flotilla", "contract-project", &repository, "main").await;
+    project_on_repository(&engine.engine, "contract-project", &repository).await;
     let outsider = "https://github.com/example/elsewhere";
     let worker = Worker { checkout_remote: Some(outsider.into()), ..Worker::default() };
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let node = NodeId::new("handler");
-    let actions = handlers(&worker, &owner, &backend, ActionEvents { sink: &sink, node_id: &node }, &namespace);
-    create_work_template(&backend).await;
+    let actions = handlers(&worker, &owner, ActionEvents { sink: &sink, node_id: &node }, &namespace);
+    create_work_template(&engine.engine).await;
     let command = Command::builder()
         .action(CommandAction::ConvoyCreate {
             name: "stray".into(),
@@ -158,21 +161,21 @@ async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing()
         matches!(events.last(), Some(DaemonEvent::CommandFinished { command_id: 1, result: CommandValue::Error { message }, .. }) if message == &format!("adopted checkout repository {outsider_key} is not part of project contract-project")),
         "{events:?}"
     );
-    assert!(backend.using::<Convoy>("flotilla").list().await.unwrap().items.is_empty());
-    assert!(backend.using::<flotilla_resources::Repository>("flotilla").get(&outsider_key.to_string()).await.is_err());
+    assert!(engine.reads().listed::<Convoy>().local("flotilla").await.unwrap().is_empty());
+    assert!(engine.reads().keyed::<flotilla_resources::Repository>().get("flotilla", &outsider_key.to_string()).await.is_err());
 }
 
 // #2975: failed worker submission clears the pending key; a queued duplicate
 // refuses without submission, and owner cleanup allows the next attempt.
 #[tokio::test]
 async fn direct_admission_contract_worker_cleanup_and_duplicate() {
-    let HandlerContractFixture { owner, backend, namespace, temp: _temp, engine: _engine } =
+    let HandlerContractFixture { owner, namespace, temp: _temp, engine: _engine } =
         super::super::convoy_admission::handler_contract_fixture().await;
     let worker = Worker::default();
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let node = NodeId::new("handler");
-    let actions = handlers(&worker, &owner, &backend, ActionEvents { sink: &sink, node_id: &node }, &namespace);
+    let actions = handlers(&worker, &owner, ActionEvents { sink: &sink, node_id: &node }, &namespace);
     let intent = ConvoyStartIntent::builder().project_ref("project".into()).name("unit".into()).build();
     let command = Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent.clone()) }).build();
     actions.execute_action_convoy_start(1, &command, &None).await.unwrap();

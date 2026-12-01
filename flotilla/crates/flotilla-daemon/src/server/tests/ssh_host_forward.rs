@@ -185,7 +185,7 @@ async fn promise(session: &MessageSession, id: u64, promise_id: &str) {
 
 /// Whether convoy `of`'s launch holds the coder's promise `promise_id`.
 async fn promised(daemon: &flotilla_core::in_process::InProcessDaemon, of: &str, promise_id: &str) -> bool {
-    let convoy = daemon.resource_backend().using::<Convoy>("flotilla").get(&current_launch(daemon, of)).await.expect("convoy");
+    let convoy = daemon.resource_reads().keyed::<Convoy>().get("flotilla", &current_launch(daemon, of)).await.expect("convoy");
     flotilla_resources::promises::owned(convoy.status.as_ref().expect("status"), "work", "coder")
         .iter()
         .any(|promise| promise.id == promise_id)
@@ -243,9 +243,8 @@ async fn single_crew_acts_through_the_forward() {
     )
     .await;
     assert!(matches!(ok_response(artifact, 3), Response::ArtifactPut { .. }));
-    let artifacts = fixture.daemon.resource_backend().using::<flotilla_resources::Artifact>("flotilla").list().await.expect("artifacts");
+    let artifacts = fixture.daemon.resource_reads().listed::<flotilla_resources::Artifact>().local("flotilla").await.expect("artifacts");
     assert!(artifacts
-        .items
         .iter()
         .any(|artifact| artifact.spec.convoy == current_launch(&fixture.daemon, OWN.convoy) && artifact.spec.kind == "review-round"));
 

@@ -623,12 +623,7 @@ impl EngineObservations {
     }
 }
 
-impl flotilla_store::EnginePort for EngineObservations {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<ChangeRequest>(self.clone());
-        backend.install_engine_kind::<Issue>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineObservations {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![
             flotilla_resources::engine_records::KindPort::of::<ChangeRequest>(self.clone()),

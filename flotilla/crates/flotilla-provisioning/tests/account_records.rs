@@ -1,6 +1,5 @@
 //! The account records contract (#3824 layer 1): the engine's records, the daemon's only path for
-//! the account kinds, behind admission, the launch path, explain and the account controllers. The
-//! same contract also runs against the plain in-memory store that tests stand in with.
+//! the account kinds, behind admission, the launch path, explain and the account controllers.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -14,9 +13,6 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Records, Ref, State, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
-use flotilla_store_testkit::OldStoreAccounts;
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
@@ -161,12 +157,6 @@ async fn contract(accounts: &dyn AccountRecords) {
     )
     .await;
     assert!(seen.is_ok(), "a binding change of convoy-a arrives");
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_old_store_keeps_the_account_records_contract() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    contract(&OldStoreAccounts::new(backend)).await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -232,18 +232,34 @@ pub async fn run_manifest_resolution(
 
 #[cfg(test)]
 mod tests {
-    use flotilla_store_memory::InMemoryBackend;
+    use flotilla_resources::{InputMeta, ObjectMeta, Resource, ResourceObject};
+
+    /// A record as a store lists it: the selection only reads objects.
+    fn object<T: Resource>(meta: InputMeta, spec: T::Spec) -> ResourceObject<T> {
+        ResourceObject {
+            metadata: ObjectMeta {
+                name: meta.name,
+                namespace: "flotilla".to_owned(),
+                resource_version: "1".to_owned(),
+                labels: meta.labels,
+                annotations: meta.annotations,
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: Default::default(),
+                merge: None,
+            },
+            spec,
+            status: None,
+        }
+    }
 
     // Behaviour (#3108): an ensure is drifted when its current generation, the newest live convoy
     // ensured from it, was admitted under another configuration; older or ended generations and
     // replica copies do not count twice, and a malformed record is an error, not a silent skip.
-    #[tokio::test]
-    async fn drifted_batch_selection_reads_each_roles_current_generation() {
-        use flotilla_resources::{
-            Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ConvoySpec, InputMeta, ResourceObject, ENSURED_FROM_ANNOTATION,
-        };
-        use flotilla_store::ResourceBackend;
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+    #[test]
+    fn drifted_batch_selection_reads_each_roles_current_generation() {
+        use flotilla_resources::{Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ConvoySpec, ENSURED_FROM_ANNOTATION};
         let declared = |role: &str, workflow: &str| {
             ConvoyEnsureSpec::builder()
                 .project_ref("demo".to_string())
@@ -254,41 +270,29 @@ mod tests {
         };
         let mut ensures = Vec::new();
         for role in ["governor", "scout"] {
-            let ensure = backend
-                .using::<ConvoyEnsure>("flotilla")
-                .create(&InputMeta::builder().name(role.to_string()).build(), &declared(role, "standing"))
-                .await
-                .expect("create ensure");
+            let ensure = object::<ConvoyEnsure>(InputMeta::builder().name(role.to_string()).build(), declared(role, "standing"));
             ensures.push(serde_json::to_value(ensure.to_k8s_object()).expect("ensure record"));
         }
         let generation = |name: &str, ensure: &str, generation: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec| {
-            let backend = backend.clone();
-            let (name, ensure, admitted) = (name.to_string(), ensure.to_string(), admitted.clone());
-            async move {
-                let mut convoy: ResourceObject<Convoy> = backend
-                    .using::<Convoy>("flotilla")
-                    .create(
-                        &InputMeta::builder()
-                            .name(name)
-                            .annotations(std::collections::BTreeMap::from([(ENSURED_FROM_ANNOTATION.to_string(), ensure)]))
-                            .build(),
-                        &ConvoySpec::builder().workflow_ref("standing".into()).project_ref("demo".into()).generation(generation).build(),
-                    )
-                    .await
-                    .expect("create convoy");
-                let status = convoy.status.get_or_insert_with(Default::default);
-                status.phase = phase;
-                status.ensure_admission = Some(admitted);
-                serde_json::to_value(convoy.to_k8s_object()).expect("convoy record")
-            }
+            let mut convoy = object::<Convoy>(
+                InputMeta::builder()
+                    .name(name.to_string())
+                    .annotations(std::collections::BTreeMap::from([(ENSURED_FROM_ANNOTATION.to_string(), ensure.to_string())]))
+                    .build(),
+                ConvoySpec::builder().workflow_ref("standing".into()).project_ref("demo".into()).generation(generation).build(),
+            );
+            let status = convoy.status.get_or_insert_with(Default::default);
+            status.phase = phase;
+            status.ensure_admission = Some(admitted.clone());
+            serde_json::to_value(convoy.to_k8s_object()).expect("convoy record")
         };
         let convoys = vec![
             // The governor's current generation predates a workflow change; an ended newer one does not count.
-            generation("governor-1", "governor", 1, ConvoyPhase::Active, &declared("governor", "older")).await,
-            generation("governor-2", "governor", 2, ConvoyPhase::Failed, &declared("governor", "standing")).await,
+            generation("governor-1", "governor", 1, ConvoyPhase::Active, &declared("governor", "older")),
+            generation("governor-2", "governor", 2, ConvoyPhase::Failed, &declared("governor", "standing")),
             // The scout's current generation is its newest live one, admitted as declared.
-            generation("scout-1", "scout", 1, ConvoyPhase::Active, &declared("scout", "older")).await,
-            generation("scout-2", "scout", 2, ConvoyPhase::Active, &declared("scout", "standing")).await,
+            generation("scout-1", "scout", 1, ConvoyPhase::Active, &declared("scout", "older")),
+            generation("scout-2", "scout", 2, ConvoyPhase::Active, &declared("scout", "standing")),
         ];
         let replicated = ensures.iter().chain(ensures.iter()).cloned();
         assert_eq!(

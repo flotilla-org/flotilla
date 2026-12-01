@@ -19,11 +19,11 @@ use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
 use flotilla_resources::{
-    capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialLifecycle, CredentialSource, CredentialSpec,
-    CredentialSpecSpec, Forge, ForgeKind, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError, SystemClock,
-    AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
+    capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialGrant, CredentialLifecycle, CredentialSource,
+    CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, Host, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError,
+    SystemClock, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::future::BoxFuture;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
@@ -273,8 +273,20 @@ struct AmbientClaudeOauthMetadata {
 type LedgerDeliveryRecord = BTreeMap<String, BTreeMap<String, String>>;
 type GithubAppDeliveryLocks = BTreeMap<(String, String), Weak<Mutex<()>>>;
 
+/// The records credential delivery reads. Delivery runs at command time, so the declarations and
+/// repositories it scans whole are listed.
+#[derive(Clone)]
+pub struct CredentialReads {
+    pub credential_specs: Arc<dyn KindListed<CredentialSpec>>,
+    pub credential_grants: Arc<dyn KindListed<CredentialGrant>>,
+    pub hosts: Arc<dyn KindKeyed<Host>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+}
+
 pub struct CredentialStore {
-    backend: ResourceBackend,
+    reads: CredentialReads,
     namespace: String,
     env: Arc<dyn EnvVars>,
     host_bag: EnvironmentBag,
@@ -693,18 +705,18 @@ impl CredentialStore {
     }
 
     pub fn new(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
         host_runner: Arc<dyn CommandRunner>,
         state_dir: PathBuf,
     ) -> Self {
-        Self::new_with_http(backend, namespace, env, host_bag, host_runner, Arc::new(ReqwestHttpClient::new()), state_dir)
+        Self::new_with_http(reads, namespace, env, host_bag, host_runner, Arc::new(ReqwestHttpClient::new()), state_dir)
     }
 
     pub fn new_with_http(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
@@ -715,7 +727,7 @@ impl CredentialStore {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let github_app_minter = Arc::new(RealGithubAppTokenMinter { env: Arc::clone(&env), http, clock: Arc::clone(&clock) });
         Self::new_with_github_app_minter(
-            backend,
+            reads,
             namespace,
             env,
             host_bag,
@@ -726,7 +738,7 @@ impl CredentialStore {
     }
 
     fn new_with_github_app_minter(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
@@ -735,7 +747,7 @@ impl CredentialStore {
         state_dir: PathBuf,
     ) -> Self {
         Self {
-            backend,
+            reads,
             namespace: namespace.to_string(),
             env,
             host_bag,
@@ -807,10 +819,9 @@ impl CredentialStore {
     pub fn held_credentials(&self) -> BoxFuture<'_, Result<BTreeSet<String>, String>> {
         Box::pin(async move {
             let specs = self
-                .backend
-                .clone()
-                .definitions::<CredentialSpec>(&self.namespace)
-                .list()
+                .reads
+                .credential_specs
+                .definitions(&self.namespace)
                 .await
                 .map_err(|error| format!("list credential declarations: {error}"))?;
             let mut held = BTreeSet::new();
@@ -1302,13 +1313,12 @@ impl CredentialStore {
         repository: &'a str,
     ) -> BoxFuture<'a, Result<RegistryAuth, String>> {
         Box::pin(async move {
-            use flotilla_resources::{CredentialGrant, Host, ImageBuildCapacity};
-            let hosts = self.backend.including_replicas::<Host>(&self.namespace).list().await.map_err(|error| error.to_string())?;
-            let declared_builder = hosts.items.iter().any(|source| {
-                source.object.metadata.name == host
-                    && matches!(source.object.spec.image_build_capacity, Some(ImageBuildCapacity::Builder { slots, .. }) if slots > 0)
-            });
-            let grants = self.backend.definitions::<CredentialGrant>(&self.namespace).list().await.map_err(|error| error.to_string())?;
+            use flotilla_resources::ImageBuildCapacity;
+            let hosts = self.reads.hosts.get_all(&self.namespace, host).await.map_err(|error| error.to_string())?;
+            let declared_builder = hosts.iter().any(
+                |source| matches!(source.object.spec.image_build_capacity, Some(ImageBuildCapacity::Builder { slots, .. }) if slots > 0),
+            );
+            let grants = self.reads.credential_grants.definitions(&self.namespace).await.map_err(|error| error.to_string())?;
             if !grants.iter().any(|grant| {
                 grant.spec.credentials.contains(credential) && grant.spec.selector.matches_host_action(host, action, declared_builder)
             }) {
@@ -1339,11 +1349,11 @@ impl CredentialStore {
     /// never delivered to a crew: the caller hands it only to the build service.
     pub fn build_secret<'a>(&'a self, host: &'a str, credential: &'a str) -> BoxFuture<'a, Result<BuildSecretMaterial, BuildSecretError>> {
         Box::pin(async move {
-            use flotilla_resources::{CredentialGrant, HostImageAction};
+            use flotilla_resources::HostImageAction;
             let grants = self
-                .backend
-                .definitions::<CredentialGrant>(&self.namespace)
-                .list()
+                .reads
+                .credential_grants
+                .definitions(&self.namespace)
                 .await
                 .map_err(|error| BuildSecretError::Unavailable(format!("credential grants unavailable: {error}")))?;
             if !grants.iter().any(|grant| {
@@ -1352,7 +1362,7 @@ impl CredentialStore {
             }) {
                 return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not granted to host {host}")));
             }
-            let spec = match self.backend.clone().definitions::<CredentialSpec>(&self.namespace).get(credential).await {
+            let spec = match self.reads.credential_specs.get(&self.namespace, credential).await {
                 Ok(object) => object.spec,
                 Err(ResourceError::NotFound { .. }) => {
                     return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not a declared credential")))
@@ -1800,9 +1810,13 @@ impl CredentialStore {
 
     async fn resolve_github_app_scope(&self, scope: &GithubAppScope) -> Result<Vec<String>, String> {
         let mut repositories = scope.fixed_repositories.clone();
-        let projects = self.backend.including_replicas::<Project>(&self.namespace);
         for name in &scope.projects {
-            let project = projects.get(name).await.map_err(|error| format!("project `{name}` unavailable: {error}"))?;
+            let project = self
+                .reads
+                .projects
+                .get_read(&self.namespace, name)
+                .await
+                .map_err(|error| format!("project `{name}` unavailable: {error}"))?;
             repositories.extend(project.object.spec.repositories.iter().map(|repository| repository.repo.clone()));
         }
         if repositories.is_empty() {
@@ -1870,21 +1884,15 @@ impl CredentialStore {
     }
 
     async fn spec(&self, name: &str) -> Result<CredentialSpecSpec, String> {
-        self.backend.clone().definitions::<CredentialSpec>(&self.namespace).get(name).await.map(|object| object.spec).map_err(|error| {
-            match error {
-                ResourceError::NotFound { .. } => format!("credential `{name}` declaration not found"),
-                error => format!("credential `{name}` declaration unavailable: {error}"),
-            }
+        self.reads.credential_specs.get(&self.namespace, name).await.map(|object| object.spec).map_err(|error| match error {
+            ResourceError::NotFound { .. } => format!("credential `{name}` declaration not found"),
+            error => format!("credential `{name}` declaration unavailable: {error}"),
         })
     }
 
     async fn forgejo_server_url(&self, forge_ref: &str) -> Result<String, String> {
-        let forge = self
-            .backend
-            .definitions::<Forge>(&self.namespace)
-            .get(forge_ref)
-            .await
-            .map_err(|error| format!("Forge `{forge_ref}` unavailable: {error}"))?;
+        let forge =
+            self.reads.forges.get(&self.namespace, forge_ref).await.map_err(|error| format!("Forge `{forge_ref}` unavailable: {error}"))?;
         if forge.spec.kind != ForgeKind::Forgejo {
             return Err(format!("Forge `{forge_ref}` is not a Forgejo forge"));
         }
@@ -2018,18 +2026,12 @@ impl CredentialStore {
     }
 
     async fn github_repository_names(&self, repository_scope: &BTreeSet<RepositoryKey>) -> Result<Vec<String>, String> {
-        let forges =
-            self.backend.definitions::<Forge>(&self.namespace).list().await.map_err(|error| format!("list Forge definitions: {error}"))?;
-        let repositories = self
-            .backend
-            .including_replicas::<Repository>(&self.namespace)
-            .list()
-            .await
-            .map_err(|error| format!("list repository identities: {error}"))?;
+        let forges = self.reads.forges.definitions(&self.namespace).await.map_err(|error| format!("list Forge definitions: {error}"))?;
+        let repositories =
+            self.reads.repositories.listed(&self.namespace).await.map_err(|error| format!("list repository identities: {error}"))?;
         let mut names = Vec::new();
         for key in repository_scope {
             let repository = repositories
-                .items
                 .iter()
                 .find(|repository| repository.object.spec.key() == *key)
                 .ok_or_else(|| format!("repository scope references missing repository `{key}`"))?;
@@ -2728,9 +2730,9 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_discovery_api::EnvironmentAssertion;
-    use flotilla_protocol::NodeId;
     use flotilla_provider_runtime::CommandOutput;
     use flotilla_provider_runtime::ProcessCommandRunner;
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_replay_testkit::Masks;
     use flotilla_replay_testkit::ReplayHttpClient;
     use flotilla_replay_testkit::Session;
@@ -2740,16 +2742,26 @@ mod tests {
     use flotilla_resources::ProjectRepositorySpec;
     use flotilla_resources::ProjectSpec;
     use flotilla_resources::RepositorySpec;
-    use flotilla_store_memory::InMemoryBackend;
     use flotilla_store_testkit::VirtualClock;
 
     use super::*;
+
+    /// The credential reads a daemon composes, over `engine`'s ports.
+    fn reads(engine: &EngineReads) -> CredentialReads {
+        CredentialReads {
+            credential_specs: engine.listed(),
+            credential_grants: engine.listed(),
+            hosts: engine.keyed(),
+            projects: engine.keyed(),
+            forges: engine.listed(),
+            repositories: engine.listed(),
+        }
+    }
 
     // Behaviour: a Git credential helper delivered while other threads spawn processes runs at
     // its preflight every time. A fork during the helper's write holds the write descriptor until
     // it execs, so a helper exec'd by path fails with ETXTBSY; delivery runs it through sh. Its
     // state path holds a space and a single quote, which the helper value quotes.
-    // Real threads and processes race here; virtual time cannot stand in for them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn delivered_git_helpers_run_while_other_threads_spawn() {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2776,13 +2788,13 @@ mod tests {
             .collect::<Vec<_>>();
         let base = tempfile::tempdir().expect("tempdir");
         let mut failures = Vec::new();
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
         for round in 0..600 {
-            let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-            create_git_http_token_spec(&backend, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
             let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
             let runner = Arc::new(ProcessCommandRunner);
             let state = base.path().join(format!("crew's state {round}"));
-            let store = CredentialStore::new(backend, "flotilla", env, EnvironmentBag::new(), runner.clone(), state);
+            let store = CredentialStore::new(reads(&engine), "flotilla", env, EnvironmentBag::new(), runner.clone(), state);
             if let Err(error) = store.prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner).await {
                 failures.push(error);
             }
@@ -2872,12 +2884,13 @@ mod tests {
     #[tokio::test]
     async fn capability_observation_survives_preparation_gap() {
         use flotilla_capability_contract::SessionCapabilitySource;
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github".into()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
                     source: CredentialSource::Env { name: "TEST_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
@@ -2889,7 +2902,7 @@ mod tests {
             .expect("declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("TEST_TOKEN".into(), "test-token".into())]))),
             EnvironmentBag::new(),
@@ -2912,12 +2925,13 @@ mod tests {
     #[tokio::test]
     async fn host_registry_reference_has_known_absent_session_delivery() {
         use flotilla_capability_contract::SessionCapabilitySource;
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("registry".into()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "test".into() },
                     source: CredentialSource::Env { name: "ABSENT_REGISTRY_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
@@ -2929,7 +2943,7 @@ mod tests {
             .expect("registry declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -2961,10 +2975,6 @@ mod tests {
         let operations = (0..count).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(8))).collect::<Vec<_>>();
         tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
             use flotilla_capability_contract::{credential_card, SessionCapabilitySource};
-            use flotilla_resources::{
-                Convoy, ConvoySpec, Environment, EnvironmentSpec, HostDirectEnvironmentSpec, Selector, TerminalBrief, TerminalCrewContext,
-                TerminalSession, TerminalSessionSource, TerminalSessionSpec, Vessel, VesselSpec,
-            };
             struct Minter {
                 clock: Arc<VirtualClock>,
                 fail: std::sync::atomic::AtomicBool,
@@ -2992,12 +3002,13 @@ mod tests {
                     })
                 }
             }
-            let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-            backend
-                .definitions::<CredentialSpec>("flotilla")
+            let engine = EngineReads::open("root-a");
+            engine
+                .keyed::<CredentialSpec>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("github".into()).build(),
-                    &CredentialSpecSpec {
+                    CredentialSpecSpec {
                         consumer: CredentialConsumer::GithubApp {
                             actor_login: None,
                             installation_id: Some(1),
@@ -3012,70 +3023,6 @@ mod tests {
                 )
                 .await
                 .expect("declaration");
-            backend
-                .using::<Convoy>("flotilla")
-                .create(
-                    &InputMeta::builder().name("crew".into()).build(),
-                    &ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("crew".into()).build(),
-                )
-                .await
-                .expect("convoy");
-            backend
-                .using::<Vessel>("flotilla")
-                .create(
-                    &InputMeta::builder().name("vessel".into()).build(),
-                    &VesselSpec {
-                        convoy_ref: "crew".into(),
-                        vessel_name: "work".into(),
-                        fulfilment_kind_ref: "policy".into(),
-                        adopted_checkout_refs: Default::default(),
-                    },
-                )
-                .await
-                .expect("vessel");
-            let sessions = backend.using::<TerminalSession>("flotilla");
-            sessions
-                .create(
-                    &InputMeta::builder()
-                        .name("session".into())
-                        .annotations(BTreeMap::from([(flotilla_resources::CREDENTIAL_REFS_ANNOTATION.into(), "[\"github\"]".into())]))
-                        .build(),
-                    &TerminalSessionSpec {
-                        env_ref: "env".into(),
-                        role: "coder".into(),
-                        cwd: "/workspace".into(),
-                        env: Default::default(),
-                        pool: "pool".into(),
-                        source: TerminalSessionSource::Agent {
-                            selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
-                            brief: TerminalBrief { artifact_digest: None, path: "brief".into(), content: String::new(), copies: vec![] },
-                            context: Box::new(TerminalCrewContext {
-                                namespace: "flotilla".into(),
-                                convoy: "crew".into(),
-                                vessel_ref: "vessel".into(),
-                            }),
-                        },
-                    },
-                )
-                .await
-                .expect("session");
-            let session = sessions.get("session").await.expect("session");
-            let mut status = session.status.clone().unwrap_or_default();
-            status.phase = flotilla_resources::TerminalSessionPhase::Running;
-            sessions.update_status("session", &session.metadata.resource_version, &status).await.expect("running");
-            backend
-                .using::<Environment>("flotilla")
-                .create(
-                    &InputMeta::builder().name("env".into()).build(),
-                    &EnvironmentSpec {
-                        cloud_sandbox: None,
-                        provider_address: None,
-                        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/workspace".into() }),
-                        docker: None,
-                    },
-                )
-                .await
-                .expect("environment");
             let now: DateTime<Utc> = "2026-08-03T16:00:00Z".parse().expect("time");
             let clock = Arc::new(VirtualClock::new(now));
             let minter = Arc::new(Minter {
@@ -3088,7 +3035,7 @@ mod tests {
             let runner = Arc::new(RecordingRunner::default());
             let make_store = || {
                 CredentialStore::new_with_github_app_minter(
-                    backend.clone(),
+                    reads(&engine),
                     "flotilla",
                     Arc::new(TestEnv::default()),
                     EnvironmentBag::new(),
@@ -3100,9 +3047,9 @@ mod tests {
             let mut store = make_store();
             let refs = BTreeSet::from(["github".to_string()]);
             let repo = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository spec");
-            backend
-                .using::<Repository>("flotilla")
-                .create(&InputMeta::builder().name(repo.key().to_string()).build(), &repo)
+            engine
+                .keyed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(repo.key().to_string()).build(), repo.clone())
                 .await
                 .expect("repository");
             let scopes = BTreeMap::from([("github".into(), BTreeSet::from([repo.key()]))]);
@@ -3224,8 +3171,9 @@ mod tests {
             requests: StdMutex::new(Vec::new()),
         });
         let runner = Arc::new(RecordingRunner::default());
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new_with_github_app_minter(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3296,8 +3244,9 @@ mod tests {
             requests: StdMutex::new(Vec::new()),
         });
         let runner = Arc::new(RecordingRunner::default());
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new_with_github_app_minter(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3386,8 +3335,9 @@ mod tests {
             requests: StdMutex::new(Vec::new()),
         });
         let runner = Arc::new(RecordingRunner::default());
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new_with_github_app_minter(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3460,8 +3410,9 @@ mod tests {
             requests: StdMutex::new(Vec::new()),
         });
         let runner = Arc::new(RecordingRunner::default());
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new_with_github_app_minter(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3525,16 +3476,16 @@ mod tests {
             ])),
             requests: StdMutex::new(Vec::new()),
         });
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
-        backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(repository.key().to_string()).build(), &repository)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository.key().to_string()).build(), repository.clone())
             .await
             .expect("create repository");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_github_app_minter(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3585,14 +3536,13 @@ mod tests {
             ])),
             requests: StdMutex::new(Vec::new()),
         });
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let first = RepositorySpec::remote("https://github.com/flotilla-org/first").expect("first repository");
         let second = RepositorySpec::remote("https://github.com/flotilla-org/second").expect("second repository");
-        for (name, spec) in [("first", &first), ("second", &second)] {
-            backend
-                .clone()
-                .using::<Repository>("flotilla")
-                .create(&InputMeta::builder().name(name.to_string()).build(), spec)
+        for spec in [&first, &second] {
+            engine
+                .keyed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
                 .await
                 .expect("create repository");
         }
@@ -3603,17 +3553,17 @@ mod tests {
                 .repositories(repositories.into_iter().map(|repo| ProjectRepositorySpec::builder().repo(repo).build()).collect())
                 .build()
         };
-        let projects = backend.clone().using::<Project>("flotilla");
+        let projects = engine.keyed::<Project>();
         projects
-            .create(&InputMeta::builder().name("island".to_string()).build(), &project(vec![first.key()]))
+            .create("flotilla", &InputMeta::builder().name("island".to_string()).build(), project(vec![first.key()]))
             .await
             .expect("create project");
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -3633,7 +3583,7 @@ mod tests {
             .expect("create credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_github_app_minter(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -3669,9 +3619,9 @@ mod tests {
                 )]),
             )
             .await;
-        projects.delete("island").await.expect("remove old project membership");
+        projects.delete("flotilla", "island").await.expect("remove old project membership");
         projects
-            .create(&InputMeta::builder().name("island".to_string()).build(), &project(vec![first.key(), second.key()]))
+            .create("flotilla", &InputMeta::builder().name("island".to_string()).build(), project(vec![first.key(), second.key()]))
             .await
             .expect("expand project membership");
 
@@ -3947,8 +3897,9 @@ mod tests {
         for path in [&state_staging, &runtime_staging] {
             tokio::fs::write(path, "abandoned material").await.expect("write staging file");
         }
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new(
-            ResourceBackend::new(InMemoryBackend::default()),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("XDG_RUNTIME_DIR".to_string(), runtime.path().to_string_lossy().into_owned())]))),
             EnvironmentBag::new(),
@@ -4030,8 +3981,9 @@ mod tests {
     }
 
     fn store_with_env(env: BTreeMap<String, String>) -> CredentialStore {
+        let engine = EngineReads::open("root-a");
         CredentialStore::new(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(env)),
             EnvironmentBag::new(),
@@ -4155,21 +4107,20 @@ mod tests {
         tokio::fs::write(&private_key_path, flotilla_credentials_testkit::GITHUB_APP_TEST_PRIVATE_KEY)
             .await
             .expect("write App private key");
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository spec");
         let repository_key = repository_spec.key();
-        backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("flotilla".to_string()).build(), &repository_spec)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_spec.key().to_string()).build(), repository_spec.clone())
             .await
             .expect("create repository");
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: Some("configured-crew[bot]".to_string()),
                         installation_id: None,
@@ -4221,7 +4172,7 @@ interactions:
         let session = Session::replaying_from_str(fixture, Masks::new());
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_http(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4283,21 +4234,20 @@ interactions:
             .await
             .expect("write App private key");
 
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository spec");
         let repository_key = repository_spec.key();
-        backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("flotilla".to_string()).build(), &repository_spec)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_spec.key().to_string()).build(), repository_spec.clone())
             .await
             .expect("create repository");
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -4341,7 +4291,7 @@ interactions:
         let http = Arc::new(ReplayHttpClient::new(session.clone()));
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_http(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4401,13 +4351,13 @@ interactions:
         tokio::fs::write(&private_key_path, flotilla_credentials_testkit::GITHUB_APP_TEST_PRIVATE_KEY)
             .await
             .expect("write App private key");
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-skills-fork".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -4437,7 +4387,7 @@ interactions:
         let session = Session::replaying_from_str(fixture, Masks::new());
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_http(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4575,29 +4525,19 @@ interactions:
             ])),
             requests: StdMutex::new(Vec::new()),
         });
-        let repository_root = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("repository-root"));
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("minting-root"));
+        let engine = EngineReads::open("minting-root");
         let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository spec");
         let repository_key = repository_spec.key();
-        repository_root
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("flotilla".to_string()).build(), &repository_spec)
-            .await
-            .expect("create repository");
-        let repositories = repository_root.using::<Repository>("flotilla").list().await.expect("list repository source");
-        backend
-            .replica_writer::<Repository>(NodeId::new("repository-root"), "flotilla")
-            .replace(&repositories, now)
-            .await
-            .expect("replicate repository to minting root");
-        assert!(backend.using::<Repository>("flotilla").list().await.expect("list local repositories").items.is_empty());
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let repository_root = engine.other_home("repository-root");
+        repository_root.repository(&repository_key.to_string(), &repository_spec).await;
+        engine.receive(&repository_root);
+        assert!(engine.listed::<Repository>().local("flotilla").await.expect("list local repositories").is_empty());
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -4617,7 +4557,7 @@ interactions:
             .expect("create credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new_with_github_app_minter(
-            backend.clone(),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4651,7 +4591,7 @@ interactions:
 
         drop(store);
         let store = CredentialStore::new_with_github_app_minter(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4729,8 +4669,9 @@ interactions:
             .expect("reactivated work mints a fresh installation token");
         assert_eq!(minter.requests.lock().expect("requests lock").len(), 10);
 
+        let missing = EngineReads::open("missing-root");
         let missing_store = CredentialStore::new_with_github_app_minter(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("missing-root")),
+            reads(&missing),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4757,21 +4698,20 @@ interactions:
             refresh_started: tokio::sync::Notify::new(),
             release_refresh: tokio::sync::Notify::new(),
         });
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository spec");
         let repository_key = repository_spec.key();
-        backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("flotilla".to_string()).build(), &repository_spec)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_spec.key().to_string()).build(), repository_spec.clone())
             .await
             .expect("create repository");
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -4791,7 +4731,7 @@ interactions:
             .expect("create credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = Arc::new(CredentialStore::new_with_github_app_minter(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4866,21 +4806,20 @@ interactions:
         }
 
         let now: DateTime<Utc> = "2026-08-03T16:00:00Z".parse().expect("test timestamp");
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository spec");
         let repository_key = repository_spec.key();
-        backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("flotilla".to_string()).build(), &repository_spec)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_spec.key().to_string()).build(), repository_spec.clone())
             .await
             .expect("repository");
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-app".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(9876),
@@ -4912,7 +4851,7 @@ interactions:
             release: tokio::sync::Notify::new(),
         });
         let store = Arc::new(CredentialStore::new_with_github_app_minter(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4937,18 +4876,17 @@ interactions:
 
     #[tokio::test]
     async fn github_app_repository_scope_rejections_fail_before_minting() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let non_github_spec = RepositorySpec::remote("https://gitlab.example/flotilla-org/flotilla").expect("non-GitHub repository spec");
         let non_github_key = non_github_spec.key();
-        backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name("non-github".to_string()).build(), &non_github_spec)
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(non_github_spec.key().to_string()).build(), non_github_spec.clone())
             .await
             .expect("create non-GitHub repository");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -4996,7 +4934,7 @@ interactions:
 
     #[tokio::test]
     async fn mixed_forge_scope_selects_only_github_repositories_for_app() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let github = ForgeSpec::builder()
             .forge_id("github".to_string())
             .kind(ForgeKind::Github)
@@ -5012,9 +4950,9 @@ interactions:
             .git_ssh_host("lab-alias".to_string())
             .build();
         for forge in [&github, &forgejo] {
-            backend
-                .definitions::<Forge>("flotilla")
-                .create(&InputMeta::builder().name(forge.forge_id.clone()).build(), forge)
+            engine
+                .keyed::<Forge>()
+                .create("flotilla", &InputMeta::builder().name(forge.forge_id.clone()).build(), forge.clone())
                 .await
                 .expect("create Forge");
         }
@@ -5026,15 +4964,15 @@ interactions:
             .expect("Forgejo repository")
             .on_forge(&forgejo)
             .expect("resolve Forgejo Forge");
-        for (name, repository) in [("github-repo", &github_repo), ("forgejo-repo", &forgejo_repo)] {
-            backend
-                .using::<Repository>("flotilla")
-                .create(&InputMeta::builder().name(name.to_string()).build(), repository)
+        for repository in [&github_repo, &forgejo_repo] {
+            engine
+                .keyed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(repository.key().to_string()).build(), repository.clone())
                 .await
                 .expect("create repository");
         }
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -5047,13 +4985,13 @@ interactions:
 
     #[tokio::test]
     async fn codex_material_is_transformed_by_stdin_login_and_never_passed_through_as_env() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("model-api".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Codex,
                     source: CredentialSource::Env { name: "TEST_OPENAI_KEY".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5067,7 +5005,7 @@ interactions:
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_OPENAI_KEY".to_string(), secret.to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("codex", "/usr/bin/codex"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
         let credential_refs = BTreeSet::from(["model-api".to_string()]);
 
         assert_eq!(store.vessel_config_fragments(&credential_refs, &BTreeMap::new()).await.expect("Codex fragment").len(), 1);
@@ -5187,13 +5125,13 @@ interactions:
 
     #[tokio::test]
     async fn held_credentials_are_about_host_local_material_not_vessel_binaries() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("model-api".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Codex,
                     source: CredentialSource::Env { name: "TEST_OPENAI_KEY".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5205,7 +5143,7 @@ interactions:
             .expect("create credential declaration");
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_OPENAI_KEY".to_string(), "host-secret".to_string())])));
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             env,
             EnvironmentBag::new(),
@@ -5218,9 +5156,9 @@ interactions:
 
     #[tokio::test]
     async fn forgetting_an_environment_evicts_material_and_preflight_state() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),
@@ -5259,13 +5197,13 @@ interactions:
     #[tokio::test]
     async fn work_delivery_reconciles_running_complete_and_reactivated_turns() {
         let state = tempfile::tempdir().expect("state directory");
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github-work".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
                     source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Issued,
@@ -5277,7 +5215,7 @@ interactions:
             .expect("create issued credential");
         let runner = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(RotatingTokenEnv(StdMutex::new(VecDeque::from(["first-token".to_string(), "second-token".to_string()])))),
             EnvironmentBag::new(),
@@ -5330,13 +5268,13 @@ interactions:
 
     #[tokio::test]
     async fn gh_material_authenticates_both_gh_and_git_without_interactive_prompts() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
                     source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5350,7 +5288,7 @@ interactions:
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_GITHUB_TOKEN".to_string(), secret.to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("gh", "/usr/bin/gh"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let delivered =
             store.prepare("env-a", &BTreeSet::from(["github".to_string()]), runner.clone()).await.expect("prepare GitHub credential");
@@ -5381,13 +5319,13 @@ interactions:
 
     #[tokio::test]
     async fn github_and_git_http_token_helpers_compose_without_cross_talk() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
                     source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5397,7 +5335,7 @@ interactions:
             )
             .await
             .expect("create GitHub credential declaration");
-        create_git_http_token_spec(&backend, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
+        create_git_http_token_spec(&engine, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
         let env = Arc::new(TestEnv(BTreeMap::from([
             ("TEST_GITHUB_TOKEN".to_string(), "github-test-token".to_string()),
             ("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string()),
@@ -5406,7 +5344,7 @@ interactions:
         let bag = EnvironmentBag::new()
             .with(EnvironmentAssertion::binary("gh", "/usr/bin/gh"))
             .with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let delivered: BTreeMap<String, String> = store
             .prepare("env-a", &BTreeSet::from(["github".to_string(), "lab-forgejo".to_string()]), runner.clone())
@@ -5449,13 +5387,13 @@ interactions:
 
     #[tokio::test]
     async fn gitconfig_keeps_fragments_from_disjoint_preparations_of_one_environment() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
                     source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5465,7 +5403,7 @@ interactions:
             )
             .await
             .expect("create GitHub credential declaration");
-        create_git_http_token_spec(&backend, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
+        create_git_http_token_spec(&engine, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
         let env = Arc::new(TestEnv(BTreeMap::from([
             ("TEST_GITHUB_TOKEN".to_string(), "github-test-token".to_string()),
             ("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string()),
@@ -5474,7 +5412,7 @@ interactions:
         let bag = EnvironmentBag::new()
             .with(EnvironmentAssertion::binary("gh", "/usr/bin/gh"))
             .with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         store.prepare("env-a", &BTreeSet::from(["github".to_string()]), runner.clone()).await.expect("prepare GitHub credential");
         store.prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone()).await.expect("prepare Git HTTP credential");
@@ -5494,13 +5432,13 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_is_delivered_as_a_protected_file_and_persisted_helper() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("lab-forgejo".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GitHttpToken { host: "forgejo.lab".to_string(), username: "crew-reader".to_string() },
                     source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5514,7 +5452,7 @@ interactions:
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), secret.to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let delivered = store
             .prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone())
@@ -5559,13 +5497,13 @@ interactions:
 
     #[tokio::test]
     async fn review_store_credential_is_staged_as_a_scoped_file() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("review-store".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::ReviewBundleStore {
                         endpoint: "http://rustfs.lab:9000".to_string(),
                         bucket: "flotilla".to_string(),
@@ -5586,7 +5524,7 @@ interactions:
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_REVIEW_STORE_CREDENTIAL".to_string(), material.to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             env,
             EnvironmentBag::new(),
@@ -5613,13 +5551,13 @@ interactions:
         assert!(runner.protected_writes.lock().expect("protected writes lock").contains(&(PathBuf::from(credential_file), 0o600)));
     }
 
-    async fn create_git_http_token_spec(backend: &ResourceBackend, name: &str, host: &str, source_env: &str) {
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+    async fn create_git_http_token_spec(engine: &EngineReads, name: &str, host: &str, source_env: &str) {
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name(name.to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GitHttpToken { host: host.to_string(), username: "crew-reader".to_string() },
                     source: CredentialSource::Env { name: source_env.to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5633,12 +5571,12 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_host_rejects_a_url() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "lab-forgejo", "http://forgejo.lab", "TEST_FORGEJO_TOKEN").await;
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-forgejo", "http://forgejo.lab", "TEST_FORGEJO_TOKEN").await;
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let error = store
             .prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone())
@@ -5657,12 +5595,12 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_host_must_parse() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "lab-forgejo", "not a host", "TEST_FORGEJO_TOKEN").await;
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-forgejo", "not a host", "TEST_FORGEJO_TOKEN").await;
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let error = store
             .prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone())
@@ -5675,12 +5613,12 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_helper_and_config_agree_on_an_explicit_port() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "lab-forgejo", "forgejo.lab:3000", "TEST_FORGEJO_TOKEN").await;
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-forgejo", "forgejo.lab:3000", "TEST_FORGEJO_TOKEN").await;
         let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
-        let store = CredentialStore::new(backend, "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
 
         let delivered: BTreeMap<String, String> = store
             .prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone())
@@ -5700,13 +5638,13 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_credentials_for_multiple_hosts_coexist() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "lab-a", "forgejo.lab", "TEST_TOKEN_A").await;
-        create_git_http_token_spec(&backend, "lab-b", "other.lab", "TEST_TOKEN_B").await;
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-a", "forgejo.lab", "TEST_TOKEN_A").await;
+        create_git_http_token_spec(&engine, "lab-b", "other.lab", "TEST_TOKEN_B").await;
         let runner = Arc::new(RecordingRunner::default());
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("curl", "/usr/bin/curl"));
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([
                 ("TEST_TOKEN_A".to_string(), "token-a".to_string()),
@@ -5731,12 +5669,12 @@ interactions:
 
     #[tokio::test]
     async fn git_http_token_credentials_for_the_same_canonical_host_fail_before_delivery() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "lab-a", "FORGEJO.LAB", "TEST_TOKEN_A").await;
-        create_git_http_token_spec(&backend, "lab-b", "forgejo.lab/", "TEST_TOKEN_B").await;
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "lab-a", "FORGEJO.LAB", "TEST_TOKEN_A").await;
+        create_git_http_token_spec(&engine, "lab-b", "forgejo.lab/", "TEST_TOKEN_B").await;
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([
                 ("TEST_TOKEN_A".to_string(), "token-a".to_string()),
@@ -5758,12 +5696,13 @@ interactions:
 
     #[tokio::test]
     async fn forgejo_and_git_http_token_credentials_for_the_same_host_fail_before_delivery() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        backend
-            .definitions::<Forge>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<Forge>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("lab".to_string()).build(),
-                &ForgeSpec::builder()
+                ForgeSpec::builder()
                     .forge_id("lab".to_string())
                     .kind(ForgeKind::Forgejo)
                     .hosts(BTreeSet::from(["forgejo.lab".to_string()]))
@@ -5773,13 +5712,13 @@ interactions:
             )
             .await
             .expect("create Forge definition");
-        create_git_http_token_spec(&backend, "git-only", "forgejo.lab", "TEST_GIT_TOKEN").await;
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        create_git_http_token_spec(&engine, "git-only", "forgejo.lab", "TEST_GIT_TOKEN").await;
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("forgejo-api".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew-reader".to_string() },
                     source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5791,7 +5730,7 @@ interactions:
             .expect("create Forgejo credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([
                 ("TEST_GIT_TOKEN".to_string(), "git-token".to_string()),
@@ -5816,7 +5755,7 @@ interactions:
         // Format-string glue: exercise port and shell metacharacter hosts through
         // delivery, then require exact host matching from the real sh helper.
         for host in ["forgejo.lab:3000", "forgejo.lab';false;'"] {
-            let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+            let engine = EngineReads::open("root-a");
             let forge = ForgeSpec::builder()
                 .forge_id("lab".to_string())
                 .kind(ForgeKind::Forgejo)
@@ -5824,16 +5763,17 @@ interactions:
                 .https_url(format!("https://{host}"))
                 .git_ssh_host("forgejo.lab".to_string())
                 .build();
-            backend
-                .definitions::<Forge>("flotilla")
-                .create(&InputMeta::builder().name("lab".to_string()).build(), &forge)
+            engine
+                .keyed::<Forge>()
+                .create("flotilla", &InputMeta::builder().name("lab".to_string()).build(), forge.clone())
                 .await
                 .expect("create Forge definition");
-            backend
-                .definitions::<CredentialSpec>("flotilla")
+            engine
+                .keyed::<CredentialSpec>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("forgejo-api".to_string()).build(),
-                    &CredentialSpecSpec {
+                    CredentialSpecSpec {
                         consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() },
                         source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
                         lifecycle: CredentialLifecycle::Static,
@@ -5845,7 +5785,7 @@ interactions:
                 .expect("create credential declaration");
             let runner = Arc::new(RecordingRunner::default());
             let store = CredentialStore::new(
-                backend,
+                reads(&engine),
                 "flotilla",
                 Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "secret".to_string())]))),
                 EnvironmentBag::new(),
@@ -5886,7 +5826,7 @@ interactions:
 
     #[tokio::test]
     async fn forgejo_delivery_derives_urls_from_referenced_forge() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
+        let engine = EngineReads::open("root-a");
         let forge = ForgeSpec::builder()
             .forge_id("lab".to_string())
             .kind(ForgeKind::Forgejo)
@@ -5894,16 +5834,17 @@ interactions:
             .https_url("https://forgejo.lab".to_string())
             .git_ssh_host("forgejo.lab".to_string())
             .build();
-        backend
-            .definitions::<Forge>("flotilla")
-            .create(&InputMeta::builder().name("lab".to_string()).build(), &forge)
+        engine
+            .keyed::<Forge>()
+            .create("flotilla", &InputMeta::builder().name("lab".to_string()).build(), forge.clone())
             .await
             .expect("create Forge definition");
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("forgejo-api".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() },
                     source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5915,7 +5856,7 @@ interactions:
             .expect("create credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "secret".to_string())]))),
             EnvironmentBag::new(),
@@ -5940,14 +5881,14 @@ interactions:
 
     #[tokio::test]
     async fn github_and_git_http_token_credentials_for_github_fail_before_delivery() {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-        create_git_http_token_spec(&backend, "git-only", "GITHUB.COM/", "TEST_GIT_TOKEN").await;
-        backend
-            .clone()
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        create_git_http_token_spec(&engine, "git-only", "GITHUB.COM/", "TEST_GIT_TOKEN").await;
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("github".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
                     source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -5959,7 +5900,7 @@ interactions:
             .expect("create GitHub credential declaration");
         let runner = Arc::new(RecordingRunner::default());
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([
                 ("TEST_GIT_TOKEN".to_string(), "git-token".to_string()),
@@ -5985,15 +5926,16 @@ interactions:
     #[tokio::test]
     async fn image_push_requires_host_grant_and_uses_throwaway_config() {
         use flotilla_resources::{
-            CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, Host, HostActionSelector, HostImageAction, HostSpec,
+            CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, HostActionSelector, HostImageAction, HostSpec,
             ImageBuildCapacity, ImageBuildReservation,
         };
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("registry".into()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "builder".into() },
                     source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
@@ -6003,12 +5945,11 @@ interactions:
             )
             .await
             .expect("credential");
-        let hosts = backend.using::<Host>("flotilla");
-        hosts.create(&InputMeta::builder().name("builder".into()).build(), &HostSpec::default()).await.expect("host");
+        engine.put_host_at_its_home("builder", &HostSpec::default(), None).await;
         let runner = Arc::new(RecordingRunner::default());
         let state = tempfile::tempdir().expect("state");
         let store = CredentialStore::new(
-            backend.clone(),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("TEST_REGISTRY_TOKEN".into(), "test-secret".into())]))),
             EnvironmentBag::new(),
@@ -6017,11 +5958,12 @@ interactions:
         );
         let operation = || store.registry_auth("builder", HostImageAction::ImagePush, "registry", "registry.example/images");
         assert!(operation().await.expect_err("no grant").contains("no ImagePush grant"));
-        backend
-            .definitions::<CredentialGrant>("flotilla")
+        engine
+            .keyed::<CredentialGrant>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("push".into()).build(),
-                &CredentialGrantSpec::builder()
+                CredentialGrantSpec::builder()
                     .selector(
                         CredentialGrantSelector::builder()
                             .host_action(HostActionSelector::builder().action(HostImageAction::ImagePush).build())
@@ -6034,14 +5976,15 @@ interactions:
             .expect("grant");
         assert!(operation().await.is_err(), "implicit build capacity cannot authorize pushes");
         assert!(runner.calls.lock().expect("calls").is_empty());
-        let host = hosts.get("builder").await.expect("host");
-        let mut spec = host.spec.clone();
-        spec.image_build_capacity = Some(ImageBuildCapacity::Builder {
-            architecture: "amd64".into(),
-            slots: 1,
-            reservation: ImageBuildReservation { cpu: 1, disk_bytes: 1024 },
-        });
-        hosts.update(&InputMeta::from(&host.metadata), &host.metadata.resource_version, &spec).await.expect("builder");
+        let spec = HostSpec {
+            image_build_capacity: Some(ImageBuildCapacity::Builder {
+                architecture: "amd64".into(),
+                slots: 1,
+                reservation: ImageBuildReservation { cpu: 1, disk_bytes: 1024 },
+            }),
+            ..HostSpec::default()
+        };
+        engine.put_host_at_its_home("builder", &spec, None).await;
         let first = operation().await.expect("mint push auth");
         let second = operation().await.expect("mint second push auth");
         assert!(runner.calls.lock().expect("calls").is_empty(), "minting is executor-neutral");
@@ -6070,13 +6013,14 @@ interactions:
     #[tokio::test]
     async fn build_secrets_require_a_host_grant_and_name_the_secret() {
         use flotilla_resources::{CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, HostActionSelector, HostImageAction};
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let engine = EngineReads::open("root-a");
         for (name, env) in [("npm-token", "TEST_NPM_TOKEN"), ("absent-source", "TEST_ABSENT")] {
-            backend
-                .definitions::<CredentialSpec>("flotilla")
+            engine
+                .keyed::<CredentialSpec>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name(name.into()).build(),
-                    &CredentialSpecSpec {
+                    CredentialSpecSpec {
                         consumer: CredentialConsumer::Codex,
                         source: CredentialSource::Env { name: env.into() },
                         lifecycle: CredentialLifecycle::Static,
@@ -6105,16 +6049,16 @@ interactions:
                     .build(),
             )
         };
-        let grants = backend.definitions::<CredentialGrant>("flotilla");
+        let grants = engine.keyed::<CredentialGrant>();
         for (meta, spec) in [
             grant("pull", HostImageAction::ImagePull, &[], &["npm-token"]),
             grant("secrets", HostImageAction::ImageBuildSecret, &["builder"], &["npm-token", "absent-source", "undeclared"]),
         ] {
-            grants.create(&meta, &spec).await.expect("grant");
+            grants.create("flotilla", &meta, spec).await.expect("grant");
         }
         let state = tempfile::tempdir().expect("state");
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("TEST_NPM_TOKEN".into(), "npm-secret".into())]))),
             EnvironmentBag::new(),
@@ -6202,12 +6146,13 @@ interactions:
     // disk files. A retained handle remains usable after environment cleanup.
     #[tokio::test]
     async fn registry_pull_admission_is_in_memory() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("private-registry".into()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "crew".into() },
                     source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
@@ -6220,7 +6165,7 @@ interactions:
         let runner = Arc::new(RecordingRunner::default());
         let state = tempfile::tempdir().expect("state");
         let store = CredentialStore::new(
-            backend,
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv(BTreeMap::from([("TEST_REGISTRY_TOKEN".into(), "test-secret".into())]))),
             EnvironmentBag::new(),
@@ -6251,8 +6196,9 @@ interactions:
             std::fs::write(path.join("config.json"), "secret").expect("cache file");
         }
         std::fs::create_dir_all(&legacy).expect("legacy cache directory");
+        let engine = EngineReads::open("root-a");
         let store = CredentialStore::new(
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a")),
+            reads(&engine),
             "flotilla",
             Arc::new(TestEnv::default()),
             EnvironmentBag::new(),

@@ -24,7 +24,6 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{ConvoySpec, PROJECT_LABEL, ROLE_LABEL};
 use flotilla_schema::Table;
-use flotilla_store_memory::engine_home_backend;
 use flotilla_tracing::{SdkTracerProvider, TracerProvider as _};
 use flotilla_verbs::{Call, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
 use serde::Deserialize;
@@ -139,7 +138,6 @@ async fn fixture() -> Fixture {
     registry.register(Looked, Presentation::default()).unwrap();
     let verbs = verbs::serve(registry, subjects);
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
@@ -532,7 +530,7 @@ impl NativeVerb for Records {
 async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let namespace = daemon.provisioning_namespace().await;
-    let backend = daemon.resource_backend();
+    let reads = daemon.resource_reads();
     let engine = daemon.convoy_engine_path();
     let mut retired = None;
     for (record, role, landed) in [("lander", "coder", false), ("convoy-1", "lander", true), ("convoy-2", "lander", false)] {
@@ -544,7 +542,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         let launch = admit_convoy(&daemon, convoy).await;
         if landed {
             // An operator keeps its work and it is delivered: an ended holder of `lander`.
-            let convoy = backend.using::<flotilla_resources::Convoy>(&namespace).get(&launch).await.expect("convoy");
+            let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launch).await.expect("convoy");
             let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
             engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
             let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
@@ -557,8 +555,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     flotilla_store::register_subjects(&mut registry).unwrap();
     registry.register(Records, Presentation::default()).unwrap();
     let router = HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
+        .reads(reads)
         .daemon(Arc::clone(&daemon))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .registry(registry)
@@ -635,7 +632,6 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     registry.register_subject(sessions_of_coder()).unwrap();
     registry.register(SessionNames, Presentation::default()).unwrap();
     let router = HttpRouter::builder()
-        .backend(engine_home_backend())
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
         .table_store(service)

@@ -4,28 +4,26 @@ use std::time::Duration;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::Convoy;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::engine_home_backend;
 
 use super::support::{convoy_engine, create_identity_convoy};
 use crate::in_process::{InProcessDaemon, CONVOY_ATTACH_WAIT};
 use crate::testkits::discovery::fake_discovery;
 
-async fn fixture() -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir) {
+async fn fixture() -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"start-attach-test\"\n").unwrap();
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    (daemon, backend, temp)
+    let resources = daemon.resource_reads();
+    (daemon, resources, temp)
 }
 
 // A healthy convoy that has no session after the bound returns a successful
@@ -35,7 +33,7 @@ async fn fixture() -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir)
 async fn slow_start_attach_does_not_fail() {
     use super::support::test_engine;
     use flotilla_resources::vessel_records::VesselStep;
-    let (daemon, backend, _temp) = fixture().await;
+    let (daemon, resources, _temp) = fixture().await;
     let slow = create_identity_convoy(&daemon, "convoy-slow", "coder", "flotilla").await;
     let start = tokio::time::Instant::now();
     let result = daemon.wait_for_convoy_attach("flotilla", &slow, "coder@flotilla").await;
@@ -48,8 +46,8 @@ async fn slow_start_attach_does_not_fail() {
     assert!(notice.as_deref().unwrap().contains("cannot be attached yet: no session available"), "{notice:?}");
     assert!(notice.unwrap().contains("flotilla attach coder@flotilla"));
 
-    let convoys = backend.using::<Convoy>("flotilla");
-    let convoy = convoys.get(&slow).await.unwrap();
+    let convoys = resources.listed::<Convoy>();
+    let convoy = convoys.get("flotilla", &slow).await.unwrap();
     convoy_engine(&daemon).fail(&convoy, "operator", "placement refused").await.unwrap();
     let error = daemon.wait_for_convoy_attach("flotilla", &slow, "coder@flotilla").await.unwrap_err();
     assert!(error.contains("placement refused"), "{error}");
@@ -77,19 +75,19 @@ fn start_attach_lifecycle(tc: hegel::TestCase) {
     let outcome = tc.draw(gs::integers::<u8>().min_value(0).max_value(1));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async {
-        let (daemon, backend, _temp) = fixture().await;
+        let (daemon, resources, _temp) = fixture().await;
         let slow = create_identity_convoy(&daemon, "convoy-slow", "coder", "flotilla").await;
         let host = daemon.local_host_id().unwrap().to_string();
-        backend.using::<Host>("flotilla").create(&test_meta(&host), &HostSpec::default()).await.unwrap();
+        resources.keyed::<Host>().create("flotilla", &test_meta(&host), HostSpec::default()).await.unwrap();
         let engine = test_engine(&daemon);
         let env = create_test_environment(&engine.environments, "start-env", &host);
         let actor = async {
             tokio::time::sleep(Duration::from_secs(delay)).await;
-            let convoys = backend.using::<Convoy>("flotilla");
+            let convoys = resources.listed::<Convoy>();
             if outcome == 0 {
                 create_running_session(&engine, &env, "terminal-slow", &slow, "coder").await;
             } else {
-                let convoy = convoys.get(&slow).await.unwrap();
+                let convoy = convoys.get("flotilla", &slow).await.unwrap();
                 convoy_engine(&daemon).fail(&convoy, "operator", "placement refused").await.unwrap();
             }
         };
@@ -125,10 +123,10 @@ fn start_attach_lifecycle(tc: hegel::TestCase) {
 async fn start_attach_stage_uses_vessel_status() {
     use super::support::test_engine;
     use flotilla_resources::vessel_records::VesselStep;
-    let (daemon, backend, _temp) = fixture().await;
+    let (daemon, resources, _temp) = fixture().await;
     let engine = test_engine(&daemon);
     let slow = create_identity_convoy(&daemon, "convoy-slow", "coder", "flotilla").await;
-    let convoy = backend.using::<Convoy>("flotilla").get(&slow).await.unwrap();
+    let convoy = resources.keyed::<Convoy>().get("flotilla", &slow).await.unwrap();
     // Unrelated vessel failures must not contaminate this convoy's start.
     let unrelated = engine.vessels.request("other", "work", "local");
     engine.vessels.step(&unrelated, VesselStep::Failed { cause: "other refused".into(), retryable: false });
@@ -155,7 +153,7 @@ async fn start_attach_stage_uses_vessel_status() {
         if failed {
             // A failed vessel fails its work and so its convoy, and an ended convoy's vessels are
             // listed no more: the start reads the failure, with the vessel's reason, from the convoy.
-            let status = backend.using::<Convoy>("flotilla").get(&slow).await.unwrap().status.unwrap();
+            let status = resources.keyed::<Convoy>().get("flotilla", &slow).await.unwrap().status.unwrap();
             assert_eq!(status.phase, flotilla_resources::ConvoyPhase::Failed);
             assert!(status.work["work"].message.as_deref().is_some_and(|message| message.contains(expected)), "{status:?}");
             continue;
@@ -177,10 +175,10 @@ async fn attach_context_is_the_project_a_manifest_declares() {
         RepositorySpec, MANAGED_BY_LABEL,
     };
 
-    let (daemon, backend, _temp) = fixture().await;
+    let (daemon, resources, _temp) = fixture().await;
     let repository = RepositorySpec::remote("https://github.com/example/app").expect("repository");
     let key = repository.key();
-    flotilla_store::ensure_repository(&backend.using::<Repository>("flotilla"), &key, &repository).await.expect("repository");
+    flotilla_store::ensure_repository(&*resources.keyed::<Repository>(), "flotilla", &key, &repository).await.expect("repository");
     let spec = |name: &str| {
         ProjectSpec::builder()
             .display_name(name.to_owned())
@@ -203,14 +201,14 @@ async fn attach_context_is_the_project_a_manifest_declares() {
         charter: None,
         materialized_project: None,
     });
-    let projects = backend.definitions::<Project>("flotilla");
+    let projects = resources.listed::<Project>();
     projects
-        .create(&InputMeta::builder().name("app".into()).labels(labels).annotations(annotations).build(), &spec("app"))
+        .create("flotilla", &InputMeta::builder().name("app".into()).labels(labels).annotations(annotations).build(), spec("app"))
         .await
         .expect("the manifest's project");
     let generated = BTreeMap::from([(MANAGED_BY_LABEL.to_string(), WHOLE_REPOSITORY_PROJECT_MANAGER.to_string())]);
     projects
-        .create(&InputMeta::builder().name("app-repo".into()).labels(generated).build(), &spec("app-repo"))
+        .create("flotilla", &InputMeta::builder().name("app-repo".into()).labels(generated).build(), spec("app-repo"))
         .await
         .expect("the generated project");
     let context =

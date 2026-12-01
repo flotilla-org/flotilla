@@ -2,7 +2,7 @@
 //! through rigging-http-serve: the main socket and environment sockets ([`unix`]) and the
 //! loopback TCP listener ([`tcp`]). Each listener attaches a [`CallerAuth`] before routing,
 //! so routes never inspect the transport. The router takes the daemon (or, for
-//! resource-handler tests, a bare resource backend) and needs no listener: tests drive it
+//! resource-handler tests, a bare read surface) and needs no listener: tests drive it
 //! with `tower::ServiceExt::oneshot`.
 
 mod auth;
@@ -40,7 +40,6 @@ use axum::{
     Extension, Json, Router,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_store::ResourceBackend;
 use futures::StreamExt;
 
 pub(in crate::server) use auth::CallerAuth;
@@ -64,10 +63,9 @@ pub(in crate::server) const LOGIN_PATH: &str = "/login";
 pub(in crate::server) const LOGOUT_PATH: &str = "/logout";
 
 /// What the router serves from. Production supplies the daemon; resource-handler tests may
-/// supply only a backend.
+/// supply only a read surface.
 #[derive(bon::Builder)]
 pub(in crate::server) struct HttpRouter {
-    backend: ResourceBackend,
     /// The generic resource read surface the resource API and the tables read.
     reads: flotilla_read_surface::ResourceReads,
     #[builder(default)]
@@ -137,7 +135,6 @@ impl HttpRouter {
     /// The router over a running daemon.
     pub(in crate::server) fn for_daemon(daemon: Arc<InProcessDaemon>, logins: Arc<LoginStore>, tcp_origin: ListenerOrigin) -> Self {
         Self {
-            backend: daemon.resource_backend(),
             reads: daemon.resource_reads(),
             metrics_enabled: false,
             load_metrics: None,
@@ -408,27 +405,20 @@ fn streaming(content_type: &'static str, body: Body) -> Response {
     ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
-/// Test-only: the read surface over the ports `backend` serves its engine kinds from.
-#[cfg(test)]
-pub(in crate::server) fn reads_over(backend: &ResourceBackend) -> flotilla_read_surface::ResourceReads {
-    let (namespace, ports) = backend.engine_kind_ports();
-    flotilla_read_surface::ResourceReads::from_ports(namespace.as_deref(), &ports).expect("a read surface over the backend's ports")
-}
-
-/// Test-only: serve a sniffed main-socket connection with the router over `backend` (and the
+/// Test-only: serve a sniffed main-socket connection with the router over `reads` (and the
 /// daemon when given), exactly as the front door does, so resource API client tests drive
 /// the router through the real Unix-socket path.
 #[cfg(test)]
 pub(in crate::server) async fn serve_test_connection(
     stream: tokio::net::UnixStream,
     first_byte: u8,
-    backend: ResourceBackend,
+    reads: flotilla_read_surface::ResourceReads,
     daemon: Option<Arc<InProcessDaemon>>,
 ) -> std::io::Result<()> {
     let logins = Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock)));
     let router = match daemon {
         Some(daemon) => HttpRouter::for_daemon(daemon, logins, ListenerOrigin::default()),
-        None => HttpRouter::builder().reads(reads_over(&backend)).backend(backend).logins(logins).build(),
+        None => HttpRouter::builder().reads(reads).logins(logins).build(),
     }
     .into_router();
     serve_sniffed(stream, first_byte, router, |peer| CallerAuth::Socket(Some(peer)), std::future::pending()).await

@@ -69,17 +69,14 @@ use flotilla_dummy_fleet::{
 use flotilla_load_driver::{ConvoyObservation, ConvoyState, FleetTarget, HomeSample, LoadPlan, TargetSample};
 use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    Checkout, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository, ResourceProvenance, TerminalSession, Vessel, WatchEvent,
-    WatchStart,
+    Checkout, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository, ResourceProvenance, TerminalSession, Vessel,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_schema_sqlite::stream::{Frame, Service};
 use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, message::MessageSpec};
-use flotilla_store::{
-    load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics},
-    ResourceBackend,
-};
+use flotilla_store::load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics};
 use futures::StreamExt;
 
 const NAMESPACE: &str = "flotilla";
@@ -207,12 +204,11 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
         .expect("dummy fleet configured");
     // The engine's decided store, which the daemon opens where flotillad opens it.
     let database = config.state_dir().as_path().join(flotilla_core::in_process::decided::ENGINE_STORE);
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         discovery,
         HostName::new(format!("load-{index}")),
-        flotilla_store_memory::engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -231,14 +227,14 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
     };
     let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime");
     environments.install_blob_store(Arc::clone(&runtime.blob_store)).expect("blob store");
-    let backend = daemon.resource_backend();
+    let reads = daemon.resource_reads();
     let operator = Operator(Arc::clone(&daemon) as Arc<dyn DaemonHandle>);
     let view = Arc::new(HomeView::default());
     // What the harness reads to seed and observe the fleet counts for it, apart from the fleet's own work.
     attributed(caller("load harness"), async {
-        seed(&backend, &operator, fleet.config()).await;
-        watch_convoys(&backend, Arc::clone(&view), admissions).await;
-        watch_messages(&backend, Arc::clone(&view)).await;
+        seed(&reads, &operator, fleet.config()).await;
+        watch_convoys(&reads, Arc::clone(&view), admissions).await;
+        watch_messages(&reads, Arc::clone(&view)).await;
     })
     .await;
     let primitives = daemon.message_primitives();
@@ -262,8 +258,8 @@ impl Operator {
 
 /// Apply the dummy catalog as an operator applies it to a real daemon: the
 /// documents `dummy-fleet-catalog` writes, through the resource-apply command.
-async fn seed(backend: &ResourceBackend, port: &Operator, config: &flotilla_config::dummy_fleet::DummyFleetConfig) {
-    let host = backend.clone().using::<Host>(NAMESPACE).list().await.expect("hosts").items.into_iter().next().expect("local host");
+async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::dummy_fleet::DummyFleetConfig) {
+    let host = reads.listed::<Host>().local(NAMESPACE).await.expect("hosts").into_iter().next().expect("local host");
     let mut documents =
         catalog::documents(&config.forge_service_url, &host.metadata.name, config.agent.long_runner_turns).expect("dummy catalog");
     documents.extend(catalog::standing_governor_documents(&config.forge_service_url).expect("standing governor"));
@@ -272,9 +268,14 @@ async fn seed(backend: &ResourceBackend, port: &Operator, config: &flotilla_conf
         assert!(matches!(applied, Ok(CommandValue::ResourceObject(_))), "apply {kind} {name}: {applied:?}");
     }
     let repository = catalog::repository(&catalog::forge(&config.forge_service_url)).expect("dummy repository");
-    let repositories = backend.clone().using::<Repository>(NAMESPACE);
+    let repositories = reads.keyed::<Repository>();
     tokio::time::timeout(Duration::from_secs(60), async {
-        while repositories.get(&repository.key().to_string()).await.ok().and_then(|repository| repository.status?.default_branch).is_none()
+        while repositories
+            .get(NAMESPACE, &repository.key().to_string())
+            .await
+            .ok()
+            .and_then(|repository| repository.status?.default_branch)
+            .is_none()
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -282,9 +283,9 @@ async fn seed(backend: &ResourceBackend, port: &Operator, config: &flotilla_conf
     .await
     .expect("the dummy forge resolves the default branch");
     // Admission places a literal image only once its host has probed the image's harnesses.
-    let hosts = backend.clone().using::<Host>(NAMESPACE);
+    let hosts = reads.keyed::<Host>();
     tokio::time::timeout(Duration::from_secs(60), async {
-        while !hosts.get(&host.metadata.name).await.ok().and_then(|host| host.status).is_some_and(|status| {
+        while !hosts.get(NAMESPACE, &host.metadata.name).await.ok().and_then(|host| host.status).is_some_and(|status| {
             status.fulfilment_facts.get(DUMMY_FULFILMENT_KIND).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER))
         }) {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -295,8 +296,8 @@ async fn seed(backend: &ResourceBackend, port: &Operator, config: &flotilla_conf
 }
 
 /// Track the driver's local convoys, and time replicas arriving from other homes.
-async fn watch_convoys(backend: &ResourceBackend, view: Arc<HomeView>, admissions: Admissions) {
-    let mut events = backend.including_replicas::<Convoy>(NAMESPACE).watch().await.expect("convoy watch");
+async fn watch_convoys(reads: &ResourceReads, view: Arc<HomeView>, admissions: Admissions) {
+    let mut events = reads.listed::<Convoy>().watch(NAMESPACE).await.expect("convoy watch");
     tokio::spawn(inherit(async move {
         let mut replicated = HashSet::new();
         while let Some(event) = events.next().await {
@@ -358,12 +359,13 @@ async fn watch_convoys(backend: &ResourceBackend, view: Arc<HomeView>, admission
 }
 
 /// Time each Message from creation until its receipt is recorded.
-async fn watch_messages(backend: &ResourceBackend, view: Arc<HomeView>) {
-    let mut events = backend.clone().using::<Message>(NAMESPACE).watch(WatchStart::Now).await.expect("message watch");
+async fn watch_messages(reads: &ResourceReads, view: Arc<HomeView>) {
+    let mut events = reads.listed::<Message>().watch(NAMESPACE).await.expect("message watch");
     tokio::spawn(inherit(async move {
         let mut delivered = HashSet::new();
         while let Some(event) = events.next().await {
-            let Ok(WatchEvent::Added(message) | WatchEvent::Modified(message)) = event else { continue };
+            let Ok(ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source)) = event else { continue };
+            let message = source.object;
             let Some(receipt) = message.status.as_ref().and_then(|status| status.resolved_receiver.as_ref()) else { continue };
             if delivered.insert(message.metadata.name.clone()) {
                 let latency = receipt.delivered_at - message.metadata.creation_timestamp;
@@ -523,16 +525,16 @@ impl InProcessFleet {
                     home.fleet.remaining_for(&resource)
                 ));
             }
-            let messages = home.daemon.resource_backend().using::<Message>(NAMESPACE);
-            match tokio::time::timeout(REPORT_READ, messages.list()).await {
+            let messages = home.daemon.resource_reads().listed::<Message>();
+            match tokio::time::timeout(REPORT_READ, messages.local(NAMESPACE)).await {
                 Ok(Ok(list)) => {
                     let mut unreceived = BTreeMap::<String, u64>::new();
-                    for message in &list.items {
+                    for message in &list {
                         if message.status.as_ref().is_none_or(|status| status.resolved_receiver.is_none()) {
                             *unreceived.entry(message.spec.receiver.to_string()).or_default() += 1;
                         }
                     }
-                    lines.push(format!("  messages: {} listed; not received, by receiver: {unreceived:?}", list.items.len()));
+                    lines.push(format!("  messages: {} listed; not received, by receiver: {unreceived:?}", list.len()));
                 }
                 Ok(Err(error)) => lines.push(format!("  messages unreadable: {error}")),
                 Err(_) => lines.push(format!("  messages: the list did not answer within {REPORT_READ:?}")),
@@ -637,13 +639,13 @@ impl FleetTarget for InProcessFleet {
             for convoy in &ended {
                 errors.extend(home.fleet.remaining_for(convoy).into_iter().map(|artifact| format!("{convoy}: {artifact}")));
             }
-            let backend = home.daemon.resource_backend();
-            for vessel in backend.clone().using::<Vessel>(NAMESPACE).list().await.map_err(|e| e.to_string())?.items {
+            let reads = home.daemon.resource_reads();
+            for vessel in reads.listed::<Vessel>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
                 if ended.contains(&vessel.spec.convoy_ref) {
                     errors.push(format!("{}: vessel {} remains", vessel.spec.convoy_ref, vessel.metadata.name));
                 }
             }
-            for terminal in backend.clone().using::<TerminalSession>(NAMESPACE).list().await.map_err(|e| e.to_string())?.items {
+            for terminal in reads.listed::<TerminalSession>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
                 if let Some(convoy) = terminal.metadata.labels.get("flotilla.work/convoy").filter(|c| ended.contains(*c)) {
                     errors.push(format!(
                         "{convoy}: session {} remains: phase={:?} message={:?} started={:?} stopped={:?} env={} labels={:?}",
@@ -657,7 +659,7 @@ impl FleetTarget for InProcessFleet {
                     ));
                 }
             }
-            for checkout in backend.using::<Checkout>(NAMESPACE).list().await.map_err(|e| e.to_string())?.items {
+            for checkout in reads.listed::<Checkout>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
                 if let Some(convoy) = checkout.metadata.labels.get("flotilla.work/convoy").filter(|c| ended.contains(*c)) {
                     errors.push(format!(
                         "{convoy}: checkout {} remains: status={:?} deletion={:?} finalizers={:?}",
@@ -831,11 +833,18 @@ async fn load_baseline() {
                 let database = fleet.homes.iter().filter_map(|home| database_bytes(&home.database)).sum::<u64>();
                 for (index, home) in fleet.homes.iter().enumerate() {
                     let source = flotilla_protocol::IssueSource { service: catalog_forge_url(), scope: catalog::DUMMY_REPOSITORY.into() };
-                    let owner =
-                        flotilla_observation::forge_observation::source_owner(&home.daemon.resource_backend(), NAMESPACE, &source).await;
+                    let reads = home.daemon.resource_reads();
+                    let ownership = flotilla_observation::forge_observation::SourceOwnership {
+                        home: home.daemon.node_id().clone(),
+                        forges: reads.listed(),
+                        projects: reads.listed(),
+                        repositories: reads.keyed(),
+                        hosts: reads.listed(),
+                    };
+                    let owner = flotilla_observation::forge_observation::source_owner(&ownership, NAMESPACE, &source).await;
                     println!("observer home={index} owner={owner:?}");
-                    let hosts = home.daemon.resource_backend().using::<Host>(NAMESPACE).list().await.expect("liveness hosts");
-                    for host in hosts.items {
+                    let hosts = reads.listed::<Host>().local(NAMESPACE).await.expect("liveness hosts");
+                    for host in hosts {
                         if let Some(status) = host.status {
                             println!(
                                 "liveness t={:.0}s home={index} ready={} heartbeat_age_ms={:?} conditions={:?}",
@@ -911,13 +920,13 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(report.ramp.reached, "{:?}", report.ramp);
     assert!(report.window.delivered >= 3, "{:?}", report.window);
     // The receiver reads count under their own caller, apart from controller traffic.
-    let backend = fleet.homes[0].daemon.resource_backend();
-    let terminal = backend
-        .including_replicas::<TerminalSession>(NAMESPACE)
-        .list()
+    let reads = fleet.homes[0].daemon.resource_reads();
+    let receivers = flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() };
+    let terminal = reads
+        .listed::<TerminalSession>()
+        .listed(NAMESPACE)
         .await
         .expect("terminals")
-        .items
         .into_iter()
         .find(|source| source.object.metadata.labels.contains_key("flotilla.work/convoy"))
         .expect("crew terminal");
@@ -925,9 +934,9 @@ async fn receiver_snapshot_decode_measurement() {
     let convoy = &labels["flotilla.work/convoy"];
     let address = format!("{NAMESPACE}/{convoy}/{}/{}", labels["flotilla.work/vessel"], labels["flotilla.work/role"]);
     let full = Arc::new(CallerReads::default());
-    attributed(Arc::clone(&full), MessageReceiverSnapshot::load(&backend, NAMESPACE)).await.expect("full snapshot");
+    attributed(Arc::clone(&full), MessageReceiverSnapshot::load(&receivers, NAMESPACE)).await.expect("full snapshot");
     let targeted = Arc::new(CallerReads::default());
-    attributed(Arc::clone(&targeted), MessageReceiverSnapshot::load_for_addresses(&backend, NAMESPACE, &[address]))
+    attributed(Arc::clone(&targeted), MessageReceiverSnapshot::load_for_addresses(&receivers, NAMESPACE, &[address]))
         .await
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {

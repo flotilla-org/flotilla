@@ -8,14 +8,13 @@ use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, PlacementDecision};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     image_build_name, image_build_records::ImageBuildRecords, image_identity, CrewDefaults, CrewDefaultsSpec, CrewSource, CrewSpec,
     FleetDesignation, FleetDesignationSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, ImageBuildCapacity,
     ImageBuildReservation, ImageBuildSpec, ImageCacheBinding, ImageDelivery, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
     ImageSelection, PlacementImageSource, Project, ProjectSpec, VesselRequirement, WorkflowTemplateSpec, FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::engine_home_backend;
 
 use super::support::{create_docker_placement, put_host, test_engine, test_meta, TestEngine};
 use crate::in_process::InProcessDaemon;
@@ -55,7 +54,7 @@ fn catalogue() -> Vec<ImageLayerSpec> {
 
 struct Fixture {
     daemon: Arc<InProcessDaemon>,
-    backend: ResourceBackend,
+    resources: ResourceReads,
     engine: TestEngine,
     _temp: tempfile::TempDir,
 }
@@ -63,32 +62,35 @@ struct Fixture {
 async fn fixture(layers: Vec<ImageLayerSpec>, image: Option<ImageSelection>) -> Fixture {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"image-admission\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let engine = test_engine(&daemon);
     create_docker_placement(&daemon, "crew-policy", "host-a", BTreeSet::new()).await;
-    let kinds = backend.using::<FulfilmentKind>(NS);
-    let mut kind = kinds.get("crew-policy").await.expect("kind");
+    let kinds = resources.listed::<FulfilmentKind>();
+    let mut kind = kinds.get(NS, "crew-policy").await.expect("kind");
     kind.spec.realisation = FulfilmentRealisation::DockerPerVessel { image: None };
-    kinds.update(&test_meta("crew-policy"), &kind.metadata.resource_version, &kind.spec).await.expect("composed kind");
+    kinds.update(NS, &test_meta("crew-policy"), &kind.metadata.resource_version, kind.spec).await.expect("composed kind");
     set_architecture(&daemon, "host-a", "x86_64", None).await;
     for spec in layers {
-        backend.definitions::<ImageLayer>(NS).apply(&test_meta(&spec.resource_name()), &spec.into()).await.expect("layer");
+        resources
+            .keyed::<ImageLayer>()
+            .apply(NS, flotilla_store::kind_ports::ApplyMeta::of(&test_meta(&spec.resource_name())), spec.into())
+            .await
+            .expect("layer");
     }
-    backend
-        .using::<Project>(NS)
-        .create(&test_meta("flotilla"), &ProjectSpec::builder().display_name("flotilla".into()).maybe_image(image).build())
+    resources
+        .keyed::<Project>()
+        .create(NS, &test_meta("flotilla"), ProjectSpec::builder().display_name("flotilla".into()).maybe_image(image).build())
         .await
         .expect("project");
-    Fixture { daemon, backend, engine, _temp: temp }
+    Fixture { daemon, resources, engine, _temp: temp }
 }
 
 /// Host `name` as its home describes it: running `arch`, and building images when `capacity` is
@@ -96,7 +98,7 @@ async fn fixture(layers: Vec<ImageLayerSpec>, image: Option<ImageSelection>) -> 
 /// record is what a build is demanded of; a capacity-less copy at the daemon's own home would
 /// shadow it.
 async fn set_architecture(daemon: &InProcessDaemon, name: &str, arch: &str, capacity: Option<ImageBuildCapacity>) {
-    let held = daemon.resource_backend().including_replicas::<Host>(NS).get(name).await.ok().map(|held| held.object);
+    let held = daemon.resource_reads().keyed::<Host>().get_read(NS, name).await.ok().map(|held| held.object);
     let mut spec = held.as_ref().map(|host| host.spec.clone()).unwrap_or_default();
     if capacity.is_some() {
         spec.image_build_capacity = capacity;
@@ -143,7 +145,7 @@ async fn admit(
     fixture: &Fixture,
     workflow: &WorkflowTemplateSpec,
 ) -> Result<(Option<PlacementImageSource>, BTreeMap<String, Option<PlacementImageSource>>), String> {
-    let kind = fixture.backend.using::<FulfilmentKind>(NS).get("crew-policy").await.expect("kind");
+    let kind = fixture.resources.keyed::<FulfilmentKind>().get(NS, "crew-policy").await.expect("kind");
     let mut placement = PlacementResolution::selected(kind);
     let demanded = fixture.engine.image_builds.demands();
     let (pins, builds) =
@@ -205,11 +207,12 @@ async fn project_selection_and_harness_derivation_freeze_one_build_per_identity(
 async fn installation_defaults_apply_when_the_project_declares_nothing() {
     let fixture = fixture(catalogue(), None).await;
     fixture
-        .backend
-        .definitions::<CrewDefaults>(NS)
+        .resources
+        .keyed::<CrewDefaults>()
         .apply(
-            &test_meta("fleet"),
-            &CrewDefaultsSpec { image: Some(ImageSelection { base: None, layers: vec!["zig".into()] }), ..Default::default() },
+            NS,
+            flotilla_store::kind_ports::ApplyMeta::of(&test_meta("fleet")),
+            CrewDefaultsSpec { image: Some(ImageSelection { base: None, layers: vec!["zig".into()] }), ..Default::default() },
         )
         .await
         .expect("defaults");
@@ -217,10 +220,15 @@ async fn installation_defaults_apply_when_the_project_declares_nothing() {
     let (image, _) = admit(&fixture, &workflow).await.expect("admit");
     assert_eq!(layer_names(&build_for(&fixture, &image)), ["base-ubuntu-24.04", "zig", "crew-utilities", "harness-claude"]);
 
-    let declared = fixture.backend.using::<Project>(NS).get("flotilla").await.expect("project");
+    let declared = fixture.resources.keyed::<Project>().get(NS, "flotilla").await.expect("project");
     let mut spec = declared.spec.clone();
     spec.image = Some(ImageSelection { base: None, layers: vec!["rust".into()] });
-    fixture.backend.using::<Project>(NS).update(&test_meta("flotilla"), &declared.metadata.resource_version, &spec).await.expect("declare");
+    fixture
+        .resources
+        .keyed::<Project>()
+        .update(NS, &test_meta("flotilla"), &declared.metadata.resource_version, spec)
+        .await
+        .expect("declare");
     let (image, _) = admit(&fixture, &workflow).await.expect("admit with project image");
     assert_eq!(layer_names(&build_for(&fixture, &image)), ["base-ubuntu-24.04", "rust", "crew-utilities", "harness-claude"]);
 }
@@ -263,7 +271,7 @@ async fn duplicate_and_unresolvable_needs_refuse_without_builds() {
 #[tokio::test(start_paused = true)]
 async fn missing_project_refuses_instead_of_using_installation_defaults() {
     let fixture = fixture(catalogue(), None).await;
-    fixture.backend.using::<Project>(NS).delete("flotilla").await.expect("delete project");
+    fixture.resources.keyed::<Project>().delete(NS, "flotilla").await.expect("delete project");
     let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("work", vec![agent("coder", "codex")], &[])]).build();
     let error = admit(&fixture, &workflow).await.expect_err("missing project");
     assert!(error.contains("project `flotilla` is not defined"), "{error}");
@@ -291,11 +299,12 @@ async fn registry_delivery_uses_the_deterministic_builder() {
     set_architecture(&fixture.daemon, "feta", "x86_64", builder(2)).await;
     set_architecture(&fixture.daemon, "arm", "aarch64", None).await;
     fixture
-        .backend
-        .definitions::<FleetDesignation>(NS)
+        .resources
+        .keyed::<FleetDesignation>()
         .apply(
-            &test_meta(FLEET_DESIGNATION_NAME),
-            &FleetDesignationSpec {
+            NS,
+            flotilla_store::kind_ports::ApplyMeta::of(&test_meta(FLEET_DESIGNATION_NAME)),
+            FleetDesignationSpec {
                 fleet: None,
                 project: "flotilla".into(),
                 image_cache: Some(ImageCacheBinding {
@@ -320,18 +329,19 @@ const CLOUD_SIZE: flotilla_resources::CloudSandboxSize =
 
 /// Turn the fixture's kind into a cloud sandbox kind that leaves its image to composition.
 async fn make_cloud(fixture: &Fixture) {
-    let kinds = fixture.backend.using::<FulfilmentKind>(NS);
-    let mut kind = kinds.get("crew-policy").await.expect("kind");
+    let kinds = fixture.resources.listed::<FulfilmentKind>();
+    let mut kind = kinds.get(NS, "crew-policy").await.expect("kind");
     kind.spec.realisation = FulfilmentRealisation::CloudSandboxPerVessel { image: None, size: Some(CLOUD_SIZE) };
-    kinds.update(&test_meta("crew-policy"), &kind.metadata.resource_version, &kind.spec).await.expect("cloud kind");
+    kinds.update(NS, &test_meta("crew-policy"), &kind.metadata.resource_version, kind.spec).await.expect("cloud kind");
 }
 
-async fn declare_image_cache(backend: &ResourceBackend) {
-    backend
-        .definitions::<FleetDesignation>(NS)
+async fn declare_image_cache(resources: &ResourceReads) {
+    resources
+        .keyed::<FleetDesignation>()
         .apply(
-            &test_meta(FLEET_DESIGNATION_NAME),
-            &FleetDesignationSpec {
+            NS,
+            flotilla_store::kind_ports::ApplyMeta::of(&test_meta(FLEET_DESIGNATION_NAME)),
+            FleetDesignationSpec {
                 fleet: None,
                 project: "flotilla".into(),
                 image_cache: Some(ImageCacheBinding {
@@ -360,7 +370,7 @@ async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
         reservation: ImageBuildReservation { cpu: 2, disk_bytes: 1 << 30 },
     };
     set_architecture(&fixture.daemon, "kiwi", "aarch64", Some(amd64_builder)).await;
-    declare_image_cache(&fixture.backend).await;
+    declare_image_cache(&fixture.resources).await;
     let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("work", vec![agent("coder", "codex")], &[])]).build();
     let (image, pins) = admit(&fixture, &workflow).await.expect("admit");
     assert!(pins.is_empty());
@@ -368,7 +378,7 @@ async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
     assert_eq!(spec.architecture, "amd64");
     assert_eq!(spec.host_ref, "kiwi");
     assert_eq!(spec.delivery, ImageDelivery::Registry { repository: "registry.test/flotilla/crew-images".into() });
-    let kind = fixture.backend.using::<FulfilmentKind>(NS).get("crew-policy").await.expect("kind");
+    let kind = fixture.resources.keyed::<FulfilmentKind>().get(NS, "crew-policy").await.expect("kind");
     let mut placement = PlacementResolution::selected(kind);
     fixture.daemon.admission.join_convoy_placement_builds(NS, "flotilla", &workflow, &mut placement, None).await.expect("join");
     assert!(

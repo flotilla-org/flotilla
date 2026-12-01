@@ -2,7 +2,7 @@
 pub mod agent_sessions;
 pub mod checkouts;
 pub mod clones;
-pub mod engine_backend;
+pub mod engine_reads;
 pub mod environments;
 pub mod hosts;
 pub mod image_build;
@@ -13,7 +13,7 @@ pub mod vessels;
 pub use agent_sessions::AgentSessionsFixture;
 pub use checkouts::CheckoutFixture;
 pub use clones::CloneFixture;
-pub use engine_backend::{EngineBackend, ENGINE_NAMESPACE};
+pub use engine_reads::{serve, EngineReads, ENGINE_NAMESPACE};
 pub use environments::EnvironmentFixture;
 pub use memory_store::memory_store;
 pub use other_home::{
@@ -147,21 +147,6 @@ pub fn object<T: flotilla_resources::Resource>(name: &str, spec: T::Spec, status
     }
 }
 
-/// Store a stale snapshot through the real backend's validation and versioning.
-pub async fn store_object<T: flotilla_resources::Resource>(
-    backend: &flotilla_store::ResourceBackend,
-    object: ResourceObject<T>,
-) -> ResourceObject<T> {
-    let records = backend.using::<T>(&object.metadata.namespace);
-    let created = records.create(&flotilla_resources::InputMeta::from(&object.metadata), &object.spec).await.expect("resource");
-    match object.status {
-        Some(status) => {
-            records.update_status(&created.metadata.name, &created.metadata.resource_version, &status).await.expect("stale status")
-        }
-        None => created,
-    }
-}
-
 /// A one-layer image build on host `builder`, whose layer provides `tool:verified`.
 pub fn image_build_spec() -> flotilla_resources::ImageBuildSpec {
     use flotilla_resources::{ImageBuildReservation, ImageBuildSpec, ImageDelivery, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
@@ -183,30 +168,4 @@ pub fn image_build_spec() -> flotilla_resources::ImageBuildSpec {
         .delivery(ImageDelivery::Local)
         .reservation(ImageBuildReservation { cpu: 1, disk_bytes: 1 })
         .build()
-}
-
-/// Serves Repository on `backend` from the engine, as a daemon does, and returns that port: the
-/// planners' reads and the test's writes through `backend` reach the same records. The decided
-/// store lives in a temporary directory left to the operating system.
-pub fn serve_repositories(
-    backend: &flotilla_store::ResourceBackend,
-    namespace: &str,
-) -> Arc<flotilla_provisioning::engine::repositories::EngineRepositories> {
-    let dir = tempfile::TempDir::new().expect("decided store directory");
-    let registry = flotilla_provisioning::stored::decided_registry().expect("decided registry");
-    let home = backend.local_root().map(|root| root.to_string()).unwrap_or_else(|_| "test".to_owned());
-    let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(&dir.path().join("decided.sqlite"), &home, registry).expect("decided store"),
-    );
-    std::mem::forget(dir);
-    let repositories = Arc::new(
-        flotilla_provisioning::engine::repositories::EngineRepositories::open(
-            service,
-            Arc::new(flotilla_store_testkit::PausedClock::start()),
-        )
-        .expect("repositories"),
-    );
-    backend.serve_engine_in(namespace);
-    backend.install_engine_records(Arc::clone(&repositories));
-    repositories
 }

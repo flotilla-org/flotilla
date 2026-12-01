@@ -7,7 +7,6 @@ use flotilla_resources::{
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest},
     Clock, Convoy as ResourceConvoy, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
 };
-use flotilla_store_memory::engine_home_backend;
 
 use flotilla_state_machines::machines::agent_session::Activity;
 
@@ -21,12 +20,12 @@ use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewSupervisionRequest};
 // durable intent; ordinary attention changes cannot fabricate its delivery receipt.
 #[tokio::test(start_paused = true)]
 async fn working_resume_uses_message_delivery_instead_of_pending_brief_release() {
-    let (daemon, backend, probe) = resume_staging_fixture_open().await;
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
+    let (daemon, resources, probe) = resume_staging_fixture_open().await;
+    let convoys = resources.listed::<ResourceConvoy>();
     // The coder's session runs: it is at work.
     let launch = probe.engine.terminals.record("resume-staging-session").name;
     probe.engine.terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
-    let status = convoys.get(&probe.convoy).await.expect("convoy").status.expect("status");
+    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
     assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     daemon
         .convoy_resume_internal("flotilla", &probe.convoy, "operator guidance", Some("work"), Some("coder"), ResumeIntent::Reminder)
@@ -44,12 +43,12 @@ async fn working_resume_uses_message_delivery_instead_of_pending_brief_release()
 
 #[tokio::test(start_paused = true)]
 async fn resume_stages_credentials_before_message_and_retries_failure() {
-    let (daemon, backend, probe) = resume_staging_fixture().await;
-    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
+    let (daemon, resources, probe) = resume_staging_fixture().await;
+    let convoys = resources.listed::<ResourceConvoy>();
     let resume = || daemon.convoy_resume_internal("flotilla", &probe.convoy, "continue", Some("work"), Some("coder"), ResumeIntent::Reopen);
     assert!(resume().await.expect_err("staging should fail").contains("credential staging failed"));
     assert_eq!(
-        convoys.get(&probe.convoy).await.expect("convoy").status.expect("status").crew_work["work"]["coder"].phase,
+        convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").crew_work["work"]["coder"].phase,
         CrewWorkPhase::Done
     );
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -115,7 +114,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     // waiting; the test stamps from the same clock. The source is the project's graphql-budget
     // role, its coder at work under the standard exit table.
     let clock = Arc::new(SkippingClock::default());
-    let (daemon, backend, probe) = resume_staging_fixture_shaped(engine_home_backend(), clock.clone(), false, |spec, snapshot| {
+    let (daemon, resources, probe) = resume_staging_fixture_shaped(clock.clone(), false, |spec, snapshot| {
         spec.project_ref = "project".to_string();
         spec.role = "graphql-budget".to_string();
         snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
@@ -124,23 +123,23 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let supervision = Arc::new(AcceptSupervision::default());
     daemon.crew.set_turn_delivery_actuator(supervision.clone()).await;
-    backend
-        .clone()
-        .using::<flotilla_resources::Project>("flotilla")
+    resources
+        .keyed::<flotilla_resources::Project>()
         .create(
+            "flotilla",
             &test_meta("project"),
-            &flotilla_resources::ProjectSpec::builder()
+            flotilla_resources::ProjectSpec::builder()
                 .display_name("Project".to_string())
                 .default_workflow_ref("workflow".to_string())
                 .build(),
         )
         .await
         .expect("project");
-    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
+    let convoys = resources.listed::<ResourceConvoy>();
     let engine_path = daemon.convoy_engine_path();
     let note = |patch: flotilla_resources::ConvoyStatusPatch| {
         let (engine_path, convoys, convoy) = (engine_path.clone(), convoys.clone(), probe.convoy.clone());
-        async move { flotilla_store::note_convoy(&engine_path, &convoys, &convoy, &patch).await }
+        async move { flotilla_store::note_convoy(&engine_path, &*convoys, "flotilla", &convoy, &patch).await }
     };
     // The project's governor: its work `watch` crewed by the governor agent.
     let governor = super::admit_snapshot(
@@ -207,7 +206,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     .expect("declare stall");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let status = convoys.get(&probe.convoy).await.expect("source").status.expect("status");
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
             if status.stalled.as_ref().is_some_and(|stalled| stalled.rung == flotilla_resources::StallRung::Governor) {
                 break;
             }
@@ -216,7 +215,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     })
     .await
     .expect("governor rung");
-    let stalled = convoys.get(&probe.convoy).await.expect("source").status.expect("status");
+    let stalled = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
     let condition = stalled.stalled.expect("stall condition");
     assert_eq!(condition.reason, Some(flotilla_resources::StallReason::Access));
     assert_eq!(condition.proposed_disposition, Some(flotilla_resources::StallProposedDisposition::ReduceScope));
@@ -281,7 +280,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         )
         .await
         .expect("governor resume");
-    let resumed = convoys.get(&probe.convoy).await.expect("source").status.expect("status");
+    let resumed = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
     assert_eq!(resumed.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     assert!(resumed.stalled.is_none());
     let guidance = crew_messages(&daemon, "flotilla")
@@ -317,7 +316,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         loop {
             // Skip through the idle governor's attention debounce at ten times real speed.
             clock.skip(chrono::Duration::milliseconds(500));
-            let status = convoys.get(&probe.convoy).await.expect("source").status.expect("status");
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
             if status
                 .stalled
                 .as_ref()
@@ -350,7 +349,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     hook(&source_launch, Activity::NeedsInput, "PermissionRequest");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let status = convoys.get(&probe.convoy).await.expect("source").status.expect("status");
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
             if status
                 .stalled
                 .as_ref()
@@ -367,7 +366,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     hook(&source_launch, Activity::Working, "PostToolUse");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if convoys.get(&probe.convoy).await.expect("source").status.expect("status").stalled.is_none() {
+            if convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status").stalled.is_none() {
                 break;
             }
             tokio::task::yield_now().await;
@@ -382,15 +381,15 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
 // completion, even if no terminal session remains intact. Explicit reopen does.
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_delivers_information_without_reopening() {
-    let (daemon, backend, probe) = resume_staging_fixture().await;
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
-    let claimed = convoys.get(&probe.convoy).await.unwrap().status.unwrap();
+    let (daemon, resources, probe) = resume_staging_fixture().await;
+    let convoys = resources.listed::<ResourceConvoy>();
+    let claimed = convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap();
     let outcome =
         daemon.convoy_resume_internal("flotilla", &probe.convoy, "please complete", None, None, ResumeIntent::Reminder).await.unwrap();
     assert_eq!(outcome, ConvoyResumeOutcome::Informational);
-    assert_eq!(convoys.get(&probe.convoy).await.unwrap().status.unwrap(), claimed);
+    assert_eq!(convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap(), claimed);
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 0);
-    let messages = backend.using::<flotilla_resources::Message>("flotilla").list().await.unwrap().items;
+    let messages = resources.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].spec.body, "please complete");
     assert_eq!(messages[0].spec.expectation, flotilla_resources::MessageExpectation::None);
@@ -400,7 +399,7 @@ async fn claimed_resume_delivers_information_without_reopening() {
     terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
     terminals.failed(&launch, "pool lost the session");
     daemon.convoy_resume_internal("flotilla", &probe.convoy, "duplicate reminder", None, None, ResumeIntent::Reminder).await.unwrap();
-    assert_eq!(convoys.get(&probe.convoy).await.unwrap().status.unwrap(), claimed);
+    assert_eq!(convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap(), claimed);
 }
 
 // #3145: the command reports information-only delivery without a lifecycle
@@ -409,7 +408,7 @@ async fn claimed_resume_delivers_information_without_reopening() {
 async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, PrincipalRef};
-    let (daemon, backend, probe) = resume_staging_fixture().await;
+    let (daemon, resources, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let caller = CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None };
     let mut events = daemon.subscribe();
@@ -441,7 +440,7 @@ async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
         })
         .await
         .unwrap();
-        let status = backend.using::<ResourceConvoy>("flotilla").get(&probe.convoy).await.unwrap().status.unwrap();
+        let status = resources.keyed::<ResourceConvoy>().get("flotilla", &probe.convoy).await.unwrap().status.unwrap();
         if reopen {
             assert!(matches!(result, CommandValue::ConvoyBriefQueued { .. }), "{result:?}");
             // The reopen is the home's note of the resumed brief. The engine has no edge that

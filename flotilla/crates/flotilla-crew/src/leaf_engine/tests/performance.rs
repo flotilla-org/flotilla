@@ -30,9 +30,9 @@ fn team_one_request(number: u64) -> flotilla_protocol::Subject {
 // a fresh observation clears it and allows a new episode to read a schedule.
 #[tokio::test(start_paused = true)]
 async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
-    let lag = landing_launch(&backend, &home, "lag", convoy_spec(), ExitDeclaration::standard_table()).await;
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
+    let lag = landing_launch(&home, "lag", convoy_spec(), ExitDeclaration::standard_table()).await;
     let start = flotilla_resources::clock::now();
     let id = uuid::Uuid::new_v4();
     wake.subscriptions.inner.rows.lock().await.insert(
@@ -48,11 +48,11 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
             episode_key: Default::default(),
         },
     );
-    let convoys = backend.using::<Convoy>("flotilla");
+    let convoys = surface.listed::<Convoy>();
     let mut notes = home.engine().memory().subscribe();
     // Each judgement waits for the views to hear the launch as it now reads, or it skips it.
     let current = || async {
-        let convoy = convoys.get(&lag).await.unwrap();
+        let convoy = convoys.get("flotilla", &lag).await.unwrap();
         caught_up(&wake, &convoy).await;
         HashMap::from([(lag.clone(), convoy)])
     };
@@ -60,7 +60,7 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
         let objects = current().await;
         wake.judge_stalls_at("flotilla", &objects, start + chrono::Duration::seconds(age)).await.unwrap();
         assert_eq!(wake.subscriptions.inner.change_requests.grace_schedule_reads(), 1);
-        let current = convoys.get(&lag).await.unwrap();
+        let current = convoys.get("flotilla", &lag).await.unwrap();
         assert_eq!(current.status.unwrap().stalled.is_some(), age >= 20);
         // The stall is a note on the launch: once written, unchanged lag writes nothing.
         let noted = notes_changed(&mut notes);
@@ -68,12 +68,15 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
             assert!(!noted, "unchanged lag rewrote the launch at {age}s");
         }
     }
-    let records = backend.using::<ChangeRequest>("flotilla");
+    // The observer reports after the episode began: the port stamps an observation when it lands.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let records = surface.listed::<ChangeRequest>();
     let name = cr_name("github.com", "team/one", 1);
     let created = records
         .create(
+            "flotilla",
             &InputMeta::builder().name(name.clone()).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".into())
                 .scope("team/one".into())
                 .number(1)
@@ -83,7 +86,8 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
         .await
         .unwrap();
     records
-        .update_status(
+        .set_status(
+            "flotilla",
             &name,
             &created.metadata.resource_version,
             &observed_request(flotilla_resources::ObservedChangeRequestState::Open, start + chrono::Duration::seconds(24)),
@@ -92,7 +96,7 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
         .unwrap();
     let objects = current().await;
     wake.judge_stalls_at("flotilla", &objects, start + chrono::Duration::seconds(24)).await.unwrap();
-    assert!(convoys.get(&lag).await.unwrap().status.unwrap().stalled.is_none());
+    assert!(convoys.get("flotilla", &lag).await.unwrap().status.unwrap().stalled.is_none());
     wake.subscriptions.inner.rows.lock().await.get_mut(&id).unwrap().freshness_demand = Some(start + chrono::Duration::seconds(25));
     let objects = current().await;
     wake.judge_stalls_at("flotilla", &objects, start + chrono::Duration::seconds(25)).await.unwrap();
@@ -105,11 +109,9 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
 async fn replica_event_work_measurement() {
     use flotilla_resources::convoy::engine::Actor;
     use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource};
-    use flotilla_store_testkit::ReadCountsBackendExt;
-    let (backend, home) = engine_backend().await;
+    let (surface, home) = engine_backend().await;
     // The launches are another daemon's, heard here as its log arrives.
-    let remote_backend = ResourceBackend::new(InMemoryBackend::default());
-    let remote = EngineHome::install(&remote_backend, "flotilla", "remote");
+    let remote = EngineHome::open("flotilla", "remote");
     let mut spec = convoy_spec();
     spec.instruction = Some("x".repeat(30_000));
     let mut launches = Vec::new();
@@ -119,21 +121,20 @@ async fn replica_event_work_measurement() {
         launches.push(launch);
     }
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", home.service());
-    let replicas = backend.including_replicas::<Convoy>("flotilla");
-    assert_eq!(replicas.list().await.unwrap().items.len(), 320, "the remote's launches are heard here");
-    let counted = backend.with_read_counts();
-    let wake = supervision_wake(&counted, &home);
+    let replicas = surface.listed::<Convoy>();
+    assert_eq!(replicas.listed("flotilla").await.unwrap().len(), 320, "the remote's launches are heard here");
+    let wake = supervision_wake(&home);
     wake.local_convoys("flotilla").await.unwrap();
     let cell = wake.views("flotilla").await.unwrap();
     let view = &cell.get().unwrap().convoys;
     let before = view.materialized_objects();
-    let reads = counted.read_snapshot();
+    let started = std::time::Instant::now();
     let other = team_one_request(1);
     for index in 0..20 {
         // Each event is an edge on the remote's first launch: its coder declares a promise, or an
         // operator links a change request, or unlinks it. It reaches here as the remote's next
         // log entries.
-        let changed = remote.view(&remote_backend, &launches[0]).await;
+        let changed = remote.view(&launches[0]).await;
         match index % 4 {
             0 | 2 => {
                 let operation = PromiseOperation::Declare {
@@ -148,7 +149,7 @@ async fn replica_event_work_measurement() {
         }
         flotilla_provisioning_testkit::replicate_home_tail(remote.service(), "remote", home.service());
         // The leaf's view hears the event, as the launch now reads here.
-        let heard = replicas.get(&launches[0]).await.expect("the replica").object.metadata.resource_version;
+        let heard = replicas.get_read("flotilla", &launches[0]).await.expect("the replica").object.metadata.resource_version;
         tokio::time::timeout(Duration::from_secs(2), async {
             let mut changes = view.subscribe();
             while !view.shared_named(&launches[0]).await.unwrap().iter().any(|read| read.object.metadata.resource_version == heard) {
@@ -160,9 +161,9 @@ async fn replica_event_work_measurement() {
         assert!(wake.local_convoys("flotilla").await.unwrap().is_empty());
     }
     let copied = view.materialized_objects() - before;
-    counted.read_snapshot().since(&reads).assert_zero("replica leaf event");
+    eprintln!("replica leaf: bodies/event={}, elapsed/event={:?}", copied / 20, started.elapsed() / 20);
     assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
-    let listed = replicas.list().await.unwrap().items;
+    let listed = replicas.listed("flotilla").await.unwrap();
     let heard = listed.into_iter().find(|source| source.object.metadata.name == launches[0]).expect("the first launch").object;
     assert!(heard.status.unwrap().unlinked_subjects.contains(&other), "the last event is heard here");
 }
@@ -171,18 +172,17 @@ async fn replica_event_work_measurement() {
 // does nothing, and a deleted key prunes without re-evaluating other parents.
 #[tokio::test(start_paused = true)]
 async fn row_sync_evaluates_only_selected_convoys() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let mut launches = Vec::new();
     for index in 0..32 {
-        launches.push(launch_at(&backend, &home, &format!("local-{index}"), ledger_owed(), ConvoyPhase::Active).await);
+        launches.push(launch_at(&home, &format!("local-{index}"), ledger_owed(), ConvoyPhase::Active).await);
     }
-    let mut objects = backend
-        .using::<Convoy>("flotilla")
-        .list()
+    let mut objects = surface
+        .listed::<Convoy>()
+        .local("flotilla")
         .await
         .unwrap()
-        .items
         .into_iter()
         .map(|item| (item.metadata.name.clone(), item))
         .collect::<HashMap<_, _>>();

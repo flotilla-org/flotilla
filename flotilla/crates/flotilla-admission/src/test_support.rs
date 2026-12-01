@@ -101,3 +101,26 @@ pub(crate) fn no_held_checkouts() -> &'static Arc<dyn flotilla_resources::lifecy
     static READS: std::sync::OnceLock<Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>> = std::sync::OnceLock::new();
     READS.get_or_init(|| flotilla_provisioning_testkit::EngineFixture::default().reads())
 }
+
+/// Every kind admission reads, served from `engine`'s surface as the composition root fills them.
+pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> crate::kinds::AdmissionKinds {
+    let reads = &engine.reads;
+    crate::kinds::AdmissionKinds {
+        projects: reads.listed(),
+        repositories: reads.listed(),
+        forges: reads.listed(),
+        hosts: reads.listed(),
+        fulfilment_kinds: reads.listed(),
+        workflow_templates: reads.listed(),
+        convoys: reads.listed(),
+        convoy_ensures: reads.listed(),
+        crew_defaults: reads.listed(),
+        designations: reads.listed(),
+        credential_grants: reads.listed(),
+        credentials: reads.listed(),
+        image_layers: reads.listed(),
+        terminals: reads.listed(),
+        change_requests: reads.listed(),
+        vessels: reads.listed(),
+    }
+}

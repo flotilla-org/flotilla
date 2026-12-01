@@ -36,7 +36,7 @@ async fn branch_discovery_ignores_preexisting_terminal_request() {
             .await;
         fixture.daemon.admission.repository_change_requests().write().await.get_mut(&fixture.keys[0]).expect("provider").provider =
             provider;
-        let convoys = fixture.daemon.resource_backend().using::<ResourceConvoy>("flotilla");
+        let convoys = fixture.daemon.resource_reads().listed::<ResourceConvoy>();
         let new_work = admit(
             &fixture.daemon,
             "new-work",
@@ -57,7 +57,7 @@ async fn branch_discovery_ignores_preexisting_terminal_request() {
         )
         .await;
         fixture.daemon.discover_convoy_branch_subjects("flotilla", &new_work, "reused").await.expect("discovery");
-        let convoy = convoys.get(&new_work).await.expect("convoy");
+        let convoy = convoys.get("flotilla", &new_work).await.expect("convoy");
         let status = convoy.status.unwrap_or_default();
         assert!(status.subjects.is_empty(), "old terminal PR must not become produced work");
         // #3206: a convoy scanned before admission wrote its status still
@@ -74,8 +74,8 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
     use flotilla_resources::checkout_records::{CheckoutRecords as _, Inspection};
     let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;
     let engine = &fixture.engine.checkouts;
-    let backend = fixture.daemon.resource_backend();
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
+    let resources = fixture.daemon.resource_reads();
+    let convoys = resources.listed::<ResourceConvoy>();
     let switch_work = admit(
         &fixture.daemon,
         "switch-work",
@@ -109,12 +109,13 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
     );
     engine.checkouts.inspected(&launch, Inspection { change_request: Some(8), ..Default::default() }).expect("inspection");
     // The forge observation of #8 finds it open.
-    let records = backend.clone().using::<flotilla_resources::ChangeRequest>("flotilla");
+    let records = resources.listed::<flotilla_resources::ChangeRequest>();
     let record_name = cr_name("github.com", "team/repo0", 8);
     let record = records
         .create(
+            "flotilla",
             &test_meta(&record_name),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".into())
                 .scope("team/repo0".into())
                 .number(8)
@@ -125,7 +126,8 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
         .expect("observation record");
     let now = flotilla_resources::clock::now();
     records
-        .update_status(
+        .set_status(
+            "flotilla",
             &record_name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
@@ -145,18 +147,18 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
         .await
         .expect("open observation");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("discovery");
-    let convoy = convoys.get(&switch_work).await.expect("convoy");
+    let convoy = convoys.get("flotilla", &switch_work).await.expect("convoy");
     assert_eq!(convoy.status.expect("subjects").subjects[0].subject.id, "8");
     // Repair an already persisted stale produces link, as in the operator's report.
     fixture.daemon.link_convoy_subject("flotilla", &switch_work, "repo0!7").await.expect("stale link");
     fixture.daemon.unlink_convoy_subject("flotilla", &switch_work, "repo0!7").await.expect("unlink stale merged subject");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("repair discovery");
-    let repaired = convoys.get(&switch_work).await.expect("convoy").status.expect("subjects");
+    let repaired = convoys.get("flotilla", &switch_work).await.expect("convoy").status.expect("subjects");
     assert_eq!(repaired.subjects.len(), 1);
     assert_eq!(repaired.subjects[0].subject.id, "8");
     fixture.daemon.unlink_convoy_subject("flotilla", &switch_work, "repo0!8").await.expect("unlink");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("repeat discovery");
-    assert!(convoys.get(&switch_work).await.expect("convoy").status.expect("subjects").subjects.is_empty());
+    assert!(convoys.get("flotilla", &switch_work).await.expect("convoy").status.expect("subjects").subjects.is_empty());
 }
 
 // #2698: an earlier absence observation cannot authorize creation after a terminal PR appears
@@ -169,7 +171,10 @@ async fn branch_lookup_for_validation_does_not_reuse_cached_absence() {
         let provider = Arc::new(FakeChangeRequest::new());
         let observed = Arc::new(flotilla_observation::forge_observation::ObservedChangeRequestTracker {
             inner: provider.clone(),
-            reads: flotilla_observation::forge_observation::ForgeReads::new(fixture.daemon.resource_backend(), "flotilla".into()),
+            reads: flotilla_observation::forge_observation::ForgeReads::new(
+                crate::in_process::source_ownership(&fixture.daemon.resource_reads(), fixture.daemon.node_id()),
+                "flotilla".into(),
+            ),
             source: flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "team/repo0".into() },
         });
         fixture.daemon.admission.repository_change_requests().write().await.get_mut(&fixture.keys[0]).expect("provider").provider =

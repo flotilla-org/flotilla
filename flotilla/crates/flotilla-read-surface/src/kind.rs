@@ -9,12 +9,15 @@ use std::{
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     builtins,
-    engine_records::{IndexCover, KindRecords, Record, WriteError},
+    engine_records::{IndexCover, KindRecords, PatchStatus, Record, WriteError},
     FleetDesignation, InputMeta, ObjectMeta, Project, ProjectHierarchy, ReadResourceObject, ReplicationClass, Resource, ResourceError,
     ResourceObject, ResourceProvenance, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::reads::{self, ReadShape};
-use flotilla_store::{MessageQuery, QueryIndex, StoreQuery};
+use flotilla_store::{
+    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    MessageQuery, QueryIndex, StoreQuery,
+};
 
 use crate::Serving;
 
@@ -247,6 +250,22 @@ impl<R: Resource> KindReads<R> {
         self.chosen(namespace, name).await?.ok_or_else(|| ResourceError::not_found(name))
     }
 
+    /// The newest record at any home whose labels hold `labels`, a retired one included where the
+    /// port holds one; none for a definition kind, or where the port reads no records so.
+    pub async fn newest_labelled(
+        &self,
+        namespace: &str,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Option<ReadResourceObject<R>>, ResourceError> {
+        if R::REPLICATION_CLASS == ReplicationClass::Definitions || !self.holds(namespace) {
+            return Ok(None);
+        }
+        match self.records.newest_labelled(labels).await {
+            Some(newest) => Ok(newest.map_err(ResourceError::other)?.map(|record| self.read(namespace, record))),
+            None => Ok(None),
+        }
+    }
+
     /// Every visible copy of `name`: a definition's one resolved read, any other kind every home's.
     pub async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
         if matches!(R::REPLICATION_CLASS, ReplicationClass::Definitions | ReplicationClass::None) {
@@ -368,7 +387,7 @@ impl<R: Resource> KindReads<R> {
                 Err(ResourceError::NotFound { .. }) => meta.for_create(),
                 Err(error) => return Err(error),
             };
-            return self.admit(namespace, &meta, &spec).await;
+            return self.admit(namespace, &meta, None, &spec).await;
         }
         match self.own(namespace, &meta.name).await? {
             Some(existing) => {
@@ -396,7 +415,13 @@ impl<R: Resource> KindReads<R> {
         }
     }
 
-    async fn admit(&self, namespace: &str, meta: &InputMeta, spec: &R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+    async fn admit(
+        &self,
+        namespace: &str,
+        meta: &InputMeta,
+        version: Option<u64>,
+        spec: &R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
         if is_builtin::<R>(&meta.name) {
             return Err(ResourceError::invalid(format!(
                 "{} `{}` is built in and read-only; declare a variant under a new name",
@@ -423,7 +448,47 @@ impl<R: Resource> KindReads<R> {
                 .collect();
             R::validate_spec_with_named_siblings(meta, spec, &siblings)?;
         }
-        self.write(namespace, meta, None, spec).await
+        self.write(namespace, meta, version, spec).await
+    }
+
+    /// Writes this home's record `meta.name`, admitted as [`Self::apply`] admits it; a conflict
+    /// when this home already holds one.
+    pub async fn create(&self, namespace: &str, meta: &InputMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        self.refuse_write_elsewhere(namespace)?;
+        if self.own(namespace, &meta.name).await?.is_some() {
+            return Err(ResourceError::conflict(&meta.name, "resource already exists"));
+        }
+        if R::REPLICATION_CLASS == ReplicationClass::Definitions {
+            return self.admit(namespace, meta, None, &spec).await;
+        }
+        // Another home's copy of the name does not stop this home writing its own.
+        R::validate_spec(meta, &spec)?;
+        self.write(namespace, meta, None, &spec).await
+    }
+
+    /// Writes `spec` over this home's record `meta.name` while it is still at `resource_version`:
+    /// the port checks the version in its own order of writes, so no other write lands between.
+    pub async fn update(
+        &self,
+        namespace: &str,
+        meta: &InputMeta,
+        resource_version: &str,
+        spec: R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        self.refuse_write_elsewhere(namespace)?;
+        let Some(current) = self.own(namespace, &meta.name).await? else {
+            return Err(self.not_held_here(namespace, &meta.name, "write").await?);
+        };
+        if !self.records.writes() {
+            return self.write(namespace, meta, None, &spec).await;
+        }
+        let version = resource_version.parse::<u64>().map_err(|_| ResourceError::conflict(&meta.name, "stale resourceVersion"))?;
+        if R::REPLICATION_CLASS == ReplicationClass::Definitions {
+            return self.admit(namespace, meta, Some(version), &spec).await;
+        }
+        R::validate_spec_update(&current.spec, &spec)?;
+        R::validate_spec(meta, &spec)?;
+        self.write(namespace, meta, Some(version), &spec).await
     }
 
     /// Whether the project hierarchy stays sound with `spec` written as `name`.
@@ -496,6 +561,34 @@ impl<R: Resource> KindReads<R> {
             }
         }
         Err(ResourceError::conflict(name, "status patch retry budget exhausted"))
+    }
+
+    /// Writes `status` over this home's record `name` while it is still at `resource_version`.
+    pub async fn set_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        resource_version: &str,
+        status: &R::Status,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        self.refuse_write_elsewhere(namespace)?;
+        let version = match resource_version.parse::<u64>() {
+            Ok(version) => version,
+            // A port that refuses every status write refuses it for that reason, whatever version.
+            Err(_) if !self.records.writes() => 0,
+            Err(_) => return Err(ResourceError::conflict(name, "stale resourceVersion")),
+        };
+        match self.records.set_status(name, version, status).await {
+            Ok(record) => Ok(record.into_object(namespace)),
+            Err(WriteError::Stale) => Err(ResourceError::conflict(name, "stale resourceVersion")),
+            Err(WriteError::Failed(reason)) => {
+                // A record this home does not hold is not found, or named as another home's.
+                if self.records.writes() && self.own(namespace, name).await?.is_none() {
+                    return Err(self.not_held_here(namespace, name, "write").await?);
+                }
+                Err(ResourceError::other(reason))
+            }
+        }
     }
 
     /// Deletes this home's record `name`, returning it as it read; another home's is that home's to
@@ -583,32 +676,124 @@ fn select_reads<R: Resource>(reads: Vec<ReadResourceObject<R>>, query: &StoreQue
         .collect())
 }
 
-/// The metadata an applied document gives its record.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ApplyMeta {
-    pub name: String,
-    #[serde(default)]
-    pub namespace: Option<String>,
-    #[serde(default)]
-    pub labels: Option<BTreeMap<String, String>>,
-    #[serde(default)]
-    pub annotations: Option<BTreeMap<String, String>>,
-}
-
-impl ApplyMeta {
-    fn for_create(&self) -> InputMeta {
-        InputMeta::builder()
-            .name(self.name.clone())
-            .labels(self.labels.clone().unwrap_or_default())
-            .annotations(self.annotations.clone().unwrap_or_default())
-            .build()
+#[async_trait::async_trait]
+impl<R: Resource> KindKeyed<R> for KindReads<R> {
+    async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::get(self, namespace, name).await
     }
 
-    fn for_update(&self, existing: &ObjectMeta) -> InputMeta {
-        InputMeta::builder()
-            .name(self.name.clone())
-            .labels(self.labels.clone().unwrap_or_else(|| existing.labels.clone()))
-            .annotations(self.annotations.clone().unwrap_or_else(|| existing.annotations.clone()))
-            .build()
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<ReadResourceObject<R>, ResourceError> {
+        KindReads::get_read(self, namespace, name).await
+    }
+
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::get_all(self, namespace, name).await
+    }
+
+    async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::apply(self, namespace, meta, spec).await
+    }
+
+    async fn create(&self, namespace: &str, meta: &InputMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::create(self, namespace, meta, spec).await
+    }
+
+    async fn update(
+        &self,
+        namespace: &str,
+        meta: &InputMeta,
+        resource_version: &str,
+        spec: R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::update(self, namespace, meta, resource_version, spec).await
+    }
+
+    async fn replace_status(&self, namespace: &str, name: &str, status: &R::Status) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::replace_status(self, namespace, name, status).await
+    }
+
+    async fn set_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        resource_version: &str,
+        status: &R::Status,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::set_status(self, namespace, name, resource_version, status).await
+    }
+
+    async fn port_patch_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        patch: &PatchStatus<'_, R::Status>,
+    ) -> Option<Result<bool, ResourceError>> {
+        if let Err(error) = self.refuse_write_elsewhere(namespace) {
+            return Some(Err(error));
+        }
+        Some(self.records.patch_status(name, patch).await?.map_err(ResourceError::other))
+    }
+
+    async fn delete(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::delete(self, namespace, name).await
+    }
+
+    async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
+        self.records.changes().await.map_err(ResourceError::other)
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindListed<R> for KindReads<R> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
+        KindReads::local(self, namespace).await
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::listed(self, namespace).await
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::resolved(self, namespace).await
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::sources(self, namespace).await
+    }
+
+    async fn watch(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>, ResourceError> {
+        KindReads::watch(self, namespace).await
+    }
+
+    async fn watch_caught(
+        &self,
+        namespace: &str,
+    ) -> Result<
+        (
+            futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>,
+            flotilla_store::kind_ports::CatchUp,
+        ),
+        ResourceError,
+    > {
+        KindReads::watch_caught(self, namespace).await
+    }
+
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::query(self, namespace, query).await
+    }
+
+    async fn position(&self) -> Result<String, ResourceError> {
+        KindReads::position(self).await
+    }
+
+    async fn newest_labelled(
+        &self,
+        namespace: &str,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Option<ReadResourceObject<R>>, ResourceError> {
+        KindReads::newest_labelled(self, namespace, labels).await
     }
 }

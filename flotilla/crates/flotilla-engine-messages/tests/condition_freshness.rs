@@ -3,14 +3,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages_testkit::EngineMessagesHome;
 use flotilla_provisioning::engine::observations::EngineObservations;
 use flotilla_resources::{
     engine_records::{KindRecords, SourceObservers},
     Issue, IssueSpec, IssueStatus, Observation, ObservedIssueState, ThreeValue,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 
@@ -39,9 +38,9 @@ impl SourceObservers for ObservesAll {
 // unknown under an installed one-minute window.
 #[tokio::test]
 async fn an_observation_older_than_the_installed_window_is_unknown() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let now = chrono::DateTime::from_timestamp(1_000_000, 0).expect("a moment");
-    let default = EngineMessagesHome::open_with_clock("home", NAMESPACE, &backend, Arc::new(Stopped(now)));
+    let home = EngineHome::open_with("home", NAMESPACE, Arc::new(Stopped(now)));
+    let default = &home.messages;
     let address = flotilla_resources::address::stored_issue_address("github.com", "team/repo", 1, &[]).expect("issue address");
     let name = flotilla_resources::address::record_name(&address).expect("record name");
     // The issue's observer wrote it at this home two minutes ago, as the engine's observation
@@ -64,7 +63,7 @@ async fn an_observation_older_than_the_installed_window_is_unknown() {
         .expect("condition");
 
     assert_eq!(default.primitives().conditions().value(NAMESPACE, &condition).await.expect("value"), ThreeValue::True);
-    let installed = EngineMessagesHome::over_with_clock(Arc::clone(default.service()), NAMESPACE, &backend, Arc::new(Stopped(now)));
+    let installed = EngineMessagesHome::over_with_clock(Arc::clone(home.service()), NAMESPACE, home.reads(), Arc::new(Stopped(now)));
     let minute = std::time::Duration::from_secs(60);
     installed.primitives().install_observation_staleness(minute, minute).expect("install the windows");
     assert_eq!(installed.primitives().conditions().value(NAMESPACE, &condition).await.expect("value"), ThreeValue::Unknown);

@@ -27,7 +27,8 @@ use flotilla_resources::{
     Host as ResourceHost, ObjectMeta, Project, ReadResourceObject, ResourceProvenance, TerminalSession as ResourceTerminalSession,
     CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
 };
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::kind_ports::KindListed;
+use flotilla_store::StoreQuery;
 use sha2::{Digest, Sha256};
 
 use super::{discover_repo_for_environment, LiveConvoyRecord};
@@ -74,14 +75,11 @@ struct AttachReadContext {
 impl AttachReadContext {
     async fn canonical_host(
         &self,
-        backend: &ResourceBackend,
+        hosts: &dyn KindListed<ResourceHost>,
         namespace: &str,
         host_ref: &str,
     ) -> Result<Option<flotilla_protocol::PlacementTargetHost>, String> {
-        self.canonical_host_with_load(namespace, host_ref, async {
-            backend.including_replicas::<ResourceHost>(namespace).list().await.map(|hosts| hosts.items).map_err(|error| error.to_string())
-        })
-        .await
+        self.canonical_host_with_load(namespace, host_ref, async { hosts.listed(namespace).await.map_err(|error| error.to_string()) }).await
     }
 
     async fn canonical_host_with_load(
@@ -102,7 +100,7 @@ impl AttachReadContext {
 }
 
 pub(super) struct AttachResolver<'a> {
-    pub(super) resource_backend: &'a ResourceBackend,
+    pub(super) resource_reads: &'a flotilla_read_surface::ResourceReads,
     pub(super) discovered_checkouts: &'a flotilla_resources::discovered_checkouts::DiscoveredCheckouts,
     pub(super) aggregator_projection_state: &'a AggregatorProjectionState,
     pub(super) config: &'a ConfigStore,
@@ -220,7 +218,8 @@ impl<'a> AttachResolver<'a> {
         };
         let namespace = self.provisioning_namespace().await;
         let repository_key = flotilla_admission::repository_addressing::resolve_repository_with_lifecycle_reads(
-            self.resource_backend,
+            &*self.resource_reads.listed(),
+            &*self.resource_reads.listed(),
             self.discovered_checkouts,
             &namespace,
             self.environment_manager.local_host_id().as_str(),
@@ -239,16 +238,19 @@ impl<'a> AttachResolver<'a> {
             };
         };
         let projects = self
-            .resource_backend
-            .definitions::<Project>(&namespace)
-            .query_declared(&StoreQuery {
-                fields: BTreeMap::from([("spec.repositories[].repo".into(), repository_key.to_string())]),
-                include_replicas: true,
-                ..Default::default()
-            })
+            .resource_reads
+            .listed::<Project>()
+            .query(
+                &namespace,
+                &StoreQuery {
+                    fields: BTreeMap::from([("spec.repositories[].repo".into(), repository_key.to_string())]),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(|error| error.to_string())?;
-        let mut matches = projects;
+        let mut matches = projects.into_iter().map(|project| project.object).collect::<Vec<_>>();
         let repository_key = repository_key.to_string();
         // The project this repository declares wins; then the one project a manifest declares,
         // which holds no bootstrap repository once it has taken a project over.
@@ -281,8 +283,8 @@ impl<'a> AttachResolver<'a> {
 
     /// The host holding the named convoy's record, when one record names it.
     async fn convoy_home(&self, namespace: &str, name: &str) -> Option<HostName> {
-        let convoys = self.resource_backend.including_replicas::<ResourceConvoy>(namespace).list().await.ok()?.items;
-        let mut named = convoys.iter().filter(|source| source.object.metadata.name == name);
+        let convoys = self.resource_reads.keyed::<ResourceConvoy>().get_all(namespace, name).await.ok()?;
+        let mut named = convoys.iter();
         let source = named.next()?;
         if named.next().is_some() {
             return None;
@@ -482,7 +484,8 @@ impl<'a> AttachResolver<'a> {
             Kind::Convoy => {
                 let namespace = self.provisioning_namespace().await;
                 // A standing launch's record name parses as a convoy address that names no convoy.
-                let record = flotilla_store::subject_record_name(self.resource_backend, &namespace, &address).await?;
+                let record =
+                    flotilla_store::subject_record_name(&*self.resource_reads.listed::<ResourceConvoy>(), &namespace, &address).await?;
                 Ok(record.unwrap_or_else(|| reference.to_owned()))
             }
             Kind::Session => {
@@ -508,15 +511,13 @@ impl<'a> AttachResolver<'a> {
     /// refusal names the addresses of the live convoys it holds, which do.
     async fn project_refusal(&self, project: &str) -> Result<String, String> {
         let namespace = self.provisioning_namespace().await;
-        match self.resource_backend.definitions::<Project>(&namespace).get(project).await {
+        match self.resource_reads.keyed::<Project>().get(&namespace, project).await {
             Ok(_) => {}
             Err(flotilla_resources::ResourceError::NotFound { .. }) => return Ok(format!("no project {project}")),
             Err(error) => return Err(error.to_string()),
         }
-        let convoys =
-            self.resource_backend.including_replicas::<ResourceConvoy>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let convoys = self.resource_reads.listed::<ResourceConvoy>().listed(&namespace).await.map_err(|error| error.to_string())?;
         let addresses = convoys
-            .items
             .iter()
             .filter(|source| source.object.spec.project_ref == project)
             .map(|source| flotilla_store::ConvoyIdentity::of(&source.object))
@@ -548,23 +549,19 @@ impl<'a> AttachResolver<'a> {
     async fn attach_candidate_index(&self, references: &[String]) -> Result<AttachCandidateIndex, String> {
         let namespace = self.provisioning_namespace().await;
         let convoy_sources = self
-            .resource_backend
-            .query_declared::<ResourceConvoy>(&namespace, &convoy_reference_query(references))
+            .resource_reads
+            .listed::<ResourceConvoy>()
+            .query(&namespace, &convoy_reference_query(references))
             .await
-            .map_err(|error| error.to_string())?
-            .items;
+            .map_err(|error| error.to_string())?;
         let mut query = session_reference_query(references);
         if let Some(alternatives) = query.any_of.as_mut() {
             alternatives.extend(convoy_sources.iter().map(|source| {
                 StoreQuery::labels(&BTreeMap::from([(CONVOY_LABEL.into(), source.object.metadata.name.clone())]), false, true)
             }));
         }
-        let durable_sessions = self
-            .resource_backend
-            .query_declared::<ResourceTerminalSession>(&namespace, &query)
-            .await
-            .map_err(|error| error.to_string())?
-            .items;
+        let durable_sessions =
+            self.resource_reads.listed::<ResourceTerminalSession>().query(&namespace, &query).await.map_err(|error| error.to_string())?;
         let convoys = convoy_sources.clone();
         let sessions = durable_sessions.clone();
         let convoy_addresses = convoy_sources
@@ -659,7 +656,7 @@ impl<'a> AttachResolver<'a> {
             self.environment_manager,
             self.discovery,
             self.config,
-            self.resource_backend,
+            &super::ProviderBagReads::of(self.resource_reads),
             &self.provisioning_namespace().await,
             self.local_environment_id,
             self.local_environment_id,
@@ -896,7 +893,7 @@ impl<'a> AttachResolver<'a> {
     }
 
     async fn target_host_with_reads(&self, reads: &AttachReadContext, namespace: &str, host_ref: &str) -> Result<HostName, String> {
-        let canonical_ref = match reads.canonical_host(self.resource_backend, namespace, host_ref).await {
+        let canonical_ref = match reads.canonical_host(&*self.resource_reads.listed(), namespace, host_ref).await {
             Ok(Some(target_host)) => target_host.reference,
             Ok(None) => return Err(format!("references unknown host `{host_ref}`")),
             Err(error) => return Err(error),
@@ -912,7 +909,7 @@ impl<'a> AttachResolver<'a> {
     ) -> Result<Arc<ProviderRegistry>, String> {
         let environment_id = if let Some(host_direct) = environment.spec.host_direct.as_ref() {
             let namespace = self.provisioning_namespace().await;
-            let canonical_ref = match reads.canonical_host(self.resource_backend, &namespace, &host_direct.host_ref).await {
+            let canonical_ref = match reads.canonical_host(&*self.resource_reads.listed(), &namespace, &host_direct.host_ref).await {
                 Ok(Some(target_host)) => target_host.reference,
                 Ok(None) => return Err(format!("references unknown host `{}`", host_direct.host_ref)),
                 Err(error) => return Err(error),
@@ -934,7 +931,7 @@ impl<'a> AttachResolver<'a> {
             self.environment_manager,
             self.discovery,
             self.config,
-            self.resource_backend,
+            &super::ProviderBagReads::of(self.resource_reads),
             &self.provisioning_namespace().await,
             self.local_environment_id,
             &environment_id,
@@ -1327,7 +1324,7 @@ impl AttachCandidateIndex {
                             // A direct TerminalSession name already identifies its parent;
                             // fetch that exact name rather than scanning Convoys for phase.
                             let namespace = resolver.provisioning_namespace().await;
-                            match resolver.resource_backend.including_replicas::<ResourceConvoy>(&namespace).get(name).await {
+                            match resolver.resource_reads.keyed::<ResourceConvoy>().get_read(&namespace, name).await {
                                 Ok(source) => source.object.status.map(|status| attach_convoy_phase(status.phase)),
                                 Err(flotilla_resources::ResourceError::NotFound { .. }) => None,
                                 Err(error) => return Err(AttachIndexError::Other(error.to_string())),
@@ -1452,6 +1449,7 @@ mod tests {
     use crate::testkits::discovery::fake_discovery;
     use flotilla_config::ConfigStore;
     use flotilla_daemon_api::daemon::DaemonHandle;
+    use flotilla_read_surface::ResourceReads;
 
     // An engine session id carries its launch's `#`, and cleat lists the session under that id as it
     // is. The recorded endpoint, the session id and cleat's inventory must agree, through the real
@@ -1579,27 +1577,26 @@ mod tests {
     }
 
     // Attach scenarios need a daemon and providers, independent of standing-convoy admission.
-    async fn attach_fixture() -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir) {
+    async fn attach_fixture() -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
         attach_fixture_with(fake_discovery(false)).await
     }
 
     async fn attach_fixture_with(
         discovery: flotilla_discovery::DiscoveryRuntime,
-    ) -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir) {
+    ) -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"attach-test\"\n").expect("daemon config");
-        let backend = flotilla_store_memory::engine_home_backend();
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             discovery,
             HostName::new("local"),
-            backend.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
-        flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
-        (daemon, backend, temp)
+        let reads = daemon.resource_reads();
+        flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
+        (daemon, reads, temp)
     }
 
     // A pre-agent backing is adopted from inventory, never newly provisioned.
@@ -1884,9 +1881,9 @@ mod tests {
                 false
             }
         }
-        let (mut daemon, backend, temp) = attach_fixture().await;
+        let (mut daemon, resources, temp) = attach_fixture().await;
         let host = daemon.local_host_id().unwrap().to_string();
-        backend.using::<ResourceHost>("flotilla").create(&test_meta(&host), &HostSpec::default()).await.unwrap();
+        resources.keyed::<ResourceHost>().create("flotilla", &test_meta(&host), HostSpec::default()).await.unwrap();
         let spec = match provider_kind {
             ContractProvider::Docker => serde_json::from_value(serde_json::json!({"docker": {"host_ref": host, "image": "base"}})).unwrap(),
             ContractProvider::Independent => flotilla_resources::EnvironmentSpec {
@@ -1946,12 +1943,11 @@ mod tests {
 
         for round in 0..2 {
             if round > 0 {
-                daemon = InProcessDaemon::new_with_resource_backend(
+                daemon = InProcessDaemon::new(
                     Vec::new(),
                     Arc::new(ConfigStore::with_base(temp.path())),
                     fake_discovery(false),
                     HostName::new("local"),
-                    backend.clone(),
                     Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
                 )
                 .await;
@@ -2220,18 +2216,19 @@ mod tests {
     // it so the next request sees new Hosts.
     #[tokio::test]
     async fn host_snapshot_is_request_scoped() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
+        let hosts = resources.listed::<ResourceHost>();
         let reads = AttachReadContext::default();
         let (first, second) =
-            tokio::join!(reads.canonical_host(&backend, "flotilla", "new-host"), reads.canonical_host(&backend, "flotilla", "new-host"),);
+            tokio::join!(reads.canonical_host(&*hosts, "flotilla", "new-host"), reads.canonical_host(&*hosts, "flotilla", "new-host"),);
         assert!(first.expect("first lookup").is_none());
         assert!(second.expect("second lookup").is_none());
         // Another daemon's Host arrives from its own home.
         let spec = HostSpec { display_name: "new".into(), ..Default::default() };
         flotilla_provisioning_testkit::put_host_at_its_home(&daemon.decided_store(), "new-host", &spec, None).await;
-        assert!(reads.canonical_host(&backend, "flotilla", "new-host").await.expect("cached absence").is_none());
+        assert!(reads.canonical_host(&*hosts, "flotilla", "new-host").await.expect("cached absence").is_none());
         let fresh = AttachReadContext::default();
-        let host = fresh.canonical_host(&backend, "flotilla", "new-host").await.expect("fresh lookup").expect("new host visible");
+        let host = fresh.canonical_host(&*hosts, "flotilla", "new-host").await.expect("fresh lookup").expect("new host visible");
         assert_eq!(host.reference.as_str(), "new-host");
     }
 
@@ -2268,15 +2265,16 @@ mod tests {
     }
     #[tokio::test]
     async fn attach_resolves_role_addresses_to_the_live_record_before_planning_the_hop() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let andamento = create_identity_convoy(&daemon, "convoy-andamento", "governor", "andamento").await;
         let flotilla = create_identity_convoy(&daemon, "convoy-flotilla", "governor", "flotilla").await;
         let local_host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&local_host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2349,17 +2347,18 @@ mod tests {
             screen_activity: None,
         }])
         .await;
-        let (daemon, backend, _temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
+        let (daemon, resources, _temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
             flotilla_discovery_testkit::FakeDiscoveryProviders::new().with_terminal_pool(pool),
         ))
         .await;
         let convoy = create_identity_convoy(&daemon, "convoy-restarted", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2400,14 +2399,15 @@ mod tests {
 
     #[tokio::test]
     async fn failed_convoy_with_live_session_remains_attachable_and_listed() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let failed = create_identity_convoy(&daemon, "convoy-failed", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2415,7 +2415,7 @@ mod tests {
         let engine = test_engine(&daemon);
         let environment = create_test_environment(&engine.environments, "coder-env", &host);
         create_running_session(&engine, &environment, "coder-session", &failed, "coder").await;
-        let convoy = backend.using::<ResourceConvoy>("flotilla").get(&failed).await.expect("convoy");
+        let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &failed).await.expect("convoy");
         convoy_engine(&daemon).fail(&convoy, "operator", "failed").await.expect("failed convoy");
 
         let resolver = daemon.attach_resolver();
@@ -2438,7 +2438,7 @@ mod tests {
 
     #[tokio::test]
     async fn bare_role_prefers_newest_generation() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let convoy_old = create_identity_convoy(&daemon, "convoy-old", "coder", "flotilla").await;
         let successor = ConvoySpec::builder()
             .workflow_ref("review".to_string())
@@ -2448,11 +2448,12 @@ mod tests {
             .build();
         let convoy_new = identity_launch(&daemon, "convoy-new", successor.clone()).await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2503,16 +2504,20 @@ mod tests {
     async fn attach_reads_ignore_unrelated_convoys_and_messages() {
         use flotilla_store::load_metrics::{measure, ReadCounts};
         async fn attach_reads(reference: &str, unrelated: usize) -> ReadCounts {
-            let (daemon, backend, _temp) = attach_fixture().await;
+            let (daemon, resources, _temp) = attach_fixture().await;
             let main = create_identity_convoy(&daemon, "convoy-main", "coder", "flotilla").await;
             // The record is a launch of `convoy-main`; it is attached by the launch's name.
             let reference = if reference == "convoy-main" { main.as_str() } else { reference };
-            let convoy = backend.using::<ResourceConvoy>("flotilla").get(&main).await.expect("convoy");
+            let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &main).await.expect("convoy");
             convoy_engine(&daemon).fail(&convoy, "operator", "failed").await.expect("convoy phase");
             let host = daemon.local_host_id().expect("host").to_string();
-            backend
-                .using::<ResourceHost>("flotilla")
-                .create(&test_meta(&host), &HostSpec { display_name: "host".into(), connection: Default::default(), ..Default::default() })
+            resources
+                .keyed::<ResourceHost>()
+                .create(
+                    "flotilla",
+                    &test_meta(&host),
+                    HostSpec { display_name: "host".into(), connection: Default::default(), ..Default::default() },
+                )
                 .await
                 .expect("host");
             let engine = test_engine(&daemon);
@@ -2571,14 +2576,15 @@ mod tests {
 
     #[tokio::test]
     async fn deleted_terminal_session_is_named_in_attach_error() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let convoy_gone = create_identity_convoy(&daemon, "convoy-gone", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");

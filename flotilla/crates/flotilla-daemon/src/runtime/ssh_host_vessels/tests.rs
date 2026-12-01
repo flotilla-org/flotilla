@@ -678,10 +678,10 @@ fn vessel_environment_is_composed_from_the_layer_supplies_and_forward() {
 // Mutation check: listing local records only retires that agent.
 #[tokio::test]
 async fn a_replicated_tool_session_keeps_its_vessel_live() {
-    use flotilla_provisioning_testkit::EngineBackend;
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
-    let home = EngineBackend::open_in("home", "flotilla");
-    let actuator = EngineBackend::open_in("actuator", "flotilla");
+    let home = EngineReads::open_in("home", "flotilla");
+    let actuator = EngineReads::open_in("actuator", "flotilla");
     // The tool session the home requested for its vessel, in this daemon's environment.
     home.engine.terminals.request(&TerminalLaunchRequest {
         session: "terminal-convoy-9-work-coder".into(),
@@ -694,9 +694,10 @@ async fn a_replicated_tool_session_keeps_its_vessel_live() {
         source: TerminalLaunchSource::Tool { command: "sh".into() },
     });
     flotilla_provisioning_testkit::replicate_home(&home.service, home.home(), &actuator.service);
-    let live = live_vessels(&actuator, "flotilla", ENVIRONMENT).await.expect("live vessels");
+    let (vessels, sessions) = (actuator.listed::<Vessel>(), actuator.listed::<TerminalSession>());
+    let live = live_vessels(&*vessels, &*sessions, "flotilla", ENVIRONMENT).await.expect("live vessels");
     assert_eq!(live, BTreeSet::from(["convoy-9-work".to_string()]));
-    assert!(live_vessels(&actuator, "flotilla", "host-direct-b2").await.expect("live vessels").is_empty());
+    assert!(live_vessels(&*vessels, &*sessions, "flotilla", "host-direct-b2").await.expect("live vessels").is_empty());
 }
 
 /// A generation layer whose sources are missing.

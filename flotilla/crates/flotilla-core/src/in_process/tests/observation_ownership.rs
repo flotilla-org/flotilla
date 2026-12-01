@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -70,14 +69,13 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
             release: tokio::sync::Semaphore::new(1000),
         });
         let requests = Arc::new(CountingForgeRequests(AtomicUsize::new(0)));
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery_with_provider_set(
                 FakeDiscoveryProviders::default().with_issue_tracker(provider.clone()).with_change_request(requests.clone()),
             ),
             HostName::new(name),
-            engine_home_backend(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
@@ -102,8 +100,8 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
             .alias("shared".into())
             .build()])
         .build();
-    daemons[0].resource_backend().using::<Project>("flotilla").create(&test_meta("shared"), &project).await.unwrap();
-    daemons[1].resource_backend().using::<Project>("flotilla").create(&test_meta("also-shared"), &project).await.unwrap();
+    daemons[0].resource_reads().keyed::<Project>().create("flotilla", &test_meta("shared"), project.clone()).await.unwrap();
+    daemons[1].resource_reads().keyed::<Project>().create("flotilla", &test_meta("also-shared"), project).await.unwrap();
     // Each daemon's decided store reaches the others from its home, as its peers' logs would.
     fn replicate(daemons: &[Arc<InProcessDaemon>]) {
         for source in daemons {
@@ -118,9 +116,9 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     replicate(&daemons);
     let repository = RepositorySpec::remote("https://github.com/org/shared").unwrap();
     daemons[0]
-        .resource_backend()
-        .using::<Repository>("flotilla")
-        .create(&test_meta(&repository.key().to_string()), &repository)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &test_meta(&repository.key().to_string()), repository)
         .await
         .unwrap();
     replicate(&daemons);
@@ -133,8 +131,13 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
         .iter()
         .map(|daemon| {
             flotilla_observation::change_request_observer::ChangeRequestRefresher::new(
-                daemon.resource_backend(),
-                daemon.resource_backend().local_root().unwrap().to_string(),
+                flotilla_observation::change_request_observer::ChangeRequestObserverReads {
+                    namespace: "flotilla".to_owned(),
+                    change_requests: daemon.resource_reads().listed(),
+                    convoys: daemon.resource_reads().listed(),
+                    ownership: ownership(daemon),
+                },
+                daemon.node_id().to_string(),
                 daemon.change_request_observation_source.clone(),
                 Default::default(),
             )
@@ -146,21 +149,21 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     let heartbeat = || HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ..HostStatus::default() };
     let own_hosts = daemons.iter().map(|daemon| daemon.local_host_id().unwrap().to_string()).collect::<Vec<_>>();
     for (index, daemon) in daemons.iter().enumerate() {
-        let hosts = daemon.resource_backend().using::<ResourceHost>("flotilla");
-        let host = hosts.create(&test_meta(&own_hosts[index]), &HostSpec::default()).await.unwrap();
-        hosts.update_status(&host.metadata.name, &host.metadata.resource_version, &heartbeat()).await.unwrap();
+        let hosts = daemon.resource_reads().listed::<ResourceHost>();
+        let host = hosts.create("flotilla", &test_meta(&own_hosts[index]), HostSpec::default()).await.unwrap();
+        hosts.set_status("flotilla", &host.metadata.name, &host.metadata.resource_version, &heartbeat()).await.unwrap();
     }
     replicate(&daemons);
     // Every daemon names the preferred observer as the one owner.
     for daemon in &daemons {
         assert_eq!(
-            flotilla_observation::forge_observation::source_owner(&daemon.resource_backend(), "flotilla", &source).await.unwrap(),
-            Some(daemons[0].resource_backend().local_root().unwrap())
+            flotilla_observation::forge_observation::source_owner(&ownership(daemon), "flotilla", &source).await.unwrap(),
+            Some(daemons[0].node_id().clone())
         );
     }
-    let hosts = daemons[0].resource_backend().using::<ResourceHost>("flotilla");
-    let host = hosts.get(&own_hosts[0]).await.unwrap();
-    hosts.update_status(&own_hosts[0], &host.metadata.resource_version, &heartbeat()).await.unwrap();
+    let hosts = daemons[0].resource_reads().listed::<ResourceHost>();
+    let host = hosts.get("flotilla", &own_hosts[0]).await.unwrap();
+    hosts.set_status("flotilla", &own_hosts[0], &host.metadata.resource_version, &heartbeat()).await.unwrap();
     replicate(&daemons);
     for refresher in &refreshers {
         refresher.refresh_once(&subject).await.unwrap();
@@ -169,9 +172,9 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     replicate(&daemons);
     for daemon in &daemons {
         let record = daemon
-            .resource_backend()
-            .including_replicas::<flotilla_resources::ChangeRequest>("flotilla")
-            .get(&subject.record_name())
+            .resource_reads()
+            .keyed::<flotilla_resources::ChangeRequest>()
+            .get_read("flotilla", &subject.record_name())
             .await
             .unwrap();
         assert_eq!(record.object.status.unwrap().title.value.as_deref(), Some("Shared PR"));
@@ -179,11 +182,11 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
 
     for daemon in &daemons {
         assert_eq!(
-            flotilla_observation::forge_observation::source_owner(&daemon.resource_backend(), "flotilla", &source).await.unwrap(),
-            Some(daemons[0].resource_backend().local_root().unwrap()),
+            flotilla_observation::forge_observation::source_owner(&ownership(daemon), "flotilla", &source).await.unwrap(),
+            Some(daemons[0].node_id().clone()),
             "Project sources: {:?}; Hosts: {:?}",
-            daemon.resource_backend().including_replicas::<Project>("flotilla").list_replica_sources().await.unwrap(),
-            daemon.resource_backend().including_replicas::<ResourceHost>("flotilla").list_replica_sources().await.unwrap()
+            daemon.resource_reads().listed::<Project>().sources("flotilla").await.unwrap(),
+            daemon.resource_reads().listed::<ResourceHost>().sources("flotilla").await.unwrap()
         );
     }
     for _ in 0..2 {
@@ -212,9 +215,10 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
         }
     }
     assert_eq!(providers.iter().map(|p| p.issue_calls.load(Ordering::SeqCst)).collect::<Vec<_>>(), vec![3, 2, 2]);
-    let host = hosts.get(&own_hosts[0]).await.unwrap();
+    let host = hosts.get("flotilla", &own_hosts[0]).await.unwrap();
     hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &own_hosts[0],
             &host.metadata.resource_version,
             &HostStatus {
@@ -234,10 +238,10 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
         .await
         .unwrap();
     replicate(&daemons);
-    let expected = daemons[1..].iter().map(|daemon| daemon.resource_backend().local_root().unwrap()).min().unwrap();
+    let expected = daemons[1..].iter().map(|daemon| daemon.node_id().clone()).min().unwrap();
     for daemon in &daemons {
         assert_eq!(
-            flotilla_observation::forge_observation::source_owner(&daemon.resource_backend(), "flotilla", &source).await.unwrap(),
+            flotilla_observation::forge_observation::source_owner(&ownership(daemon), "flotilla", &source).await.unwrap(),
             Some(expected.clone())
         );
     }
@@ -248,13 +252,13 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     assert_eq!(request_providers[1..].iter().map(|p| p.0.load(Ordering::SeqCst)).sum::<usize>(), 1);
 
     // Recovery restores the preferred observer; the fallback stops polling.
-    let host = hosts.get(&own_hosts[0]).await.unwrap();
-    hosts.update_status(&own_hosts[0], &host.metadata.resource_version, &heartbeat()).await.unwrap();
+    let host = hosts.get("flotilla", &own_hosts[0]).await.unwrap();
+    hosts.set_status("flotilla", &own_hosts[0], &host.metadata.resource_version, &heartbeat()).await.unwrap();
     replicate(&daemons);
     for daemon in &daemons {
         assert_eq!(
-            flotilla_observation::forge_observation::source_owner(&daemon.resource_backend(), "flotilla", &source).await.unwrap(),
-            Some(daemons[0].resource_backend().local_root().unwrap())
+            flotilla_observation::forge_observation::source_owner(&ownership(daemon), "flotilla", &source).await.unwrap(),
+            Some(daemons[0].node_id().clone())
         );
     }
     for refresher in &refreshers {
@@ -315,4 +319,9 @@ async fn continuation_resolves_branch_without_pr_and_refuses_terminal_pr() {
             assert!(error.contains("reopen"), "{error}");
         }
     }
+}
+
+/// What judges, at `daemon`, which home observes a forge source.
+fn ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
+    crate::in_process::source_ownership(&daemon.resource_reads(), daemon.node_id())
 }

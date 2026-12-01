@@ -2,7 +2,6 @@
 //! and Aggregator queries. No watch-accepting daemon mock is involved.
 #![cfg(unix)]
 
-use flotilla_store_memory::InMemoryBackend;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -29,7 +28,6 @@ use flotilla_resources::{
     ObservedChangeRequestState, ProjectSpec, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
 
 #[derive(Default)]
 struct Sink {
@@ -105,7 +103,7 @@ async fn admit_attempt(daemon: &InProcessDaemon, name: &str, spec: ConvoySpec) -
     convoy.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.into(), "governor".into());
     flotilla_daemon_testkit::engine::admit_convoy(daemon, convoy).await
 }
-async fn seed(daemon: &InProcessDaemon, backend: &ResourceBackend, namespace: &str) -> String {
+async fn seed(daemon: &InProcessDaemon, namespace: &str) -> String {
     let launch = admit_attempt(
         daemon,
         "attempt-1",
@@ -128,11 +126,13 @@ async fn seed(daemon: &InProcessDaemon, backend: &ResourceBackend, namespace: &s
     )
     .await;
     // The launch is the role's current generation: its newest live convoy ensured from it.
-    backend
-        .using::<ConvoyEnsure>(namespace)
+    daemon
+        .resource_reads()
+        .keyed::<ConvoyEnsure>()
         .create(
+            namespace,
             &meta("governor"),
-            &ConvoyEnsureSpec::builder()
+            ConvoyEnsureSpec::builder()
                 .project_ref("platform".into())
                 .role("governor".into())
                 .workflow_ref("dev".into())
@@ -194,13 +194,11 @@ async fn lifecycle(forward: Option<WheelhouseHttpSink>) {
     let tmp = tempfile::tempdir().expect("config");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-e2e-2523\"\n").expect("config");
     let config = Arc::new(ConfigStore::with_base(tmp.path()));
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         config.clone(),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -219,7 +217,7 @@ async fn lifecycle(forward: Option<WheelhouseHttpSink>) {
     .expect("runtime");
     // The engine-served kinds are written once the runtime has installed the engine.
     let remote = RemoteObserver::open(daemon.decided_store()).await;
-    let first = seed(&daemon, &backend, "flotilla").await;
+    let first = seed(&daemon, "flotilla").await;
     remote.observe("initial", 1).await;
     let query_state = daemon.aggregator_projection_state().await;
     let baseline_queries = query_state.subscribed_queries();
@@ -248,7 +246,7 @@ async fn lifecycle(forward: Option<WheelhouseHttpSink>) {
         remote.observe(&format!("replica-{time}"), time).await;
     }
     // A second attempt updates the stable role without rebuilding the connection.
-    let previous = backend.using::<Convoy>("flotilla").get(&first).await.expect("previous attempt");
+    let previous = daemon.resource_reads().keyed::<Convoy>().get("flotilla", &first).await.expect("previous attempt");
     let mut second_spec = previous.spec;
     second_spec.generation = 2;
     let second = admit_attempt(&daemon, "attempt-2", second_spec).await;

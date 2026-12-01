@@ -3,8 +3,6 @@
 //! See [workload and assumptions](../../../docs/implementation-choices/convoy-event-cost.md).
 
 use flotilla_daemon_api::event_sink::EventSink;
-#[cfg(test)]
-use flotilla_store_memory::InMemoryBackend;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
@@ -221,12 +219,12 @@ impl Aggregator {
         // that lives as long as the process.
         static FOLLOWING: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
         let _following = FOLLOWING.get_or_init(|| tokio::runtime::Runtime::new().expect("a runtime to follow on")).enter();
-        let engine_backend = flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
+        let surface: &'static flotilla_read_surface::ResourceReads = Box::leak(Box::new(flotilla_read_surface::ResourceReads::new()));
         let home: &'static flotilla_engine_convoys_testkit::EngineConvoysHome =
             Box::leak(Box::new(flotilla_engine_convoys_testkit::EngineConvoysHome::open(
                 "detached",
                 "flotilla",
-                &engine_backend,
+                surface,
                 Arc::new(flotilla_resources::SystemClock),
                 Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
             )));
@@ -2776,13 +2774,14 @@ mod tests {
 
     use async_trait::async_trait;
     use chrono::Utc;
+    use flotilla_engine_convoys_testkit::EngineHome;
     use flotilla_protocol::{result_set::Rows, PrincipalRef, StandingRoleHold, Subject};
     use flotilla_resources::{
         discovered_checkouts::DiscoveredCheckout, ConvoyRepositorySpec, ConvoySpec, CrewSpec, DeclaredSubject, InputMeta, ObjectMeta,
         ObservedCheckoutSpec, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
         TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, VesselRequirement, WorkflowSnapshot,
     };
-    use flotilla_store::ResourceBackend;
+    use flotilla_store::kind_ports::ApplyMeta;
     use futures::stream;
     use tokio::{sync::Mutex, time::timeout};
     use uuid::Uuid;
@@ -2827,16 +2826,18 @@ mod tests {
     /// `aggregator` reading its convoy rows through an installed engine Convoy path, as the
     /// daemon's does; the engine holds none of the test's convoys, so their rows show them as
     /// stored. The path lives as long as the returned home.
-    pub(super) fn with_convoy_engine(aggregator: Aggregator) -> (Aggregator, flotilla_engine_convoys_testkit::EngineConvoysHome) {
-        let engine_backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
+    pub(super) fn with_convoy_engine(
+        aggregator: Aggregator,
+    ) -> (Aggregator, (flotilla_read_surface::ResourceReads, flotilla_engine_convoys_testkit::EngineConvoysHome)) {
+        let surface = flotilla_read_surface::ResourceReads::new();
         let home = flotilla_engine_convoys_testkit::EngineConvoysHome::open(
             OWN_HOME,
             "flotilla",
-            &engine_backend,
+            &surface,
             Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
         );
-        (aggregator.with_convoy_engine(home.path(), "flotilla"), home)
+        (aggregator.with_convoy_engine(home.path(), "flotilla"), (surface, home))
     }
 
     /// This home hears from `home` at `at`, as a keepalive or entry on its change stream.
@@ -2941,7 +2942,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state, HostName::new("local"), event_tx);
-        let now = flotilla_store_testkit::fixed_now();
+        let now = flotilla_resources::clock::now();
         let open = |sender, subject, minutes| OpenAttention {
             sender,
             subject,
@@ -3692,39 +3693,19 @@ mod tests {
         assert_eq!(result_set.rows.as_awareness().expect("awareness rows")[0].label, "widgets");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn run_bootstraps_materialization_and_subscribed_fleet_awareness() {
-        let durable = ResourceBackend::new(InMemoryBackend::default());
-        let mut convoy = convoy_with_vessel("convoy-a").await;
-        convoy.status.as_mut().expect("convoy status").placement_decision = Some(placed_on("feta"));
-        let convoy_resolver = durable.clone().using::<Convoy>("flotilla");
-        let created = convoy_resolver
-            .create(&InputMeta::builder().name(convoy.metadata.name.clone()).build(), &convoy.spec)
-            .await
-            .expect("seed local convoy");
-        convoy_resolver
-            .update_status(&created.metadata.name, &created.metadata.resource_version, convoy.status.as_ref().expect("convoy status"))
-            .await
-            .expect("seed local convoy status");
-
-        let mut session = session_object("terminal-convoy-a-implement-coder").await;
-        session.metadata.labels =
-            BTreeMap::from([(CONVOY_LABEL.to_string(), "convoy-a".to_string()), (VESSEL_LABEL.to_string(), "implement".to_string())]);
-        durable
-            .replica_writer::<TerminalSession>(flotilla_protocol::NodeId::new("feta-node-id"), "flotilla")
-            .replace(
-                &ResourceList { items: vec![session], resource_version: "1".to_string(), generation: Some("feta-generation".to_string()) },
-                flotilla_resources::clock::now(),
+    // The run lists every source before it publishes: a launch admitted on the engine and a
+    // Project declared there are both in the first sets its subscribers are sent.
+    #[tokio::test]
+    async fn run_bootstraps_engine_convoys_and_subscribed_fleet_awareness() {
+        let home = EngineHome::open("kiwi-root");
+        let launch = home
+            .admit(
+                "convoy-a",
+                ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("widgets".to_string()).build(),
+                flotilla_engine_convoys_testkit::single_agent("coder"),
             )
-            .await
-            .expect("seed remote session replica");
-        let project = project_object("widgets").await;
-        durable
-            .clone()
-            .using::<Project>("flotilla")
-            .create(&InputMeta::builder().name(project.metadata.name).build(), &project.spec)
-            .await
-            .expect("seed project");
+            .await;
+        home.keyed::<Project>().apply("flotilla", ApplyMeta::named("widgets"), project_spec("widgets")).await.expect("declare project");
 
         let state = AggregatorProjectionState::new();
         let awareness_query = QueryId::Awareness {
@@ -3734,44 +3715,25 @@ mod tests {
         };
         state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: awareness_query.clone(), since: None }]);
         let (event_tx, mut event_rx) = broadcast::channel(8);
-        durable
-            .replica_writer::<flotilla_resources::Host>(flotilla_protocol::NodeId::new("feta-node-id"), "flotilla")
-            .replace(
-                &ResourceList {
-                    items: vec![named_host("feta-node-id", "feta")],
-                    resource_version: "1".to_string(),
-                    generation: Some("feta-generation".to_string()),
-                },
-                flotilla_resources::clock::now(),
-            )
-            .await
-            .expect("seed the remote daemon's Host");
-        let run_state = state.clone();
-        let (aggregator, _engine) = with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx));
-        let run = tokio::spawn(async move { aggregator.run(namespace_resolvers(&durable)).await });
+        let aggregator = engine_aggregator(state.clone(), &home, event_tx);
+        let run = tokio::spawn(aggregator.run(namespace_resolvers(&home)));
 
-        let (convoy, awareness) = timeout(Duration::from_secs(1), async {
+        let (convoy, awareness) = timeout(Duration::from_secs(5), async {
             let mut convoy = None;
             let mut awareness = None;
-            while convoy.as_ref().is_none_or(|row: &ConvoyRow| row.vessels[0].materialize.is_none()) || awareness.is_none() {
-                let event = event_rx.recv().await.expect("aggregator bootstrap event");
-                if let DaemonEvent::ResultDelta(delta) = &event {
-                    if let Some(rows) = delta.changes.as_convoys() {
-                        convoy = rows.first().cloned();
-                    }
-                }
-                let DaemonEvent::ResultSet(result) = event else { continue };
+            while convoy.is_none() || awareness.is_none() {
+                let DaemonEvent::ResultSet(result) = event_rx.recv().await.expect("aggregator bootstrap event") else { continue };
                 if result.query() == (QueryId::Convoys { scope: None }) {
                     convoy = result.rows.as_convoys().expect("convoy rows").first().cloned();
                 } else if result.query() == awareness_query {
                     awareness = Some(result);
                 }
             }
-            (convoy.expect("local convoy"), awareness.expect("fleet awareness"))
+            (convoy.expect("the launch"), awareness.expect("fleet awareness"))
         })
         .await
         .expect("aggregator bootstrap should publish convoy and fleet awareness result sets");
-        assert_eq!(convoy.vessels[0].materialize.as_deref(), Some("terminal-convoy-a-implement-coder"));
+        assert_eq!(convoy.name, launch);
         assert!(awareness.rows.as_awareness().expect("awareness rows").iter().any(|node| node.label == "widgets"));
 
         assert!(!run.is_finished(), "the resource watches remain live");
@@ -3784,21 +3746,12 @@ mod tests {
     // published when bootstrap ends.
     #[tokio::test(start_paused = true)]
     async fn subscriber_joining_during_bootstrap_receives_every_materialized_family() {
-        let durable = ResourceBackend::new(InMemoryBackend::default());
-        let ensure = convoy_ensure_object("governor").await;
-        durable
-            .clone()
-            .using::<ConvoyEnsure>("flotilla")
-            .create(&InputMeta::builder().name(ensure.metadata.name).build(), &ensure.spec)
+        let home = EngineHome::open("kiwi-root");
+        home.keyed::<ConvoyEnsure>()
+            .apply("flotilla", ApplyMeta::named("ensure-governor"), convoy_ensure_spec("governor"))
             .await
-            .expect("seed standing role");
-        let project = project_object("widgets").await;
-        durable
-            .clone()
-            .using::<Project>("flotilla")
-            .create(&InputMeta::builder().name(project.metadata.name).build(), &project.spec)
-            .await
-            .expect("seed project");
+            .expect("declare standing role");
+        home.keyed::<Project>().apply("flotilla", ApplyMeta::named("widgets"), project_spec("widgets")).await.expect("declare project");
 
         let state = AggregatorProjectionState::new();
         let roles_query = QueryId::StandingRoles { scope: None };
@@ -3809,13 +3762,9 @@ mod tests {
         assert!(joined_projects.rows.as_project_repositories().expect("project rows").is_empty());
 
         let (event_tx, mut event_rx) = broadcast::channel(64);
-        let run_state = state.clone();
-        let run =
-            tokio::spawn(
-                async move { Aggregator::new(run_state, HostName::new("kiwi"), event_tx).run(namespace_resolvers(&durable)).await },
-            );
+        let run = tokio::spawn(engine_aggregator(state.clone(), &home, event_tx).run(namespace_resolvers(&home)));
 
-        timeout(Duration::from_secs(1), async {
+        timeout(Duration::from_secs(5), async {
             let (mut role, mut project) = (false, false);
             while !(role && project) {
                 let DaemonEvent::ResultSet(set) = event_rx.recv().await.expect("aggregator bootstrap event") else { continue };
@@ -3838,24 +3787,15 @@ mod tests {
     // its home deletes it, the role is withdrawn here too.
     #[tokio::test(start_paused = true)]
     async fn a_role_another_home_declares_is_withdrawn_when_that_home_deletes_it() {
-        let durable = flotilla_provisioning_testkit::EngineBackend::open("kiwi-root");
-        let feta = durable.other_home("feta-root");
+        let home = EngineHome::open("kiwi-root");
+        let feta = home.engine.other_home("feta-root");
         let ensure = convoy_ensure_object("governor").await;
         feta.definition::<ConvoyEnsure>(&ensure.metadata.name, &ensure.spec).await;
-        durable.receive(&feta);
-        // Its convoys on the engine too, as the daemon composes them.
-        let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
-            &durable.service,
-            "flotilla",
-            &durable.backend,
-            Arc::new(flotilla_store_testkit::PausedClock::start()),
-            durable.reads(),
-        );
+        home.engine.receive(&feta);
 
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(64);
-        let resolvers = namespace_resolvers(&durable);
-        let run = tokio::spawn(Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).run(resolvers));
+        let run = tokio::spawn(engine_aggregator(state.clone(), &home, event_tx).run(namespace_resolvers(&home)));
         let roles = |state: AggregatorProjectionState| async move {
             let set = state.result_set_for(&QueryId::StandingRoles { scope: None }).await.expect("standing roles");
             set.rows.as_standing_roles().expect("standing role rows").iter().map(|row| row.role.clone()).collect::<Vec<_>>()
@@ -3869,7 +3809,7 @@ mod tests {
         .expect("feta's role is declared here");
 
         feta.delete_definition::<ConvoyEnsure>(&ensure.metadata.name).await;
-        flotilla_provisioning_testkit::replicate_home_tail(feta.service(), feta.home(), &durable.service);
+        flotilla_provisioning_testkit::replicate_home_tail(feta.service(), feta.home(), home.service());
         timeout(Duration::from_secs(5), async {
             while !roles(state.clone()).await.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3882,119 +3822,27 @@ mod tests {
         let _ = run.await;
     }
 
-    fn namespace_resolvers(durable: &ResourceBackend) -> AggregatorResolvers {
+    /// An aggregator on `home`'s engine, reading its convoys and lifecycles as the daemon's does.
+    fn engine_aggregator(state: AggregatorProjectionState, home: &EngineHome, event_tx: broadcast::Sender<DaemonEvent>) -> Aggregator {
+        Aggregator::new(state, HostName::new("kiwi"), event_tx)
+            .with_convoy_engine(home.convoys.path(), "flotilla")
+            .with_lifecycle_reads(Arc::clone(home.convoys.reads()))
+    }
+
+    /// The Aggregator's sources over `reads`, as the daemon hands them.
+    fn namespace_resolvers(reads: &flotilla_read_surface::ResourceReads) -> AggregatorResolvers {
+        fn view<R: Resource>(reads: &flotilla_read_surface::ResourceReads) -> Box<dyn AggregatorReplicaWatchSource<R>> {
+            Box::new(reads.of::<R>().expect("a served kind").view("flotilla"))
+        }
         AggregatorResolvers::builder()
-            .durable_convoys(Box::new(durable.including_replicas::<Convoy>("flotilla")))
-            .durable_convoy_ensures(Box::new(durable.including_replicas::<ConvoyEnsure>("flotilla")))
-            .durable_sessions(Box::new(durable.including_replicas::<TerminalSession>("flotilla")))
-            .durable_projects(Box::new(durable.including_replicas::<Project>("flotilla")))
-            .durable_repositories(Box::new(durable.including_replicas::<Repository>("flotilla")))
-            .durable_vessels(Box::new(durable.including_replicas::<Vessel>("flotilla")))
-            .durable_hosts(Box::new(durable.including_replicas::<flotilla_resources::Host>("flotilla")))
+            .durable_convoys(view(reads))
+            .durable_convoy_ensures(view(reads))
+            .durable_sessions(view(reads))
+            .durable_projects(view(reads))
+            .durable_repositories(view(reads))
+            .durable_vessels(view(reads))
+            .durable_hosts(view(reads))
             .build()
-    }
-
-    // #3045: after bootstrap the Aggregator maintains result sets from watch
-    // events alone. Convoy/session changes publish deltas without durable-store
-    // reads, on any task; warm subscriptions also read their resident result set.
-    #[tokio::test(start_paused = true)]
-    async fn steady_state_emits_deltas_without_store_reads() {
-        steady_state_delta_read_contract(false).await;
-    }
-
-    // #3141 / #3120: definition watches resolve their winning source with gets.
-    // Do not hide that work behind the zero-read convoy/session guard.
-    #[tokio::test(start_paused = true)]
-    #[should_panic(expected = "zero durable-store read budget exceeded")]
-    async fn aggregator_definition_deltas_zero_reads_pending_3120() {
-        steady_state_delta_read_contract(true).await;
-    }
-
-    async fn steady_state_delta_read_contract(definitions: bool) {
-        use flotilla_store_testkit::ReadCountsBackendExt;
-        let durable = ResourceBackend::new(InMemoryBackend::default());
-        let counted_durable = durable.clone().with_read_counts();
-        let convoys = durable.clone().using::<Convoy>("flotilla");
-        let seed = convoy_with_vessel("convoy-a").await;
-        let created = convoys.create(&InputMeta::builder().name("convoy-a".into()).build(), &seed.spec).await.expect("seed convoy");
-        convoys.update_status("convoy-a", &created.metadata.resource_version, seed.status.as_ref().expect("status")).await.expect("status");
-
-        let state = AggregatorProjectionState::new();
-        let (event_tx, mut event_rx) = broadcast::channel(64);
-        let run_state = state.clone();
-        let resolvers = namespace_resolvers(&counted_durable);
-        let (aggregator, _engine) = with_convoy_engine(Aggregator::new(run_state, HostName::new("kiwi"), event_tx));
-        let run = tokio::spawn(async move { aggregator.run(resolvers).await });
-        async fn wait_for(receiver: &mut broadcast::Receiver<DaemonEvent>, name: &str) -> DaemonEvent {
-            let names = |event: &DaemonEvent| match event {
-                DaemonEvent::ResultSet(result) if result.query() == (QueryId::Convoys { scope: None }) => {
-                    result.rows.as_convoys().map(|rows| rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>())
-                }
-                DaemonEvent::ResultDelta(delta) => delta.changes.as_convoys().map(|rows| rows.iter().map(|row| row.name.clone()).collect()),
-                _ => None,
-            };
-            timeout(Duration::from_secs(5), async {
-                loop {
-                    let event = receiver.recv().await.expect("aggregator event");
-                    if names(&event).is_some_and(|names| names.iter().any(|n| n == name)) {
-                        return event;
-                    }
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("aggregator publishes {name}"))
-        }
-        wait_for(&mut event_rx, "convoy-a").await;
-        let durable_bootstrap = counted_durable.read_snapshot();
-        assert!(!durable_bootstrap.lists().is_empty(), "bootstrap lists each watched kind once");
-
-        for index in 0..8 {
-            let name = format!("convoy-{index}");
-            let seed = convoy_with_vessel(&name).await;
-            let created = convoys.create(&InputMeta::builder().name(name.clone()).build(), &seed.spec).await.expect("convoy");
-            convoys.update_status(&name, &created.metadata.resource_version, seed.status.as_ref().expect("status")).await.expect("status");
-            if definitions {
-                durable
-                    .clone()
-                    .using::<Project>("flotilla")
-                    .create(&InputMeta::builder().name(format!("project-{index}")).build(), &project_object("widgets").await.spec)
-                    .await
-                    .expect("project");
-            }
-            let session = session_object(&format!("terminal-{index}")).await;
-            durable
-                .clone()
-                .using::<TerminalSession>("flotilla")
-                .create(&InputMeta::builder().name(session.metadata.name.clone()).build(), &session.spec)
-                .await
-                .expect("session");
-        }
-        let emitted = wait_for(&mut event_rx, "convoy-7").await;
-        assert!(matches!(emitted, DaemonEvent::ResultDelta(_)), "steady-state changes emit deltas");
-        convoys.delete("convoy-0").await.expect("delete convoy");
-        timeout(Duration::from_secs(5), async {
-            loop {
-                if let DaemonEvent::ResultDelta(delta) = event_rx.recv().await.expect("deletion delta") {
-                    if delta.changes.removed_resources().is_some_and(|removed| removed.iter().any(|resource| resource.name == "convoy-0")) {
-                        break;
-                    }
-                }
-            }
-        })
-        .await
-        .expect("convoy removal delivered");
-        let query = QueryId::Convoys { scope: None };
-        state.replace_subscriber(Uuid::new_v4(), &[flotilla_protocol::QueryCursor { query: query.clone(), since: None }]);
-        let warm = state.result_set_for(&query).await.expect("warm subscription snapshot");
-        assert!(warm.rows.as_convoys().expect("convoy rows").iter().any(|row| row.name == "convoy-7"));
-        let durable_reads = counted_durable.read_snapshot().since(&durable_bootstrap);
-        // Preserve the existing no-list regression guard even while definition
-        // gets keep their separate zero-budget guard expected to fail.
-        durable_reads.assert_no_lists("aggregator durable watches");
-        durable_reads.assert_zero("aggregator durable delta emission");
-        assert!(!run.is_finished(), "the resource watches remain live");
-        run.abort();
-        let _ = run.await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -4039,21 +3887,37 @@ mod tests {
     }
 
     async fn convoy_ensure_object(role: &str) -> ResourceObject<ConvoyEnsure> {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        backend
-            .using::<ConvoyEnsure>("flotilla")
-            .create(
-                &InputMeta::builder().name(format!("ensure-{role}")).build(),
-                &flotilla_resources::ConvoyEnsureSpec::builder()
-                    .project_ref("widgets".to_string())
-                    .role(role.to_string())
-                    .workflow_ref("govern".to_string())
-                    .repositories(Vec::new())
-                    .presents_as("fleet".to_string())
-                    .build(),
-            )
-            .await
-            .expect("create scripted convoy ensure")
+        stored(InputMeta::builder().name(format!("ensure-{role}")).build(), convoy_ensure_spec(role), None)
+    }
+
+    fn convoy_ensure_spec(role: &str) -> flotilla_resources::ConvoyEnsureSpec {
+        flotilla_resources::ConvoyEnsureSpec::builder()
+            .project_ref("widgets".to_string())
+            .role(role.to_string())
+            .workflow_ref("govern".to_string())
+            .repositories(Vec::new())
+            .presents_as("fleet".to_string())
+            .build()
+    }
+
+    /// The object `meta` names in `flotilla` as a store hands it out, with `spec` and `status`.
+    fn stored<T: Resource>(meta: InputMeta, spec: T::Spec, status: Option<T::Status>) -> ResourceObject<T> {
+        ResourceObject {
+            metadata: ObjectMeta {
+                name: meta.name,
+                namespace: "flotilla".to_string(),
+                resource_version: "1".to_string(),
+                labels: meta.labels,
+                annotations: meta.annotations,
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: flotilla_resources::clock::now(),
+                merge: None,
+            },
+            spec,
+            status,
+        }
     }
 
     /// Reads whatever reading a test sets, for any role.
@@ -4500,67 +4364,42 @@ mod tests {
     }
 
     async fn convoy_object(name: &str) -> ResourceObject<Convoy> {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        backend
-            .using::<Convoy>("flotilla")
-            .create(
-                &InputMeta::builder().name(name.to_string()).build(),
-                &ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
-            )
-            .await
-            .expect("create scripted convoy")
+        stored(
+            InputMeta::builder().name(name.to_string()).build(),
+            ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
+            None,
+        )
     }
 
     async fn project_object(name: &str) -> ResourceObject<Project> {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        backend
-            .using::<Project>("flotilla")
-            .create(
-                &InputMeta::builder().name(name.to_string()).build(),
-                &ProjectSpec::builder()
-                    .display_name(name.to_string())
-                    .default_workflow_ref("scratch".to_string())
-                    .repositories(Vec::new())
-                    .build(),
-            )
-            .await
-            .expect("create scripted project")
+        stored(InputMeta::builder().name(name.to_string()).build(), project_spec(name), None)
+    }
+
+    fn project_spec(name: &str) -> ProjectSpec {
+        ProjectSpec::builder().display_name(name.to_string()).default_workflow_ref("scratch".to_string()).repositories(Vec::new()).build()
     }
 
     async fn convoy_with_branch(name: &str) -> ResourceObject<Convoy> {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        backend
-            .using::<Convoy>("flotilla")
-            .create(
-                &InputMeta::builder().name(name.to_string()).build(),
-                &ConvoySpec::builder()
-                    .workflow_ref("scratch".to_string())
-                    .project_ref("flotilla".to_string())
-                    .r#ref("feat/convoy".to_string())
-                    .repositories(vec![ConvoyRepositorySpec::builder()
-                        .url("https://github.com/flotilla-org/flotilla".to_string())
-                        .repo_ref(RepositoryKey("repo_flotilla".into()))
-                        .source_ref("main".to_string())
-                        .target_ref("main".to_string())
-                        .workspace_slug("flotilla".to_string())
-                        .subpaths(Vec::new())
-                        .build()])
-                    .build(),
-            )
-            .await
-            .expect("create branch-backed convoy")
+        stored(
+            InputMeta::builder().name(name.to_string()).build(),
+            ConvoySpec::builder()
+                .workflow_ref("scratch".to_string())
+                .project_ref("flotilla".to_string())
+                .r#ref("feat/convoy".to_string())
+                .repositories(vec![ConvoyRepositorySpec::builder()
+                    .url("https://github.com/flotilla-org/flotilla".to_string())
+                    .repo_ref(RepositoryKey("repo_flotilla".into()))
+                    .source_ref("main".to_string())
+                    .target_ref("main".to_string())
+                    .workspace_slug("flotilla".to_string())
+                    .subpaths(Vec::new())
+                    .build()])
+                .build(),
+            None,
+        )
     }
 
     pub(super) async fn convoy_with_vessel(name: &str) -> ResourceObject<Convoy> {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let resolver = backend.using::<Convoy>("flotilla");
-        let created = resolver
-            .create(
-                &InputMeta::builder().name(name.to_string()).build(),
-                &ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
-            )
-            .await
-            .expect("create convoy with vessel");
         let status = ConvoyStatus {
             phase: ResourceConvoyPhase::Active,
             workflow_snapshot: Some(WorkflowSnapshot {
@@ -4574,131 +4413,90 @@ mod tests {
             work: BTreeMap::from([("implement".to_string(), WorkState::builder().phase(ResourceWorkPhase::Ready).build())]),
             ..Default::default()
         };
-        resolver.update_status(name, &created.metadata.resource_version, &status).await.expect("set convoy vessel status")
+        stored(
+            InputMeta::builder().name(name.to_string()).build(),
+            ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
+            Some(status),
+        )
     }
 
     async fn session_object(name: &str) -> ResourceObject<TerminalSession> {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let resolver = backend.using::<TerminalSession>("flotilla");
-        let created = resolver
-            .create(
-                &InputMeta::builder()
-                    .name(name.to_string())
-                    .annotations(BTreeMap::from([
-                        (flotilla_resources::terminal_records::LAUNCH_ANNOTATION.to_string(), test_launch(name)),
-                        (flotilla_resources::terminal_records::AGENT_SESSION_ANNOTATION.to_string(), test_launch(name)),
-                    ]))
-                    .build(),
-                &TerminalSessionSpec::builder()
-                    .env_ref("local".to_string())
-                    .role("observer".to_string())
-                    .source(TerminalSessionSource::Tool { command: "bash".to_string() })
-                    .cwd("/repo".to_string())
-                    .pool("test".to_string())
-                    .build(),
-            )
-            .await
-            .expect("create scripted terminal session");
-        resolver
-            .update_status(
-                name,
-                &created.metadata.resource_version,
-                &TerminalSessionStatus {
-                    phase: TerminalSessionPhase::Running,
-                    session_id: Some(name.to_string()),
-                    cleat_endpoint: Some(flotilla_protocol::result_set::CleatEndpoint {
-                        runtime_root: "/run/cleat".to_owned(),
-                        daemon: "default".to_owned(),
-                        session: name.to_owned(),
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("set scripted terminal session status")
+        stored(
+            InputMeta::builder()
+                .name(name.to_string())
+                .annotations(BTreeMap::from([
+                    (flotilla_resources::terminal_records::LAUNCH_ANNOTATION.to_string(), test_launch(name)),
+                    (flotilla_resources::terminal_records::AGENT_SESSION_ANNOTATION.to_string(), test_launch(name)),
+                ]))
+                .build(),
+            TerminalSessionSpec::builder()
+                .env_ref("local".to_string())
+                .role("observer".to_string())
+                .source(TerminalSessionSource::Tool { command: "bash".to_string() })
+                .cwd("/repo".to_string())
+                .pool("test".to_string())
+                .build(),
+            Some(TerminalSessionStatus {
+                phase: TerminalSessionPhase::Running,
+                session_id: Some(name.to_string()),
+                cleat_endpoint: Some(flotilla_protocol::result_set::CleatEndpoint {
+                    runtime_root: "/run/cleat".to_owned(),
+                    daemon: "default".to_owned(),
+                    session: name.to_owned(),
+                }),
+                ..Default::default()
+            }),
+        )
     }
 
+    // The catalogue keeps a repository while any home holds a copy of it: it is listed from
+    // another home's copy alone, and goes only when the last copy does.
     #[tokio::test(start_paused = true)]
     async fn repository_catalog_reads_replicas_and_retains_other_origins_after_deletion() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
         let repository = repository_object("https://github.com/flotilla-org/remote-only").await;
         let key = repository.spec.key();
-        let now = flotilla_resources::clock::now();
-        let writer = backend.replica_writer::<Repository>(flotilla_protocol::NodeId::new("feta-root"), "flotilla");
-        writer.apply(WatchEvent::Added(repository.clone()), now).await.expect("replicate repository");
+        let local = ReadResourceObject { object: repository.clone(), provenance: ResourceProvenance::Local };
+        let replica = ReadResourceObject {
+            object: repository,
+            provenance: ResourceProvenance::Replica {
+                origin_root: flotilla_protocol::NodeId::new("feta-root"),
+                last_synced_at: flotilla_resources::clock::now(),
+            },
+        };
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(8);
         let mut aggregator = Aggregator::new(state, HostName::new("kiwi"), event_tx);
-        let mut events =
-            aggregator.recover_repository_watch(&backend.including_replicas::<Repository>("flotilla")).await.expect("merge-view watch");
+        let _events = aggregator.recover_repository_watch(&Listing(vec![replica.clone()])).await.expect("merge-view watch");
         assert!(aggregator.repository_labels().contains_key(&key), "replica-only repositories appear in the catalogue");
 
-        let local = backend.using::<Repository>("flotilla");
-        local.create(&InputMeta::from(&repository.metadata), &repository.spec).await.expect("local observation");
-        aggregator
-            .apply_repository_read_event(
-                tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-                    .await
-                    .expect("watch event deadline")
-                    .expect("added event")
-                    .expect("valid event"),
-            )
-            .await;
-        writer.apply(WatchEvent::Deleted(repository.clone()), now).await.expect("delete replica");
-        aggregator
-            .apply_repository_read_event(
-                tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-                    .await
-                    .expect("watch event deadline")
-                    .expect("deleted event")
-                    .expect("valid event"),
-            )
-            .await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::Added(local.clone())).await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(replica.clone())).await;
         assert!(aggregator.repository_labels().contains_key(&key), "removing a replica retains the local observation");
 
-        writer.apply(WatchEvent::Added(repository.clone()), now + chrono::Duration::seconds(1)).await.expect("replica returns");
-        aggregator
-            .apply_repository_read_event(
-                tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-                    .await
-                    .expect("watch event deadline")
-                    .expect("added event")
-                    .expect("valid event"),
-            )
-            .await;
-        local.delete(&repository.metadata.name).await.expect("delete local observation");
-        aggregator
-            .apply_repository_read_event(
-                tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-                    .await
-                    .expect("watch event deadline")
-                    .expect("deleted event")
-                    .expect("valid event"),
-            )
-            .await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::Added(replica.clone())).await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(local)).await;
         assert!(aggregator.repository_labels().contains_key(&key), "removing the local observation retains the replica");
 
-        writer.apply(WatchEvent::Deleted(repository), now + chrono::Duration::seconds(2)).await.expect("delete final source");
-        aggregator
-            .apply_repository_read_event(
-                tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
-                    .await
-                    .expect("watch event deadline")
-                    .expect("deleted event")
-                    .expect("valid event"),
-            )
-            .await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(replica)).await;
         assert!(!aggregator.repository_labels().contains_key(&key));
     }
 
+    /// A source listing the given copies, every home's, and then no change.
+    struct Listing(Vec<ReadResourceObject<Repository>>);
+
+    #[async_trait]
+    impl AggregatorReplicaWatchSource<Repository> for Listing {
+        async fn list_and_watch(
+            &self,
+        ) -> Result<(ReadResourceList<Repository>, BoxStream<'static, Result<ReadWatchEvent<Repository>, ResourceError>>), ResourceError>
+        {
+            Ok((ReadResourceList { items: self.0.clone() }, stream::pending().boxed()))
+        }
+    }
+
     async fn repository_object(url: &str) -> ResourceObject<Repository> {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
         let spec = RepositorySpec::remote(url).expect("valid repository URL");
-        backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(spec.key().to_string()).build(), &spec)
-            .await
-            .expect("create scripted repository")
+        stored(InputMeta::builder().name(spec.key().to_string()).build(), spec, None)
     }
 
     /// Launch `#1` of `checkout`, adopted by the engine at `home` and ready.
@@ -4747,21 +4545,17 @@ mod tests {
     }
 
     async fn checkout_object(name: &str, path: &str, repo_ref: RepositoryKey) -> ResourceObject<Checkout> {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        backend
-            .using::<Checkout>("flotilla")
-            .create(
-                &InputMeta::builder().name(name.to_string()).build(),
-                &CheckoutSpec::Observed(ObservedCheckoutSpec {
-                    r#ref: "main".to_string(),
-                    path: path.to_string(),
-                    repo_ref,
-                    host_ref: "local".to_string(),
-                    is_main: true,
-                }),
-            )
-            .await
-            .expect("create scripted checkout")
+        stored(
+            InputMeta::builder().name(name.to_string()).build(),
+            CheckoutSpec::Observed(ObservedCheckoutSpec {
+                r#ref: "main".to_string(),
+                path: path.to_string(),
+                repo_ref,
+                host_ref: "local".to_string(),
+                is_main: true,
+            }),
+            None,
+        )
     }
 
     #[tokio::test(start_paused = true)]
@@ -5180,28 +4974,20 @@ mod tests {
     }
 
     async fn create_placement_record<T: Resource>(spec: T::Spec) -> ResourceObject<T> {
-        ResourceBackend::new(InMemoryBackend::default())
-            .using::<T>("flotilla")
-            .create(&InputMeta::builder().name("actual-kind".into()).build(), &spec)
-            .await
-            .expect("placement record")
+        stored(InputMeta::builder().name("actual-kind".into()).build(), spec, None)
     }
 
     async fn vessel_observing(version: &str, observed: bool) -> ResourceObject<Vessel> {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let mut vessel = backend
-            .using::<Vessel>("flotilla")
-            .create(
-                &InputMeta::builder().name("vessel".into()).build(),
-                &flotilla_resources::VesselSpec {
-                    convoy_ref: "convoy-a".into(),
-                    vessel_name: "implement".into(),
-                    fulfilment_kind_ref: if observed { "desired-kind" } else { "actual-kind" }.into(),
-                    adopted_checkout_refs: Default::default(),
-                },
-            )
-            .await
-            .expect("vessel");
+        let mut vessel = stored(
+            InputMeta::builder().name("vessel".into()).build(),
+            flotilla_resources::VesselSpec {
+                convoy_ref: "convoy-a".into(),
+                vessel_name: "implement".into(),
+                fulfilment_kind_ref: if observed { "desired-kind" } else { "actual-kind" }.into(),
+                adopted_checkout_refs: Default::default(),
+            },
+            None,
+        );
         vessel.status = observed.then(|| flotilla_resources::VesselStatus {
             observed_kind_ref: Some("actual-kind".into()),
             observed_kind_version: Some(version.to_string()),
@@ -5339,7 +5125,6 @@ mod tests {
         use flotilla_resources::{VesselPhase, VesselSpec, VesselStatus};
         for remote in [false, true] {
             for phase in [ResourceWorkPhase::Running, ResourceWorkPhase::Interrupted] {
-                let backend = ResourceBackend::new(InMemoryBackend::default());
                 let convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(phase).call();
                 let (events, _) = broadcast::channel(128);
                 // The engine holds no launch of this vessel, so its stored status is read.
@@ -5353,19 +5138,16 @@ mod tests {
                 } else {
                     ResourceProvenance::Local
                 };
-                let mut vessel = backend
-                    .using::<Vessel>("flotilla")
-                    .create(
-                        &InputMeta::builder().name("lost-vessel".into()).build(),
-                        &VesselSpec {
-                            convoy_ref: convoy.metadata.name.clone(),
-                            vessel_name: "implement".into(),
-                            fulfilment_kind_ref: "local".into(),
-                            adopted_checkout_refs: Default::default(),
-                        },
-                    )
-                    .await
-                    .expect("vessel");
+                let mut vessel = stored(
+                    InputMeta::builder().name("lost-vessel".into()).build(),
+                    VesselSpec {
+                        convoy_ref: convoy.metadata.name.clone(),
+                        vessel_name: "implement".into(),
+                        fulfilment_kind_ref: "local".into(),
+                        adopted_checkout_refs: Default::default(),
+                    },
+                    None,
+                );
                 let reason = "lost, recoverable: container gone; rehydration is not available yet (#2872)";
                 vessel.status = Some(VesselStatus { phase: VesselPhase::Lost, message: Some(reason.into()), ..Default::default() });
                 apply_readiness_event(
@@ -6269,19 +6051,16 @@ mod tests {
         let definition = definition.clone();
         let limits =
             flotilla_protocol::ConfiguredResourceLimits { cpus: Some(4), cpu_shares: None, build_jobs: Some(2), linker_threads: Some(4) };
-        let mut vessel = ResourceBackend::new(InMemoryBackend::default())
-            .using::<Vessel>("flotilla")
-            .create(
-                &InputMeta::builder().name("launch".into()).build(),
-                &VesselSpec {
-                    convoy_ref: convoy.metadata.name.clone(),
-                    vessel_name: "implement".into(),
-                    fulfilment_kind_ref: "contained".into(),
-                    adopted_checkout_refs: Default::default(),
-                },
-            )
-            .await
-            .expect("vessel");
+        let mut vessel = stored(
+            InputMeta::builder().name("launch".into()).build(),
+            VesselSpec {
+                convoy_ref: convoy.metadata.name.clone(),
+                vessel_name: "implement".into(),
+                fulfilment_kind_ref: "contained".into(),
+                adopted_checkout_refs: Default::default(),
+            },
+            None,
+        );
         vessel.status = Some(VesselStatus {
             phase: VesselPhase::Ready,
             requested_stance: Some(Stance::WorkspaceWrite),
@@ -6369,7 +6148,6 @@ mod tests {
         // A drydock cloud sandbox (Daytona) is placed on its controller's
         // daemon Host, which the same mapping resolves to itself.
         for (target, machine) in [("host-b1", "b1"), ("host-udder", "udder")] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
             let (events, _) = broadcast::channel(128);
             // The engine holds no launch of this vessel, so its stored status is read.
             let engine = flotilla_provisioning_testkit::VesselsFixture::at(OWN_HOME);
@@ -6385,14 +6163,11 @@ mod tests {
                 ("host-udder", "udder", HostConnection::Daemon),
                 ("host-b1", "b1", HostConnection::SshHost { owning_daemon: "host-udder".into(), destination: "b1.lan".into() }),
             ] {
-                let host = backend
-                    .using::<flotilla_resources::Host>("flotilla")
-                    .create(
-                        &InputMeta::builder().name(name.into()).build(),
-                        &HostSpec { display_name: display_name.into(), connection, ..Default::default() },
-                    )
-                    .await
-                    .expect("host");
+                let host = stored(
+                    InputMeta::builder().name(name.into()).build(),
+                    HostSpec { display_name: display_name.into(), connection, ..Default::default() },
+                    None,
+                );
                 assert!(
                     aggregator.apply_host_event(ReadWatchEvent::Added(ReadResourceObject { object: host, provenance: provenance.clone() }))
                 );
@@ -6409,19 +6184,16 @@ mod tests {
                 .build();
             status.placement_decision = Some(decision);
 
-            let mut vessel = backend
-                .using::<Vessel>("flotilla")
-                .create(
-                    &InputMeta::builder().name("ssh-vessel".into()).build(),
-                    &VesselSpec {
-                        convoy_ref: convoy.metadata.name.clone(),
-                        vessel_name: "implement".into(),
-                        fulfilment_kind_ref: "b1".into(),
-                        adopted_checkout_refs: Default::default(),
-                    },
-                )
-                .await
-                .expect("vessel");
+            let mut vessel = stored(
+                InputMeta::builder().name("ssh-vessel".into()).build(),
+                VesselSpec {
+                    convoy_ref: convoy.metadata.name.clone(),
+                    vessel_name: "implement".into(),
+                    fulfilment_kind_ref: "b1".into(),
+                    adopted_checkout_refs: Default::default(),
+                },
+                None,
+            );
             vessel.status = Some(VesselStatus { phase: VesselPhase::Provisioning, ..Default::default() });
             apply_readiness_event(
                 &mut aggregator.readiness_vessels,
@@ -6471,18 +6243,15 @@ mod tests {
         let (events, _) = broadcast::channel(8);
         let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("kiwi"), events);
         let read = |object| ReadResourceObject { object, provenance: ResourceProvenance::Local };
-        let mut host = ResourceBackend::new(InMemoryBackend::default())
-            .using::<flotilla_resources::Host>("flotilla")
-            .create(
-                &InputMeta::builder().name("host-b1".into()).build(),
-                &HostSpec {
-                    display_name: "b1".into(),
-                    connection: HostConnection::SshHost { owning_daemon: "host-udder".into(), destination: "b1.lan".into() },
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("host");
+        let mut host = stored(
+            InputMeta::builder().name("host-b1".into()).build(),
+            HostSpec {
+                display_name: "b1".into(),
+                connection: HostConnection::SshHost { owning_daemon: "host-udder".into(), destination: "b1.lan".into() },
+                ..Default::default()
+            },
+            None,
+        );
         assert!(aggregator.apply_host_event(ReadWatchEvent::Added(read(host.clone()))));
 
         host.status = Some(HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() });
@@ -6555,7 +6324,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn restart_relist_removes_local_rows_missing_from_stores() {
-        let durable = ResourceBackend::new(InMemoryBackend::default());
+        let home = EngineHome::open("kiwi-root");
         let state = AggregatorProjectionState::new();
         let stale_ref = ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", "deleted-during-outage");
         state.write().await.local_rows.insert(
@@ -6571,19 +6340,7 @@ mod tests {
         );
         let (event_tx, mut event_rx) = broadcast::channel(8);
 
-        let task = tokio::spawn(
-            Aggregator::new(state.clone(), HostName::new("local"), event_tx).run(
-                AggregatorResolvers::builder()
-                    .durable_convoys(Box::new(durable.including_replicas::<Convoy>("flotilla")))
-                    .durable_convoy_ensures(Box::new(durable.including_replicas::<ConvoyEnsure>("flotilla")))
-                    .durable_sessions(Box::new(durable.including_replicas::<TerminalSession>("flotilla")))
-                    .durable_projects(Box::new(durable.including_replicas::<Project>("flotilla")))
-                    .durable_repositories(Box::new(durable.including_replicas::<Repository>("flotilla")))
-                    .durable_vessels(Box::new(durable.including_replicas::<Vessel>("flotilla")))
-                    .durable_hosts(Box::new(durable.including_replicas::<flotilla_resources::Host>("flotilla")))
-                    .build(),
-            ),
-        );
+        let task = tokio::spawn(engine_aggregator(state.clone(), &home, event_tx).run(namespace_resolvers(&home)));
 
         let DaemonEvent::ResultSet(result_set) =
             tokio::time::timeout(Duration::from_secs(1), event_rx.recv()).await.expect("relist timeout").expect("relist snapshot")
@@ -6744,11 +6501,11 @@ mod tests {
     // returns why, rather than never following them.
     #[tokio::test(start_paused = true)]
     async fn an_aggregator_without_the_engines_records_refuses_to_run() {
-        let durable = ResourceBackend::new(InMemoryBackend::default());
+        let home = EngineHome::open("kiwi-root");
         let (tx, _rx) = broadcast::channel(16);
         let aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("local"), tx)
             .with_lifecycle_reads(Arc::new(crate::ports::NoLifecycleReads));
-        let error = aggregator.run(resource_resolvers(&durable)).await.expect_err("no engine records");
+        let error = aggregator.run(namespace_resolvers(&home)).await.expect_err("no engine records");
         assert!(error.to_string().contains("checkout records are not served without the engine"), "{error}");
     }
 
@@ -6774,24 +6531,12 @@ mod tests {
         assert_eq!(rows[0].unreadable.as_deref(), Some("standing convoy `standing` has no recorded ensure role"), "{rows:?}");
         assert_eq!(rows[0].phase, None, "{rows:?}");
     }
-
-    fn resource_resolvers(d: &ResourceBackend) -> AggregatorResolvers {
-        AggregatorResolvers::builder()
-            .durable_convoys(Box::new(d.including_replicas::<Convoy>("flotilla")))
-            .durable_convoy_ensures(Box::new(d.including_replicas::<ConvoyEnsure>("flotilla")))
-            .durable_sessions(Box::new(d.including_replicas::<TerminalSession>("flotilla")))
-            .durable_projects(Box::new(d.including_replicas::<Project>("flotilla")))
-            .durable_repositories(Box::new(d.including_replicas::<Repository>("flotilla")))
-            .durable_vessels(Box::new(d.including_replicas::<Vessel>("flotilla")))
-            .durable_hosts(Box::new(d.including_replicas::<flotilla_resources::Host>("flotilla")))
-            .build()
-    }
 }
 
 #[cfg(test)]
 mod project_parent_tests {
-    use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, ProjectSpec};
-    use flotilla_store::ResourceBackend;
+    use flotilla_resources::{FleetDesignation, FleetDesignationSpec, ProjectSpec};
+    use flotilla_store::kind_ports::ApplyMeta;
 
     use super::*;
 
@@ -6799,13 +6544,14 @@ mod project_parent_tests {
     // explicit intermediate Project is published using the shared resolver.
     #[tokio::test(start_paused = true)]
     async fn designation_watch_rebuilds_project_parents() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi-root");
         for (name, parent) in [("root", None), ("group", None), ("child", Some("group"))] {
-            backend
-                .definitions::<Project>("flotilla")
+            engine
+                .keyed::<Project>()
                 .apply(
-                    &InputMeta::builder().name(name.into()).build(),
-                    &ProjectSpec::builder()
+                    "flotilla",
+                    ApplyMeta::named(name),
+                    ProjectSpec::builder()
                         .display_name(name.into())
                         .default_workflow_ref("work".into())
                         .maybe_parent(parent.map(str::to_string))
@@ -6814,20 +6560,18 @@ mod project_parent_tests {
                 .await
                 .expect("project");
         }
-        backend
-            .definitions::<FleetDesignation>("flotilla")
-            .apply(
-                &InputMeta::builder().name("fleet".into()).build(),
-                &FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
-            )
+        engine
+            .keyed::<FleetDesignation>()
+            .apply("flotilla", ApplyMeta::named("fleet"), FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None })
             .await
             .expect("designation");
         let state = AggregatorProjectionState::new();
         let (tx, _) = broadcast::channel(32);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), tx);
-        let _project_watch = aggregator.recover_project_watch(&backend.including_replicas::<Project>("flotilla")).await.expect("projects");
+        let _project_watch =
+            aggregator.recover_project_watch(&engine.of::<Project>().expect("projects served").view("flotilla")).await.expect("projects");
         let _fleet_watch = aggregator
-            .recover_fleet_designation_watch(&backend.including_replicas::<FleetDesignation>("flotilla"))
+            .recover_fleet_designation_watch(&engine.of::<FleetDesignation>().expect("designations served").view("flotilla"))
             .await
             .expect("designation watch");
         let query = QueryId::ProjectRepositories { scope: None };

@@ -51,12 +51,12 @@ mod tests {
         let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
         let absolute = tc.draw(gs::booleans());
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let backend = flotilla_provisioning_testkit::EngineBackend::open("admission");
+            let engine = flotilla_provisioning_testkit::EngineReads::open("admission");
             for i in 0..count {
                 let mut declaration = provider(EnvironmentClass::CloudSandbox);
                 declaration.capabilities.workspace_root = if absolute { "/guest/work" } else { "relative/work" }.into();
                 // Each controller is written at its own home, as its daemon publishes it.
-                backend
+                engine
                     .put_host_at_its_home(
                         &format!("controller-{i}"),
                         &HostSpec { display_name: format!("controller-{i}"), ..Default::default() },
@@ -74,12 +74,12 @@ mod tests {
                 .pool("cloud".into())
                 .realisation(realisation(EnvironmentClass::CloudSandbox))
                 .build();
-            let mut kind = backend
-                .using::<FulfilmentKind>("flotilla")
-                .create(&InputMeta::builder().name("cloud".into()).build(), &spec)
+            let mut kind = engine
+                .keyed::<FulfilmentKind>()
+                .create("flotilla", &InputMeta::builder().name("cloud".into()).build(), spec)
                 .await
                 .unwrap();
-            let result = crate::support::resolve_placement_provider(&backend, "flotilla", &mut kind).await;
+            let result = crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut kind).await;
             assert_eq!(result.is_ok(), count == 1 && absolute);
             if count == 1 && absolute {
                 assert_eq!(result.unwrap().as_deref(), Some("/guest/work"));
@@ -207,10 +207,14 @@ mod tests {
         let label = flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             // Host feta is this home's own.
-            let backend = flotilla_provisioning_testkit::EngineBackend::open("feta");
-            let hosts = backend.using::<Host>("flotilla");
+            let engine = flotilla_provisioning_testkit::EngineReads::open("feta");
+            let hosts = engine.keyed::<Host>();
             let mut host = hosts
-                .create(&InputMeta::builder().name("feta".into()).build(), &HostSpec { display_name: "feta".into(), ..Default::default() })
+                .create(
+                    "flotilla",
+                    &InputMeta::builder().name("feta".into()).build(),
+                    HostSpec { display_name: "feta".into(), ..Default::default() },
+                )
                 .await
                 .unwrap();
             let spec = FulfilmentKindSpec::builder()
@@ -218,9 +222,9 @@ mod tests {
                 .pool("cleat".into())
                 .realisation(realisation(EnvironmentClass::Container))
                 .build();
-            let original = backend
-                .using::<FulfilmentKind>("flotilla")
-                .create(&InputMeta::builder().name("docker".into()).build(), &spec)
+            let original = engine
+                .keyed::<FulfilmentKind>()
+                .create("flotilla", &InputMeta::builder().name("docker".into()).build(), spec)
                 .await
                 .unwrap();
             for observation in observations {
@@ -243,7 +247,8 @@ mod tests {
                     _ => serde_json::to_value(advertisements).unwrap(),
                 };
                 let written = hosts
-                    .update_status(
+                    .set_status(
+                        "flotilla",
                         "feta",
                         &host.metadata.resource_version,
                         &HostStatus {
@@ -262,7 +267,7 @@ mod tests {
                     }
                 };
                 let mut vessel_kind = original.clone();
-                let result = crate::support::resolve_placement_provider(&backend, "flotilla", &mut vessel_kind).await;
+                let result = crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut vessel_kind).await;
                 assert_eq!(result.is_ok(), observation == 0);
                 if let Err(reason) = result {
                     assert!(reason.contains("feta"));
@@ -273,7 +278,8 @@ mod tests {
             let mut other = provider(EnvironmentClass::Container);
             other.instance = "other".into();
             hosts
-                .update_status(
+                .set_status(
+                    "flotilla",
                     "feta",
                     &host.metadata.resource_version,
                     &HostStatus {
@@ -292,11 +298,11 @@ mod tests {
             first.metadata.labels.insert(label.into(), "sandbox".into());
             let mut second = original.clone();
             second.metadata.labels.insert(label.into(), "other".into());
-            crate::support::resolve_placement_provider(&backend, "flotilla", &mut first).await.unwrap();
-            crate::support::resolve_placement_provider(&backend, "flotilla", &mut second).await.unwrap();
+            crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut first).await.unwrap();
+            crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut second).await.unwrap();
             assert_ne!(first.metadata.labels.get(label), second.metadata.labels.get(label));
             let mut unfrozen = original.clone();
-            assert!(crate::support::resolve_placement_provider(&backend, "flotilla", &mut unfrozen)
+            assert!(crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut unfrozen)
                 .await
                 .unwrap_err()
                 .contains("ambiguous"));

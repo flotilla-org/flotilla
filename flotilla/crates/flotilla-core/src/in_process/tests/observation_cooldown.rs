@@ -44,7 +44,7 @@ async fn convoy_branch_discovery_case(outcomes: [RestAdmissionReply; 2], empty: 
         .repositories(if empty { Vec::new() } else { snapshots })
         .r#ref("feature/wanted".into())
         .build();
-    let convoys = fixture.daemon.resource_backend().using::<ResourceConvoy>("flotilla");
+    let convoys = fixture.daemon.resource_reads().listed::<ResourceConvoy>();
     let launch = admit(&fixture.daemon, "refresh-reuse", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
     for (key, outcome) in fixture.keys.iter().zip(outcomes) {
         let (repository, _) = fixture.daemon.repository_address_of("flotilla", key).await.expect("repository address");
@@ -56,7 +56,7 @@ async fn convoy_branch_discovery_case(outcomes: [RestAdmissionReply; 2], empty: 
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &launch, "feature/wanted").await.expect("discovery reads only records");
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 2, "discovery does not read the forge");
     let expected_found = if empty { 0 } else { outcomes.iter().filter(|reply| **reply == RestAdmissionReply::Success).count() };
-    let convoy = convoys.get(&launch).await.expect("convoy");
+    let convoy = convoys.get("flotilla", &launch).await.expect("convoy");
     let status = convoy.status.unwrap_or_default();
     assert_eq!(status.subjects.len(), expected_found);
     assert!(status.branch_subject_scan_error.is_none());
@@ -66,8 +66,8 @@ async fn convoy_branch_discovery_case(outcomes: [RestAdmissionReply; 2], empty: 
 // a completion claim. Another crew's artifact never keeps that promise.
 #[tokio::test(start_paused = true)]
 async fn prless_decision_ledger_promise_settles_without_a_claim() {
-    let (daemon, backend, _temp, watch, engine) = stall_test_daemon().await;
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
+    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
+    let convoys = resources.listed::<ResourceConvoy>();
     let mut crew = claim_crew("coder");
     crew.promises = vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
     let mut snapshot = stall_workflow_snapshot(vec![crew]);
@@ -94,8 +94,8 @@ async fn prless_decision_ledger_promise_settles_without_a_claim() {
     )
     .await;
     ensure_vessel(&engine, &launch, "work");
-    let mut status = convoys.get(&launch).await.unwrap().status.unwrap();
-    let artifacts = backend.using::<flotilla_resources::Artifact>("flotilla");
+    let mut status = convoys.get("flotilla", &launch).await.unwrap().status.unwrap();
+    let artifacts = resources.listed::<flotilla_resources::Artifact>();
     let mut observed = BTreeMap::new();
     for producer in ["reviewer", "coder"] {
         assert!(flotilla_resources::promises::next_observation(
@@ -111,8 +111,9 @@ async fn prless_decision_ledger_promise_settles_without_a_claim() {
         let name = flotilla_resources::address::artifact_slot_record_name(&launch, producer, "decision-ledger", &launch).unwrap();
         let artifact = artifacts
             .create(
+                "flotilla",
                 &test_meta(&name),
-                &flotilla_resources::ArtifactSpec::builder()
+                flotilla_resources::ArtifactSpec::builder()
                     .convoy(launch.clone())
                     .producer(producer.into())
                     .kind("decision-ledger".into())

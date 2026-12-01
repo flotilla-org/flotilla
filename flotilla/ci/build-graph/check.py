@@ -18,7 +18,7 @@ import tempfile
 C_FREE_BASE = frozenset({
     "flotilla-address", "flotilla-protocol", "flotilla-transport", "flotilla-paths",
     "flotilla-daemon-api",
-    "flotilla-resources", "flotilla-client", "flotilla-store", "flotilla-store-memory",
+    "flotilla-resources", "flotilla-client", "flotilla-store",
     "flotilla-config", "flotilla-messaging", "flotilla-schema", "flotilla-schema-derive",
     "flotilla-state-machines", "flotilla-agent-connector",
 })
@@ -46,7 +46,7 @@ DISCOVERY_FORBIDDEN = (
 # It never reaches resource types or a store, so connectors stay below the store stack.
 AGENT_CONNECTOR = "flotilla-agent-connector"
 AGENT_CONNECTOR_FORBIDDEN = (
-    "flotilla-resources", "flotilla-store", "flotilla-store-memory",
+    "flotilla-resources", "flotilla-store",
     "flotilla-engine-store", "flotilla-schema-sqlite",
 )
 # #2951 ruling 6: terminal adapters speak terminal values, not resource records.
@@ -108,7 +108,8 @@ DRYDOCK_COMPOSITION = frozenset({"flotilla-daemon", DRYDOCK_IMPLEMENTATION})
 
 # #4412 E: the generic read surface lists kinds whole, so only the surfaces answering generic
 # reads depend on it in production: the resource verbs' handlers and the Aggregator, and the
-# composition root. A controller takes only its kinds' typed ports.
+# composition root. A controller takes only its kinds' typed ports. Testkits serve their engine
+# ports through it as the composition root does.
 READ_SURFACE = "flotilla-read-surface"
 READ_SURFACE_DEPENDENTS = frozenset({"flotilla-projections", "flotilla-executor", "flotilla-core", "flotilla-daemon"})
 
@@ -192,7 +193,7 @@ def violations(metadata):
                               f"({', '.join(sorted(DRYDOCK_COMPOSITION))}) depends on drydock")
         if name != "flotilla-daemon" and DRYDOCK_IMPLEMENTATION in direct:
             errors.append(f"{name}: production dependency on {DRYDOCK_IMPLEMENTATION}; only flotilla-daemon composes drydock")
-        if READ_SURFACE in direct and name not in READ_SURFACE_DEPENDENTS:
+        if READ_SURFACE in direct and name not in READ_SURFACE_DEPENDENTS and not is_testkit(name):
             errors.append(f"{name}: production dependency on {READ_SURFACE}; only the generic read surfaces "
                           f"({', '.join(sorted(READ_SURFACE_DEPENDENTS))}) read through it")
     if "flotilla-client" in packages and "flotilla-core" in packages and reaches("flotilla-client", "flotilla-core"):

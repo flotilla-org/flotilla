@@ -44,9 +44,12 @@ use flotilla_resources::{
     is_prepared_snapshot,
     vessel_records::{environment_vessels, EnvironmentVessel, EnvironmentVessels, VesselWithoutConvoy},
     CredentialGrant, CredentialGrantSpec, CredentialSpec, FulfilmentGrant, FulfilmentKind, Project, ReadWatchEvent, Repository,
-    RepositoryKey, RepositoryTrust, ResourceError, TerminalSession, TerminalSessionPhase, WatchEvent, PLACEMENT_SNAPSHOT_KIND,
+    RepositoryKey, RepositoryTrust, ResourceError, ResourceProvenance, TerminalSession, TerminalSessionPhase, PLACEMENT_SNAPSHOT_KIND,
 };
-use flotilla_store::load_metrics::{attributed, inherit, ControllerLoadMetrics};
+use flotilla_store::{
+    kind_ports::KindListed,
+    load_metrics::{attributed, inherit, ControllerLoadMetrics},
+};
 use futures::{stream, StreamExt};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
@@ -251,12 +254,12 @@ impl CredentialDelivery {
     /// pass, which coalesces everything recorded since the last.
     pub(super) async fn run(mut self, metrics: Arc<flotilla_store::load_metrics::ControllerLoadMetrics>) {
         let mut sources = tokio::task::JoinSet::new();
-        let backend = self.state.daemon.resource_backend();
+        let reads = self.state.daemon.resource_reads();
         // Each source's reads count for delivery.
-        sources.spawn(inherit(watch_sessions(backend.clone(), self.namespace.clone(), Arc::clone(&self.events))));
+        sources.spawn(inherit(watch_sessions(reads.listed(), self.namespace.clone(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_environments(Arc::clone(&self.state), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_named::<Project>(
-            backend.clone(),
+            reads.listed(),
             self.namespace.clone(),
             Arc::clone(&self.events),
             |pending, name| {
@@ -264,20 +267,16 @@ impl CredentialDelivery {
             },
         )));
         sources.spawn(inherit(watch_named::<CredentialSpec>(
-            backend.clone(),
+            reads.listed(),
             self.namespace.clone(),
             Arc::clone(&self.events),
             |pending, _| {
                 pending.definitions = true;
             },
         )));
-        sources.spawn(inherit(watch_grants(backend, Arc::clone(&self.deliveries))));
+        sources.spawn(inherit(watch_grants(reads.listed(), Arc::clone(&self.deliveries))));
         sources.spawn(inherit(watch_bindings(Arc::clone(&self.state), self.namespace.clone(), Arc::clone(&self.events))));
-        sources.spawn(inherit(watch_fulfilment_kinds(
-            self.state.daemon.resource_backend(),
-            self.namespace.clone(),
-            Arc::clone(&self.events),
-        )));
+        sources.spawn(inherit(watch_fulfilment_kinds(reads.listed(), self.namespace.clone(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_image_builds(Arc::clone(&self.state), Arc::clone(&self.events))));
         loop {
             let deadline = self.next_deadline().await;
@@ -413,9 +412,11 @@ impl CredentialDelivery {
         if told == self.told {
             return;
         }
+        let reads = self.state.daemon.resource_reads();
         match reconcile_credential_refresh_attention_in(
             &*self.state.daemon.attentions(),
-            &self.state.daemon.resource_backend(),
+            &*reads.listed::<flotilla_resources::Vessel>(),
+            &*reads.keyed::<flotilla_resources::Convoy>(),
             &self.namespace,
             &failing,
         )
@@ -585,7 +586,7 @@ impl Deliveries {
     /// it, and of the running crews among them, from their convoys' frozen requirements.
     async fn wanted(&self, environments: Option<&BTreeSet<String>>) -> Result<BTreeMap<String, Wanted>, String> {
         let namespace = self.namespace.as_str();
-        let backend = self.state.daemon.resource_backend();
+        let repositories = self.state.daemon.resource_reads().keyed::<Repository>();
         let reads = self.state.daemon.lifecycle_reads();
         let named = environments.cloned();
         let EnvironmentVessels { vessels, without_convoy } =
@@ -605,10 +606,9 @@ impl Deliveries {
             (Vec::new(), BTreeMap::new())
         } else {
             let grants = self.grants().await?;
-            let repositories = backend.including_replicas::<Repository>(namespace);
             let mut repository_trust = BTreeMap::new();
             for key in scoped {
-                match repositories.get(&key.0).await {
+                match repositories.get_read(namespace, &key.0).await {
                     Ok(source) => {
                         let trust = if source.object.spec.is_fork() { RepositoryTrust::Fork } else { RepositoryTrust::Own };
                         repository_trust.insert(key.clone(), trust);
@@ -695,12 +695,11 @@ impl Deliveries {
         Ok(self
             .state
             .daemon
-            .resource_backend()
-            .including_replicas::<CredentialGrant>(&self.namespace)
-            .list()
+            .resource_reads()
+            .listed::<CredentialGrant>()
+            .listed(&self.namespace)
             .await
             .map_err(|error| format!("list credential grants: {error}"))?
-            .items
             .into_iter()
             .map(|grant| (grant.object.metadata.name, grant.object.spec))
             .collect())
@@ -721,12 +720,12 @@ fn joined(results: Vec<Result<(), String>>) -> Result<(), String> {
 /// redelivery of every environment for each. The grants are read whole once each time the watch
 /// opens, as it may have missed changes; each change after is applied by its name. While the
 /// watch is closed none are held, and it is reopened at a capped backoff for as long as it runs.
-async fn watch_grants(backend: flotilla_store::ResourceBackend, deliveries: Arc<Deliveries>) {
+async fn watch_grants(grants: Arc<dyn KindListed<CredentialGrant>>, deliveries: Arc<Deliveries>) {
     let mut failures = 0_u32;
     // The grants as the watch last saw them, so reopening wakes deliveries only for a change.
     let mut seen = deliveries.grants.lock().await.clone();
     loop {
-        match backend.including_replicas::<CredentialGrant>(&deliveries.namespace).watch().await {
+        match grants.watch(&deliveries.namespace).await {
             Ok(mut changes) => {
                 // Opened after the reading below could miss nothing: the watch holds what follows.
                 match deliveries.list_grants().await {
@@ -791,11 +790,11 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
 }
 
 /// Names the environment of each crew session at this home whose environment or phase changed.
-async fn watch_sessions(backend: flotilla_store::ResourceBackend, namespace: String, events: Arc<CredentialEvents>) {
+async fn watch_sessions(sessions: Arc<dyn KindListed<TerminalSession>>, namespace: String, events: Arc<CredentialEvents>) {
     let mut seen = BTreeMap::<String, (String, Option<TerminalSessionPhase>)>::new();
     let mut failures = 0_u32;
     loop {
-        match backend.using::<TerminalSession>(&namespace).watch(flotilla_resources::WatchStart::Now).await {
+        match sessions.watch(&namespace).await {
             Ok(mut changes) => {
                 // A reopened watch may have missed changes: deliver everything again.
                 events.record(|pending| pending.all = true);
@@ -808,13 +807,20 @@ async fn watch_sessions(backend: flotilla_store::ResourceBackend, namespace: Str
                         }
                     };
                     failures = 0;
+                    // Only this home's sessions are crews whose credentials it delivers.
                     let (name, now) = match &change {
-                        WatchEvent::Added(object) | WatchEvent::Modified(object) => (
-                            object.metadata.name.clone(),
-                            Some((object.spec.env_ref.clone(), object.status.as_ref().map(|status| status.phase))),
+                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read)
+                            if !matches!(read.provenance, ResourceProvenance::Local) =>
+                        {
+                            continue;
+                        }
+                        ReadWatchEvent::DeletedByName { provenance, .. } if !matches!(provenance, ResourceProvenance::Local) => continue,
+                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => (
+                            read.object.metadata.name.clone(),
+                            Some((read.object.spec.env_ref.clone(), read.object.status.as_ref().map(|status| status.phase))),
                         ),
-                        WatchEvent::Deleted(object) => (object.metadata.name.clone(), None),
-                        WatchEvent::DeletedByName(tombstone) => (tombstone.name.clone(), None),
+                        ReadWatchEvent::Deleted(read) => (read.object.metadata.name.clone(), None),
+                        ReadWatchEvent::DeletedByName { tombstone, .. } => (tombstone.name.clone(), None),
                     };
                     let before = match &now {
                         Some(now) => seen.insert(name, now.clone()),
@@ -901,21 +907,20 @@ async fn watch_bindings(state: Arc<ControllerRuntimeState>, namespace: String, e
 /// the grants of the kind its work's placement decision chose. Admission's placement snapshots
 /// are never chosen, so no card reads one: a convoy's admission and teardown, which write and
 /// delete its snapshot, wake nothing here.
-async fn watch_fulfilment_kinds(backend: flotilla_store::ResourceBackend, namespace: String, events: Arc<CredentialEvents>) {
+async fn watch_fulfilment_kinds(kinds: Arc<dyn KindListed<FulfilmentKind>>, namespace: String, events: Arc<CredentialEvents>) {
     // Each live kind's grants as last seen; none until the watch first opens and reads them.
     let mut seen: Option<BTreeMap<String, BTreeSet<FulfilmentGrant>>> = None;
     let mut failures = 0_u32;
     loop {
-        match backend.including_replicas::<FulfilmentKind>(&namespace).watch().await {
+        match kinds.watch(&namespace).await {
             Ok(mut changes) => {
                 // Opened before the reading, so the watch holds every change after it. A change
                 // missed while the watch was closed is a kind whose grants differ from those seen.
                 // At the first opening nothing was seen: a card read before it is refreshed by
                 // its kind, which names only the cards already read.
-                match backend.including_replicas::<FulfilmentKind>(&namespace).list().await {
+                match kinds.listed(&namespace).await {
                     Ok(listed) => {
                         let listed: BTreeMap<String, BTreeSet<FulfilmentGrant>> = listed
-                            .items
                             .into_iter()
                             .filter(|kind| !is_prepared_snapshot(&kind.object.metadata.labels, PLACEMENT_SNAPSHOT_KIND))
                             .map(|kind| (kind.object.metadata.name, kind.object.spec.grants))
@@ -1013,14 +1018,14 @@ async fn watch_image_builds(state: Arc<ControllerRuntimeState>, events: Arc<Cred
 
 /// Records each change to an `R`, local or replicated, by its name.
 async fn watch_named<R: flotilla_resources::Resource>(
-    backend: flotilla_store::ResourceBackend,
+    records: Arc<dyn KindListed<R>>,
     namespace: String,
     events: Arc<CredentialEvents>,
     record: fn(&mut Pending, &str),
 ) {
     let mut failures = 0_u32;
     loop {
-        match backend.including_replicas::<R>(&namespace).watch().await {
+        match records.watch(&namespace).await {
             Ok(mut changes) => {
                 while let Some(change) = changes.next().await {
                     match change {

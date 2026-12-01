@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -127,16 +126,15 @@ async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
     });
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"typed-admission-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     daemon.set_provisioning_namespace("flotilla".into()).await;
     daemon
@@ -146,7 +144,7 @@ async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
     for scope in ["team/one", "team/two"] {
         let repository = RepositorySpec::remote(format!("https://github.com/{scope}")).expect("repository");
         let key = repository.key();
-        backend.using::<Repository>("flotilla").create(&test_meta(&key.to_string()), &repository).await.expect("repository");
+        resources.keyed::<Repository>().create("flotilla", &test_meta(&key.to_string()), repository).await.expect("repository");
         keys.push(key);
     }
     let error = daemon.resolve_convoy_change_request(&keys, "main", Some("1")).await.expect_err("no usable observation");
@@ -171,16 +169,15 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
     });
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"batch-observation-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     daemon
         .replace_local_environment_bag_for_test(EnvironmentBag::new().with(EnvironmentAssertion::binary("gh", "/usr/bin/gh")))
@@ -190,7 +187,7 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
         let scheme = if scope == "team/one" { "http" } else { "https" };
         let repository = RepositorySpec::remote(format!("{scheme}://github.com/{scope}")).expect("repository");
         let repository_key = repository.key();
-        backend.using::<Repository>("flotilla").create(&test_meta(&repository_key.to_string()), &repository).await.expect("repository");
+        resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
         for id in ids {
             let mut spec = ConvoySpec::builder()
                 .project_ref("flotilla".into())
@@ -222,12 +219,11 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
     assert_eq!(runner.calls.lock().expect("calls").len(), 2, "one GitHub request per repository for five bound CRs");
 
     let first = &subjects[0];
-    let repository_key = backend
-        .using::<Repository>("flotilla")
-        .list()
+    let repository_key = resources
+        .listed::<Repository>()
+        .local("flotilla")
         .await
         .expect("repositories")
-        .items
         .into_iter()
         .find(|repository| repository.spec.forge().is_some_and(|forge| forge.repository == "team/one"))
         .expect("first repository")
@@ -340,16 +336,15 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         merged: std::sync::atomic::AtomicBool::new(false),
         conflicting: std::sync::atomic::AtomicBool::new(true),
     });
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     daemon
         .replace_local_environment_bag_for_test(EnvironmentBag::new().with(EnvironmentAssertion::binary("gh", "/usr/bin/gh")))
         .expect("gh discovery");
@@ -357,7 +352,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
     daemon.crew.set_turn_delivery_actuator(turns.clone()).await;
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
     let repository_key = repository.key();
-    backend.using::<Repository>("flotilla").create(&test_meta(&repository_key.to_string()), &repository).await.expect("repository");
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
     let ready = flotilla_resources::CrewCompletionExpectation::Condition(flotilla_resources::CompletionCondition::ChangeRequest {
         field_path: ".ready".to_string(),
         operator: flotilla_protocol::LeafOperator::Equal,
@@ -405,7 +400,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         )]),
         vessels: vec![VesselRequirement::builder().name("work".to_string()).crew(vec![coder, bosun]).build()],
     };
-    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
+    let convoys = resources.listed::<ResourceConvoy>();
     let refused = super::support::admit_snapshot(
         &daemon,
         "refused-claim",
@@ -484,7 +479,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         submit().await.expect("submission succeeds");
     }
     assert_eq!(runner.calls.lock().unwrap().len(), calls, "a submission does not poll the forge");
-    let status = convoys.get(&refused).await.unwrap().status.unwrap();
+    let status = convoys.get("flotilla", &refused).await.unwrap().status.unwrap();
     assert!(status.subjects.iter().any(|entry| entry.subject.id == "2200"));
     assert!(status.crew_work["work"]["coder"].completion_refusal.is_none());
     assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
@@ -503,7 +498,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         )
         .await
         .expect("propose retraction");
-    let after = convoys.get(&refused).await.unwrap().status.unwrap();
+    let after = convoys.get("flotilla", &refused).await.unwrap().status.unwrap();
     assert_eq!(flotilla_resources::promises::owned(&after, "work", "coder").iter().find(|p| p.id == promise.id), Some(promise));
     assert!(after.stalled.as_ref().unwrap().evidence.contains("retraction-proposed"));
 }

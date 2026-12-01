@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
@@ -17,7 +18,7 @@ use flotilla_resources::{
     CharterPointer, CharterSource, ConvoyEnsureSpec, FleetDesignation, Project, ProjectRepositoryRole, ProjectSpec, ResourceError,
     FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -116,13 +117,27 @@ fn name(document: &Value) -> Result<&str, String> {
     document.pointer("/metadata/name").and_then(Value::as_str).ok_or_else(|| "charter document missing metadata.name".into())
 }
 
+/// The stored definitions a charter's scope is authorized against: the projects and fleet
+/// designation of each namespace its documents name, and the project image layers.
+pub(crate) struct CharterCatalogReads {
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub image_layers: Arc<dyn KindListed<flotilla_resources::ImageLayer>>,
+}
+
+impl CharterCatalogReads {
+    pub(crate) fn of(reads: &flotilla_read_surface::ResourceReads) -> Self {
+        Self { projects: reads.listed(), designations: reads.keyed(), image_layers: reads.listed() }
+    }
+}
+
 /// Return None when no registration pointer is declared, preserving the legacy
 /// parser's per-document refusals and its original application behavior.
 pub(crate) async fn expand_registered_charters(
     files: &[LoadedManifestFile],
     revision: &str,
     default_namespace: &str,
-    backend: &ResourceBackend,
+    stored: &CharterCatalogReads,
     reader: &dyn CharterReader,
 ) -> Result<Option<Vec<LoadedManifestFile>>, String> {
     let active = files
@@ -177,15 +192,15 @@ pub(crate) async fn expand_registered_charters(
                         ));
                     }
                     if !registration_catalogs.contains_key(scope_ns) {
-                        let mut catalog = backend
-                            .definitions::<Project>(scope_ns)
-                            .list()
+                        let mut catalog = stored
+                            .projects
+                            .definitions(scope_ns)
                             .await
                             .map_err(|error| error.to_string())?
                             .into_iter()
                             .map(|project| (project.metadata.name, project.spec))
                             .collect::<BTreeMap<_, _>>();
-                        match backend.definitions::<FleetDesignation>(scope_ns).get(FLEET_DESIGNATION_NAME).await {
+                        match stored.designations.get(scope_ns, FLEET_DESIGNATION_NAME).await {
                             Ok(fleet) => {
                                 registration_fleets.insert(scope_ns.clone(), fleet.spec.project);
                             }
@@ -287,15 +302,21 @@ pub(crate) async fn expand_registered_charters(
                             .map_err(|error| format!("{source}/{CHARTER_IMAGE_LAYER_PATH}: charter scope `{ns}/{project}`: {error}"))?;
                     // One project, one layer source: the primary repository's
                     // `.flotilla/image/` as well is a within-source clash.
-                    let primaries = backend
-                        .definitions::<flotilla_resources::ImageLayer>(&ns)
-                        .list_selected(flotilla_store::StoreQuery {
-                            labels: BTreeMap::from([(flotilla_resources::MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]),
-                            ..Default::default()
-                        })
+                    let primaries = stored
+                        .image_layers
+                        .query(
+                            &ns,
+                            &flotilla_store::StoreQuery {
+                                labels: BTreeMap::from([(
+                                    flotilla_resources::MANAGED_BY_LABEL.to_string(),
+                                    PROJECT_IMAGE_MANAGER.to_string(),
+                                )]),
+                                ..Default::default()
+                            },
+                        )
                         .await
                         .map_err(|error| error.to_string())?;
-                    for other in primaries {
+                    for other in primaries.into_iter().map(|read| read.object) {
                         let primary = other.metadata.deletion_timestamp.is_none()
                             && other.metadata.labels.get(flotilla_resources::MANAGED_BY_LABEL).map(String::as_str)
                                 == Some(PROJECT_IMAGE_MANAGER)
@@ -369,9 +390,9 @@ pub(crate) async fn expand_registered_charters(
     let mut catalogs = BTreeMap::<String, BTreeMap<String, ProjectSpec>>::new();
     let mut fleets = BTreeMap::new();
     for ns in namespaces {
-        let projects = backend.definitions::<Project>(&ns).list().await.map_err(|error| error.to_string())?;
+        let projects = stored.projects.definitions(&ns).await.map_err(|error| error.to_string())?;
         catalogs.insert(ns.clone(), projects.into_iter().map(|project| (project.metadata.name, project.spec)).collect());
-        match backend.definitions::<FleetDesignation>(&ns).get(FLEET_DESIGNATION_NAME).await {
+        match stored.designations.get(&ns, FLEET_DESIGNATION_NAME).await {
             Ok(fleet) => {
                 fleets.insert(ns, fleet.spec.project);
             }
@@ -692,8 +713,9 @@ mod reference;
 mod tests {
     use std::sync::Mutex;
 
-    use flotilla_provisioning_testkit::EngineBackend;
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{ProjectRepositorySpec, RepositoryKey};
+    use flotilla_store::kind_ports::ApplyMeta;
     use hegel::generators as gs;
 
     use super::*;
@@ -720,8 +742,8 @@ mod tests {
     fn reader(files: BTreeMap<String, String>) -> MemoryReader {
         MemoryReader { files, layer: None, revision: "commit-b".into(), reads: Mutex::default(), layer_reads: Mutex::default() }
     }
-    fn backend() -> EngineBackend {
-        EngineBackend::open("home")
+    fn backend() -> EngineReads {
+        EngineReads::open("home")
     }
 
     // #2777 review: the fetch budget is independent of the document budget,
@@ -775,12 +797,8 @@ mod tests {
     fn inputs(documents: Vec<Value>) -> Vec<LoadedManifestFile> {
         vec![(PathBuf::from("registrations.yaml"), Ok(documents))]
     }
-    async fn expand(
-        documents: Vec<Value>,
-        backend: &ResourceBackend,
-        reader: &dyn CharterReader,
-    ) -> Result<Vec<LoadedManifestFile>, String> {
-        expand_registered_charters(&inputs(documents), "commit-a", "flotilla", backend, reader)
+    async fn expand(documents: Vec<Value>, backend: &EngineReads, reader: &dyn CharterReader) -> Result<Vec<LoadedManifestFile>, String> {
+        expand_registered_charters(&inputs(documents), "commit-a", "flotilla", &CharterCatalogReads::of(backend), reader)
             .await
             .map(|result| result.expect("registered"))
     }
@@ -861,18 +879,21 @@ mod tests {
         )
         .expect("primary layer");
         backend
-            .definitions::<flotilla_resources::ImageLayer>("flotilla")
+            .keyed::<flotilla_resources::ImageLayer>()
             .apply(
-                &flotilla_resources::InputMeta::builder()
-                    .name(primary.resource_name())
-                    .labels(BTreeMap::from([(flotilla_resources::MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]))
-                    // Stamped as the project image writer stamps a layer it materializes.
-                    .annotations(BTreeMap::from([
-                        (flotilla_resources::definition_provenance::MATERIALIZED_PROJECT_ANNOTATION.to_string(), "app".to_string()),
-                        (flotilla_resources::definition_provenance::SOURCE_COMMIT_ANNOTATION.to_string(), "commit-a".to_string()),
-                    ]))
-                    .build(),
-                &primary.into(),
+                "flotilla",
+                ApplyMeta::of(
+                    &flotilla_resources::InputMeta::builder()
+                        .name(primary.resource_name())
+                        .labels(BTreeMap::from([(flotilla_resources::MANAGED_BY_LABEL.to_string(), PROJECT_IMAGE_MANAGER.to_string())]))
+                        // Stamped as the project image writer stamps a layer it materializes.
+                        .annotations(BTreeMap::from([
+                            (flotilla_resources::definition_provenance::MATERIALIZED_PROJECT_ANNOTATION.to_string(), "app".to_string()),
+                            (flotilla_resources::definition_provenance::SOURCE_COMMIT_ANNOTATION.to_string(), "commit-a".to_string()),
+                        ]))
+                        .build(),
+                ),
+                primary.into(),
             )
             .await
             .expect("primary-repository layer");
@@ -890,7 +911,7 @@ mod tests {
     #[tokio::test]
     async fn absent_pointer_keeps_legacy_handling() {
         let files = vec![(PathBuf::from("legacy.yaml"), Err("invalid YAML".into()))];
-        assert!(expand_registered_charters(&files, "legacy", "flotilla", &backend(), &reader(BTreeMap::new()))
+        assert!(expand_registered_charters(&files, "legacy", "flotilla", &CharterCatalogReads::of(&backend()), &reader(BTreeMap::new()))
             .await
             .expect("legacy")
             .is_none());
@@ -952,7 +973,7 @@ mod tests {
             .await
             .expect_err("scope refusal");
             assert!(error.contains("delegated scope `flotilla/app`"), "{error}");
-            assert!(backend.using::<Project>("flotilla").list().await.expect("read").items.is_empty());
+            assert!(backend.listed::<Project>().local("flotilla").await.expect("read").is_empty());
         });
     }
 
@@ -1160,17 +1181,30 @@ mod tests {
             for (name, parent) in &stored {
                 let spec: ProjectSpec = serde_json::from_value(project(name, parent.as_deref(), None)["spec"].clone()).expect("spec");
                 let meta = flotilla_resources::InputMeta::builder().name(name.clone()).build();
-                let _ = backend.definitions::<Project>("flotilla").create(&meta, &spec).await;
+                let _ = backend.keyed::<Project>().create("flotilla", &meta, spec).await;
             }
             if stored_fleet && !stored.is_empty() {
                 let spec = flotilla_resources::FleetDesignationSpec { fleet: None, project: stored[0].0.clone(), image_cache: None };
                 let meta = flotilla_resources::InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
-                let _ = backend.definitions::<FleetDesignation>("flotilla").create(&meta, &spec).await;
+                let _ = backend.keyed::<FleetDesignation>().create("flotilla", &meta, spec).await;
             }
             let files = BTreeMap::from([("child.yaml".into(), serde_json::to_string(&ensure("p1")).expect("encode"))]);
-            let incremental =
-                expand_registered_charters(&inputs(roots.clone()), "commit-a", "flotilla", &backend, &reader(files.clone())).await;
-            let reference = reference::expand_registered_charters(&inputs(roots), "commit-a", "flotilla", &backend, &reader(files)).await;
+            let incremental = expand_registered_charters(
+                &inputs(roots.clone()),
+                "commit-a",
+                "flotilla",
+                &CharterCatalogReads::of(&backend),
+                &reader(files.clone()),
+            )
+            .await;
+            let reference = reference::expand_registered_charters(
+                &inputs(roots),
+                "commit-a",
+                "flotilla",
+                &CharterCatalogReads::of(&backend),
+                &reader(files),
+            )
+            .await;
             assert_eq!(incremental, reference);
         });
     }
@@ -1209,10 +1243,22 @@ mod tests {
         ];
         let mut outcomes = Vec::new();
         for roots in cases {
-            let incremental =
-                expand_registered_charters(&inputs(roots.clone()), "commit-a", "flotilla", &backend(), &reader(BTreeMap::new())).await;
-            let reference =
-                reference::expand_registered_charters(&inputs(roots), "commit-a", "flotilla", &backend(), &reader(BTreeMap::new())).await;
+            let incremental = expand_registered_charters(
+                &inputs(roots.clone()),
+                "commit-a",
+                "flotilla",
+                &CharterCatalogReads::of(&backend()),
+                &reader(BTreeMap::new()),
+            )
+            .await;
+            let reference = reference::expand_registered_charters(
+                &inputs(roots),
+                "commit-a",
+                "flotilla",
+                &CharterCatalogReads::of(&backend()),
+                &reader(BTreeMap::new()),
+            )
+            .await;
             assert_eq!(incremental, reference);
             outcomes.push(incremental.map(|_| ()));
         }
@@ -1316,8 +1362,8 @@ mod tests {
         let backend = backend();
         let foreign: ProjectSpec = serde_json::from_value(project("other", None, None)["spec"].clone()).expect("spec");
         backend
-            .definitions::<Project>("flotilla")
-            .create(&flotilla_resources::InputMeta::builder().name("other".into()).build(), &foreign)
+            .keyed::<Project>()
+            .create("flotilla", &flotilla_resources::InputMeta::builder().name("other".into()).build(), foreign)
             .await
             .expect("foreign Project");
         let stolen = project("other", Some("app"), None);

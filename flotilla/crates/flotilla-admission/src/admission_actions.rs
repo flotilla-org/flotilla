@@ -13,11 +13,8 @@ use flotilla_protocol::PlacementDecision;
 use flotilla_protocol::PrincipalRef;
 use flotilla_resources::normalize_project_spec;
 use flotilla_resources::InputMeta;
-use flotilla_resources::Project;
 use flotilla_resources::ResourceError;
-use flotilla_resources::WorkflowTemplate;
-use flotilla_resources::WriterIdentity;
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::ApplyMeta;
 
 use crate::convoy_admission::normalize_convoy_start_intent;
 use crate::convoy_admission::refuse_live_convoy_in;
@@ -34,11 +31,11 @@ use crate::support::{
 };
 use flotilla_resources::convoy_address::convoy_record_name;
 
-/// Command handlers borrowing admission state and the host repository port.
+/// Command handlers borrowing admission state and the host repository port; the kinds they read
+/// and write are admission's.
 pub struct AdmissionActions<'a> {
     pub port: &'a dyn crate::project_ops::ProjectOperations,
     pub namespace: &'a std::sync::RwLock<String>,
-    pub resource_backend: &'a ResourceBackend,
     pub admission: &'a ConvoyAdmission,
     pub events: flotilla_daemon_api::action_events::ActionEvents<'a>,
 }
@@ -77,7 +74,7 @@ impl AdmissionActions<'_> {
             Some(namespace) => namespace.clone(),
             None => self.provisioning_namespace().await,
         };
-        let result = match flotilla_store::resolve_convoy_record(self.resource_backend, &namespace, name).await {
+        let result = match flotilla_store::resolve_convoy_record(&*self.admission.kinds().convoys, &namespace, name).await {
             Ok(record) => match self.admission.rebind_account(&namespace, &record, role, account.as_deref()).await {
                 Ok(binding) => CommandValue::AccountRebound {
                     convoy: name.clone(),
@@ -187,7 +184,8 @@ impl AdmissionActions<'_> {
             // Use the admission transaction before checking identity or writing
             // adopted checkout resources. A duplicate must have no side effects.
             let admission_guard = self.admission.lock().await;
-            if let Err(message) = refuse_live_convoy_in(self.resource_backend, &namespace, project_ref, &role).await {
+            let kinds = self.admission.kinds();
+            if let Err(message) = refuse_live_convoy_in(&*kinds.convoys, &namespace, project_ref, &role).await {
                 let result = CommandValue::Error { message };
                 self.finish_admission(id, empty_identity, result);
                 return Ok(id);
@@ -201,11 +199,9 @@ impl AdmissionActions<'_> {
                 }
             };
             let name = &record_name;
-            let mut workflow = match self
-                .resource_backend
-                .clone()
-                .including_replicas::<WorkflowTemplate>(&namespace)
-                .get(workflow_ref)
+            let mut workflow = match kinds
+                .workflow_templates
+                .get_read(&namespace, workflow_ref)
                 .await
                 .map(|source| source.object)
                 .map_err(|error| format!("workflow template {workflow_ref}: {error}"))
@@ -216,16 +212,22 @@ impl AdmissionActions<'_> {
                     return Ok(id);
                 }
             };
-            let repositories =
-                match super::project_ops::snapshot_project_repositories_with_backend(self.resource_backend, &namespace, project_ref, None)
-                    .await
-                {
-                    Ok(repositories) => repositories,
-                    Err(message) => {
-                        self.finish_admission(id, empty_identity, CommandValue::Error { message });
-                        return Ok(id);
-                    }
-                };
+            let repositories = match super::project_ops::snapshot_named_project_repositories(
+                &*kinds.projects,
+                &*kinds.repositories,
+                &*kinds.forges,
+                &namespace,
+                project_ref,
+                None,
+            )
+            .await
+            {
+                Ok(repositories) => repositories,
+                Err(message) => {
+                    self.finish_admission(id, empty_identity, CommandValue::Error { message });
+                    return Ok(id);
+                }
+            };
             let mut r#ref = r#ref.clone();
             let adopted_checkout = match adopted_checkout {
                 Some(path) => {
@@ -238,7 +240,7 @@ impl AdmissionActions<'_> {
                         }
                         let git_ref = r#ref.as_deref().unwrap_or(&inspection.checkout.git_ref);
                         let (checkout_ref, spec) = adopted_checkout_spec(
-                            self.resource_backend,
+                            &*kinds.repositories,
                             AdoptedCheckoutRequest::builder()
                                 .namespace(&namespace)
                                 .convoy_name(name)
@@ -284,7 +286,7 @@ impl AdmissionActions<'_> {
                 }
             };
             let credential_result = resolve_and_validate_workflow_credentials(
-                self.resource_backend,
+                &kinds.account_access(),
                 &namespace,
                 Some(project_identity),
                 &repositories,
@@ -297,7 +299,7 @@ impl AdmissionActions<'_> {
                 return Ok(id);
             }
             let provider_workspace_root = match placement.selected.as_ref() {
-                Some(selected) => match crate::support::provider_workspace_root(self.resource_backend, &namespace, selected).await {
+                Some(selected) => match crate::support::provider_workspace_root(&*kinds.hosts, &namespace, selected).await {
                     Ok(root) => root,
                     Err(message) => {
                         self.finish_admission(id, empty_identity, CommandValue::Error { message });
@@ -307,7 +309,7 @@ impl AdmissionActions<'_> {
                 None => None,
             };
             let placement_decision = match placement.selected.as_ref() {
-                Some(selected) => match placement_target_host(self.resource_backend, &namespace, selected).await {
+                Some(selected) => match placement_target_host(&*kinds.hosts, &namespace, selected).await {
                     Ok(target_host) => Some(PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
                         provider_workspace_root,
@@ -388,13 +390,13 @@ impl AdmissionActions<'_> {
                 description: command.description().to_string(),
             });
             let namespace = self.provisioning_namespace().await;
-            // Through the definitions resolver: it creates or updates, and refuses a built-in's
+            // An apply creates or updates the definition, and refuses a built-in's
             // name (#3824 layer 2a) rather than storing a copy the built-in would shadow.
-            let templates = self.resource_backend.definitions::<WorkflowTemplate>(&namespace);
+            let templates = &self.admission.kinds().workflow_templates;
             let result = match parse_and_validate_workflow_template_yaml(spec_yaml) {
                 Ok(spec) => {
                     let meta = InputMeta::builder().name(name.clone()).build();
-                    let outcome = templates.apply(&meta, &spec).await.map(|_| ());
+                    let outcome = templates.apply(&namespace, ApplyMeta::of(&meta), spec).await.map(|_| ());
                     match outcome {
                         Ok(()) => CommandValue::WorkflowTemplateApplied { name: name.clone() },
                         Err(err) => CommandValue::Error { message: err.to_string() },
@@ -439,29 +441,21 @@ impl AdmissionActions<'_> {
                 description: command.description().to_string(),
             });
             let namespace = self.provisioning_namespace().await;
-            let projects = self.resource_backend.clone().definitions::<Project>(&namespace);
+            let projects = &self.admission.kinds().projects;
             let result = match validate_project_name(name).and_then(|_| parse_project_yaml(spec_yaml)) {
                 Ok(spec) => match normalize_project_spec(spec) {
                     Ok(spec) => {
-                        let outcome = match projects.get(name).await {
+                        let outcome = match projects.get(&namespace, name).await {
                             Ok(existing) if is_declaration_backed_project(&existing) => {
                                 Err(format!("project {name} is managed by a declaration; use project refresh to update it"))
                             }
                             Ok(existing) => projects
-                                .apply_as(
-                                    &WriterIdentity::operator().with_source("project-apply"),
-                                    &InputMeta::from(&existing.metadata),
-                                    &spec,
-                                )
+                                .apply(&namespace, ApplyMeta::of(&InputMeta::from(&existing.metadata)), spec)
                                 .await
                                 .map(|_| ())
                                 .map_err(|error| error.to_string()),
                             Err(ResourceError::NotFound { .. }) => projects
-                                .apply_as(
-                                    &WriterIdentity::operator().with_source("project-apply"),
-                                    &InputMeta::builder().name(name.clone()).build(),
-                                    &spec,
-                                )
+                                .apply(&namespace, ApplyMeta::of(&InputMeta::builder().name(name.clone()).build()), spec)
                                 .await
                                 .map(|_| ())
                                 .map_err(|error| error.to_string()),

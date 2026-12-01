@@ -1,4 +1,4 @@
-//! Host's reads and writes through the store's typed paths, served by the engine's records, the
+//! Host's reads and writes through the read surface, served by the engine's records, the
 //! daemon's only path for the kind: they are the only copy, an observation is written only when a
 //! value changes, and a Host reads back with the judgements its readers expect.
 
@@ -17,6 +17,8 @@ use flotilla_provisioning::{
     image_inventory::{ImageInventoryIo, ImageInventoryPublisher},
     stored::host::{HostObservation, HostRecord},
 };
+use flotilla_provisioning_testkit::serve;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, WriteError},
     Clock, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta, ResourceError,
@@ -24,8 +26,6 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Kind, KindCode};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::PausedClock;
 use futures::stream::BoxStream;
 use serde_json::json;
@@ -86,14 +86,15 @@ fn observed(time: DateTime<Utc>, free_space: &str) -> HostStatus {
     }
 }
 
-fn engine(directory: &std::path::Path) -> (Arc<Service>, ResourceBackend) {
+fn engine(directory: &std::path::Path) -> (Arc<Service>, ResourceReads) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"));
     let records = EngineHosts::open(Arc::clone(&service), "kiwi".into(), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(records));
-    (service, backend)
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    serve(&reads, Arc::new(records));
+    (service, reads)
 }
 
 fn last_writer(service: &Service, code: flotilla_schema::KindCode, name: &str) -> Option<String> {
@@ -113,33 +114,31 @@ fn last_writer(service: &Service, code: flotilla_schema::KindCode, name: &str) -
 #[tokio::test(start_paused = true)]
 async fn an_observation_is_written_only_when_a_value_changes() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (service, backend) = engine(directory.path());
-    let hosts = backend.using::<Host>(NS);
-    let host = hosts.create(&InputMeta { name: "kiwi".into(), ..Default::default() }, &HostSpec::default()).await.expect("create");
+    let (service, reads) = engine(directory.path());
+    let hosts = reads.keyed::<Host>();
+    let host = hosts.create(NS, &InputMeta { name: "kiwi".into(), ..Default::default() }, HostSpec::default()).await.expect("create");
 
-    let first = hosts.update_status("kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("first");
+    let first = hosts.set_status(NS, "kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("first");
     assert_eq!(last_writer(&service, <HostObservation as Kind>::CODE, "kiwi").as_deref(), Some("host-observer"));
     let mut version = first.metadata.resource_version.clone();
     for pass in 1..=4 {
-        let again = hosts.update_status("kiwi", &version, &observed(at(30 * pass), "11 GB free")).await.expect("again");
+        let again = hosts.set_status(NS, "kiwi", &version, &observed(at(30 * pass), "11 GB free")).await.expect("again");
         assert_eq!(again.metadata.resource_version, version, "pass {pass} changed nothing recorded, so wrote nothing");
         version = again.metadata.resource_version;
     }
-    let read = hosts.get("kiwi").await.expect("read").status.expect("status");
+    let read = hosts.get(NS, "kiwi").await.expect("read").status.expect("status");
     let free = read.conditions.iter().find(|condition| condition.condition_type == "Capacity/FreeSpace").expect("kept");
     assert_eq!(free.message, "12 GB free", "a condition whose value stands keeps its message");
     assert!(read.conditions.iter().all(|condition| condition.condition_type != "ResourceStore/ReadRetries"), "diagnostics are metrics");
 
     let mut flipped = observed(at(150), "0 GB free");
     flipped.conditions[0].value = ConditionValue::False;
-    let written = hosts.update_status("kiwi", &version, &flipped).await.expect("flipped");
+    let written = hosts.set_status(NS, "kiwi", &version, &flipped).await.expect("flipped");
     assert_ne!(written.metadata.resource_version, version, "a changed value is written");
     let status = written.status.expect("status");
     let free = status.conditions.iter().find(|condition| condition.condition_type == "Capacity/FreeSpace").expect("kept");
     assert_eq!((free.value, free.message.as_str()), (ConditionValue::False, "0 GB free"));
     assert!(!status.ready, "a blocking condition holds readiness");
-
-    assert!(backend.store().list_raw(flotilla_store::ResourceKind::of::<Host>(), NS).await.expect("old rows").items.is_empty());
 }
 
 // Behaviour (#3824 layer 4d): a Host reads back as the old object. Its heartbeat is when its home
@@ -149,11 +148,11 @@ async fn an_observation_is_written_only_when_a_value_changes() {
 #[tokio::test(start_paused = true)]
 async fn a_host_reads_back_with_its_judgements() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (_, backend) = engine(directory.path());
-    let hosts = backend.using::<Host>(NS);
-    let host = hosts.create(&InputMeta { name: "kiwi".into(), ..Default::default() }, &HostSpec::default()).await.expect("create");
+    let (_, reads) = engine(directory.path());
+    let hosts = reads.keyed::<Host>();
+    let host = hosts.create(NS, &InputMeta { name: "kiwi".into(), ..Default::default() }, HostSpec::default()).await.expect("create");
     let before = flotilla_resources::clock::now();
-    let written = hosts.update_status("kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("status");
+    let written = hosts.set_status(NS, "kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("status");
     let status = written.status.expect("status");
     assert!(status.heartbeat_at.is_some_and(|heard| heard >= before), "this home is heard now");
     assert!(status.ready);
@@ -175,8 +174,8 @@ async fn a_host_reads_back_with_its_judgements() {
         connection: HostConnection::SshHost { owning_daemon: "kiwi".into(), destination: "crew@b1".into() },
         ..HostSpec::default()
     };
-    let b1 = hosts.create(&InputMeta { name: "b1".into(), ..Default::default() }, &ssh).await.expect("an SSH host kiwi owns");
-    let b1 = hosts.update_status("b1", &b1.metadata.resource_version, &HostStatus::default()).await.expect("status");
+    let b1 = hosts.create(NS, &InputMeta { name: "b1".into(), ..Default::default() }, ssh).await.expect("an SSH host kiwi owns");
+    let b1 = hosts.set_status(NS, "b1", &b1.metadata.resource_version, &HostStatus::default()).await.expect("status");
     let capabilities = b1.status.expect("status").capabilities;
     assert_eq!((capabilities["ssh_host"].clone(), capabilities["owning_daemon"].clone()), (json!(true), json!("kiwi")));
 }
@@ -198,24 +197,24 @@ fn another_homes_host_is_ready_while_its_home_is_heard() {
 #[tokio::test(start_paused = true)]
 async fn a_host_is_written_only_at_its_home() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (service, backend) = engine(directory.path());
-    let hosts = backend.using::<Host>(NS);
+    let (service, reads) = engine(directory.path());
+    let hosts = reads.keyed::<Host>();
     let meta = |name: &str| InputMeta { name: name.into(), ..Default::default() };
-    let error = hosts.create(&meta("feta"), &HostSpec::default()).await.expect_err("feta's own daemon is its home");
+    let error = hosts.create(NS, &meta("feta"), HostSpec::default()).await.expect_err("feta's own daemon is its home");
     assert!(error.to_string().contains("homed at its own daemon"), "{error}");
     let owned = HostSpec {
         connection: HostConnection::SshHost { owning_daemon: "feta".into(), destination: "crew@b2".into() },
         ..HostSpec::default()
     };
-    let error = hosts.create(&meta("b2"), &owned).await.expect_err("feta owns b2");
+    let error = hosts.create(NS, &meta("b2"), owned).await.expect_err("feta owns b2");
     assert!(error.to_string().contains("owning daemon `feta`"), "{error}");
-    assert!(hosts.update_status("feta", "0", &HostStatus::default()).await.is_err());
+    assert!(hosts.set_status(NS, "feta", "0", &HostStatus::default()).await.is_err());
 
-    let kiwi = hosts.create(&meta("kiwi"), &HostSpec { max_vessels: Some(2), ..HostSpec::default() }).await.expect("kiwi's own");
+    let kiwi = hosts.create(NS, &meta("kiwi"), HostSpec { max_vessels: Some(2), ..HostSpec::default() }).await.expect("kiwi's own");
     assert_eq!(kiwi.spec.max_vessels, Some(2));
     assert_eq!(last_writer(&service, <HostRecord as Kind>::CODE, "kiwi").as_deref(), Some("host-spec"));
-    hosts.delete("kiwi").await.expect("delete");
-    assert!(hosts.get("kiwi").await.is_err());
+    hosts.delete(NS, "kiwi").await.expect("delete");
+    assert!(hosts.get(NS, "kiwi").await.is_err());
 }
 
 // Behaviour (#3824 layer 4d): the daemon's own conditions that block are recorded and judged as
@@ -224,9 +223,9 @@ async fn a_host_is_written_only_at_its_home() {
 #[tokio::test(start_paused = true)]
 async fn the_daemons_blocking_conditions_hold_readiness() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (_, backend) = engine(directory.path());
-    let hosts = backend.using::<Host>(NS);
-    let host = hosts.create(&InputMeta { name: "kiwi".into(), ..Default::default() }, &HostSpec::default()).await.expect("create");
+    let (_, reads) = engine(directory.path());
+    let hosts = reads.keyed::<Host>();
+    let host = hosts.create(NS, &InputMeta { name: "kiwi".into(), ..Default::default() }, HostSpec::default()).await.expect("create");
     let mut version = host.metadata.resource_version;
     for (blocking, forge) in [
         (
@@ -250,7 +249,7 @@ async fn the_daemons_blocking_conditions_hold_readiness() {
     ] {
         let mut status = observed(at(0), "12 GB free");
         status.conditions.push(blocking.clone());
-        let written = hosts.update_status("kiwi", &version, &status).await.expect("status");
+        let written = hosts.set_status(NS, "kiwi", &version, &status).await.expect("status");
         version = written.metadata.resource_version.clone();
         let status = written.status.expect("status");
         assert!(!status.ready, "{} holds readiness", blocking.condition_type);
@@ -352,18 +351,19 @@ impl KindRecords<Host> for SecondWriter {
 }
 
 /// Host `kiwi`, observed once, behind a [`SecondWriter`] not yet armed.
-async fn observed_with_second_writer(directory: &std::path::Path) -> (Arc<SecondWriter>, ResourceBackend, ResourceObject<Host>) {
+async fn observed_with_second_writer(directory: &std::path::Path) -> (Arc<SecondWriter>, ResourceReads, ResourceObject<Host>) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"));
     let inner = Arc::new(EngineHosts::open(service, "kiwi".into(), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"));
     let port = Arc::new(SecondWriter { inner, armed: AtomicBool::new(false), spec: Default::default() });
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_kind::<Host>(port.clone());
-    let hosts = backend.using::<Host>(NS);
-    let host = hosts.create(&InputMeta { name: "kiwi".into(), ..Default::default() }, &HostSpec::default()).await.expect("create");
-    let first = hosts.update_status("kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("first");
-    (port, backend, first)
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    reads.install::<Host>(port.clone());
+    let hosts = reads.keyed::<Host>();
+    let host = hosts.create(NS, &InputMeta { name: "kiwi".into(), ..Default::default() }, HostSpec::default()).await.expect("create");
+    let first = hosts.set_status(NS, "kiwi", &host.metadata.resource_version, &observed(at(0), "12 GB free")).await.expect("first");
+    (port, reads, first)
 }
 
 // Behaviour (two Host writers): a writer that reads a Host and writes its whole status back, as the
@@ -372,16 +372,16 @@ async fn observed_with_second_writer(directory: &std::path::Path) -> (Arc<Second
 #[tokio::test(start_paused = true)]
 async fn a_status_written_back_over_another_writers_patch_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (port, backend, first) = observed_with_second_writer(directory.path()).await;
-    let hosts = backend.using::<Host>(NS);
+    let (port, reads, first) = observed_with_second_writer(directory.path()).await;
+    let hosts = reads.keyed::<Host>();
 
     let mut edited = first.status.clone().expect("status");
     edited.capabilities.insert("image_digests".to_owned(), json!({"docker": ["sha256:b"]}));
     port.armed.store(true, Ordering::SeqCst);
-    let written = hosts.update_status("kiwi", &first.metadata.resource_version, &edited).await;
+    let written = hosts.set_status(NS, "kiwi", &first.metadata.resource_version, &edited).await;
     assert!(!port.armed.load(Ordering::SeqCst), "the second writer wrote between the first's read and its write");
     assert!(matches!(written, Err(ResourceError::Conflict { .. })), "the first writer's stale status is refused: {written:?}");
-    let facts = hosts.get("kiwi").await.expect("read").status.expect("status").fulfilment_facts;
+    let facts = hosts.get(NS, "kiwi").await.expect("read").status.expect("status").fulfilment_facts;
     assert!(facts.contains_key("dummy-crews"), "the second writer's patch stands: {:?}", facts.keys().collect::<Vec<_>>());
 }
 
@@ -391,16 +391,16 @@ async fn a_status_written_back_over_another_writers_patch_is_refused() {
 #[tokio::test(start_paused = true)]
 async fn a_spec_written_back_over_another_writers_edit_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (port, backend, first) = observed_with_second_writer(directory.path()).await;
-    let hosts = backend.using::<Host>(NS);
+    let (port, reads, first) = observed_with_second_writer(directory.path()).await;
+    let hosts = reads.keyed::<Host>();
 
     *port.spec.lock().expect("spec") = Some(HostSpec { display_name: "theirs".into(), ..HostSpec::default() });
     port.armed.store(true, Ordering::SeqCst);
     let ours = HostSpec { display_name: "ours".into(), ..HostSpec::default() };
-    let written = hosts.update(&InputMeta { name: "kiwi".into(), ..Default::default() }, &first.metadata.resource_version, &ours).await;
+    let written = hosts.update(NS, &InputMeta { name: "kiwi".into(), ..Default::default() }, &first.metadata.resource_version, ours).await;
     assert!(!port.armed.load(Ordering::SeqCst), "the second writer wrote between the first's read and its write");
     assert!(matches!(written, Err(ResourceError::Conflict { .. })), "the first writer's stale spec is refused: {written:?}");
-    assert_eq!(hosts.get("kiwi").await.expect("read").spec.display_name, "theirs", "the second writer's spec stands");
+    assert_eq!(hosts.get(NS, "kiwi").await.expect("read").spec.display_name, "theirs", "the second writer's spec stands");
 }
 
 /// One image cache holding `held`.
@@ -418,10 +418,10 @@ impl ImageInventoryIo for Cache {
 #[tokio::test(start_paused = true)]
 async fn the_image_inventory_and_a_fulfilment_fact_written_together_both_stand() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let (port, backend, _) = observed_with_second_writer(directory.path()).await;
+    let (port, reads, _) = observed_with_second_writer(directory.path()).await;
     let inventory = ImageInventoryPublisher::builder()
         .io(Arc::new(Cache(BTreeSet::from(["sha256:c".to_owned()]))))
-        .backend(backend.clone())
+        .hosts(reads.keyed())
         .namespace(NS.into())
         .host("kiwi".into())
         .provider_instance("cache-a".into())
@@ -430,7 +430,7 @@ async fn the_image_inventory_and_a_fulfilment_fact_written_together_both_stand()
     port.armed.store(true, Ordering::SeqCst);
     inventory.refresh().await.expect("the inventory is written");
     assert!(!port.armed.load(Ordering::SeqCst), "the fulfilment fact was written as the inventory was");
-    let status = backend.using::<Host>(NS).get("kiwi").await.expect("read").status.expect("status");
+    let status = reads.keyed::<Host>().get(NS, "kiwi").await.expect("read").status.expect("status");
     assert!(
         status.fulfilment_facts.contains_key("dummy-crews"),
         "the fact stands: {:?}",

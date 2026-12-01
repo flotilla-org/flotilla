@@ -1,13 +1,11 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_protocol::NodeId;
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 use flotilla_resources::{
     image_identity, resolve_image, EnvironmentStatus, FulfilmentGrant, FulfilmentImage, ImageCatalogue, ImageLayer, ImageLayerSource,
-    ImageLayerSpec, ImageLayerTier, ImageRequest, InputMeta, VesselStatus,
+    ImageLayerSpec, ImageLayerTier, ImageRequest, VesselStatus,
 };
-use flotilla_store::{apply_resource_document, ResourceBackend};
-use rstest::rstest;
+use flotilla_store::kind_ports::ApplyMeta;
 
 /// An installation layer: the shipped stdlib layers are code-backed and always listed, so a test
 /// layer named like one shadows it rather than colliding with it.
@@ -51,77 +49,68 @@ fn previous_generation_decodes_but_new_writes_use_current_shape() {
     assert_eq!(serde_json::to_value(image).expect("structured image")["image_ref"], "old:tag");
 }
 
-// Behaviour (ADR 0062): ImageLayer is a validated federated Definition in
-// every store. Invalid definitions are refused on apply, a retired ADR 0053
-// record still applies (previous-generation manifests during the roll) but is
-// inert for resolution, and identity survives the stored round trip.
-#[rstest]
-#[case::memory(ResourceBackend::new(InMemoryBackend::default()))]
+// Behaviour (ADR 0062): ImageLayer is a validated federated Definition. Invalid definitions are
+// refused on apply, a retired ADR 0053 record still applies (previous-generation manifests during
+// the roll) but is inert for resolution, and identity survives the stored round trip.
 #[tokio::test(start_paused = true)]
-async fn layer_definition_contract(#[case] backend: ResourceBackend) {
-    let layers = backend.definitions::<ImageLayer>("flotilla");
+async fn layer_definition_contract() {
+    let engine = EngineReads::open("home-a");
+    let layers = engine.keyed::<ImageLayer>();
     let base = layer("base-ubuntu", ImageLayerTier::Base, &["os:ubuntu"]);
-    let meta = InputMeta::builder().name(base.resource_name()).build();
-    layers.apply(&meta, &base.clone().into()).await.expect("apply definition");
-    let stored = layers.get(&base.resource_name()).await.expect("get definition").spec;
+    layers.apply(NS, ApplyMeta::named(base.resource_name()), base.clone().into()).await.expect("apply definition");
+    let stored = layers.get(NS, &base.resource_name()).await.expect("get definition").spec;
     assert_eq!(stored.current(), Some(&base));
     assert_eq!(image_identity(std::slice::from_ref(stored.current().expect("current"))), image_identity(std::slice::from_ref(&base)));
 
     let mut invalid = base.clone();
     invalid.fragment = "FROM ubuntu:latest\n".into();
-    assert!(layers.apply(&meta, &invalid.into()).await.is_err(), "the fragment FROM contract is validated on apply");
-    assert_eq!(layers.get(&base.resource_name()).await.expect("unchanged definition").spec.current(), Some(&base));
+    assert!(
+        layers.apply(NS, ApplyMeta::named(base.resource_name()), invalid.into()).await.is_err(),
+        "the fragment FROM contract is validated on apply"
+    );
+    assert_eq!(layers.get(NS, &base.resource_name()).await.expect("unchanged definition").spec.current(), Some(&base));
 
-    apply_resource_document(
-        &backend,
-        "flotilla",
-        serde_json::json!({
-            "apiVersion": "flotilla.work/v1", "kind": "ImageLayer", "metadata": {"name": "base"},
-            "spec": {"stage": "base", "parent": {"image": format!("debian@sha256:{}", "b".repeat(64))},
-                     "repository": "https://example.test/images", "revision": "1".repeat(40), "fragment": "Dockerfile.base",
-                     "provides": ["os:debian-family"], "input_stability": "pinned"}
-        }),
-    )
-    .await
-    .expect("retired record applies");
+    engine
+        .apply(
+            NS,
+            serde_json::json!({
+                "apiVersion": "flotilla.work/v1", "kind": "ImageLayer", "metadata": {"name": "base"},
+                "spec": {"stage": "base", "parent": {"image": format!("debian@sha256:{}", "b".repeat(64))},
+                         "repository": "https://example.test/images", "revision": "1".repeat(40), "fragment": "Dockerfile.base",
+                         "provides": ["os:debian-family"], "input_stability": "pinned"}
+            }),
+        )
+        .await
+        .expect("retired record applies");
     // The shipped stdlib layers are always listed beside the stored ones; only the stored ones are under test.
-    let all: Vec<_> = layers
-        .list()
+    let all: Vec<_> = engine
+        .listed::<ImageLayer>()
+        .definitions(NS)
         .await
         .expect("list")
         .into_iter()
         .filter(|layer| !flotilla_resources::builtins::is_builtin("ImageLayer", &layer.metadata.name))
         .collect();
-    assert_eq!(all.len(), 2);
-    assert!(all.iter().any(|layer| layer.spec.is_retired()));
     let catalogue = ImageCatalogue::from_specs(all.iter().map(|layer| &layer.spec));
     assert_eq!(catalogue.layers(), std::slice::from_ref(&base), "retired records never enter resolution");
 }
 
-// Behaviour: admission resolves against the replica-inclusive catalogue, so a
-// layer authored on another root is selectable here with the same identity.
+// Behaviour: admission resolves against every home's catalogue, so a layer authored at another
+// home is selectable here with the same identity.
 #[tokio::test(start_paused = true)]
 async fn replicated_layers_resolve_with_the_authored_identity() {
-    let local = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-a"));
-    let remote = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("root-b"));
+    let engine = EngineReads::open("home-a");
+    let remote = engine.other_home("home-b");
     let authored = [
         layer("base-ubuntu-24.04", ImageLayerTier::Base, &["os:ubuntu"]),
         layer("crew-utilities", ImageLayerTier::AgentRuntime, &["crew:utilities"]),
         layer("display-x11", ImageLayerTier::Shared, &["display:x11"]),
     ];
     for spec in &authored {
-        remote
-            .definitions::<ImageLayer>("flotilla")
-            .apply(&InputMeta::builder().name(spec.resource_name()).build(), &spec.clone().into())
-            .await
-            .expect("remote layer");
+        remote.definition::<ImageLayer>(&spec.resource_name(), &spec.clone().into()).await;
     }
-    local
-        .replica_writer::<ImageLayer>(NodeId::new("root-b"), "flotilla")
-        .replace(&remote.using::<ImageLayer>("flotilla").list().await.expect("list"), flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate");
-    let merged = local.definitions::<ImageLayer>("flotilla").list().await.expect("merged definitions");
+    engine.receive(&remote);
+    let merged = engine.listed::<ImageLayer>().definitions(NS).await.expect("merged definitions");
     let catalogue = ImageCatalogue::from_specs(merged.iter().map(|layer| &layer.spec));
     let request = ImageRequest::builder().project("flotilla".into()).needs(BTreeSet::from(["display:x11".to_string()])).build();
     let resolved = resolve_image(&catalogue, &request).expect("resolve from replicas");

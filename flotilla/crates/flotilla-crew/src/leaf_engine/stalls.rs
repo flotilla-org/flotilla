@@ -178,7 +178,8 @@ impl ReconcilerWake {
         }
         flotilla_store::note_convoy(
             &self.subscriptions.inner.convoy_engine,
-            &self.subscriptions.inner.backend.using::<Convoy>(&convoy.metadata.namespace),
+            &*self.subscriptions.inner.reads.convoys,
+            &convoy.metadata.namespace,
             &convoy.metadata.name,
             &LaunchAttention { attention, expected_crew: &status.crew_work },
         )
@@ -1030,10 +1031,9 @@ impl ReconcilerWake {
         pass: &Pass,
         schedule: &mut StallSchedule,
     ) -> Result<StallInputs, String> {
-        let backend = &self.subscriptions.inner.backend;
         let cell = self.views(namespace).await?;
         let views = cell.get().expect("initialized views");
-        let mut snapshot = flotilla_store::ViewSnapshot::new(backend.local_root().ok());
+        let mut snapshot = flotilla_store::ViewSnapshot::new(Some(self.subscriptions.inner.reads.home.clone()));
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let available_convoys = views.convoys.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let sessions_snapshot = views.sessions.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
@@ -1043,33 +1043,30 @@ impl ReconcilerWake {
             views.forges.definitions().await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         let vessels_list = views.vessels.shared_list().await.map_err(|error| error.to_string())?;
         let messages = self.seat_messages(namespace, convoys, pass, schedule).await?;
-        // Routing helpers retain their public Store-based interface, but all
-        // their reads come from the same request snapshot of the watched kinds.
+        // The cascade reads come from the same request snapshot of the watched kinds.
         views.defaults.insert_snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         views.fleet.insert_snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
-        let read_backend = snapshot.into_backend();
-        let receivers = flotilla_messaging::MessageReceiverSnapshot::load_from_shared_observations(
-            &read_backend,
-            namespace,
-            available_convoys.clone(),
-            sessions_list.clone(),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let cascade = flotilla_store::CascadeSources {
+            projects: snapshot.listed::<flotilla_resources::Project>(),
+            designations: snapshot.keyed::<flotilla_resources::FleetDesignation>(),
+            crew_defaults: snapshot.listed::<flotilla_resources::CrewDefaults>(),
+        };
+        let receivers =
+            flotilla_messaging::MessageReceiverSnapshot::from_shared_observations(available_convoys.clone(), sessions_list.clone());
         // Charter notifications follow the projects, the receivers and the designation.
         if pass.charter {
             let notices = self.subscriptions.message_primitives().charter_notices(namespace);
             flotilla_messaging::reconcile_charter_notifications_with_receivers(
                 notices.as_ref(),
                 self.subscriptions.inner.charter_brief_renderer.as_ref(),
-                &read_backend,
+                &cascade,
                 &receivers,
                 &projects,
             )
             .await
             .map_err(|error| error.to_string())?;
         }
-        let declarations = flotilla_store::CascadeDeclarations::load(&read_backend, namespace).await.map_err(|error| error.to_string())?;
+        let declarations = flotilla_store::CascadeDeclarations::load(&cascade, namespace).await.map_err(|error| error.to_string())?;
         Ok(StallInputs {
             projects,
             available_convoys,
@@ -1185,7 +1182,7 @@ impl ReconcilerWake {
         selected_sessions: &BTreeMap<String, ResourceObject<TerminalSession>>,
     ) -> Result<(), String> {
         let StallTick { namespace, now, .. } = tick;
-        let backend = &self.subscriptions.inner.backend;
+        let reads = &self.subscriptions.inner.reads;
         let mut missing_hooks = Vec::new();
         for session in selected_sessions.values() {
             let agent = self.agent_view(tick, session);
@@ -1204,7 +1201,8 @@ impl ReconcilerWake {
         {
             flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &flotilla_resources::ConvoyStatusPatch::ObserveTurnHookHealth { reason, observed_at: now },
             )
@@ -1224,7 +1222,7 @@ impl ReconcilerWake {
         obligations: &mut Vec<NudgeObligation>,
     ) -> Result<bool, String> {
         let StallTick { namespace, now, .. } = tick;
-        let backend = &self.subscriptions.inner.backend;
+        let reads = &self.subscriptions.inner.reads;
         let working = status
             .stalls
             .iter()
@@ -1244,7 +1242,8 @@ impl ReconcilerWake {
         if status.nudge_obligations != *obligations {
             flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &flotilla_resources::ConvoyStatusPatch::SetNudgeObligations { obligations: std::mem::take(obligations) },
             )
@@ -1254,7 +1253,8 @@ impl ReconcilerWake {
         for seat in &working {
             flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &flotilla_resources::ConvoyStatusPatch::EndStall { seat: owned_seat(Some(*seat)) },
             )
@@ -1705,15 +1705,8 @@ impl ReconcilerWake {
 
     /// Change request `name`'s observation as its copies read now, the most recently confirmed.
     async fn current_change_request(&self, namespace: &str, name: &str) -> Result<Option<flotilla_resources::ChangeRequestStatus>, String> {
-        let copies = self
-            .subscriptions
-            .inner
-            .backend
-            .including_replicas::<flotilla_resources::ChangeRequest>(namespace)
-            .get_all(name)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(copies.items.into_iter().filter_map(|copy| copy.object.status).max_by_key(|status| status.state.observed_at))
+        let copies = self.subscriptions.inner.reads.change_requests.get_all(namespace, name).await.map_err(|error| error.to_string())?;
+        Ok(copies.into_iter().filter_map(|copy| copy.object.status).max_by_key(|status| status.state.observed_at))
     }
 
     /// Judges an observed row from the freshness of its change-request observations.
@@ -2334,7 +2327,7 @@ impl ReconcilerWake {
         };
         let fact = Fact::Stalled { convoy: convoy.metadata.name.clone(), role: role.to_owned() };
         let attention = Attention::new(fact, stall_supervision_brief(convoy, condition), condition.began_at);
-        match self.subscriptions.inner.backend.attentions().raise(namespace, &attention).await {
+        match self.subscriptions.inner.reads.attentions.raise(namespace, &attention).await {
             Ok(()) => {
                 let key = (namespace.to_owned(), convoy.metadata.name.clone());
                 self.subscriptions.inner.operator_told.lock().await.seats.entry(key).or_default().insert(role.to_owned());
@@ -2356,8 +2349,8 @@ impl ReconcilerWake {
         if self.subscriptions.inner.operator_told.lock().await.reseeded.contains(namespace) {
             return reseeded;
         }
-        let backend = &self.subscriptions.inner.backend;
-        let open = match backend.attentions().open(namespace, Some(Sender::StallJudge), None).await {
+        let reads = &self.subscriptions.inner.reads;
+        let open = match reads.attentions.open(namespace, Some(Sender::StallJudge), None).await {
             Ok(open) => open,
             Err(error) => {
                 tracing::warn!(namespace, %error, "told stalls could not be read; reading them again after a while");
@@ -2423,7 +2416,8 @@ impl ReconcilerWake {
             };
             let noted = flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &name,
                 &flotilla_resources::ConvoyStatusPatch::SetStall { condition },
             )
@@ -2453,11 +2447,12 @@ impl ReconcilerWake {
         next: Stalls,
     ) -> Result<(), String> {
         let StallTick { namespace, .. } = tick;
-        let backend = &self.subscriptions.inner.backend;
+        let reads = &self.subscriptions.inner.reads;
         if status.nudge_obligations != obligations {
             flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &flotilla_resources::ConvoyStatusPatch::SetNudgeObligations { obligations },
             )
@@ -2477,7 +2472,8 @@ impl ReconcilerWake {
         for patch in ended.chain(set).collect::<Vec<_>>() {
             let written = flotilla_store::note_convoy(
                 &self.subscriptions.inner.convoy_engine,
-                &backend.clone().using::<Convoy>(namespace),
+                &*reads.convoys,
+                namespace,
                 &convoy.metadata.name,
                 &patch,
             )
@@ -2511,7 +2507,7 @@ impl ReconcilerWake {
         };
         for role in settled {
             let subject = Subject::ConvoyRole { convoy: name.to_owned(), role: role.clone() };
-            match self.subscriptions.inner.backend.attentions().clear(namespace, Sender::StallJudge, &subject).await {
+            match self.subscriptions.inner.reads.attentions.clear(namespace, Sender::StallJudge, &subject).await {
                 Ok(()) => {
                     let mut told = self.subscriptions.inner.operator_told.lock().await;
                     if let Some(roles) = told.seats.get_mut(&key) {

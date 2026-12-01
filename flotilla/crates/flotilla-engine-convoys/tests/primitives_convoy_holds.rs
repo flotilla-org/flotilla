@@ -33,6 +33,7 @@ use flotilla_provisioning::{
         Holder,
     },
 };
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     access_delivery::access_key,
     account_access::{
@@ -69,8 +70,6 @@ use flotilla_state_machines::{
     placement::{Host, Lease, Request},
     Home, Ref, Resource,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const HOME: &str = "home-a";
@@ -297,9 +296,10 @@ async fn each_unreleased_dependent_holds_the_convoy() {
 
     // Messages to a seat, admitted as the seat's sender's are: pending holds; one delivered and
     // settled does not.
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &backend);
+    // The fleet the messages' delivery reads, declared in a store of its own.
+    let definitions = EngineReads::open_in(HOME, NAMESPACE);
+    designate_fleet(&definitions, NAMESPACE).await;
+    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
     let receiver = format!("fleet/{}/work/coder", fixture.launch);
     assert_eq!(messages.primitives().inbox_for(NAMESPACE, &receiver).await.expect("inbox"), fixture.seat());
     for record in ["m-pending", "m-settled"] {
@@ -611,9 +611,10 @@ async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merge
 async fn a_convoys_end_withdraws_the_messages_pending_to_its_seats() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &backend);
+    // The fleet the messages' delivery reads, declared in a store of its own.
+    let definitions = EngineReads::open_in(HOME, NAMESPACE);
+    designate_fleet(&definitions, NAMESPACE).await;
+    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
     let primitives = messages.primitives();
     let seat = format!("fleet/{}/work/coder", fixture.launch);
     let admit = |record: &'static str, sender: String, receiver: String| async move {

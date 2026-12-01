@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::{
     error::ResourceError,
+    kind_ports::KindListed,
     resource::{Resource, ResourceObject},
-    TypedResolver,
 };
 
 /// The objects of one collection as last listed, and the position they were listed at. A reader
@@ -22,41 +22,16 @@ impl<T: Resource> Default for Listed<T> {
 }
 
 impl<T: Resource> Listed<T> {
-    /// `resolver`'s objects, listed again only if its position moved since the last listing.
-    pub async fn read(&mut self, resolver: &TypedResolver<T>) -> Result<Arc<[ResourceObject<T>]>, ResourceError> {
-        let position = resolver.current_position().await?.resource_version;
+    /// This home's own objects of `records`, listed again only if their position moved since the
+    /// last listing.
+    pub async fn read(&mut self, records: &dyn KindListed<T>, namespace: &str) -> Result<Arc<[ResourceObject<T>]>, ResourceError> {
+        let position = records.position().await?;
         if self.position.as_deref() != Some(position.as_str()) {
-            // A list is positioned before it reads, so a change it already holds lists it again
-            // once more, never misses one.
-            let listed = resolver.list().await?;
-            self.items = listed.items.into();
-            self.position = Some(listed.resource_version);
+            // Positioned before the list reads, so a change it already holds lists it again once
+            // more, never misses one.
+            self.items = records.local(namespace).await?.into();
+            self.position = Some(position);
         }
         Ok(Arc::clone(&self.items))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use flotilla_resources::{Host, HostSpec, InputMeta};
-
-    use super::*;
-
-    // Behaviour: an unmoved collection hands back the listing held, without listing again; a
-    // created object moves it, and the next read lists it.
-    #[tokio::test]
-    async fn a_listing_is_read_again_only_once_its_collection_moves() {
-        let backend = crate::test_store::memory_backend();
-        let hosts = backend.using::<Host>("flotilla");
-        let create = |name: &str| InputMeta::builder().name(name.to_string()).build();
-        hosts.create(&create("a"), &HostSpec::default()).await.expect("create a");
-        let mut listed = Listed::default();
-        let first = listed.read(&hosts).await.expect("first read");
-        let again = listed.read(&hosts).await.expect("second read");
-        assert!(Arc::ptr_eq(&first, &again), "an unmoved collection is not listed again");
-        hosts.create(&create("b"), &HostSpec::default()).await.expect("create b");
-        let moved = listed.read(&hosts).await.expect("read after a create");
-        let names: Vec<&str> = moved.iter().map(|host| host.metadata.name.as_str()).collect();
-        assert_eq!(names, ["a", "b"]);
     }
 }

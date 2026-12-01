@@ -1,7 +1,6 @@
 //! Admission scenarios using the shared daemon harness.
 
 use super::*;
-use flotilla_store_memory::InMemoryBackend;
 
 pub async fn two_origins_admit_identical_placements_without_authorship_collision(factory: &dyn EnsureScenarioController) {
     assert_independent_placement_snapshots(factory, false).await;
@@ -21,10 +20,9 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
         }
     }
 
-    let (daemon, backend, clock, temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, clock, temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing governor");
-    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
     let convoy_name = quartermaster(&daemon).await.convoy_ref.expect("governor convoy");
     // Admission froze the governor's workflow; its work's phases are derived from its launches.
     // The governor's work runs in its first launch, which a host reboot loses with its container.
@@ -49,24 +47,9 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     vessels.step(&first, VesselStep::Lost { reason: "Docker container stopped after host reboot".to_string() });
     assert!(daemon.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("checkouts here").is_empty());
     drop(daemon);
-    let restarted = InProcessDaemon::new_with_resource_backend_and_clock(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        backend.clone(),
-        clock.clone(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
-    install_engine(&restarted);
-    restarted
-        .install_convoy_ensure_reconciler(factory.create(
-            restarted.convoy_teardown(),
-            restarted.resource_backend(),
-            restarted.clock_for_scenarios(),
-        ))
-        .await;
+    let restarted = start_daemon(temp.path(), "local", clock.clone()).await;
+    restarted.install_convoy_ensure_reconciler(factory.create(&restarted)).await;
+    let convoys = restarted.resource_reads().listed::<ResourceConvoy>();
 
     // #2875: the replacement waits out the backoff from the loss, rather than relaunching at
     // every pass; then exactly one launch replaces it.
@@ -80,15 +63,15 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     assert!(repeated.requested.is_empty(), "the live replacement is kept");
 
     restarted.reconcile_convoy_ensures_once("flotilla").await.expect("ensure remains steady after restart");
-    assert_eq!(convoys.list().await.expect("convoys").items.len(), 1);
-    assert_ne!(convoys.get(&convoy_name).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Failed);
+    assert_eq!(convoys.local("flotilla").await.expect("convoys").len(), 1);
+    assert_ne!(convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Failed);
 }
 
 pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_boundary(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, clock, _temp) = standing_ensure_fixture(factory).await;
-    let projects = backend.using::<Project>("flotilla");
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
     apply_resource_status_patch(
-        &projects,
+        &*reads.keyed::<Project>(),
+        "flotilla",
         "standing-project",
         &flotilla_resources::ProjectStatusPatch::DeclarationRefused {
             condition: Some(flotilla_resources::DeclarationRefusedCondition {
@@ -127,21 +110,21 @@ pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_
 }
 
 pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_replacing_work(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit initial configuration");
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let first = ensures.get("quartermaster").await.expect("ensure");
+    let ensures = reads.listed::<ConvoyEnsure>();
+    let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let admitted = quartermaster(&daemon).await;
     let running = admitted.convoy_ref.clone().expect("running convoy");
     assert_eq!(admitted.last_failure, None, "the admitted configuration is the declared one");
-    let generation = backend.using::<ResourceConvoy>("flotilla").get(&running).await.expect("running generation");
+    let generation = reads.listed::<ResourceConvoy>().get("flotilla", &running).await.expect("running generation");
     assert!(
         generation.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).is_some(),
         "its generation records the configuration that admitted it"
     );
     let mut changed = first.spec.clone();
     changed.presents_as = Some("project".into());
-    ensures.apply(&InputMeta::from(&first.metadata), &changed).await.expect("change declaration");
+    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), changed.clone()).await.expect("change declaration");
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("observe drift");
     let drifted = quartermaster(&daemon).await;
     assert_eq!(drifted.convoy_ref, admitted.convoy_ref, "running work must remain intact");
@@ -162,15 +145,15 @@ pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_
 }
 
 pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let first = ensures.get("quartermaster").await.expect("ensure");
+    let ensures = reads.listed::<ConvoyEnsure>();
+    let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let old_ref = quartermaster(&daemon).await.convoy_ref.expect("active generation");
     let mut next = first.spec.clone();
     next.presents_as = Some("project".into());
-    ensures.apply(&InputMeta::from(&first.metadata), &next).await.expect("change config");
-    let desired = ensures.get("quartermaster").await.expect("desired ensure");
+    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), next.clone()).await.expect("change config");
+    let desired = ensures.get("flotilla", "quartermaster").await.expect("desired ensure");
     daemon.prepare_ensured_convoy("flotilla", &desired).await.expect("prepare replacement");
     daemon.abandon_convoy_internal("flotilla", &old_ref, "simulate crash after retirement", None).await.expect("retire old work");
     // No successor was committed: the next ordinary passes must recover it.
@@ -184,22 +167,22 @@ pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(
 }
 
 pub async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previous_generation(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let old = ensures.get("quartermaster").await.expect("ensure");
+    let ensures = reads.listed::<ConvoyEnsure>();
+    let old = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let old_ref = quartermaster(&daemon).await.convoy_ref.expect("running convoy");
     let mut next = old.spec.clone();
     next.presents_as = Some("project".into());
-    ensures.apply(&InputMeta::from(&old.metadata), &next).await.expect("desired configuration");
+    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&old.metadata)), next.clone()).await.expect("desired configuration");
     daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("operator rolls drifted ensure");
     let readmitted = quartermaster(&daemon).await;
     let next_ref = readmitted.convoy_ref.expect("replacement convoy");
     assert_ne!(next_ref, old_ref);
     assert_eq!(readmitted.last_failure, None, "the replacement runs the declared configuration");
-    let previous = backend.using::<ResourceConvoy>("flotilla").get(&old_ref).await.expect("retained history");
+    let previous = reads.listed::<ResourceConvoy>().get("flotilla", &old_ref).await.expect("retained history");
     assert_eq!(previous.status.expect("terminal history").phase, ConvoyPhase::Abandoned);
-    let replacement = backend.using::<ResourceConvoy>("flotilla").get(&next_ref).await.expect("replacement");
+    let replacement = reads.listed::<ResourceConvoy>().get("flotilla", &next_ref).await.expect("replacement");
     // A generation is its launch's number: ordered per role, not gapless (#3108).
     assert!(replacement.spec.generation > previous.spec.generation, "the replacement is the newer generation");
     assert_eq!(replacement.metadata.annotations.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
@@ -209,27 +192,27 @@ pub async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previo
     );
     daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("repeated roll is a no-op without drift");
     assert_eq!(quartermaster(&daemon).await.convoy_ref.as_deref(), Some(next_ref.as_str()));
-    assert!(open_attentions(&backend).await.is_empty(), "attention cleared");
+    assert!(open_attentions(&daemon).await.is_empty(), "attention cleared");
 }
 
 pub async fn changed_ensure_driver_waits_for_operator_roll_of_the_running_remote_generation(factory: &dyn EnsureScenarioController) {
-    let (old_driver, _old_backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (old_driver, _old_reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     old_driver.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let (new_driver, new_backend, _new_clock, _new_temp) = standing_ensure_fixture_for(factory, "new-driver", true).await;
+    let (new_driver, new_reads, _new_clock, _new_temp) = standing_ensure_fixture_for(factory, "new-driver", true).await;
     // The old driver's running generation reaches the new driver through the old driver's log.
     flotilla_provisioning_testkit::replicate_home(&old_driver.decided_store(), old_driver.node_id().as_str(), &new_driver.decided_store());
-    let ensures = new_backend.definitions::<ConvoyEnsure>("flotilla");
-    let ensure = ensures.get("quartermaster").await.expect("ensure");
+    let ensures = new_reads.listed::<ConvoyEnsure>();
+    let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let mut next = ensure.spec.clone();
     next.driver_ref = Some(new_driver.local_host_id().expect("new driver's host identity").to_string());
-    ensures.apply(&InputMeta::from(&ensure.metadata), &next).await.expect("declare new driver");
+    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), next.clone()).await.expect("declare new driver");
     new_driver.reconcile_convoy_ensures_once("flotilla").await.expect("observe driver drift");
     new_driver
         .reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
         .await
         .expect("explicit reconcile does not substitute for a roll");
     assert!(
-        new_backend.using::<ResourceConvoy>("flotilla").list().await.expect("local generations").items.is_empty(),
+        new_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local generations").is_empty(),
         "driver drift must not start overlapping work"
     );
     let drift = quartermaster(&new_driver).await.last_failure.expect("drift against the running remote generation");
@@ -237,10 +220,10 @@ pub async fn changed_ensure_driver_waits_for_operator_roll_of_the_running_remote
 }
 
 pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_current_generation(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let first = ensures.get("quartermaster").await.expect("ensure");
+    let ensures = reads.listed::<ConvoyEnsure>();
+    let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy");
     let mut changed = first.spec.clone();
     changed.workflow_ref = "missing-workflow".into();
@@ -252,7 +235,7 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
         model: Some("new-model".into()),
         shape: None,
     }];
-    ensures.apply(&InputMeta::from(&first.metadata), &changed).await.expect("change declaration");
+    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), changed.clone()).await.expect("change declaration");
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("report drift while keeping running work");
     let changes = quartermaster(&daemon).await.last_failure.expect("drift");
     assert!(changes.starts_with("ConfigDrift: "), "{changes}");
@@ -260,13 +243,13 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
         assert!(changes.contains(expected), "missing {expected} in {changes:?}");
     }
     assert!(daemon.roll_convoy_ensure("flotilla", "quartermaster").await.is_err());
-    let current = backend.using::<ResourceConvoy>("flotilla").get(&first_ref).await.expect("original generation remains");
+    let current = reads.listed::<ResourceConvoy>().get("flotilla", &first_ref).await.expect("original generation remains");
     assert!(!current.status.expect("status").phase.is_terminal(), "invalid replacement must not end current work");
-    assert_eq!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("generations").items.len(), 1);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 1);
 }
 
 pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_snapshot(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(
         &daemon,
         vec![flotilla_protocol::AgentOverride {
@@ -278,24 +261,24 @@ pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_sn
     )
     .await;
 
-    let workflow = admitted_standing_workflow(&daemon, &backend).await;
+    let workflow = admitted_standing_workflow(&daemon).await;
     let CrewSource::Agent { selector, .. } = &workflow.vessels[0].crew[0].source else { panic!("governor must remain an agent") };
     assert_eq!(selector.adapter.as_deref(), Some("codex"));
     assert_eq!(selector.model.as_deref(), Some("fable"));
 }
 
 pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_selector(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
 
-    let workflow = admitted_standing_workflow(&daemon, &backend).await;
+    let workflow = admitted_standing_workflow(&daemon).await;
     let CrewSource::Agent { selector, .. } = &workflow.vessels[0].crew[0].source else { panic!("governor must remain an agent") };
     assert_eq!(selector.adapter.as_deref(), Some("codex"));
     assert_eq!(selector.model, None);
 }
 
 pub async fn standing_readmission_writes_a_new_brief_artifact(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
@@ -311,13 +294,13 @@ pub async fn standing_readmission_writes_a_new_brief_artifact(factory: &dyn Ensu
     for (convoy, role, body) in writes.iter() {
         assert_eq!(role, "governor");
         assert!(String::from_utf8_lossy(body).contains(convoy));
-        let admitted = backend.using::<ResourceConvoy>("flotilla").get(convoy).await.expect("admitted convoy");
+        let admitted = reads.listed::<ResourceConvoy>().get("flotilla", convoy).await.expect("admitted convoy");
         assert!(admitted.metadata.annotations.contains_key(BRIEF_ARTIFACTS_ANNOTATION));
     }
 }
 
 pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_briefs(factory: &dyn EnsureScenarioController) {
-    let (daemon, _backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
     let agent = || {
@@ -339,45 +322,32 @@ pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_
 }
 
 pub async fn generation_allocation_sees_live_and_terminal_replicated_convoys(factory: &dyn EnsureScenarioController) {
-    let (daemon, source, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let writer = backend.replica_writer::<ResourceConvoy>(NodeId::new("other-root"), "flotilla");
-    writer
-        .replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source convoys"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate");
-    let error = refuse_live_convoy_in(&backend, "flotilla", "standing-project", "quartermaster")
+    // Another root hears this home's generations through its log.
+    let (other, other_reads, _other_clock, _other_temp) = standing_ensure_fixture_for(factory, "other", false).await;
+    let replicate =
+        || flotilla_provisioning_testkit::replicate_home(&daemon.decided_store(), daemon.node_id().as_str(), &other.decided_store());
+    replicate();
+    let convoys = other_reads.listed::<ResourceConvoy>();
+    let error = refuse_live_convoy_in(&*convoys, "flotilla", "standing-project", "quartermaster")
         .await
         .expect_err("remote live generation blocks admission");
     assert!(error.contains("already exists"), "{error}");
-    assert!(error.contains("as of root other-root, last synced"), "{error}");
-    assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("local reconciliation view").items.is_empty());
+    assert!(error.contains(&format!("as of root {}, last synced", daemon.node_id())), "{error}");
+    assert!(convoys.local("flotilla").await.expect("local reconciliation view").is_empty());
 
     fail_ensured_generation(&daemon).await;
-    writer
-        .replace(&source.using::<ResourceConvoy>("flotilla").list().await.expect("source history"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate terminal history");
+    replicate();
     // The next generation's number is its launch's, reserved at admission.
-    refuse_live_convoy_in(&backend, "flotilla", "standing-project", "quartermaster").await.expect("next generation");
+    refuse_live_convoy_in(&*convoys, "flotilla", "standing-project", "quartermaster").await.expect("next generation");
 }
 
 pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
-    let mut ensure = backend.definitions::<ConvoyEnsure>("flotilla").get("quartermaster").await.expect("ensure");
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let mut ensure = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("ensure");
     ensure.spec.placement_policy = Some("remote-policy".to_string());
-    let absent = factory
-        .dependency_hash(
-            daemon.as_ref(),
-            daemon.convoy_teardown(),
-            daemon.resource_backend(),
-            daemon.clock_for_scenarios(),
-            "flotilla",
-            &ensure,
-        )
-        .await
-        .expect("absent fingerprint");
+    let absent = factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("absent fingerprint");
     // The kind is declared at another root and arrives through its log.
     let mut spec = FulfilmentKindSpec::builder()
         .host_ref("other-host".to_string())
@@ -386,44 +356,21 @@ pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(f
         .build();
     other_home(&daemon, "other-root").kind("remote-policy", &spec).await;
     replicate_other_home(&daemon, "other-root");
-    let present = factory
-        .dependency_hash(
-            daemon.as_ref(),
-            daemon.convoy_teardown(),
-            daemon.resource_backend(),
-            daemon.clock_for_scenarios(),
-            "flotilla",
-            &ensure,
-        )
-        .await
-        .expect("replica fingerprint");
+    let present = factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("replica fingerprint");
     assert_ne!(absent, present, "arrival must invalidate an admission refusal");
     spec.cost_class = flotilla_resources::FulfilmentCostClass::Metered;
     other_home(&daemon, "other-root").kind("remote-policy", &spec).await;
     replicate_other_home(&daemon, "other-root");
-    assert_ne!(
-        present,
-        factory
-            .dependency_hash(
-                daemon.as_ref(),
-                daemon.convoy_teardown(),
-                daemon.resource_backend(),
-                daemon.clock_for_scenarios(),
-                "flotilla",
-                &ensure
-            )
-            .await
-            .expect("changed fingerprint")
-    );
+    assert_ne!(present, factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("changed fingerprint"));
 }
 
 pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
-    let project = backend.using::<Project>("flotilla").get("standing-project").await.expect("local project");
-    let ensure = backend.using::<ConvoyEnsure>("flotilla").get("quartermaster").await.expect("local ensure");
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let project = reads.listed::<Project>().get("flotilla", "standing-project").await.expect("local project");
+    let ensure = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("local ensure");
 
-    backend.using::<ConvoyEnsure>("flotilla").delete("quartermaster").await.expect("remove local ensure");
-    backend.using::<Project>("flotilla").delete("standing-project").await.expect("remove local project");
+    reads.listed::<ConvoyEnsure>().delete("flotilla", "quartermaster").await.expect("remove local ensure");
+    reads.listed::<Project>().delete("flotilla", "standing-project").await.expect("remove local project");
 
     // The Project and the ensure are homed at the remote root and reach this daemon through that home's log.
     other_home(&daemon, "remote-root")
@@ -431,19 +378,19 @@ pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home(fact
         .await;
     project_at_other_home(&daemon, "remote-root", &project).await;
 
-    assert!(backend.definitions::<Project>("flotilla").get("standing-project").await.is_ok(), "replicated project should be visible");
-    assert!(backend.definitions::<ConvoyEnsure>("flotilla").get("quartermaster").await.is_ok(), "replicated ensure should be visible");
+    assert!(reads.listed::<Project>().get("flotilla", "standing-project").await.is_ok(), "replicated project should be visible");
+    assert!(reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.is_ok(), "replicated ensure should be visible");
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("skip remote ensure").is_empty());
-    assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("local convoys").items.is_empty());
+    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
 }
 
 pub async fn unavailable_declared_driver_surfaces_named_admission_conditions_without_fallback(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
-    set_ensure_driver(&backend, "missing-driver").await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    set_ensure_driver(&reads, "missing-driver").await;
     // Whether the driver is known and reachable is read from its Host records by whoever asks; the
     // ensure keeps no condition of it (#3108). No other host admits in its place.
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("unknown driver skip").is_empty());
-    assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items.is_empty());
+    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty());
 
     // Known but unreachable: its daemon published its Host and nothing since.
     flotilla_provisioning_testkit::put_host_at_its_home(
@@ -454,26 +401,26 @@ pub async fn unavailable_declared_driver_surfaces_named_admission_conditions_wit
     )
     .await;
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("unreachable driver skip").is_empty());
-    assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items.is_empty());
+    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty());
     let waiting = quartermaster(&daemon).await;
     assert_eq!((waiting.convoy_ref, waiting.hold, waiting.next_attempt), (None, None, None), "nothing is admitted or held here");
 }
 
 pub async fn orphaned_ensure_reports_its_absent_parent_project(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
-    backend.definitions::<Project>("flotilla").delete("standing-project").await.expect("remove parent project");
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    reads.listed::<Project>().delete("flotilla", "standing-project").await.expect("remove parent project");
 
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("orphaned ensure must remain visible");
     assert_eq!(error, "ConvoyEnsure/quartermaster: parent Project/standing-project is absent");
-    assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("local convoys").items.is_empty());
+    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
 }
 
 pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_missing(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
 
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("admitted generation");
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
+    let convoys = reads.listed::<ResourceConvoy>();
     // On the engine a generation's address labels are derived from its launch, so they cannot
     // be missing; nothing is stored on the ensure (#3108), so its generation is found from its
     // ensured-from annotation alone.
@@ -481,12 +428,12 @@ pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_
         daemon.reconcile_convoy_ensures_once("flotilla").await.expect("its generation runs").is_empty(),
         "a running generation admits no other"
     );
-    assert_eq!(convoys.list().await.expect("convoys").items.len(), 1);
+    assert_eq!(convoys.local("flotilla").await.expect("convoys").len(), 1);
     assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(convoy_ref));
 }
 
 pub async fn foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     // A generation at the ensure's address that no ensure admitted.
     flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
@@ -506,36 +453,34 @@ pub async fn foreign_statusless_generation_at_ensure_address_blocks_admission_wi
 
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("foreign live address must block ensure admission");
     assert!(error.contains("live convoy quartermaster@standing-project already exists outside this ensure"), "{error}");
-    assert_eq!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items.len(), 1);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").len(), 1);
 }
 
 pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_driver_root(factory: &dyn EnsureScenarioController) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"root-b\"\n").expect("daemon config");
-    let target = ResourceBackend::new(InMemoryBackend::default());
     let daemon = InProcessDaemon::new_with_resource_backend(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("root-b"),
-        target.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     install_engine(&daemon);
-    daemon
-        .install_convoy_ensure_reconciler(factory.create(daemon.convoy_teardown(), daemon.resource_backend(), daemon.clock_for_scenarios()))
-        .await;
+    daemon.install_convoy_ensure_reconciler(factory.create(&daemon)).await;
+    let target = daemon.resource_reads();
     let driver_ref = daemon.canonical_local_host_id().expect("root B host identity").to_string();
     target
-        .using::<ResourceHost>("flotilla")
+        .listed::<ResourceHost>()
         .create(
+            "flotilla",
             &test_meta(&driver_ref),
-            &HostSpec { display_name: "root-b".to_string(), connection: Default::default(), ..HostSpec::default() },
+            HostSpec { display_name: "root-b".to_string(), connection: Default::default(), ..HostSpec::default() },
         )
         .await
         .expect("root B host resource");
-    create_host_direct_placement((&*daemon).into(), "host-direct-root-b-vessels", "root-b-vessels").await;
+    create_host_direct_placement(&daemon, "host-direct-root-b-vessels", "root-b-vessels").await;
     create_standing_agent_placement(&daemon).await;
     let repository_spec = RepositorySpec::remote("https://github.com/acme/cross-root").expect("repository spec");
     let repository_key = repository_spec.key();
@@ -549,8 +494,8 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
         )
         .await;
     target
-        .using::<Repository>("flotilla")
-        .create(&test_meta(&repository_key.to_string()), &repository_spec)
+        .listed::<Repository>()
+        .create("flotilla", &test_meta(&repository_key.to_string()), repository_spec.clone())
         .await
         .expect("driver repository without a local status observation");
     root_a
@@ -573,10 +518,11 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
         )
         .await;
     target
-        .using::<WorkflowTemplate>("flotilla")
+        .listed::<WorkflowTemplate>()
         .create(
+            "flotilla",
             &test_meta("cross-root-workflow"),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .vessels(vec![VesselRequirement::builder()
                     .name("work".to_string())
                     .repository_refs(vec![repository_key.clone()])
@@ -613,11 +559,10 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
         vec!["started quartermaster@cross-root-project"]
     );
     let convoy = target
-        .using::<ResourceConvoy>("flotilla")
-        .list()
+        .listed::<ResourceConvoy>()
+        .local("flotilla")
         .await
         .expect("list admitted convoys")
-        .items
         .into_iter()
         .next()
         .expect("admitted convoy on root B");
@@ -641,11 +586,11 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
 }
 
 pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is_superseded(factory: &dyn EnsureScenarioController) {
-    let (daemon, backend, clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("first convoy ref");
-    let convoys = backend.using::<ResourceConvoy>("flotilla");
-    let first = convoys.get(&first_ref).await.expect("first generation");
+    let convoys = reads.listed::<ResourceConvoy>();
+    let first = convoys.get("flotilla", &first_ref).await.expect("first generation");
     let workflow_snapshot_ref =
         first.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).cloned().expect("workflow archive pointer");
 
@@ -661,7 +606,8 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
     // On the engine that write is a note at the convoy's home, which cannot change its phase.
     flotilla_store::note_convoy(
         &daemon.convoy_engine_path(),
-        &convoys,
+        &*convoys,
+        "flotilla",
         &first_ref,
         &controller_patches::roll_up_phase(ConvoyPhase::Active, Some(clock.now()), None),
     )
@@ -675,7 +621,7 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
         vec!["started quartermaster@standing-project"]
     );
 
-    let generations = convoys.list().await.expect("standing generations").items;
+    let generations = convoys.local("flotilla").await.expect("standing generations");
     assert_eq!(generations.len(), 2);
     let abandoned = generations.iter().find(|convoy| convoy.metadata.name == first_ref).expect("abandoned history");
     let abandoned_status = abandoned.status.as_ref().expect("abandoned status");
@@ -690,19 +636,22 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
 pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but_accepts_a_global_builtin(
     factory: &dyn EnsureScenarioController,
 ) {
-    let (daemon, backend, clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
     let own_name = flotilla_charter::ops_entry::materialized_workflow_name("standing-project", "quartermaster");
-    let own = backend.definitions::<WorkflowTemplate>("flotilla").get(&own_name).await.expect("own workflow");
-    backend.definitions::<WorkflowTemplate>("flotilla").delete(&own_name).await.expect("remove own workflow");
-    let repository_key = backend.using::<Repository>("flotilla").list().await.expect("repositories").items[0].spec.key();
-    backend
-        .definitions::<WorkflowTemplate>("flotilla")
+    let own = reads.listed::<WorkflowTemplate>().get("flotilla", &own_name).await.expect("own workflow");
+    reads.listed::<WorkflowTemplate>().delete("flotilla", &own_name).await.expect("remove own workflow");
+    let repository_key = reads.listed::<Repository>().local("flotilla").await.expect("repositories")[0].spec.key();
+    reads
+        .listed::<WorkflowTemplate>()
         .apply(
-            &InputMeta::builder()
-                .name("quartermaster".to_string())
-                .annotations(project_ops_stamps("other-project", &repository_key))
-                .build(),
-            &own.spec,
+            "flotilla",
+            ApplyMeta::of(
+                &InputMeta::builder()
+                    .name("quartermaster".to_string())
+                    .annotations(project_ops_stamps("other-project", &repository_key))
+                    .build(),
+            ),
+            own.spec.clone(),
         )
         .await
         .expect("other project's workflow");
@@ -710,9 +659,9 @@ pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("cross-project bare name must not resolve");
     assert!(error.contains("workflow template quartermaster is materialized by another project"), "unexpected error: {error}");
 
-    backend
-        .definitions::<WorkflowTemplate>("flotilla")
-        .apply(&test_meta("quartermaster"), &own.spec)
+    reads
+        .listed::<WorkflowTemplate>()
+        .apply("flotilla", ApplyMeta::of(&test_meta("quartermaster")), own.spec.clone())
         .await
         .expect("global builtin workflow");
     clock.advance(ChronoDuration::minutes(1));
@@ -723,50 +672,44 @@ pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but
 }
 
 pub async fn off_home_driver_admits_an_ensure_from_replicated_project_definitions(factory: &dyn EnsureScenarioController) {
-    let (_home, home_backend, _clock, _home_temp) = standing_ensure_fixture(factory).await;
+    let (_home, home_reads, _clock, _home_temp) = standing_ensure_fixture(factory).await;
     let driver_temp = tempfile::tempdir().expect("driver tempdir");
     std::fs::write(driver_temp.path().join("daemon.toml"), "machine_id = \"driver-test\"\n").expect("driver config");
-    let driver_backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("driver-root"));
     let driver = InProcessDaemon::new_with_resource_backend(
         Vec::new(),
         Arc::new(ConfigStore::with_base(driver_temp.path())),
         fake_discovery(false),
         HostName::new("driver"),
-        driver_backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     install_engine(&driver);
-    create_host_direct_placement((&*driver).into(), "host-direct-driver-vessels", "driver-vessels").await;
+    let driver_reads = driver.resource_reads();
+    create_host_direct_placement(&driver, "host-direct-driver-vessels", "driver-vessels").await;
     create_standing_agent_placement(&driver).await;
     // The project's definitions are homed at the project's home and reach the driver through its
     // log; the driver observes the repositories itself.
     let home = other_home(&driver, "home-root");
-    for project in home_backend.using::<Project>("flotilla").list().await.expect("home projects").items {
+    for project in home_reads.listed::<Project>().local("flotilla").await.expect("home projects") {
         home.project(&project.metadata.name, &project.metadata.labels, &project.metadata.annotations, &project.spec).await;
     }
-    for workflow in home_backend.using::<WorkflowTemplate>("flotilla").list().await.expect("home workflows").items {
+    for workflow in home_reads.listed::<WorkflowTemplate>().local("flotilla").await.expect("home workflows") {
         home.stamped_definition::<WorkflowTemplate>(&workflow.metadata.name, &workflow.metadata.annotations, &workflow.spec).await;
     }
     replicate_other_home(&driver, "home-root");
-    for repository in home_backend.using::<Repository>("flotilla").list().await.expect("home repositories").items {
-        driver_backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::from(&repository.metadata), &repository.spec)
+    for repository in home_reads.listed::<Repository>().local("flotilla").await.expect("home repositories") {
+        driver_reads
+            .listed::<Repository>()
+            .create("flotilla", &InputMeta::from(&repository.metadata), repository.spec.clone())
             .await
             .expect("driver repository observation");
     }
-    driver
-        .install_convoy_ensure_reconciler(factory.create(driver.convoy_teardown(), driver.resource_backend(), driver.clock_for_scenarios()))
-        .await;
-    let ensure = home_backend.definitions::<ConvoyEnsure>("flotilla").get("quartermaster").await.expect("home ensure");
+    driver.install_convoy_ensure_reconciler(factory.create(&driver)).await;
+    let ensure = home_reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("home ensure");
 
-    factory
-        .start(driver.as_ref(), driver.convoy_teardown(), driver.resource_backend(), driver.clock_for_scenarios(), "flotilla", &ensure)
-        .await
-        .expect("driver admits replicated template");
+    factory.start(&driver, "flotilla", &ensure).await.expect("driver admits replicated template");
 
-    let admitted = driver_backend.using::<ResourceConvoy>("flotilla").list().await.expect("driver convoys").items;
+    let admitted = driver_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("driver convoys");
     assert_eq!(admitted.len(), 1);
     assert_eq!(admitted[0].metadata.labels.get(PROJECT_LABEL).map(String::as_str), Some("standing-project"));
 }
@@ -776,9 +719,9 @@ pub async fn off_home_driver_admits_an_ensure_from_replicated_project_definition
 pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact(factory: &dyn EnsureScenarioController) {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, RoleDefinition};
 
-    let (daemon, backend, _, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _, _temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
-    let projects = backend.definitions::<Project>("flotilla");
+    let projects = reads.listed::<Project>();
     let fleet = ProjectSpec::builder()
         .display_name("Fleet".into())
         .role_definitions(BTreeMap::from([
@@ -793,13 +736,17 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
             ),
         ]))
         .build();
-    projects.apply(&test_meta("fleet"), &fleet).await.expect("fleet");
-    backend
-        .definitions::<FleetDesignation>("flotilla")
-        .apply(&test_meta("fleet"), &FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None })
+    projects.apply("flotilla", ApplyMeta::of(&test_meta("fleet")), fleet.clone()).await.expect("fleet");
+    reads
+        .listed::<FleetDesignation>()
+        .apply(
+            "flotilla",
+            ApplyMeta::of(&test_meta("fleet")),
+            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
+        )
         .await
         .expect("fleet designation");
-    let mut project = projects.get("standing-project").await.expect("project");
+    let mut project = projects.get("flotilla", "standing-project").await.expect("project");
     project.spec.default_workflow_ref.clear();
     project.spec.charter_prose.insert("governor".into(), "Govern the child project from this delivered charter.".into());
     // Declared by its repository's charter at commit charter-2719: a declaration's origin is its
@@ -808,16 +755,19 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
     let repository = project.spec.repositories[0].repo.to_string();
     meta.annotations.insert(flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION.into(), repository);
     meta.annotations.insert(flotilla_charter::project_declaration::BOOTSTRAP_COMMIT_ANNOTATION.into(), "charter-2719".into());
-    projects.apply(&meta, &project.spec).await.expect("local charter");
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let mut ensure = ensures.get("quartermaster").await.expect("presence");
+    projects.apply("flotilla", ApplyMeta::of(&meta), project.spec.clone()).await.expect("local charter");
+    let ensures = reads.listed::<ConvoyEnsure>();
+    let mut ensure = ensures.get("flotilla", "quartermaster").await.expect("presence");
     ensure.spec.workflow_ref.clear();
-    ensures.apply(&InputMeta::from(&ensure.metadata), &ensure.spec).await.expect("presence only workflow");
+    ensures
+        .apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), ensure.spec.clone())
+        .await
+        .expect("presence only workflow");
     let live = daemon.explain_project_internal("standing-project").await.expect("project explain");
     assert_eq!(live["cascade"]["settings"]["roles.governor.brief_template"]["layer"], "project:fleet");
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
-    let frozen = admitted_standing_workflow(&daemon, &backend).await;
+    let frozen = admitted_standing_workflow(&daemon).await;
     let cascade = frozen.cascade.as_ref().expect("frozen defaults");
     assert_eq!(cascade.settings["roles.quartermaster.workflow"].layer, "project:fleet");
     let writes = writer.writes.lock().await;
@@ -830,7 +780,7 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
     let explanation = daemon.explain_convoy_internal(Some("flotilla"), &writes[0].0).await.expect("explain");
     assert_eq!(explanation.cascade.as_ref().expect("cascade")["charter_commit"], "charter-2719");
     project.spec.charter_prose.insert("governor".into(), "Later prose".into());
-    projects.apply(&meta, &project.spec).await.expect("charter change");
+    projects.apply("flotilla", ApplyMeta::of(&meta), project.spec.clone()).await.expect("charter change");
     let explanation = daemon.explain_convoy_internal(Some("flotilla"), &writes[0].0).await.expect("frozen explain");
     assert_eq!(
         explanation.cascade.expect("frozen cascade")["charter"]["governor"],
@@ -881,7 +831,7 @@ pub async fn driverless_ensure_home_case(
     passes: &[usize],
 ) {
     use flotilla_resources::manifest_roots::RootDeclaration;
-    type EnsureFixture = (Arc<InProcessDaemon>, ResourceBackend, Arc<VirtualClock>, tempfile::TempDir);
+    type EnsureFixture = (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir);
     const MANIFEST_STAMPS: [&str; 4] = [
         "flotilla.work/manifest-reconciler-root",
         "flotilla.work/manifest-source",
@@ -895,18 +845,18 @@ pub async fn driverless_ensure_home_case(
     let hosts = [&home, &peer_a, &peer_b];
     // A declaration moves authority away from the original creating host.
     let acting_home = usize::from(declared);
-    let home_backend = &home.1;
-    let acting_backend = &hosts[acting_home].1;
+    let home_reads = &home.1;
+    let acting_reads = &hosts[acting_home].1;
     // One host's log replayed into another's decided store, as replication carries it.
     let replicate = |from: &EnsureFixture, to: &EnsureFixture| {
         flotilla_provisioning_testkit::replicate_home(&from.0.decided_store(), from.0.node_id().as_str(), &to.0.decided_store());
     };
     // Each peer registers its own Project copy before any of the home's records reach it.
-    let project = home_backend.definitions::<Project>("flotilla").get("standing-project").await.expect("home project");
+    let project = home_reads.listed::<Project>().get("flotilla", "standing-project").await.expect("home project");
     for peer in [&peer_a, &peer_b] {
         peer.1
-            .definitions::<Project>("flotilla")
-            .create(&InputMeta::from(&project.metadata), &project.spec)
+            .listed::<Project>()
+            .create("flotilla", &InputMeta::from(&project.metadata), project.spec.clone())
             .await
             .expect("each host registers its own Project copy");
     }
@@ -915,8 +865,8 @@ pub async fn driverless_ensure_home_case(
     if declared {
         replicate(&home, hosts[acting_home]);
     }
-    let ensures = acting_backend.definitions::<ConvoyEnsure>("flotilla");
-    let mut ensure = ensures.get("quartermaster").await.expect("home ensure");
+    let ensures = acting_reads.listed::<ConvoyEnsure>();
+    let mut ensure = ensures.get("flotilla", "quartermaster").await.expect("home ensure");
     if declared {
         let declaration =
             RootDeclaration { host: "feta".into(), path: "/ops".into(), source: "project-map".into(), binding: None, ops: false };
@@ -928,23 +878,23 @@ pub async fn driverless_ensure_home_case(
         meta.annotations.insert("flotilla.work/manifest-revision".into(), "rev-1".into());
         // The root's home writes its copy after the home created the ensure.
         hosts[acting_home].2.advance(chrono::Duration::seconds(1));
-        ensure = ensures.apply(&meta, &ensure.spec).await.expect("declared ensure");
+        ensure = ensures.create("flotilla", &meta, ensure.spec.clone()).await.expect("declared ensure");
         record_declaring_pass(&hosts[acting_home].0).await;
     }
     if refused {
         let mut spec = ensure.spec.clone();
         spec.workflow_ref = "missing-workflow".into();
-        ensures.apply(&InputMeta::from(&ensure.metadata), &spec).await.expect("refused ensure config");
+        ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), spec.clone()).await.expect("refused ensure config");
     }
     if declared {
         replicate(hosts[acting_home], &home);
         replicate(hosts[acting_home], &peer_b);
     }
     for peer in [&peer_a, &peer_b] {
-        let backend = &peer.1;
+        let reads = &peer.1;
         // The home's ensure reaches each peer through the home's log.
         replicate(&home, peer);
-        let copy = backend.definitions::<ConvoyEnsure>("flotilla").get("quartermaster").await.expect("replicated ensure");
+        let copy = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("replicated ensure");
         let mut meta = InputMeta::from(&copy.metadata);
         meta.labels.insert("local-copy".into(), peer.0.node_id().to_string());
         // Udder holds no root, and only the root's home may write manifest stamps: in the declared
@@ -959,18 +909,28 @@ pub async fn driverless_ensure_home_case(
         }
         // Each fixture's clock starts at the same instant: the later copy is written later.
         peer.2.advance(chrono::Duration::seconds(1));
-        backend.definitions::<ConvoyEnsure>("flotilla").apply(&meta, &copy.spec).await.expect("local definition copy does not confer home");
+        // A home writing over its own copy updates it; another home's copy is written beside it.
+        let ensures = reads.keyed::<ConvoyEnsure>();
+        let own = matches!(
+            ensures.get_read("flotilla", "quartermaster").await.map(|read| read.provenance),
+            Ok(flotilla_resources::ResourceProvenance::Local)
+        );
+        let written = match own {
+            true => ensures.apply("flotilla", ApplyMeta::of(&meta), copy.spec.clone()).await,
+            false => ensures.create("flotilla", &meta, copy.spec.clone()).await,
+        };
+        written.expect("local definition copy does not confer home");
     }
     let mut before = Vec::new();
     for host in hosts {
         before.push(
-            serde_json::to_value(host.1.using::<ConvoyEnsure>("flotilla").list().await.expect("local ensures")).expect("encode ensures"),
+            serde_json::to_value(host.1.listed::<ConvoyEnsure>().local("flotilla").await.expect("local ensures")).expect("encode ensures"),
         );
     }
     // Interleave repeated passes with the peers both before and after home.
     // Refusal exercises Events/retry/stall; success exercises actual admission.
     for &index in passes {
-        let (daemon, backend, _, _) = hosts[index];
+        let (daemon, reads, _, _) = hosts[index];
         let result = daemon.reconcile_convoy_ensures_once("flotilla").await;
         if index == acting_home {
             // A manifest-declared ensure holds no source commit, so it never admits, on the fleet
@@ -985,12 +945,12 @@ pub async fn driverless_ensure_home_case(
         }
         assert!(result.expect("non-home has no stall").is_empty());
         assert_eq!(
-            serde_json::to_value(backend.using::<ConvoyEnsure>("flotilla").list().await.expect("local ensures")).expect("encode ensures"),
+            serde_json::to_value(reads.listed::<ConvoyEnsure>().local("flotilla").await.expect("local ensures")).expect("encode ensures"),
             before[index],
             "non-home writes no status or retry state"
         );
-        assert!(open_attentions(backend).await.is_empty(), "non-home raises no stall");
-        assert!(backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items.is_empty(), "non-home never admits");
+        assert!(open_attentions(daemon).await.is_empty(), "non-home raises no stall");
+        assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty(), "non-home never admits");
     }
     if refused || declared {
         // The refusal note is held in memory by the home that attempted admission (#3108).
@@ -999,7 +959,7 @@ pub async fn driverless_ensure_home_case(
             assert_eq!(reading.next_attempt.is_some(), index == acting_home, "only home attempts refused admission: host {index}");
         }
     } else {
-        assert_eq!(acting_backend.using::<ResourceConvoy>("flotilla").list().await.expect("home convoys").items.len(), 1);
+        assert_eq!(acting_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("home convoys").len(), 1);
     }
 }
 
@@ -1045,12 +1005,12 @@ pub async fn a_declared_copy_owns_a_driverless_ensure_until_deleted(factory: &dy
     let replicate = |from: &InProcessDaemon, to: &InProcessDaemon| {
         flotilla_provisioning_testkit::replicate_home(&from.decided_store(), from.node_id().as_str(), &to.decided_store());
     };
-    let convoys = |backend: &ResourceBackend| backend.clone().using::<ResourceConvoy>("flotilla");
-    let project = kiwi.1.definitions::<Project>("flotilla").get("standing-project").await.expect("kiwi project");
+    let convoys = |reads: &ResourceReads| reads.listed::<ResourceConvoy>();
+    let project = kiwi.1.listed::<Project>().get("flotilla", "standing-project").await.expect("kiwi project");
     for peer in [&feta, &udder] {
         peer.1
-            .definitions::<Project>("flotilla")
-            .create(&InputMeta::from(&project.metadata), &project.spec)
+            .listed::<Project>()
+            .create("flotilla", &InputMeta::from(&project.metadata), project.spec.clone())
             .await
             .expect("each peer's Project copy");
         replicate(&kiwi.0, &peer.0);
@@ -1058,15 +1018,15 @@ pub async fn a_declared_copy_owns_a_driverless_ensure_until_deleted(factory: &dy
 
     let declaration = RootDeclaration { host: "feta".into(), path: "/ops".into(), source: "project-map".into(), binding: None, ops: false };
     feta.0.manifest_roots().declare("flotilla", "declaring-root", declaration).await.expect("declaring root");
-    let ensures = feta.1.definitions::<ConvoyEnsure>("flotilla");
-    let original = ensures.get("quartermaster").await.expect("kiwi's ensure at feta");
+    let ensures = feta.1.listed::<ConvoyEnsure>();
+    let original = ensures.get("flotilla", "quartermaster").await.expect("kiwi's ensure at feta");
     let mut meta = InputMeta::from(&original.metadata);
     meta.annotations.insert("flotilla.work/manifest-reconciler-root".into(), "declaring-root".into());
     meta.annotations.insert("flotilla.work/manifest-source".into(), "project-map".into());
     meta.annotations.insert("flotilla.work/manifest-path".into(), "ensures/quartermaster.yaml".into());
     meta.annotations.insert("flotilla.work/manifest-revision".into(), "rev-1".into());
     feta.2.advance(chrono::Duration::seconds(1));
-    ensures.apply(&meta, &original.spec).await.expect("declared ensure");
+    ensures.create("flotilla", &meta, original.spec.clone()).await.expect("declared ensure");
     record_declaring_pass(&feta.0).await;
     replicate(&feta.0, &kiwi.0);
     replicate(&feta.0, &udder.0);
@@ -1075,19 +1035,19 @@ pub async fn a_declared_copy_owns_a_driverless_ensure_until_deleted(factory: &dy
     for (name, host) in [("kiwi", &kiwi), ("udder", &udder)] {
         assert_eq!(host.0.reconcile_convoy_ensures_once("flotilla").await, Ok(Vec::new()), "{name} does not act");
         assert!(quartermaster(&host.0).await.next_attempt.is_none(), "{name} attempts nothing beside a declaration");
-        assert!(convoys(&host.1).list().await.expect("convoys").items.is_empty(), "{name} never admits beside a declaration");
+        assert!(convoys(&host.1).local("flotilla").await.expect("convoys").is_empty(), "{name} never admits beside a declaration");
     }
     let refusal = feta.0.reconcile_convoy_ensures_once("flotilla").await;
     assert!(refusal.as_ref().is_err_and(|error| error.contains("no source commit provenance")), "the root's home attempts: {refusal:?}");
     assert!(quartermaster(&feta.0).await.next_attempt.is_some(), "the root's home holds its refusal note");
 
-    ensures.delete("quartermaster").await.expect("the declaration goes away");
+    ensures.delete("flotilla", "quartermaster").await.expect("the declaration goes away");
     replicate(&feta.0, &kiwi.0);
     replicate(&feta.0, &udder.0);
     kiwi.0.reconcile_convoy_ensures_once("flotilla").await.expect("kiwi admits");
-    assert_eq!(convoys(&kiwi.1).list().await.expect("kiwi convoys").items.len(), 1, "the earliest undeclared copy acts again");
+    assert_eq!(convoys(&kiwi.1).local("flotilla").await.expect("kiwi convoys").len(), 1, "the earliest undeclared copy acts again");
     for (name, host) in [("feta", &feta), ("udder", &udder)] {
         assert_eq!(host.0.reconcile_convoy_ensures_once("flotilla").await, Ok(Vec::new()), "{name} does not act");
-        assert!(convoys(&host.1).list().await.expect("convoys").items.is_empty(), "{name} never admits");
+        assert!(convoys(&host.1).local("flotilla").await.expect("convoys").is_empty(), "{name} never admits");
     }
 }

@@ -12,7 +12,7 @@ use flotilla_admission::dispatch_missions::MissionSourceSnapshot;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{
     issue_query::{IssueQuery, READY_ISSUE_LABEL},
-    DispatchIssueFacts, Issue, IssueRef, IssueState,
+    DispatchIssueFacts, Issue, IssueRef, IssueState, NodeId,
 };
 use flotilla_resources::{
     convoy_records::ConvoyChange, lifecycle_reads::LifecycleReads, pinned_workflow_ref, Clock, Convoy, DispatchPolicy,
@@ -21,8 +21,8 @@ use flotilla_resources::{
 };
 use flotilla_store::{
     apply_status_patch,
+    kind_ports::KindListed,
     load_metrics::{DispatchWait, HistogramSnapshot, LatencyHistogram},
-    ResourceBackend,
 };
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tracing::{info, warn};
@@ -195,8 +195,16 @@ pub(crate) struct ReconcilePass {
     pub next_due: Option<DateTime<Utc>>,
 }
 
+/// The kinds the dispatch reconciler reads whole: each pass reads every Project, and a convoy
+/// inventory is listed once and then followed by name.
+pub(crate) struct DispatchReads {
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub convoys: Arc<dyn KindListed<Convoy>>,
+}
+
 pub(crate) struct DispatchReconciler {
-    backend: ResourceBackend,
+    kinds: DispatchReads,
+    home: NodeId,
     namespace: String,
     issues: Arc<dyn DispatchIssueSource>,
     reads: Arc<dyn LifecycleReads>,
@@ -206,16 +214,19 @@ pub(crate) struct DispatchReconciler {
 }
 
 impl DispatchReconciler {
-    /// A reconciler for `namespace`'s Projects, following the convoys' changes through `reads`.
+    /// A reconciler for `namespace`'s Projects homed at `home`, following the convoys' changes
+    /// through `reads`.
     pub(crate) fn new(
-        backend: ResourceBackend,
+        kinds: DispatchReads,
+        home: NodeId,
         namespace: impl Into<String>,
         issues: Arc<dyn DispatchIssueSource>,
         reads: Arc<dyn LifecycleReads>,
     ) -> Self {
         let namespace = namespace.into();
         Self {
-            backend,
+            kinds,
+            home,
             namespace,
             issues,
             reads,
@@ -239,7 +250,7 @@ impl DispatchReconciler {
 
     #[tracing::instrument(name = "dispatch_reconciler", skip_all)]
     pub(crate) async fn reconcile_once(&self) -> Result<ReconcilePass, String> {
-        let projects = self.backend.clone().using::<Project>(&self.namespace).list().await.map_err(|error| error.to_string())?;
+        let projects = self.kinds.projects.local(&self.namespace).await.map_err(|error| error.to_string())?;
         let mut mission = self.mission.lock().await;
         let before = (mission.boards.rebuilds(), mission.boards.updated_issues(), mission.occupancy_rebuilds, mission.convoy_lists);
         // An unavailable convoy inventory conservatively pauses enabled Projects.
@@ -248,11 +259,9 @@ impl DispatchReconciler {
         for convoy in mission.convoys.values() {
             project_convoys.entry(convoy.spec.project_ref.clone()).or_default().push(convoy.clone());
         }
-        let local = self.backend.local_root().map_err(|e| e.to_string())?;
+        let local = &self.home;
         let mut homes = BTreeMap::new();
-        for record in
-            self.backend.including_replicas::<Project>(&self.namespace).list_replica_sources().await.map_err(|e| e.to_string())?.items
-        {
+        for record in self.kinds.projects.sources(&self.namespace).await.map_err(|e| e.to_string())? {
             let root = match record.provenance {
                 flotilla_resources::ResourceProvenance::Local => local.clone(),
                 flotilla_resources::ResourceProvenance::Replica { origin_root, .. } => origin_root,
@@ -262,9 +271,8 @@ impl DispatchReconciler {
             *entry = candidate.min(entry.clone());
         }
         let projects = projects
-            .items
             .into_iter()
-            .filter(|project| homes.get(&project.metadata.name).is_some_and(|(_, root)| root == &local))
+            .filter(|project| homes.get(&project.metadata.name).is_some_and(|(_, root)| root == local))
             .collect::<Vec<_>>();
         let enabled = projects
             .iter()
@@ -347,7 +355,8 @@ impl DispatchReconciler {
             return Ok(());
         }
         apply_status_patch(
-            &self.backend.clone().using::<Project>(&self.namespace),
+            &*self.kinds.projects,
+            &self.namespace,
             &project.metadata.name,
             &ProjectStatusPatch::DispatchQueueError { message },
         )
@@ -473,7 +482,8 @@ impl DispatchReconciler {
         let dispatches_observed = self.observe_dispatches(project, previous_queue, &live);
         if project.status.as_ref().is_some_and(|status| status.dispatch_queue_error.is_some()) {
             apply_status_patch(
-                &self.backend.clone().using::<Project>(&self.namespace),
+                &*self.kinds.projects,
+                &self.namespace,
                 &project.metadata.name,
                 &ProjectStatusPatch::DispatchQueueError { message: None },
             )
@@ -493,15 +503,15 @@ impl DispatchReconciler {
     }
 
     async fn refresh_convoys(&self, state: &mut MissionState) -> Result<(), String> {
-        let resolver = self.backend.including_replicas::<Convoy>(&self.namespace);
+        let convoys = &self.kinds.convoys;
         loop {
             if state.watch.is_none() {
                 // Follow before listing: racing writes appear in either or both.
                 let watch = self.reads.convoys()?.changes();
-                let listed = resolver.list().await.map_err(|e| e.to_string())?;
+                let listed = convoys.listed(&self.namespace).await.map_err(|e| e.to_string())?;
                 state.convoy_lists += 1;
                 state.convoys.clear();
-                for record in listed.items {
+                for record in listed {
                     state.convoys.entry(record.object.metadata.name.clone()).or_insert_with(|| Arc::new(record.object));
                 }
                 state.occupancy.clear();
@@ -523,7 +533,7 @@ impl DispatchReconciler {
             };
             // Re-read only the changed name to preserve local-over-replica precedence and reveal a
             // replica when its local copy is removed.
-            let object = match resolver.get(&name).await {
+            let object = match convoys.get_read(&self.namespace, &name).await {
                 Ok(record) => Some(record.object),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => {
@@ -590,7 +600,8 @@ impl DispatchReconciler {
             return Ok(());
         }
         apply_status_patch(
-            &self.backend.clone().using::<Project>(&project.metadata.namespace),
+            &*self.kinds.projects,
+            &project.metadata.namespace,
             &project.metadata.name,
             &ProjectStatusPatch::ReplaceDispatchQueue { queue, attention },
         )
@@ -760,6 +771,14 @@ mod tests {
         }
     }
 
+    fn projects(home: &EngineHome) -> Arc<dyn KindListed<Project>> {
+        home.reads().listed()
+    }
+
+    fn dispatch_reads(home: &EngineHome) -> DispatchReads {
+        DispatchReads { projects: home.reads().listed(), convoys: home.reads().listed() }
+    }
+
     fn source() -> IssueSource {
         IssueSource { service: "https://github.com".to_string(), scope: "acme/widgets".to_string() }
     }
@@ -838,12 +857,11 @@ mod tests {
         policy: DispatchPolicy,
     ) -> (EngineHome, Arc<FakeIssues>, Arc<VirtualClock>, DispatchReconciler) {
         let backend = EngineHome::open_in("dispatch-home", NAMESPACE);
-        backend
-            .clone()
-            .using::<Project>(NAMESPACE)
+        projects(&backend)
             .create(
+                NAMESPACE,
                 &InputMeta::builder().name("widgets".to_string()).build(),
-                &ProjectSpec {
+                ProjectSpec {
                     image: None,
                     charter: None,
                     role_definitions: BTreeMap::new(),
@@ -885,7 +903,8 @@ mod tests {
         });
         let clock = Arc::new(VirtualClock::new("2026-08-04T12:00:00Z".parse().expect("clock timestamp")));
         let reconciler = DispatchReconciler::new(
-            backend.backend().clone(),
+            dispatch_reads(&backend),
+            NodeId::new("dispatch-home"),
             NAMESPACE,
             Arc::clone(&issues) as Arc<dyn DispatchIssueSource>,
             Arc::clone(backend.convoys.reads()),
@@ -900,16 +919,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn pass_inventories_and_convoy_deltas_have_bounded_work() {
         let (backend, issues, clock, reconciler) = harness(vec![issue("1", &["ready"], None, IssueState::Open)], vec![], policy(60)).await;
-        let spec = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").spec;
+        let spec = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").spec;
         for id in 0..12 {
-            backend
-                .using::<Project>(NAMESPACE)
-                .create(&InputMeta::builder().name(format!("overlap-{id}")).build(), &spec)
+            projects(&backend)
+                .create(NAMESPACE, &InputMeta::builder().name(format!("overlap-{id}")).build(), spec.clone())
                 .await
                 .expect("overlap");
         }
         assert_eq!(reconciler.reconcile_once().await.expect("initial pass").queued, 13);
-        let initial = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue[0]
+        let initial = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue[0]
             .ready_observed_at;
         clock.advance(Duration::seconds(120));
         assert_eq!(reconciler.reconcile_once().await.expect("unchanged pass").queued, 13);
@@ -924,13 +942,13 @@ mod tests {
         // A launch's project is fixed at its admission and a launch is never deleted (#3108): a
         // move is one launch ending and another admitted on the destination, and an update is a
         // landing. Once retirement lands, a retire step here counts one more occupancy update.
-        let mut wake = backend.including_replicas::<Convoy>(NAMESPACE).watch().await.expect("watch convoys");
+        let mut wake = backend.reads().listed::<Convoy>().watch(NAMESPACE).await.expect("watch convoys");
         let on = |project: &str| ConvoySpec::builder().workflow_ref("implement".into()).project_ref(project.into()).build();
         let watched = backend.admit("watched", on("widgets"), single_agent("coder")).await;
         told_of(&mut wake, &watched, false).await;
         reconciler.reconcile_once().await.expect("add pass");
         assert_eq!(reconciler.mission.lock().await.occupancy_rebuilds, 14);
-        let widgets = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("widgets").status.expect("status");
+        let widgets = projects(&backend).get(NAMESPACE, "widgets").await.expect("widgets").status.expect("status");
         assert_eq!(widgets.dispatch_queue[0].score.as_ref().expect("score").project_active_crews, 1);
         let ended = backend.convoy(&watched).await;
         backend.convoys.path().abandon(&ended, "operator", "abandoned").await.expect("end the launch");
@@ -939,8 +957,8 @@ mod tests {
         told_of(&mut wake, &moved, false).await;
         reconciler.reconcile_once().await.expect("move pass");
         assert_eq!(reconciler.mission.lock().await.occupancy_rebuilds, 16, "old and new scopes each update once");
-        let widgets = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("widgets").status.expect("status");
-        let moved_project = backend.using::<Project>(NAMESPACE).get("overlap-0").await.expect("destination").status.expect("status");
+        let widgets = projects(&backend).get(NAMESPACE, "widgets").await.expect("widgets").status.expect("status");
+        let moved_project = projects(&backend).get(NAMESPACE, "overlap-0").await.expect("destination").status.expect("status");
         assert_eq!(widgets.dispatch_queue[0].score.as_ref().expect("score").project_active_crews, 0);
         assert_eq!(moved_project.dispatch_queue[0].score.as_ref().expect("score").project_active_crews, 1);
         flotilla_engine_convoys_testkit::land(&backend.convoys.path(), &backend.convoy(&moved).await).await;
@@ -956,14 +974,14 @@ mod tests {
         // real in-memory resource inventory; no live fleet is involved.
         reconciler.mission.lock().await.watch = Some(broadcast::channel(1).1);
         assert_eq!(reconciler.reconcile_once().await.expect("scoped watch error").project_errors, 13);
-        let unavailable = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let unavailable = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert!(unavailable.dispatch_queue_error.is_some());
         assert_eq!(unavailable.dispatch_queue[0].ready_observed_at, initial);
         reconciler.reconcile_once().await.expect("watch recovery");
         assert_eq!(reconciler.mission.lock().await.convoy_lists, 2);
         *issues.failing_collection.lock().expect("collection failure") = true;
         assert_eq!(reconciler.reconcile_once().await.expect("source inventory outage").project_errors, 13);
-        let unavailable = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let unavailable = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert!(unavailable.dispatch_queue_error.as_ref().expect("error").contains("source inventory unavailable"));
         assert_eq!(unavailable.dispatch_queue[0].ready_observed_at, initial);
         *issues.failing_collection.lock().expect("collection failure") = false;
@@ -973,10 +991,10 @@ mod tests {
         assert_eq!(failed.queued, 12);
         issues.failing_projects.lock().expect("failures").clear();
         reconciler.reconcile_once().await.expect("source recovery");
-        let status = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let status = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(status.dispatch_queue[0].ready_observed_at, initial);
         assert!(status.dispatch_queue_attention.is_some());
-        let recovered = backend.using::<Project>(NAMESPACE).get("overlap-0").await.expect("recovered project").status.expect("status");
+        let recovered = projects(&backend).get(NAMESPACE, "overlap-0").await.expect("recovered project").status.expect("status");
         assert_eq!(recovered.dispatch_queue[0].ready_observed_at, initial);
         assert!(recovered.dispatch_queue_error.is_none());
     }
@@ -986,16 +1004,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn project_home_is_the_only_dispatch_reconciler() {
         let (home, issues, _, reconciler) = harness(vec![issue("1", &["ready"], None, IssueState::Open)], Vec::new(), policy(3600)).await;
-        let project = home.using::<Project>(NAMESPACE).get("widgets").await.unwrap();
+        let project = projects(&home).get(NAMESPACE, "widgets").await.unwrap();
         for root in ["second-reconciler", "third-reconciler"] {
             let other = EngineHome::open_in(root, NAMESPACE);
             home.replicate_to(&other);
-            let replicated = other.including_replicas::<Project>(NAMESPACE).get("widgets").await.unwrap();
+            let replicated = projects(&other).get_read(NAMESPACE, "widgets").await.unwrap();
             assert_eq!(replicated.object.spec, project.spec, "the home's Project replicated");
-            let pass = DispatchReconciler::new(other.backend().clone(), NAMESPACE, issues.clone(), Arc::clone(other.convoys.reads()))
-                .reconcile_once()
-                .await
-                .unwrap();
+            let pass = DispatchReconciler::new(
+                dispatch_reads(&other),
+                NodeId::new(root),
+                NAMESPACE,
+                issues.clone(),
+                Arc::clone(other.convoys.reads()),
+            )
+            .reconcile_once()
+            .await
+            .unwrap();
             assert_eq!(pass, ReconcilePass::default());
             assert_eq!(*issues.ready_calls.lock().unwrap(), 0);
         }
@@ -1039,11 +1063,11 @@ mod tests {
             .blocked_by(vec![])
             .pull_requests(vec![])
             .build();
-        let mut boards = issues.boards(&backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project")).await.expect("board");
+        let mut boards = issues.boards(&projects(&backend).get(NAMESPACE, "widgets").await.expect("project")).await.expect("board");
         boards[0].issues.push(tracking);
         *issues.board_override.lock().expect("board") = Some(boards.clone());
         let pass = reconciler.reconcile_once().await.expect("first pass");
-        let first = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let first = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         // Without a change, the pass is due again when the queue goes stale.
         assert_eq!(pass.next_due, Some(first.dispatch_queue[0].ready_observed_at + Duration::seconds(60)));
         let score = first.dispatch_queue[0].score.as_ref().expect("score");
@@ -1056,7 +1080,7 @@ mod tests {
         clock.advance(Duration::seconds(60));
         let pass = reconciler.reconcile_once().await.expect("re-rank pass");
         assert_eq!(pass.next_due, None, "attention raised");
-        let second = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let second = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(second.dispatch_queue[0].ready_observed_at, first.dispatch_queue[0].ready_observed_at);
         let score = second.dispatch_queue[0].score.as_ref().expect("score");
         assert_eq!(f64::from(score.attributes.weight), 7.5);
@@ -1077,9 +1101,12 @@ mod tests {
 
         assert_eq!(outcome.queued, 1);
         assert_eq!(outcome.blocked, 1);
-        let project = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project");
+        let project = projects(&backend).get(NAMESPACE, "widgets").await.expect("project");
         assert_eq!(project.status.expect("status").dispatch_queue[0].issue, ready.reference);
-        assert!(backend.using::<Convoy>(NAMESPACE).list().await.expect("convoys").items.is_empty(), "proposer must never admit convoys");
+        assert!(
+            backend.reads().listed::<Convoy>().local(NAMESPACE).await.expect("convoys").is_empty(),
+            "proposer must never admit convoys"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1097,10 +1124,7 @@ mod tests {
             .insert(IssueRef { source: source(), id: "9".to_string() }, issue("9", &[], None, IssueState::Closed));
 
         assert_eq!(reconciler.reconcile_once().await.expect("unblocked pass").queued, 1);
-        assert_eq!(
-            backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue.len(),
-            1
-        );
+        assert_eq!(projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1126,7 +1150,7 @@ mod tests {
         // Native dependency availability is required even for previously ready issues.
         assert_eq!(outcome.queued, 0);
         assert_eq!(outcome.blocked, 2);
-        let status = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let status = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert!(status.dispatch_queue.is_empty());
         assert!(status.dispatch_queue_attention.is_none());
     }
@@ -1138,9 +1162,9 @@ mod tests {
         let metrics = Arc::new(DispatchMetrics::default());
         let reconciler = reconciler.with_metrics(Arc::clone(&metrics));
         reconciler.reconcile_once().await.expect("queue pass");
-        let ready_at = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue[0]
+        let ready_at = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue[0]
             .ready_observed_at;
-        let mut wake = backend.including_replicas::<Convoy>(NAMESPACE).watch().await.expect("watch convoys");
+        let mut wake = backend.reads().listed::<Convoy>().watch(NAMESPACE).await.expect("watch convoys");
         let launch = backend
             .admit(
                 "human-dispatch",
@@ -1182,15 +1206,7 @@ mod tests {
         let outcome = reconciler.reconcile_once().await.expect("dispatch pass");
 
         assert_eq!(outcome.dispatches_observed, 1);
-        assert!(backend
-            .using::<Project>(NAMESPACE)
-            .get("widgets")
-            .await
-            .expect("project")
-            .status
-            .expect("status")
-            .dispatch_queue
-            .is_empty());
+        assert!(projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue.is_empty());
         let timed = |metrics: &DispatchMetrics| {
             let snapshot = metrics.snapshot();
             assert_eq!(snapshot.keys().collect::<Vec<_>>(), [&("widgets".to_string(), "review-and-fix".to_string())]);
@@ -1215,7 +1231,7 @@ mod tests {
         let waiting = issue("3", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let (backend, issues, clock, reconciler) = harness(vec![dispatched.clone(), waiting.clone()], vec![], policy(60)).await;
         reconciler.reconcile_once().await.expect("queue pass");
-        let mut wake = backend.including_replicas::<Convoy>(NAMESPACE).watch().await.expect("watch convoys");
+        let mut wake = backend.reads().listed::<Convoy>().watch(NAMESPACE).await.expect("watch convoys");
         backend
             .admit(
                 "missing-workflow-dispatch",
@@ -1257,20 +1273,20 @@ mod tests {
 
         assert_eq!(outcome.queued, 1);
         assert_eq!(outcome.dispatches_observed, 1);
-        let status = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let status = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(status.dispatch_queue.iter().map(|entry| &entry.issue).collect::<Vec<_>>(), vec![&waiting.reference]);
         assert_eq!(status.dispatch_queue[0].score.as_ref().expect("score").project_active_crews, 1);
         assert_eq!(status.dispatch_queue[0].score.as_ref().expect("score").mission_active_crews, 1);
         assert_eq!(status.dispatch_queue_attention.expect("stale attention").count, 1);
         // #3313: changing a live ticket's field moves its mission occupancy to
         // that effective tier, leaving the Project's crew count unchanged.
-        let project = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project");
+        let project = projects(&backend).get(NAMESPACE, "widgets").await.expect("project");
         let mut boards = issues.boards(&project).await.expect("boards");
         boards[0].issues.iter_mut().find(|issue| issue.id == "2").expect("served ticket").mission_fields.priority =
             Some(flotilla_protocol::Priority::Urgent);
         *issues.board_override.lock().expect("board") = Some(boards);
         reconciler.reconcile_once().await.expect("tier change pass");
-        let status = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status");
+        let status = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         let score = status.dispatch_queue[0].score.as_ref().expect("score");
         assert_eq!(score.attributes.priority, flotilla_protocol::Priority::Medium);
         assert_eq!(score.mission_active_crews, 0);
@@ -1282,9 +1298,8 @@ mod tests {
         let (backend, _, clock, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
         reconciler.reconcile_once().await.expect("fresh pass");
-        assert!(backend
-            .using::<Project>(NAMESPACE)
-            .get("widgets")
+        assert!(projects(&backend)
+            .get(NAMESPACE, "widgets")
             .await
             .expect("project")
             .status
@@ -1295,9 +1310,8 @@ mod tests {
         clock.advance(Duration::seconds(60));
         reconciler.reconcile_once().await.expect("stale pass");
 
-        let attention = backend
-            .using::<Project>(NAMESPACE)
-            .get("widgets")
+        let attention = projects(&backend)
+            .get(NAMESPACE, "widgets")
             .await
             .expect("project")
             .status
@@ -1312,11 +1326,11 @@ mod tests {
         let (backend, _, _, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(300)).await;
         reconciler.reconcile_once().await.expect("first pass");
-        let first = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project");
+        let first = projects(&backend).get(NAMESPACE, "widgets").await.expect("project");
 
         reconciler.reconcile_once().await.expect("identical pass");
 
-        let second = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project");
+        let second = projects(&backend).get(NAMESPACE, "widgets").await.expect("project");
         assert_eq!(second.metadata.resource_version, first.metadata.resource_version);
     }
 
@@ -1328,19 +1342,19 @@ mod tests {
             vec![DispatchMission::builder().name("routine".into()).issue(IssueRef { source: source(), id: "2".into() }).build()];
         let (backend, issues, _, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], dispatch_policy).await;
-        let projects = backend.using::<Project>(NAMESPACE);
+        let projects = projects(&backend);
         reconciler.reconcile_once().await.expect("initial pass");
-        let before = projects.get("widgets").await.expect("project").status.expect("status");
-        let mut boards = issues.boards(&projects.get("widgets").await.expect("project")).await.expect("board");
+        let before = projects.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
+        let mut boards = issues.boards(&projects.get(NAMESPACE, "widgets").await.expect("project")).await.expect("board");
         boards[0].issues[0].labels.push("weight:abc".into());
         *issues.board_override.lock().expect("board") = Some(boards);
         assert_eq!(reconciler.reconcile_once().await.expect("invalid pass").project_errors, 1);
-        let failed = projects.get("widgets").await.expect("project").status.expect("status");
+        let failed = projects.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(failed.dispatch_queue, before.dispatch_queue);
         assert!(failed.dispatch_queue_error.as_deref().expect("visible error").contains("weight"));
         *issues.board_override.lock().expect("board") = None;
         reconciler.reconcile_once().await.expect("recovery");
-        let recovered = projects.get("widgets").await.expect("project").status.expect("status");
+        let recovered = projects.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(recovered.dispatch_queue, before.dispatch_queue);
         assert!(recovered.dispatch_queue_error.is_none());
     }
@@ -1354,7 +1368,7 @@ mod tests {
         )
         .await;
         reconciler.reconcile_once().await.expect("queue");
-        let mut queue = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue;
+        let mut queue = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue;
         queue[1].ready_observed_at -= Duration::seconds(120);
         let oldest = queue[1].ready_observed_at;
         let attention = dispatch_queue_attention(&queue, &policy(60), None, queue[0].ready_observed_at).expect("stale");
@@ -1366,24 +1380,24 @@ mod tests {
     async fn source_outage_preserves_aging_and_deduplicates_errors_then_recovers() {
         let (backend, issues, clock, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
-        let projects = backend.using::<Project>(NAMESPACE);
+        let projects = projects(&backend);
         reconciler.reconcile_once().await.expect("initial pass");
         clock.advance(Duration::seconds(120));
         reconciler.reconcile_once().await.expect("attention pass");
-        let before = projects.get("widgets").await.expect("project").status.expect("status");
+        let before = projects.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         issues.failing_projects.lock().expect("failures").insert("widgets".into());
         assert_eq!(reconciler.reconcile_once().await.expect("outage").project_errors, 1);
-        let failed = projects.get("widgets").await.expect("project");
+        let failed = projects.get(NAMESPACE, "widgets").await.expect("project");
         let status = failed.status.as_ref().expect("status");
         assert_eq!(status.dispatch_queue, before.dispatch_queue);
         assert_eq!(status.dispatch_queue_attention, before.dispatch_queue_attention);
         assert!(status.dispatch_queue_error.is_some());
         clock.advance(Duration::seconds(120));
         reconciler.reconcile_once().await.expect("persistent outage");
-        assert_eq!(projects.get("widgets").await.expect("project").metadata.resource_version, failed.metadata.resource_version);
+        assert_eq!(projects.get(NAMESPACE, "widgets").await.expect("project").metadata.resource_version, failed.metadata.resource_version);
         issues.failing_projects.lock().expect("failures").clear();
         reconciler.reconcile_once().await.expect("recovery");
-        let recovered = projects.get("widgets").await.expect("project").status.expect("status");
+        let recovered = projects.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert_eq!(recovered.dispatch_queue, before.dispatch_queue);
         assert_eq!(recovered.dispatch_queue_attention, before.dispatch_queue_attention);
         assert!(recovered.dispatch_queue_error.is_none());
@@ -1393,11 +1407,9 @@ mod tests {
     async fn one_broken_project_does_not_starve_a_healthy_projects_queue() {
         let ready = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
         let (backend, issues, _, reconciler) = harness(vec![ready], vec![], policy(300)).await;
-        let widgets = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("widgets project");
-        backend
-            .clone()
-            .using::<Project>(NAMESPACE)
-            .create(&InputMeta::builder().name("broken".to_string()).build(), &widgets.spec)
+        let widgets = projects(&backend).get(NAMESPACE, "widgets").await.expect("widgets project");
+        projects(&backend)
+            .create(NAMESPACE, &InputMeta::builder().name("broken".to_string()).build(), widgets.spec.clone())
             .await
             .expect("broken project");
         issues.failing_projects.lock().expect("failing projects lock").insert("broken".to_string());
@@ -1407,7 +1419,7 @@ mod tests {
         assert_eq!(outcome.project_errors, 1);
         assert_eq!(outcome.queued, 1);
         assert_eq!(
-            backend.using::<Project>(NAMESPACE).get("widgets").await.expect("widgets project").status.expect("status").dispatch_queue.len(),
+            projects(&backend).get(NAMESPACE, "widgets").await.expect("widgets project").status.expect("status").dispatch_queue.len(),
             1
         );
     }
@@ -1417,19 +1429,19 @@ mod tests {
         let (backend, issues, _, reconciler) =
             harness(vec![issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open)], vec![], policy(60)).await;
         reconciler.reconcile_once().await.expect("enabled pass");
-        let project_resolver = backend.clone().using::<Project>(NAMESPACE);
-        let current = project_resolver.get("widgets").await.expect("project");
+        let project_resolver = projects(&backend);
+        let current = project_resolver.get(NAMESPACE, "widgets").await.expect("project");
         let mut spec = current.spec;
         spec.dispatch_policy.as_mut().expect("policy").enabled = false;
         project_resolver
-            .update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &spec)
+            .update(NAMESPACE, &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec)
             .await
             .expect("disable policy");
         let calls_before = *issues.ready_calls.lock().expect("ready calls lock");
 
         assert_eq!(reconciler.reconcile_once().await.expect("disabled pass"), ReconcilePass::default());
         assert_eq!(*issues.ready_calls.lock().expect("ready calls lock"), calls_before);
-        let status = project_resolver.get("widgets").await.expect("project").status.expect("status");
+        let status = project_resolver.get(NAMESPACE, "widgets").await.expect("project").status.expect("status");
         assert!(status.dispatch_queue.is_empty());
         assert!(status.dispatch_queue_attention.is_none());
     }
@@ -1465,7 +1477,7 @@ mod tests {
         native_edge(&issues, "11", "12");
         native_edge(&issues, "14", "15");
         reconciler.reconcile_once().await.expect("pass");
-        let queue = backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue;
+        let queue = projects(&backend).get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue;
         assert_eq!(queue.iter().map(|entry| entry.issue.id.as_str()).collect::<Vec<_>>(), ["1", "13", "14"]);
     }
 
@@ -1507,7 +1519,7 @@ mod tests {
                 reconciler.reconcile_once().await.expect("pass").queued,
                 usize::from(open && ready_label && !native_blocked && !serving_pr && ideation == 0)
             );
-            assert!(backend.using::<Convoy>(NAMESPACE).list().await.expect("convoys").items.is_empty());
+            assert!(backend.reads().listed::<Convoy>().local(NAMESPACE).await.expect("convoys").is_empty());
         });
     }
 
@@ -1592,7 +1604,6 @@ mod tests {
     async fn a_board_change_makes_the_pass_read_the_new_ready_label() {
         let temp = tempfile::tempdir().expect("config");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dispatch-wake-test\"\n").expect("daemon config");
-        let backend = flotilla_store_memory::engine_home_backend();
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
         let forge = Arc::new(LabelForge::default());
         let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
@@ -1602,18 +1613,19 @@ mod tests {
                 flotilla_discovery_testkit::FakeDiscoveryProviders::default().with_issue_tracker(forge.clone()),
             ),
             flotilla_protocol::HostName::new("test-host"),
-            backend.clone(),
             clock.clone(),
             Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         // Composed with its engine, as the runtime composes a daemon.
         engine(&daemon);
-        backend
-            .using::<Project>(NAMESPACE)
+        let surface = daemon.resource_reads();
+        surface
+            .keyed::<Project>()
             .create(
+                NAMESPACE,
                 &InputMeta::builder().name("widgets".to_string()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Widgets".to_string())
                     .issue_source_bindings(vec![flotilla_resources::IssueSourceBindingSpec::builder()
                         .source(source())
@@ -1625,14 +1637,16 @@ mod tests {
             .await
             .expect("project");
         let reconciler = DispatchReconciler::new(
-            backend.clone(),
+            DispatchReads { projects: surface.listed(), convoys: surface.listed() },
+            daemon.node_id().clone(),
             NAMESPACE,
             Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>,
             daemon.lifecycle_reads(),
         );
         let mut changes = daemon.dispatch_board_changes();
-        let queue =
-            || async { backend.using::<Project>(NAMESPACE).get("widgets").await.expect("project").status.expect("status").dispatch_queue };
+        let queue = || async {
+            surface.keyed::<Project>().get(NAMESPACE, "widgets").await.expect("project").status.expect("status").dispatch_queue
+        };
 
         // The first pass enrols the source; its first observation is a change.
         reconciler.reconcile_once().await.expect("cold pass");

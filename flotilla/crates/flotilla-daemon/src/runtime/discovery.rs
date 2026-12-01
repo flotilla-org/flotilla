@@ -23,6 +23,7 @@ use flotilla_provider_runtime::host_environment::HostEnvironment;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     host_direct_environment_name, is_prepared_snapshot, ConditionValue, FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host,
     HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState, Platform, ResourceError, ResourceObject,
@@ -30,7 +31,11 @@ use flotilla_resources::{
     HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY,
     TRANSPORT_CAPABILITY,
 };
-use flotilla_store::{Listed, ResourceBackend, TypedResolver};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    occupancy::OccupancyReads,
+    Listed,
+};
 use serde_json::json;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -213,7 +218,8 @@ pub(super) fn vessel_agent_reach(
 }
 
 pub(super) async fn register_ssh_host_resources(
-    backend: &ResourceBackend,
+    hosts: &dyn KindKeyed<Host>,
+    kinds: &dyn KindKeyed<FulfilmentKind>,
     reads: Arc<dyn flotilla_projections::ports::LifecycleReads>,
     namespace: &str,
     owner_host_id: &str,
@@ -223,7 +229,6 @@ pub(super) async fn register_ssh_host_resources(
     if provisioning.host_id == owner_host_id {
         return Err(format!("SSH host {} shares the owning daemon's Host identity", provisioning.host_id));
     }
-    let hosts = backend.clone().using::<Host>(namespace);
     let mut spec = HostSpec {
         display_name: provisioning.display_name.clone(),
         connection: HostConnection::SshHost { owning_daemon: owner_host_id.to_string(), destination: profile.destination.clone() },
@@ -231,24 +236,24 @@ pub(super) async fn register_ssh_host_resources(
         single_tenant: profile.single_tenant,
         ..HostSpec::default()
     };
-    match hosts.get(&provisioning.host_id).await {
+    match hosts.get(namespace, &provisioning.host_id).await {
         Ok(existing) => {
             spec.expected_concurrent_rust_crews = existing.spec.expected_concurrent_rust_crews;
             if existing.spec != spec {
                 hosts
-                    .update(&InputMeta::from(&existing.metadata), &existing.metadata.resource_version, &spec)
+                    .update(namespace, &InputMeta::from(&existing.metadata), &existing.metadata.resource_version, spec)
                     .await
                     .map_err(|error| error.to_string())?;
             }
         }
         Err(ResourceError::NotFound { .. }) => {
-            hosts.create(&empty_meta(&provisioning.host_id), &spec).await.map_err(|error| error.to_string())?;
+            hosts.create(namespace, &empty_meta(&provisioning.host_id), spec).await.map_err(|error| error.to_string())?;
         }
         Err(error) => return Err(error.to_string()),
     }
     ensure_host_direct_environment_exists(reads, provisioning).await?;
     let platform = ssh_host_platform(profile.runner.as_ref()).await;
-    ensure_default_kinds(backend, namespace, provisioning, &platform).await
+    ensure_default_kinds(kinds, namespace, provisioning, &platform).await
 }
 
 pub(super) async fn ssh_host_platform(runner: &dyn CommandRunner) -> String {
@@ -276,7 +281,8 @@ pub(super) async fn apply_ssh_host_observation(
     vessels: Option<&SshHostVessels>,
 ) -> Result<(), String> {
     let profile = &ssh.provisioning;
-    let hosts = daemon.resource_backend().using::<Host>(namespace);
+    let reads = daemon.resource_reads();
+    let hosts = reads.keyed::<Host>();
     let probe = ssh.runner.run("mkdir", &["-p", &profile.repo_default_dir], Path::new("/"), &ChannelLabel::Default).await;
     let probe_succeeded = probe.is_ok();
     let free_bytes = if probe_succeeded {
@@ -329,7 +335,7 @@ pub(super) async fn apply_ssh_host_observation(
     }
     if probe_succeeded {
         let platform = ssh_host_platform(ssh.runner.as_ref()).await;
-        ensure_default_kinds(&daemon.resource_backend(), namespace, profile, &platform).await?;
+        ensure_default_kinds(&*reads.keyed::<FulfilmentKind>(), namespace, profile, &platform).await?;
     }
     let mut ready = ready;
     if probe_succeeded {
@@ -347,7 +353,8 @@ pub(super) async fn apply_ssh_host_observation(
     // vessels held against the host's cap (#3793).
     let vessel_slots = match profile.max_vessels {
         Some(cap) => {
-            let occupancy = flotilla_store::occupancy::host_occupancy(&daemon.resource_backend(), namespace, &profile.host_id).await?;
+            let occupancy =
+                flotilla_store::occupancy::host_occupancy(&crate::kind_reads::occupancy_reads(&reads), namespace, &profile.host_id).await?;
             // A probe that found a kind's terminal pool missing keeps it full.
             let pool_missing = ssh
                 .fulfilment_facts
@@ -399,7 +406,7 @@ pub(super) async fn apply_ssh_host_observation(
         conditions,
     };
     // Patched against the Host as its port holds it, so the probe's facts written meanwhile stand.
-    flotilla_store::observe_status(&hosts, &profile.host_id, &patch).await.map_err(|error| error.to_string())
+    flotilla_store::observe_status(&*hosts, namespace, &profile.host_id, &patch).await.map_err(|error| error.to_string())
 }
 
 /// #3792: a host this controller cannot run vessel agents on is refused at
@@ -596,8 +603,21 @@ impl LocalObservation {
     }
 }
 
+/// What a fulfilment probe reads, and the kinds whose observed grants it writes.
+pub(super) struct FulfilmentReads {
+    hosts: Arc<dyn KindListed<Host>>,
+    kinds: Arc<dyn KindListed<FulfilmentKind>>,
+    occupancy: OccupancyReads,
+}
+
+impl FulfilmentReads {
+    pub(super) fn of(reads: &ResourceReads) -> Self {
+        Self { hosts: reads.listed(), kinds: reads.listed(), occupancy: crate::kind_reads::occupancy_reads(reads) }
+    }
+}
+
 pub(super) async fn observe_fulfilment_facts(
-    backend: &ResourceBackend,
+    reads: &FulfilmentReads,
     namespace: &str,
     host_ref: &str,
     available_pools: &[String],
@@ -607,8 +627,8 @@ pub(super) async fn observe_fulfilment_facts(
 ) -> Result<BTreeMap<String, FulfilmentFacts>, String> {
     *model_probes = ModelProbeState::default();
     let listings = &mut *probe.listings;
-    let hosts = listings.hosts.read(&backend.clone().using::<Host>(namespace)).await.map_err(|error| error.to_string())?;
-    let all_kinds = listings.kinds.read(&backend.clone().using::<FulfilmentKind>(namespace)).await.map_err(|error| error.to_string())?;
+    let hosts = listings.hosts.read(&*reads.hosts, namespace).await.map_err(|error| error.to_string())?;
+    let all_kinds = listings.kinds.read(&*reads.kinds, namespace).await.map_err(|error| error.to_string())?;
     let mut kinds = Vec::new();
     for kind in all_kinds.iter() {
         if kind.metadata.deletion_timestamp.is_some() || is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND) {
@@ -620,14 +640,13 @@ pub(super) async fn observe_fulfilment_facts(
     }
     // The kinds listed above are this store's own records, never replicas, so
     // writing their observed grants stays with the daemon that authors them.
-    let kind_store = backend.clone().using::<FulfilmentKind>(namespace);
     // A capped kind's free slots are counted from the vessels placed on the
     // host, as admission counts them (#4002). An SSH host's are counted
     // when its observation is published (#3793).
     let host_spec =
         hosts.iter().find(|host| host.metadata.name == host_ref).map(|host| &host.spec).filter(|host| host.connection.is_daemon());
     let occupancy = match host_spec.and_then(|host| host.max_vessels) {
-        Some(_) => Some(flotilla_store::occupancy::host_occupancy(backend, namespace, host_ref).await?),
+        Some(_) => Some(flotilla_store::occupancy::host_occupancy(&reads.occupancy, namespace, host_ref).await?),
         None => None,
     };
     let mut facts = BTreeMap::new();
@@ -755,7 +774,7 @@ pub(super) async fn observe_fulfilment_facts(
                 harness.models.clear();
             }
             observed.free_vessel_slots = free_vessel_slots;
-            observe_grants(&kind_store, kind, &observed).await;
+            observe_grants(&*reads.kinds, namespace, kind, &observed).await;
             facts.insert(name, observed);
         }
     }
@@ -765,10 +784,15 @@ pub(super) async fn observe_fulfilment_facts(
 /// Grants come from observation (#4002): a host-direct kind holds a GUI
 /// session grant exactly while its host's facts report one. A failed write
 /// is retried on the next pass.
-async fn observe_grants(kinds: &TypedResolver<FulfilmentKind>, kind: &ResourceObject<FulfilmentKind>, facts: &FulfilmentFacts) {
+async fn observe_grants(
+    kinds: &dyn KindKeyed<FulfilmentKind>,
+    namespace: &str,
+    kind: &ResourceObject<FulfilmentKind>,
+    facts: &FulfilmentFacts,
+) {
     let mut spec = kind.spec.clone();
     if spec.observe_grants(facts) {
-        if let Err(error) = kinds.update(&InputMeta::from(&kind.metadata), &kind.metadata.resource_version, &spec).await {
+        if let Err(error) = kinds.update(namespace, &InputMeta::from(&kind.metadata), &kind.metadata.resource_version, spec).await {
             warn!(kind = %kind.metadata.name, %error, "failed to bring fulfilment grants in line with observation");
         }
     }

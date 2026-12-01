@@ -152,23 +152,28 @@ impl EngineMessages for CountedMessages {
 /// A leaf table at `home` on paused time, reading messages through `messages` and delivering
 /// turns to `delivery`; and its clock.
 async fn paused_wake(
-    backend: &ResourceBackend,
     home: &EngineHome,
     messages: crate::ports::MessagePath,
     delivery: Arc<RecordingTurnDelivery>,
 ) -> (ReconcilerWake, Arc<PausedClock>) {
     let clock = Arc::new(PausedClock::start());
     let (event_tx, _) = broadcast::channel(16);
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "test-host".into(),
+    let refresher = refresher_at(
+        home,
         Arc::new(UnavailableChangeRequests),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
     let engines = crate::leaf_engine::Engines { messages, convoys: home.path() };
-    let table =
-        LeafSubscriptionTable::with_episode_limit(backend.clone(), broadcast_test_sink(event_tx), refresher, home.reads(), engines, 3)
-            .with_clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>);
+    let table = LeafSubscriptionTable::with_episode_limit(
+        home.leaf_reads(),
+        home.issue_reads(),
+        broadcast_test_sink(event_tx),
+        refresher,
+        home.reads(),
+        engines,
+        3,
+    )
+    .with_clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>);
     table.set_turn_delivery_actuator(delivery).await;
     (ReconcilerWake::new(table), clock)
 }
@@ -196,15 +201,15 @@ async fn elapse(seconds: u64, loop_task: &tokio::task::JoinHandle<Result<(), Str
 #[tokio::test(start_paused = true)]
 async fn an_idle_judge_reads_no_messages_for_ended_launches() {
     const ENDED: usize = 4;
-    let (backend, home) = engine_backend().await;
+    let (_, home) = engine_backend().await;
     for index in 0..ENDED {
         let launch = create_convoy(&home, &format!("ended-{index}"), single_agent("coder")).await;
-        home.keep(&backend, &launch, "work", "coder").await;
-        home.end(&backend, &launch, ConvoyPhase::Landed).await;
-        assert_eq!(home.view(&backend, &launch).await.status.expect("status").phase, ConvoyPhase::Landed);
+        home.keep(&launch, "work", "coder").await;
+        home.end(&launch, ConvoyPhase::Landed).await;
+        assert_eq!(home.view(&launch).await.status.expect("status").phase, ConvoyPhase::Landed);
     }
     let messages = CountedMessages::over(home.message_path());
-    let (wake, _clock) = paused_wake(&backend, &home, messages.path(), Arc::default()).await;
+    let (wake, _clock) = paused_wake(&home, messages.path(), Arc::default()).await;
     let loop_task = run(&wake);
     // The first pass settles each ended launch's stall records, once.
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -227,7 +232,7 @@ async fn an_idle_judge_reads_no_messages_for_ended_launches() {
 async fn idle_coder_on_the_loop() -> (Case, Arc<CountedMessages>, tokio::task::JoinHandle<Result<(), String>>) {
     let case = idle_nudge_scenario().await;
     let messages = CountedMessages::over(case.home.message_path());
-    let (wake, clock) = paused_wake(&case.backend, &case.home, messages.path(), case.delivery.clone()).await;
+    let (wake, clock) = paused_wake(&case.home, messages.path(), case.delivery.clone()).await;
     let loop_task = run(&wake);
     elapse(1, &loop_task).await;
     observe_agent(&case.home, "resumed-coder", TerminalAttentionState::Idle, TerminalAttentionSource::Hook, clock.now());
@@ -303,11 +308,11 @@ async fn a_lagged_feed_judges_every_live_launch_once() {
     let case = idle_nudge_scenario().await;
     for index in 0..2 {
         let launch = create_convoy(&case.home, &format!("ended-{index}"), single_agent("coder")).await;
-        case.home.keep(&case.backend, &launch, "work", "coder").await;
-        case.home.end(&case.backend, &launch, ConvoyPhase::Landed).await;
+        case.home.keep(&launch, "work", "coder").await;
+        case.home.end(&launch, ConvoyPhase::Landed).await;
     }
     let messages = CountedMessages::over(case.home.message_path());
-    let (wake, clock) = paused_wake(&case.backend, &case.home, messages.path(), case.delivery.clone()).await;
+    let (wake, clock) = paused_wake(&case.home, messages.path(), case.delivery.clone()).await;
     let loop_task = run(&wake);
     elapse(1, &loop_task).await;
     let ended_settled = || {
@@ -344,7 +349,7 @@ async fn a_seat_change_reads_only_that_seat() {
     let (coder, reviewer) = (case.launch("resumed-coder"), case.launch("reviewer-session"));
     let reviewer_seat = flotilla_resources::crew_role_address("wheelhouse", &case.work, "work", "reviewer");
     let messages = CountedMessages::over(case.home.message_path());
-    let (wake, clock) = paused_wake(&case.backend, &case.home, messages.path(), case.delivery.clone()).await;
+    let (wake, clock) = paused_wake(&case.home, messages.path(), case.delivery.clone()).await;
     for session in ["resumed-coder", "reviewer-session"] {
         observe_agent(&case.home, session, TerminalAttentionState::Working, TerminalAttentionSource::Hook, clock.now());
     }
@@ -368,7 +373,7 @@ async fn a_seat_change_reads_only_that_seat() {
     let operator = flotilla_engine_messages_testkit::party("project:wheelhouse/role:operator");
     let mut spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, "Review the plan.");
     spec.principal = Some("implicit".into());
-    case.home.messages.primitives().admit("note-to-reviewer", &spec).await.expect("message accepted");
+    case.home.messages().primitives().admit("note-to-reviewer", &spec).await.expect("message accepted");
     elapse(1, &loop_task).await;
     let after = standings();
     assert_eq!(after.len(), read.len() + 1, "the seat's new message was not read: {after:?}");
@@ -383,7 +388,7 @@ async fn a_seat_change_reads_only_that_seat() {
 async fn a_turn_bound_reads_its_session_again_when_due() {
     let case = idle_nudge_scenario().await;
     let messages = CountedMessages::over(case.home.message_path());
-    let (wake, clock) = paused_wake(&case.backend, &case.home, messages.path(), case.delivery.clone()).await;
+    let (wake, clock) = paused_wake(&case.home, messages.path(), case.delivery.clone()).await;
     observe_agent(&case.home, "resumed-coder", TerminalAttentionState::Working, TerminalAttentionSource::Hook, clock.now());
     let loop_task = run(&wake);
     elapse(2, &loop_task).await;
@@ -404,12 +409,11 @@ async fn a_turn_bound_reads_its_session_again_when_due() {
 async fn another_homes_reading_is_judged_when_it_goes_stale_and_when_its_home_is_heard() {
     let case = project_supervision_case(&[]).await;
     // The governor is another daemon's, its log heard here.
-    let remote_backend = ResourceBackend::new(InMemoryBackend::default());
-    let remote = EngineHome::install(&remote_backend, "flotilla", "remote");
+    let remote = EngineHome::open("flotilla", "remote");
     super::stalls_supervision::governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
-    let governor = remote.engine.terminals.record("governor-1-governor").name;
-    let (wake, clock) = paused_wake(&case.backend, &case.home, case.home.message_path(), case.delivery.clone()).await;
+    let governor = remote.fixture().terminals.record("governor-1-governor").name;
+    let (wake, clock) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
     let agents = Arc::clone(&case.home.agents);
     agents.observe(&governor, flotilla_protocol::AgentActivity::Working, "hook", clock.now());
     let heard_at = clock.now();

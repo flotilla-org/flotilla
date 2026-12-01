@@ -3,19 +3,16 @@
 //! held elsewhere, nor with the inbox's own settled history.
 
 use flotilla_address::Address;
+use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages::MessagePrimitives;
 use flotilla_engine_messages_testkit::agent_session_request;
-use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
+use flotilla_engine_messages_testkit::designate_fleet;
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference};
 use flotilla_resources::{Clock, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_store::{
-    load_metrics::{measure, measure_now, ReadCounts},
-    ResourceBackend,
-};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
 use std::sync::Arc;
 
@@ -44,12 +41,11 @@ fn escalation(body: &str) -> Intent {
 /// A home whose coder's inbox holds two briefs from the reviewer (the second awaiting a ruling), a
 /// fleet role's turn and a fleet role's supervision, all undelivered; with `others` messages delivered to the coder before them
 /// and `others` waiting in other inboxes.
-async fn seeded(others: usize) -> (EngineMessagesHome, ResourceBackend) {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
+async fn seeded(others: usize) -> EngineHome {
     let clock = Arc::new(PausedClock::start());
-    let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
-    let primitives = home.primitives();
+    let home = EngineHome::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+    designate_fleet(home.reads(), NAMESPACE).await;
+    let primitives = home.messages.primitives();
     let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
     let session =
         primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&clock.now())).await.expect("register");
@@ -71,13 +67,13 @@ async fn seeded(others: usize) -> (EngineMessagesHome, ResourceBackend) {
     primitives.admit("turn", &message("system:turn-rules", CODER, MessageRelation::System, "a turn")).await.expect("admit");
     let stall = message("system:stall-judge", CODER, MessageRelation::Supervisor, "a stall");
     primitives.admit("stall", &stall).await.expect("admit");
-    (home, backend)
+    home
 }
 
 /// What each command read answers and costs at a home seeded with `others`.
 async fn command_reads(others: usize) -> Vec<(String, ReadCounts)> {
-    let (home, _backend) = seeded(others).await;
-    let primitives: &MessagePrimitives = home.primitives();
+    let home = seeded(others).await;
+    let primitives: &MessagePrimitives = home.messages.primitives();
     let mut costs = Vec::new();
 
     let next = message(REVIEWER, CODER, MessageRelation::Supervisor, "next");

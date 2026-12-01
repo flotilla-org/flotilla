@@ -26,13 +26,44 @@ use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning::engine::image_build_actuator::build_logs_of;
 use flotilla_resources::{image_build_records::ImageBuildRecord, lifecycle_reads::LifecycleReads};
 use flotilla_resources::{
-    parse_layer_directory, CapabilityNeed, CharterSource, ImageBuildSpec, ImageCatalogue, ImageDelivery, ImageLayerResourceSpec,
-    ImageLayerSource, ImageLayerSpec, ImageRequest, ImageResolutionError, Project, ProjectSpec, ResourceError, MANAGED_BY_LABEL,
+    parse_layer_directory, CapabilityNeed, CharterSource, FleetDesignation, Forge, Host, ImageBuildSpec, ImageCatalogue, ImageDelivery,
+    ImageLayer, ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageRequest, ImageResolutionError, Project, ProjectSpec,
+    Repository, ResourceError, MANAGED_BY_LABEL,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use flotilla_store::CascadeSources;
 
 use super::project_image_layers::{primary_layer_home, LayerHome};
 use flotilla_admission::convoy_admission::installation_image_defaults;
+
+/// The kinds a check reads.
+#[derive(Clone)]
+pub struct ImageCheckReads {
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
+    pub forges: Arc<dyn KindKeyed<Forge>>,
+    /// The cascade the installation's image defaults resolve through.
+    pub cascade: CascadeSources,
+    /// The replica-inclusive layer catalogue.
+    pub image_layers: Arc<dyn KindListed<ImageLayer>>,
+    /// The build's placement host and its architecture, among every Host.
+    pub hosts: Arc<dyn KindListed<Host>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+}
+
+impl ImageCheckReads {
+    pub fn of(reads: &flotilla_read_surface::ResourceReads) -> Self {
+        Self {
+            projects: reads.keyed(),
+            repositories: reads.keyed(),
+            forges: reads.keyed(),
+            cascade: CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+            image_layers: reads.listed(),
+            hosts: reads.listed(),
+            designations: reads.keyed(),
+        }
+    }
+}
 
 /// What a check reads beyond the store: the layer directory at a ref, and
 /// the harness adapters a project's default workflow uses.
@@ -54,14 +85,14 @@ pub trait ImageCheckSources: Send + Sync {
 /// returned in the report, which then names no build; `Err` is an
 /// infrastructure failure (an unknown project, a failed fetch, a store error).
 pub async fn check_image(
-    backend: &ResourceBackend,
+    kinds: &ImageCheckReads,
     namespace: &str,
     placement_host: &str,
     sources: &dyn ImageCheckSources,
     request: &ImageCheckRequest,
     reads: Arc<dyn LifecycleReads>,
 ) -> Result<ImageCheckReport, String> {
-    let project = match backend.including_replicas::<Project>(namespace).get(&request.project).await {
+    let project = match kinds.projects.get_read(namespace, &request.project).await {
         Ok(project) => project.object,
         Err(ResourceError::NotFound { .. }) => return Err(format!("project `{}` is not defined", request.project)),
         Err(error) => return Err(error.to_string()),
@@ -80,7 +111,7 @@ pub async fn check_image(
     };
 
     let mut branch_layer = None;
-    let home = primary_layer_home(backend, namespace, &project, Some(&request.git_ref)).await?;
+    let home = primary_layer_home(&*kinds.repositories, &*kinds.forges, namespace, &project, Some(&request.git_ref)).await?;
     if let LayerHome::Refused(reason) = &home {
         report.refusals.push(ImageCheckRefusal { layers: vec![format!("{PROJECT_IMAGE_LAYER_PATH}/")], message: reason.clone() });
     }
@@ -104,7 +135,8 @@ pub async fn check_image(
         }
     }
 
-    let (catalogue, charter_layer) = catalogue_with_branch_layer(backend, namespace, &request.project, branch_layer.clone()).await?;
+    let (catalogue, charter_layer) =
+        catalogue_with_branch_layer(&*kinds.image_layers, namespace, &request.project, branch_layer.clone()).await?;
     if let (Some(layer), Some(charter_layer)) = (&branch_layer, charter_layer) {
         // The sync refuses a project layer defined in both homes; so does a check.
         report.refusals.push(ImageCheckRefusal {
@@ -144,7 +176,7 @@ pub async fn check_image(
         return Ok(report);
     }
 
-    let defaults = installation_image_defaults(backend, namespace, Some(&request.project)).await?;
+    let defaults = installation_image_defaults(&kinds.cascade, namespace, Some(&request.project)).await?;
     let image_request = ImageRequest::builder()
         .project(request.project.clone())
         .maybe_selection(project.spec.image.clone())
@@ -188,7 +220,8 @@ pub async fn check_image(
         .collect();
 
     let planned = flotilla_admission::image_build::plan_image_build_for(
-        backend,
+        &*kinds.hosts,
+        &*kinds.designations,
         namespace,
         &resolved,
         placement_host,
@@ -207,14 +240,14 @@ pub async fn check_image(
 /// the ref has no project layer). Also returns a charter-authored project
 /// layer for this project, if any.
 async fn catalogue_with_branch_layer(
-    backend: &ResourceBackend,
+    layers: &dyn KindListed<ImageLayer>,
     namespace: &str,
     project: &str,
     branch_layer: Option<ImageLayerSpec>,
 ) -> Result<(ImageCatalogue, Option<String>), String> {
     let mut charter_layer = None;
     let mut specs = Vec::new();
-    for layer in flotilla_admission::image_build::declared_image_layers(backend, namespace).await? {
+    for layer in flotilla_admission::image_build::declared_image_layers(layers, namespace).await? {
         if let Some(spec) = layer.spec.current() {
             if spec.source == ImageLayerSource::Project && spec.project.as_deref() == Some(project) {
                 if layer.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(PROJECT_IMAGE_MANAGER) {

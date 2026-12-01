@@ -5,7 +5,7 @@ import unittest
 import store_reads
 
 
-def fn(body, signature="fn f(backend: &ResourceBackend, namespaces: Vec<String>, items: Vec<Item>)"):
+def fn(body, signature="fn f(reads: &ResourceReads, namespaces: Vec<String>, items: Vec<Item>)"):
     return f"{signature} {{ {body} }}"
 
 
@@ -15,16 +15,16 @@ def lines(source, path="crates/a/src/lib.rs", production=False):
 
 # Every whole-kind list form the rule recognizes.
 LIST_FORMS = [
-    "backend.using::<Convoy>(\"ns\").list().await",
-    "backend.clone().including_replicas::<Convoy>(&ns).list().await",
-    "backend.definitions::<Project>(ns).list().await",
-    "self.convoys.list().await",
-    "store.list_raw(kind, \"ns\").await",
-    "store.list_replicas_raw(kind, \"ns\").await",
-    "store.list_including_replicas_typed::<Convoy>(\"ns\").await",
-    "resolver.list_replica_sources().await",
+    "reads.listed::<Convoy>().listed(\"ns\").await",
+    "self.convoys.local(&ns).await",
+    "convoys.resolved(ns).await",
+    "self.projects.definitions(&namespace).await",
+    "self.records.sources(\"ns\").await",
+    "self.records.list().await",
+    "records.sources().await",
+    "kind.list_sources(\"ns\").await",
+    "records.positioned().await",
     "source.list_and_watch().await",
-    "flotilla_store::list_resource_kind(backend, \"ns\", kind).await",
 ]
 # Each construct re-runs its body per iteration or per item.
 REPEATING = [
@@ -55,7 +55,7 @@ class StoreReadTests(unittest.TestCase):
     def test_single_reads_are_allowed(self):
         for read in LIST_FORMS:
             for shape in ["let all = {read};", "for item in {read}?.items {{ use_it(item); }}",
-                          "for item in items {{ fn helper(b: &ResourceBackend) {{ {read}; }} }}",
+                          "for item in items {{ fn helper(r: &ResourceReads) {{ {read}; }} }}",
                           "let f = || {read}; let g = result.unwrap_or_else(|e| {read});",
                           "// for item in items {{ {read}; }}", "let s = \"for x in y {{ {read} }}\";"]:
                 with self.subTest(read=read, shape=shape):
@@ -68,13 +68,13 @@ class StoreReadTests(unittest.TestCase):
                      "for item in items { let (_, provider) = registry.select(kind, None)?; provider.list().await; }",
                      "for item in items { let provider = registry.select(kind)?; provider.list().await; }",
                      "for item in items { gh.issues().list().await; }",
-                     "for item in items { let r = backend.using::<Convoy>(\"ns\").get(\"a\"); r.list_names(names).await; }"]:
+                     "for item in items { let r = reads.keyed::<Convoy>(); r.get(\"ns\", \"a\").await; }"]:
             with self.subTest(body=body):
                 self.assertEqual(lines(fn(body)), [])
-        for body in ["for item in items { let r = backend.using::<Convoy>(\"ns\"); r.list().await; }",
-                     "for item in items { let mut r = backend.including_replicas::<Convoy>(\"ns\").clone(); r.list().await; }",
-                     "for item in items { resolver.list().await; }",
-                     "for item in items { let r = backend.using::<C>(\"ns\"); let r = r.clone(); r.list().await; }"]:
+        for body in ["for item in items { let r = records.clone(); r.list().await; }",
+                     "for item in items { let mut r = records.as_ref(); r.sources().await; }",
+                     "for item in items { records.list().await; }",
+                     "for item in items { let r = records.clone(); let r = r.clone(); r.list().await; }"]:
             with self.subTest(body=body):
                 self.assertEqual(lines(fn(body)), [1])
 
@@ -82,32 +82,32 @@ class StoreReadTests(unittest.TestCase):
     # or store) lists each partition once; deriving the selector from a field of
     # the item, a `while let` binding or an inner loop still repeats reads.
     def test_partition_sweeps(self):
-        for body in ["for namespace in namespaces { backend.using::<C>(&namespace).list().await; }",
-                     "for ns in namespaces { let r = backend.using::<C>(ns.as_str()); r.list().await; }",
+        for body in ["for namespace in namespaces { convoys.listed(&namespace).await; }",
+                     "for ns in namespaces { convoys.local(ns.as_str()).await; }",
                      "for (_, source) in sources { source.list().await; }",
-                     "for ns in namespaces { store.list_raw(kind, &ns).await; }",
-                     "namespaces.iter().map(|ns| backend.definitions::<P>(ns).list());"]:
+                     "for ns in namespaces { self.projects.definitions(&ns).await; }",
+                     "namespaces.iter().map(|ns| convoys.resolved(ns));"]:
             with self.subTest(body=body):
                 self.assertEqual(lines(fn(body)), [])
-        for body in ["for item in items { backend.using::<C>(&item.namespace).list().await; }",
-                     "while let Some(ns) = next() { backend.using::<C>(&ns).list().await; }",
-                     "for ns in namespaces { for item in items { backend.using::<C>(&ns).list().await; } }",
-                     "loop { for ns in namespaces { backend.using::<C>(&ns).list().await; } }"]:
+        for body in ["for item in items { convoys.listed(&item.namespace).await; }",
+                     "while let Some(ns) = next() { convoys.listed(&ns).await; }",
+                     "for ns in namespaces { for item in items { convoys.listed(&ns).await; } }",
+                     "loop { for ns in namespaces { convoys.listed(&ns).await; } }"]:
             with self.subTest(body=body):
                 self.assertEqual(lines(fn(body)), [1])
 
     # A OnceCell initializer declared outside the loop runs at most once; the
     # same initializer on a cell created per iteration still repeats.
     def test_memoized_reads(self):
-        read = "cell.get_or_try_init(|| backend.using::<C>(\"ns\").list()).await"
+        read = "cell.get_or_try_init(|| convoys.listed(\"ns\")).await"
         self.assertEqual(lines(fn(f"let cell = OnceCell::new();\nfor item in items {{ {read}; }}")), [])
         self.assertEqual(lines(fn(f"for item in items {{ let cell = OnceCell::new(); {read}; }}")), [1])
-        self.assertEqual(lines(fn(f"let cell = OnceCell::new(); for item in items {{ cell.get_or_init(|| async {{ for x in y {{ backend.using::<C>(\"ns\").list().await; }} }}).await; }}")), [1])
+        self.assertEqual(lines(fn(f"let cell = OnceCell::new(); for item in items {{ cell.get_or_init(|| async {{ for x in y {{ convoys.listed(\"ns\").await; }} }}).await; }}")), [1])
 
     # Test code is exempt through the shared traversal; production inclusions of
     # fixtures, and cfg alternatives with a production branch, stay checked.
     def test_test_context(self):
-        body = fn("for item in items { backend.using::<C>(\"ns\").list().await; }")
+        body = fn("for item in items { convoys.listed(\"ns\").await; }")
         self.assertEqual(lines("#[cfg(test)] mod tests { " + body + " }"), [])
         self.assertEqual(lines("#[cfg(any(test, unix))] mod tests { " + body + " }"), [1])
         for path in ["crates/a/tests/fixture.rs", "crates/a-testkit/src/lib.rs", "build.rs"]:
@@ -119,7 +119,7 @@ class StoreReadTests(unittest.TestCase):
     # Allowlist entries name a function, an exact count and a reason; new
     # findings, changed counts and stale entries all fail.
     def test_allowlist(self):
-        body = fn("for item in items { backend.using::<C>(\"ns\").list().await; }")
+        body = fn("for item in items { convoys.listed(\"ns\").await; }")
         sources = {"src/a.rs": body}
         entry = '[[allow]]\npath = "src/a.rs"\nfunction = "f"\nreason = "startup only"\n'
         self.assertEqual(store_reads.scan(sources, entry), [])

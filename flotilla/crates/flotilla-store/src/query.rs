@@ -1,22 +1,9 @@
 //! Declared equality queries shared by storage adapters and resource HTTP.
-use crate::{MessageQuery, ReadResourceList, Resource, ResourceBackend, ResourceError, ResourceKind, ResourceObject, TypedResolver};
+use crate::{MessageQuery, Resource, ResourceError, ResourceKind, ResourceObject};
 use flotilla_resources::engine_records::IndexCover;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-/// Query rows and the authoritative local position from the same snapshot.
-#[derive(Debug)]
-pub struct QueryResult {
-    pub items: Vec<crate::ReadResourceObject<crate::SerializedResource>>,
-    pub position: crate::ResourcePosition,
-    pub local_root: Option<flotilla_protocol::NodeId>,
-}
-impl QueryResult {
-    pub fn into_list(self) -> ReadResourceList<crate::SerializedResource> {
-        ReadResourceList { items: self.items }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,45 +157,6 @@ impl StoreQuery {
     pub fn validate(&self, kind: ResourceKind) -> Result<(), ResourceError> {
         self.validate_at(kind, 0)
     }
-    /// How this query is counted by read observers. Without a selector it reads
-    /// the whole kind, exactly like a list; provenance options do not select.
-    pub fn read_operation(&self) -> crate::ReadOperation {
-        // Exhaustive on purpose: a new field must be classified as a selector
-        // or a provenance option here, or this stops compiling.
-        let StoreQuery {
-            labels,
-            fields,
-            field_values,
-            field_prefixes,
-            missing_fields,
-            field_matches_query,
-            merged_definitions: _,
-            owner,
-            any_of,
-            present,
-            label_prefixes,
-            all_sources_for_matches: _,
-            message,
-            include_replicas: _,
-            suppress_self_origin: _,
-        } = self;
-        let selects = !labels.is_empty()
-            || !fields.is_empty()
-            || !field_values.is_empty()
-            || !field_prefixes.is_empty()
-            || !missing_fields.is_empty()
-            || !field_matches_query.is_empty()
-            || owner.is_some()
-            || any_of.is_some()
-            || !present.is_empty()
-            || !label_prefixes.is_empty()
-            || message.is_some();
-        if selects {
-            crate::ReadOperation::Query
-        } else {
-            crate::ReadOperation::List
-        }
-    }
     /// What the query's own keys select, by index keys as [`QueryIndex`] names them: each
     /// equality on a label or field, each field's values, and each missing or present field, all
     /// of which a row must meet. Its alternatives and relations are the reader's to cover.
@@ -288,27 +236,6 @@ impl StoreQuery {
             return Err(ResourceError::invalid("message query requires Message"));
         }
         Ok(())
-    }
-}
-impl<T: Resource> TypedResolver<T> {
-    pub async fn query_declared(&self, query: &StoreQuery) -> Result<ReadResourceList<T>, ResourceError> {
-        // The engine's reads select only by declared fields, as the store does: refuse the rest first.
-        query.validate(ResourceKind::of::<T>())?;
-        if let Some(reads) = self.backend.definitions::<T>(&self.namespace).engine_query(query).await {
-            // The query decides whether other homes' rows count, as it does for the old store.
-            return Ok(ReadResourceList { items: reads? });
-        }
-        let items = self.backend.store().query_decoded(ResourceKind::of::<T>(), &self.namespace, query).await?.into_typed()?;
-        Ok(ReadResourceList { items })
-    }
-}
-impl ResourceBackend {
-    pub async fn query_declared<T: Resource>(&self, namespace: &str, query: &StoreQuery) -> Result<ReadResourceList<T>, ResourceError> {
-        query.validate(ResourceKind::of::<T>())?;
-        if let Some(reads) = self.definitions::<T>(namespace).engine_query(query).await {
-            return Ok(ReadResourceList { items: reads? });
-        }
-        Ok(ReadResourceList { items: self.store().query_decoded(ResourceKind::of::<T>(), namespace, query).await?.into_typed()? })
     }
 }
 
@@ -504,41 +431,6 @@ pub fn declared_field_value<'a>(value: &'a Value, path: &str) -> Option<&'a Valu
     Some(value)
 }
 
-/// Finish a declared query once, preserving causal merge and deletion semantics
-/// for named definition inventories on embedded stores and resource HTTP alike.
-///
-/// Built-ins (#3824 layer 2a) join the merged inventory: every one when the query selects no
-/// names, the named ones when it selects names, and none when a semijoin selects (it reads only
-/// stored rows).
-pub fn merge_query_definitions(
-    kind: &crate::ResourceKind,
-    namespace: &str,
-    query: &StoreQuery,
-    items: Vec<crate::ReadResourceObject<crate::SerializedResource>>,
-    root: &flotilla_protocol::NodeId,
-) -> Result<Vec<crate::ReadResourceObject<crate::SerializedResource>>, ResourceError> {
-    if !query.merged_definitions {
-        return Ok(items);
-    }
-    let merged = crate::definition::merge_cached_definitions(items, root)?;
-    let names = if !query.field_matches_query.is_empty() {
-        Some(BTreeSet::new())
-    } else {
-        let mut selected: Option<BTreeSet<String>> = None;
-        if let Some(name) = query.fields.get("metadata.name") {
-            selected.get_or_insert_with(BTreeSet::new).insert(name.clone());
-        }
-        if let Some(names) = query.field_values.get("metadata.name") {
-            selected.get_or_insert_with(BTreeSet::new).extend(names.iter().cloned());
-        }
-        selected
-    };
-    Ok(crate::definition::with_builtins(kind.paths.kind, namespace, merged, names.as_ref())?
-        .into_iter()
-        .map(|object| crate::ReadResourceObject { object, provenance: crate::ResourceProvenance::Local })
-        .collect())
-}
-
 /// A single `*` component declares membership in an array. Composite Subject
 /// values use canonical JSON so service/scope/id remain one indexed identity.
 pub fn declared_field_values(value: &Value, path: &str) -> Vec<String> {
@@ -607,37 +499,6 @@ pub fn declared_field_values(value: &Value, path: &str) -> Vec<String> {
         return result;
     }
     declared_field_value(value, path).and_then(text).into_iter().collect()
-}
-
-/// Resolve same-kind semijoins from indexes before selecting any object bodies.
-/// In composed stores this joins local and replica partitions without loading
-/// either partition's source objects or suppressing foreign-origin evidence.
-pub fn resolve_semijoins<'a>(
-    store: &'a dyn crate::Store,
-    kind: ResourceKind,
-    namespace: &'a str,
-    query: &'a StoreQuery,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StoreQuery, ResourceError>> + Send + 'a>> {
-    Box::pin(async move {
-        let mut resolved = query.clone();
-        resolved.field_matches_query.clear();
-        for (field, selection) in &query.field_matches_query {
-            let values = store.query_values_raw(selection.kind(kind)?, namespace, &selection.query, &selection.field).await?;
-            let values = match resolved.field_values.remove(field) {
-                Some(existing) => existing.into_iter().filter(|value| values.contains(value)).collect(),
-                None => values.into_iter().collect(),
-            };
-            resolved.field_values.insert(field.clone(), values);
-        }
-        if let Some(alternatives) = &query.any_of {
-            let mut items = Vec::new();
-            for alternative in alternatives {
-                items.push(resolve_semijoins(store, kind, namespace, alternative).await?);
-            }
-            resolved.any_of = Some(items);
-        }
-        Ok(resolved)
-    })
 }
 
 /// The wildcard can select array elements themselves or one nested object field.

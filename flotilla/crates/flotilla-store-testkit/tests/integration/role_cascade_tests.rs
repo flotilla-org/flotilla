@@ -2,9 +2,13 @@ use std::collections::BTreeMap;
 
 use flotilla_resources::role_cascade::*;
 
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 use flotilla_resources::*;
-use flotilla_store::ResolvedCascadeStoreExt;
-use flotilla_store::*;
+use flotilla_store::{kind_ports::ApplyMeta, CascadeSources};
+
+fn sources(engine: &EngineReads) -> CascadeSources {
+    CascadeSources { projects: engine.listed(), designations: engine.keyed(), crew_defaults: engine.listed() }
+}
 
 #[cfg(test)]
 mod tests {
@@ -54,12 +58,13 @@ mod tests {
     }
 
     // #2719: a fleet layer reaches an implicit child, ancestors beat the fleet,
-    // and local content stays local. Real in-memory Definitions exercise the
+    // and local content stays local. The engine's Definitions exercise the
     // shared graph rather than a duplicate parent-walk implementation.
     #[tokio::test]
     async fn hierarchy_load_inherits_shape_but_not_contents() {
-        let backend = ResourceBackend::new(flotilla_store_testkit::memory_backend());
-        let projects = backend.definitions::<Project>("test");
+        let engine = EngineReads::open("home-a");
+        let projects = engine.keyed::<Project>();
+        let sources = sources(&engine);
         let fleet = ProjectSpec::builder()
             .display_name("Fleet".into())
             .role_definitions(BTreeMap::from([(
@@ -74,18 +79,15 @@ mod tests {
             )]))
             .charter_prose(BTreeMap::from([("*".into(), "Fleet-only prose".into())]))
             .build();
-        projects.apply(&InputMeta::builder().name("fleet".into()).build(), &fleet).await.expect("fleet");
-        backend
-            .definitions::<FleetDesignation>("test")
-            .apply(
-                &InputMeta::builder().name("fleet".into()).build(),
-                &FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
-            )
+        projects.apply(NS, ApplyMeta::named("fleet"), fleet).await.expect("fleet");
+        engine
+            .keyed::<FleetDesignation>()
+            .apply(NS, ApplyMeta::named("fleet"), FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None })
             .await
             .expect("designation");
         let mut child = ProjectSpec::builder().display_name("Child".into()).build();
-        projects.apply(&InputMeta::builder().name("child".into()).build(), &child).await.expect("child");
-        let inherited = ResolvedCascade::load(&backend, "test", "child", &child).await.expect("cascade");
+        projects.apply(NS, ApplyMeta::named("child"), child.clone()).await.expect("child");
+        let inherited = sources.cascade(NS, "child", &child).await.expect("cascade");
         assert_eq!(inherited.roles["governor"].model.as_deref(), Some("fleet"));
         assert_eq!(inherited.settings["roles.governor.model"].layer, "project:fleet");
         assert!(inherited.charter.is_empty());
@@ -93,7 +95,7 @@ mod tests {
             .display_name("Parent".into())
             .role_definitions(BTreeMap::from([("governor".into(), RoleDefinition { model: Some("parent".into()), ..Default::default() })]))
             .build();
-        projects.apply(&InputMeta::builder().name("parent".into()).build(), &parent).await.expect("parent");
+        projects.apply(NS, ApplyMeta::named("parent"), parent).await.expect("parent");
         child.parent = Some("parent".into());
         // #2721's source pointer and #2719's delivered prose coexist; the
         // cascade must neither reinterpret nor overwrite source authority.
@@ -107,23 +109,33 @@ mod tests {
         let decoded: ProjectSpec = serde_json::from_value(encoded).expect("decode Project");
         assert_eq!(decoded.charter, child.charter);
         assert_eq!(decoded.charter_prose, child.charter_prose);
+        // The child as its repository's declaration bootstraps it, at that commit.
+        let repository = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
+        engine
+            .keyed::<Repository>()
+            .create(NS, &InputMeta::builder().name(repository.key().to_string()).build(), repository.clone())
+            .await
+            .expect("declaring repository");
         let meta = InputMeta::builder()
             .name("child".into())
-            .annotations(BTreeMap::from([("flotilla.work/project-bootstrap-commit".into(), "abc123".into())]))
+            .annotations(BTreeMap::from([
+                (definition_provenance::BOOTSTRAP_REPOSITORY_ANNOTATION.into(), repository.key().to_string()),
+                (definition_provenance::BOOTSTRAP_COMMIT_ANNOTATION.into(), "abc123".into()),
+            ]))
             .build();
-        projects.apply(&meta, &child).await.expect("parented child");
+        projects.apply(NS, ApplyMeta::of(&meta), child.clone()).await.expect("parented child");
         let stale = ProjectSpec::builder().display_name("Stale child".into()).build();
-        let inherited = ResolvedCascade::load(&backend, "test", "child", &stale).await.expect("cascade");
+        let inherited = sources.cascade(NS, "child", &stale).await.expect("cascade");
         assert_eq!(inherited.roles["governor"].model.as_deref(), Some("parent"));
         assert_eq!(inherited.settings["roles.governor.model"].layer, "project:parent");
         assert_eq!(inherited.charter["governor"], "Child charter");
-        let stored = projects.get("child").await.expect("stored Project");
+        let stored = projects.get(NS, "child").await.expect("stored Project");
         assert_eq!(stored.spec.charter, child.charter);
         assert_eq!(stored.spec.charter_prose, child.charter_prose);
         assert_eq!(inherited.charter_commit.as_deref(), Some("abc123"));
         child.role_definitions.insert("governor".into(), RoleDefinition { model: Some("child".into()), ..Default::default() });
-        projects.apply(&meta, &child).await.expect("override");
-        let local = ResolvedCascade::load(&backend, "test", "child", &child).await.expect("cascade");
+        projects.apply(NS, ApplyMeta::of(&meta), child.clone()).await.expect("override");
+        let local = sources.cascade(NS, "child", &child).await.expect("cascade");
         assert_eq!(local.roles["governor"].model.as_deref(), Some("child"));
         assert_eq!(local.settings["roles.governor.model"].layer, "project:child");
     }
@@ -226,16 +238,14 @@ mod tests {
     async fn duplicate_defaults_are_refused_and_empty_cascade_has_builtin() {
         assert_eq!(ResolvedCascade::default().workflow(None).value, "single-agent", "Default also seeds the builtin workflow");
         assert_eq!(ResolvedCascade::resolve(&[]).workflow(None).value, "single-agent");
-        let backend = ResourceBackend::new(flotilla_store_testkit::memory_backend());
+        let engine = EngineReads::open("home-a");
         let project = ProjectSpec::builder().display_name("Local".into()).build();
+        let defaults = engine.keyed::<CrewDefaults>();
         for name in ["one", "two"] {
-            backend
-                .definitions::<CrewDefaults>("test")
-                .apply(&InputMeta::builder().name(name.into()).build(), &CrewDefaultsSpec::default())
-                .await
-                .expect("defaults");
+            defaults.apply(NS, ApplyMeta::named(name), CrewDefaultsSpec::default()).await.expect("defaults");
         }
-        assert!(ResolvedCascade::load(&backend, "test", "local", &project)
+        assert!(sources(&engine)
+            .cascade(NS, "local", &project)
             .await
             .expect_err("duplicate refusal")
             .to_string()

@@ -2,7 +2,6 @@
 //! registry is process-wide and parallel projection tests register the same
 //! callsite without a subscriber while this test installs a scoped capture.
 
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeMap;
 
 use flotilla_manifest::{
@@ -13,6 +12,30 @@ use flotilla_manifest::{
 use flotilla_protocol::{ConvoyPhase, ConvoyRow, IssueSource, ResourceRef};
 use flotilla_resources::{ChangeRequest, Issue};
 
+/// A stored record as the store hands it to projection.
+fn object<T: flotilla_resources::Resource>(
+    namespace: &str,
+    meta: &flotilla_resources::InputMeta,
+    spec: &T::Spec,
+) -> flotilla_resources::ResourceObject<T> {
+    flotilla_resources::ResourceObject {
+        metadata: flotilla_resources::ObjectMeta {
+            name: meta.name.clone(),
+            namespace: namespace.to_owned(),
+            resource_version: "1".to_owned(),
+            labels: meta.labels.clone(),
+            annotations: meta.annotations.clone(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: Default::default(),
+            merge: None,
+        },
+        spec: spec.clone(),
+        status: T::initial_status(meta).expect("initial status"),
+    }
+}
+
 // Behaviour (ADR 0051): non-built-in uncovered services produce a structured
 // warning on each connector gap transition, keep subjects visible, and
 // omit unresolved edges.
@@ -22,7 +45,6 @@ fn uncovered_subject_service_warns_with_service() {
 
     use flotilla_protocol::{result_set::ConvoySubjectRow, Relationship, Subject, SubjectKind};
     use flotilla_resources::{ChangeRequestSpec, InputMeta, IssueSpec};
-    use flotilla_store::ResourceBackend;
     use tracing::{
         field::{Field, Visit},
         span::{Attributes, Id, Record},
@@ -60,39 +82,31 @@ fn uncovered_subject_service_warns_with_service() {
         fn enter(&self, _: &Id) {}
         fn exit(&self, _: &Id) {}
     }
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let observations = runtime.block_on(async {
+    let observations = {
         SubjectCatalogInput {
-            change_requests: vec![backend
-                .using::<ChangeRequest>("dev")
-                .create(
-                    &InputMeta::builder().name("cr".into()).build(),
-                    &ChangeRequestSpec::builder()
-                        .service("forge.example".into())
-                        .scope("org/repo".into())
-                        .number(42)
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("change request")],
-            issues: vec![backend
-                .using::<Issue>("dev")
-                .create(
-                    &InputMeta::builder().name("issue".into()).build(),
-                    &IssueSpec::builder()
-                        .service("other.example".into())
-                        .scope("org/repo".into())
-                        .number(42)
-                        .observing_authority("kiwi".into())
-                        .build(),
-                )
-                .await
-                .expect("issue")],
+            change_requests: vec![object::<ChangeRequest>(
+                "dev",
+                &InputMeta::builder().name("cr".into()).build(),
+                &ChangeRequestSpec::builder()
+                    .service("forge.example".into())
+                    .scope("org/repo".into())
+                    .number(42)
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
+            issues: vec![object::<Issue>(
+                "dev",
+                &InputMeta::builder().name("issue".into()).build(),
+                &IssueSpec::builder()
+                    .service("other.example".into())
+                    .scope("org/repo".into())
+                    .number(42)
+                    .observing_authority("kiwi".into())
+                    .build(),
+            )],
             ..Default::default()
         }
-    });
+    };
     let source = IssueSource { service: "forge.example".into(), scope: "org/repo".into() };
     let mut convoy = ConvoyRow::builder()
         .resource(ResourceRef::new("flotilla/v1", "Convoy", "dev", "work").on_host(flotilla_protocol::HostName::new("kiwi")))

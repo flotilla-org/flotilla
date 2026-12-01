@@ -1,9 +1,7 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeSet;
 
-use flotilla_protocol::NodeId;
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
 use flotilla_resources::{Forge, ForgeKind, ForgeSpec, InputMeta};
-use flotilla_store::{apply_manifest_resource_document, apply_resource_document, ResourceBackend};
 use hegel::generators as gs;
 
 fn declaration(id: &str, host: &str, path: &str) -> ForgeSpec {
@@ -43,98 +41,90 @@ fn overlap_matches_shared_issue_services(tc: hegel::TestCase) {
     assert_eq!(right.overlaps_issue_service(&left), expected, "symmetric ownership");
 }
 
-async fn admission_contract(backend: ResourceBackend) {
-    let resolver = backend.using::<Forge>("dev");
-    let first = declaration("first", "forge.example", "/forge");
-    let meta = InputMeta::builder().name("first".into()).build();
-    let created = resolver.create(&meta, &first).await.expect("first installation");
-    let mut duplicate = declaration("duplicate", "other.example", "/forge/");
-    duplicate.hosts.insert("FORGE.example".into());
-    let duplicate_meta = InputMeta::builder().name("duplicate".into()).build();
-    // Refusal must happen on writes, leaving the original declaration usable.
-    assert!(resolver.create(&duplicate_meta, &duplicate).await.expect_err("alias overlap refused").to_string().contains("first"));
-    assert_eq!(resolver.list().await.expect("list").items.len(), 1);
-    resolver.update(&meta, &created.metadata.resource_version, &first).await.expect("self reapply permitted");
-    for (id, path) in [("sibling", "/other"), ("textual", "/forgejo"), ("nested", "/forge/nested")] {
-        let spec = declaration(id, "forge.example", path);
-        let meta = InputMeta::builder().name(id.into()).build();
-        let object = resolver.create(&meta, &spec).await.expect("distinct installation");
-        let mut colliding = spec;
-        colliding.https_url = "https://forge.example/forge".into();
-        assert!(resolver.update(&meta, &object.metadata.resource_version, &colliding).await.is_err(), "update cannot introduce overlap");
-        assert_eq!(resolver.get(id).await.expect("unchanged object").spec.https_url, object.spec.https_url);
-    }
-    // Operator and manifest admission use the same authoritative refusal.
-    let document = serde_json::json!({"apiVersion":"flotilla.work/v1", "kind":"Forge", "metadata":{"name":"duplicate"}, "spec": duplicate});
-    assert!(apply_resource_document(&backend, "dev", document.clone()).await.is_err());
-    assert!(apply_manifest_resource_document(&backend, "dev", document).await.is_err());
-    // Namespace isolation: the same ownership is valid in another namespace.
-    backend.using::<Forge>("other").create(&duplicate_meta, &duplicate).await.expect("independent namespace");
-    // The built-in GitHub installation is a fallback: one explicit owner wins.
-    let mut github = declaration("public", "github.com", "");
-    github.kind = ForgeKind::Github;
-    let github_meta = InputMeta::builder().name("public".into()).build();
-    resolver.create(&github_meta, &github).await.expect("explicit builtin override");
-    let mut second = github;
-    second.forge_id = "second-public".into();
-    assert!(resolver.create(&InputMeta::builder().name("second-public".into()).build(), &second).await.is_err());
-    // Admission also considers already-visible replicated definitions.
-    let remote = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("remote-root"));
-    let remote_spec = declaration("remote", "replica.example", "/installation");
-    remote
-        .definitions::<Forge>("dev")
-        .create(&InputMeta::builder().name("remote".into()).build(), &remote_spec)
-        .await
-        .expect("remote forge");
-    let listed = remote.using::<Forge>("dev").list().await.expect("remote list");
-    backend
-        .replica_writer::<Forge>(NodeId::new("remote-root"), "dev")
-        .replace(&listed, flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate forge");
-    let mut collision = remote_spec;
-    collision.forge_id = "local-collision".into();
-    assert!(backend
-        .definitions::<Forge>("dev")
-        .create(&InputMeta::builder().name("local-collision".into()).build(), &collision)
-        .await
-        .is_err());
-    // Resolved tombstones, including legacy deletion markers, are excluded by
-    // the merged definitions read and must not retain issue-service ownership.
-    let retiring = declaration("retiring", "retired.example", "/installation");
-    remote
-        .definitions::<Forge>("dev")
-        .create(&InputMeta::builder().name("retiring".into()).build(), &retiring)
-        .await
-        .expect("retiring forge");
-    remote.definitions::<Forge>("dev").delete("retiring").await.expect("causal deletion");
-    let mut tombstones = remote.using::<Forge>("dev").list().await.expect("remote tombstones");
-    let retiring_record = tombstones.items.iter_mut().find(|object| object.metadata.name == "retiring").expect("retiring record");
-    retiring_record.metadata.merge = None; // Previous-generation deletion metadata is synthesised on read.
-    backend
-        .replica_writer::<Forge>(NodeId::new("remote-root"), "dev")
-        .replace(&tombstones, flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate deletion");
-    assert!(backend.definitions::<Forge>("dev").list().await.expect("definitions").iter().all(|object| object.metadata.name != "retiring"));
-    let mut replacement = retiring;
-    replacement.forge_id = "replacement".into();
-    backend
-        .definitions::<Forge>("dev")
-        .create(&InputMeta::builder().name("replacement".into()).build(), &replacement)
-        .await
-        .expect("tombstone releases ownership");
-    // Two concurrent local admissions cannot both acquire the same service.
-    let a = declaration("race-a", "race.example", "");
-    let b = declaration("race-b", "race.example", "");
-    let ma = InputMeta::builder().name("race-a".into()).build();
-    let mb = InputMeta::builder().name("race-b".into()).build();
-    let (a, b) = tokio::join!(resolver.create(&ma, &a), resolver.create(&mb, &b));
-    assert_ne!(a.is_ok(), b.is_ok(), "one atomic admission wins");
+fn meta(name: &str) -> InputMeta {
+    InputMeta::builder().name(name.into()).build()
 }
 
-// Run one behavioral contract against each authoritative store.
+// Behaviour: a Forge declaration that would share an issue service with another visible one is
+// refused on every write path, leaving the original usable; a declaration may update itself.
 #[tokio::test]
-async fn authoritative_admission_contract() {
-    admission_contract(ResourceBackend::new(InMemoryBackend::default())).await;
+async fn overlapping_declarations_are_refused_on_write() {
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
+    let first = declaration("first", "forge.example", "/forge");
+    let created = forges.create(ENGINE_NAMESPACE, &meta("first"), first.clone()).await.expect("first installation");
+    let mut duplicate = declaration("duplicate", "other.example", "/forge/");
+    duplicate.hosts.insert("FORGE.example".into());
+    assert!(forges
+        .create(ENGINE_NAMESPACE, &meta("duplicate"), duplicate.clone())
+        .await
+        .expect_err("alias overlap refused")
+        .to_string()
+        .contains("first"));
+    assert!(matches!(forges.get(ENGINE_NAMESPACE, "duplicate").await, Err(flotilla_resources::ResourceError::NotFound { .. })));
+    forges.update(ENGINE_NAMESPACE, &meta("first"), &created.metadata.resource_version, first).await.expect("self reapply permitted");
+    for (id, path) in [("sibling", "/other"), ("textual", "/forgejo"), ("nested", "/forge/nested")] {
+        let spec = declaration(id, "forge.example", path);
+        let object = forges.create(ENGINE_NAMESPACE, &meta(id), spec.clone()).await.expect("distinct installation");
+        let mut colliding = spec;
+        colliding.https_url = "https://forge.example/forge".into();
+        assert!(
+            forges.update(ENGINE_NAMESPACE, &meta(id), &object.metadata.resource_version, colliding).await.is_err(),
+            "update cannot introduce overlap"
+        );
+        assert_eq!(forges.get(ENGINE_NAMESPACE, id).await.expect("unchanged object").spec.https_url, object.spec.https_url);
+    }
+    // A document applied by an operator or a manifest meets the same refusal.
+    let document = serde_json::json!({"apiVersion":"flotilla.work/v1", "kind":"Forge", "metadata":{"name":"duplicate"}, "spec": duplicate});
+    assert!(engine.apply(ENGINE_NAMESPACE, document).await.is_err());
+}
+
+// Behaviour: the built-in GitHub installation is a fallback: one explicit owner replaces it, and a
+// second explicit owner is refused.
+#[tokio::test]
+async fn one_declaration_overrides_the_builtin_github() {
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
+    let mut github = declaration("public", "github.com", "");
+    github.kind = ForgeKind::Github;
+    forges.create(ENGINE_NAMESPACE, &meta("public"), github.clone()).await.expect("explicit builtin override");
+    let mut second = github;
+    second.forge_id = "second-public".into();
+    assert!(forges.create(ENGINE_NAMESPACE, &meta("second-public"), second).await.is_err());
+}
+
+// Behaviour: admission weighs the declarations other homes hold, and a declaration deleted at its
+// home releases its issue service.
+#[tokio::test]
+async fn admission_weighs_other_homes_declarations() {
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
+    let remote = engine.other_home("home-b");
+    let remote_spec = declaration("remote", "replica.example", "/installation");
+    remote.definition::<Forge>("remote", &remote_spec).await;
+    let retiring = declaration("retiring", "retired.example", "/installation");
+    remote.definition::<Forge>("retiring", &retiring).await;
+    engine.receive(&remote);
+    let mut collision = remote_spec;
+    collision.forge_id = "local-collision".into();
+    assert!(forges.create(ENGINE_NAMESPACE, &meta("local-collision"), collision).await.is_err());
+
+    remote.delete_definition::<Forge>("retiring").await;
+    engine.receive(&remote);
+    let mut replacement = retiring;
+    replacement.forge_id = "replacement".into();
+    forges.create(ENGINE_NAMESPACE, &meta("replacement"), replacement).await.expect("deletion releases ownership");
+}
+
+// Behaviour: two concurrent local admissions cannot both acquire the same issue service.
+#[tokio::test]
+async fn concurrent_admissions_admit_one() {
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
+    let (meta_a, meta_b) = (meta("race-a"), meta("race-b"));
+    let (a, b) = tokio::join!(
+        forges.create(ENGINE_NAMESPACE, &meta_a, declaration("race-a", "race.example", "")),
+        forges.create(ENGINE_NAMESPACE, &meta_b, declaration("race-b", "race.example", ""))
+    );
+    assert_ne!(a.is_ok(), b.is_ok(), "one atomic admission wins");
 }

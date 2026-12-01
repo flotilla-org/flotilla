@@ -128,9 +128,7 @@ mod tests {
         let identity = EngineIdentity {
             node_id: flotilla_protocol::NodeId::new("node"),
             host_id: flotilla_protocol::qualified_path::HostId::new("host"),
-            clock: Arc::new(flotilla_store_testkit::VirtualClock::new(
-                chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp"),
-            )),
+            clock: Arc::new(flotilla_store_testkit::PausedClock::start()),
         };
         let Err(error) = open(dir.path(), identity) else { panic!("an old dictionary is refused") };
         assert!(error.contains(&path.display().to_string()), "{error}");
@@ -156,10 +154,11 @@ mod tests {
         let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
         let launch = {
             let composed = open(dir_b.path(), identity("home-b")).expect("open");
-            let backend = flotilla_store_memory::engine_home_backend();
+            let surface = flotilla_read_surface::ResourceReads::new();
+            surface.serve_in("flotilla");
             let reads = flotilla_provisioning_testkit::EngineFixture::over_service(&composed.service).reads();
             let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
-            let home = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&composed.service, "flotilla", &backend, clock, reads);
+            let home = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&composed.service, "flotilla", &surface, clock, reads);
             let status = ConvoyStatus { phase: ConvoyPhase::Failed, ..flotilla_engine_convoys_testkit::single_agent("coder") };
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review".into()).build();
             let launch = home.launch(flotilla_engine_convoys_testkit::convoy("flotilla", "fix-it", spec, status)).await;

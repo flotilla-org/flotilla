@@ -1,18 +1,50 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_resources::role_cascade::project_charter_revision;
 
-use crate::*;
+use crate::{
+    kind_ports::{KindKeyed, KindListed},
+    *,
+};
 
-#[allow(async_fn_in_trait)]
-pub trait ResolvedCascadeStoreExt: Sized {
-    /// Load root and ancestor CrewDefaults through the same graph as supervision.
-    /// Existing unbound CrewDefaults remains the root layer during migration.
-    async fn load(backend: &ResourceBackend, namespace: &str, project_name: &str, project: &ProjectSpec) -> Result<Self, ResourceError>;
+/// The definitions Project cascades and the Project hierarchy are read from.
+#[derive(Clone)]
+pub struct CascadeSources {
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub crew_defaults: Arc<dyn KindListed<CrewDefaults>>,
 }
-impl ResolvedCascadeStoreExt for ResolvedCascade {
-    async fn load(backend: &ResourceBackend, namespace: &str, project_name: &str, project: &ProjectSpec) -> Result<Self, ResourceError> {
-        CascadeDeclarations::load(backend, namespace).await?.resolve(project_name, project)
+
+impl CascadeSources {
+    /// The fleet's Project, as the FleetDesignation names it; none before the fleet is designated.
+    pub async fn fleet(&self, namespace: &str) -> Result<Option<String>, ResourceError> {
+        match self.designations.get(namespace, crate::FLEET_DESIGNATION_NAME).await {
+            Ok(designation) => Ok(Some(designation.spec.project)),
+            Err(ResourceError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The Project hierarchy, unvalidated, so an operator can inspect and repair a graph made
+    /// invalid by concurrent declarations: ancestors still report cycles or missing parents, and
+    /// descendants follow edges safely.
+    pub async fn hierarchy_for_inspection(&self, namespace: &str) -> Result<ProjectHierarchy, ResourceError> {
+        let projects = self.projects.definitions(namespace).await?;
+        let fleet = self.fleet(namespace).await?;
+        let declared = projects.into_iter().map(|project| (project.metadata.name, project.spec.parent)).collect();
+        let hierarchy = ProjectHierarchy::from_declared(declared, fleet);
+        if let Some(fleet) = hierarchy.fleet() {
+            if hierarchy.parent(fleet).is_err() {
+                tracing::warn!(namespace, fleet_project = %fleet, "FleetDesignation references an undeclared Project");
+            }
+        }
+        Ok(hierarchy)
+    }
+
+    /// `project_name`'s cascade: root and ancestor CrewDefaults through the same graph as
+    /// supervision.
+    pub async fn cascade(&self, namespace: &str, project_name: &str, project: &ProjectSpec) -> Result<ResolvedCascade, ResourceError> {
+        CascadeDeclarations::load(self, namespace).await?.resolve(project_name, project)
     }
 }
 
@@ -26,19 +58,15 @@ pub struct CascadeDeclarations {
 }
 
 impl CascadeDeclarations {
-    pub async fn load(backend: &ResourceBackend, namespace: &str) -> Result<Self, ResourceError> {
-        let projects = backend.definitions::<Project>(namespace).list().await?;
-        let fleet = match backend.definitions::<crate::FleetDesignation>(namespace).get(crate::FLEET_DESIGNATION_NAME).await {
-            Ok(designation) => Some(designation.spec.project),
-            Err(ResourceError::NotFound { .. }) => None,
-            Err(error) => return Err(error),
-        };
+    pub async fn load(sources: &CascadeSources, namespace: &str) -> Result<Self, ResourceError> {
+        let projects = sources.projects.definitions(namespace).await?;
+        let fleet = sources.fleet(namespace).await?;
         let specs: BTreeMap<_, _> = projects.iter().map(|object| (object.metadata.name.clone(), object.spec.clone())).collect();
         let hierarchy =
             ProjectHierarchy::from_declared(specs.iter().map(|(name, spec)| (name.clone(), spec.parent.clone())).collect(), fleet);
-        let defaults = backend
-            .definitions::<CrewDefaults>(namespace)
-            .list()
+        let defaults = sources
+            .crew_defaults
+            .definitions(namespace)
             .await?
             .into_iter()
             .map(|defaults| (defaults.metadata.name, defaults.spec))

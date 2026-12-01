@@ -22,13 +22,13 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("work-token"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
                 source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Issued,
@@ -40,7 +40,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
         .expect("credential declaration");
     let runner = Arc::new(ProcessCommandRunner);
     let store = Arc::new(CredentialStore::new(
-        backend.clone(),
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_WORK_TOKEN", "test-token")])),
         EnvironmentBag::new(),
@@ -62,7 +62,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
             Some(passthrough_registry()),
         )
         .expect("register test environment");
-    let convoys = backend.clone().using::<Convoy>(NAMESPACE);
+    let convoys = surface.listed::<Convoy>();
     let launch = admit_convoy(
         &daemon,
         convoy(
@@ -209,7 +209,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
     // The crew's work phases are derived on the engine, so only this home's notes on the launch
     // change under a live crew: a resume brief and a review turn leave its credentials in place.
     let path = daemon.convoy_engine_path();
-    let noted = || async { convoys.get(&launch).await.expect("read the launch") };
+    let noted = || async { convoys.get(NAMESPACE, &launch).await.expect("read the launch") };
     note(
         &path,
         &noted().await,
@@ -280,10 +280,10 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let runner = Arc::new(ProcessCommandRunner);
     let store = Arc::new(CredentialStore::new(
-        backend.clone(),
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_LATE_TOKEN", "test-token")])),
         EnvironmentBag::new(),
@@ -365,12 +365,12 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
     assert!(error.contains("late-token") && error.contains("declaration not found"), "{error}");
     assert!(!can_fill_git_credential().await);
     let _controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(state.controller_metrics.for_kind("CredentialDelivery"))));
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("late-token"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
                 source: CredentialSource::Env { name: "TEST_LATE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Issued,
@@ -442,13 +442,13 @@ impl KeyedDelivery {
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
-        let backend = daemon.resource_backend();
-        backend
-            .clone()
-            .definitions::<CredentialSpec>(NAMESPACE)
+        let surface = daemon.resource_reads();
+        surface
+            .keyed::<CredentialSpec>()
             .create(
+                NAMESPACE,
                 &empty_meta("work-token"),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
                     source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Issued,
@@ -460,7 +460,7 @@ impl KeyedDelivery {
             .expect("credential declaration");
         let runner = Arc::new(ProcessCommandRunner);
         let store = Arc::new(CredentialStore::new(
-            backend,
+            crate::kind_reads::credential_reads(&surface),
             NAMESPACE,
             Arc::new(TestEnvVars::new([("TEST_WORK_TOKEN", "test-token")])),
             EnvironmentBag::new(),

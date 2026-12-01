@@ -1,8 +1,7 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeSet;
 
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
 use flotilla_resources::{Forge, ForgeKind, ForgeSpec, InputMeta, RepositoryIdentity, RepositorySpec};
-use flotilla_store::ResourceBackend;
 
 fn lab() -> ForgeSpec {
     ForgeSpec::builder()
@@ -86,54 +85,58 @@ fn path_prefixed_forges_claim_only_their_own_repositories() {
     assert_ne!(lab_repo.key(), stage_repo.key());
 }
 
+// Two path-prefixed installations on one host are distinct declarations, both admitted.
 #[tokio::test(start_paused = true)]
 async fn path_prefixed_forge_declarations_share_a_host() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
     for (id, prefix) in [("lab", "lab"), ("stage", "stage")] {
         let mut forge = lab();
         forge.forge_id = id.into();
         forge.https_url = format!("https://forgejo.lab.flotilla.work/{prefix}");
-        backend.definitions::<Forge>("flotilla").create(&InputMeta::builder().name(id.into()).build(), &forge).await.expect("path forge");
+        forges.create(ENGINE_NAMESPACE, &InputMeta::builder().name(id.into()).build(), forge).await.expect("path forge");
     }
-    assert_eq!(backend.definitions::<Forge>("flotilla").list().await.expect("forges").len(), 2);
+    let declared: BTreeSet<_> = engine
+        .listed::<Forge>()
+        .definitions(ENGINE_NAMESPACE)
+        .await
+        .expect("forges")
+        .into_iter()
+        .map(|forge| forge.metadata.name)
+        .collect();
+    assert!(declared.contains("lab") && declared.contains("stage"), "{declared:?}");
 }
 
+// A Forge declared at another home reads here once its log arrives.
 #[tokio::test(start_paused = true)]
 async fn forge_definition_is_visible_from_a_replica() {
-    let source_root = flotilla_protocol::NodeId::new("source");
-    let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(source_root.clone());
-    let destination = ResourceBackend::new(InMemoryBackend::default()).with_local_root(flotilla_protocol::NodeId::new("destination"));
-    source
-        .definitions::<Forge>("flotilla")
-        .create(&InputMeta::builder().name("flotilla-lab".to_string()).build(), &lab())
-        .await
-        .expect("forge");
-    let snapshot = source.using::<Forge>("flotilla").list().await.expect("source forges");
-    destination
-        .replica_writer::<Forge>(source_root, "flotilla")
-        .replace(&snapshot, flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate forges");
-    let replica = destination.definitions::<Forge>("flotilla").get("flotilla-lab").await.expect("replicated forge");
+    let engine = EngineReads::open("home-a");
+    let source = engine.other_home("home-b");
+    source.definition::<Forge>("flotilla-lab", &lab()).await;
+    engine.receive(&source);
+    let replica = engine.keyed::<Forge>().get(ENGINE_NAMESPACE, "flotilla-lab").await.expect("replicated forge");
     assert_eq!(replica.spec, lab());
 }
 
 #[tokio::test(start_paused = true)]
 async fn malformed_forge_definition_is_rejected_when_authored() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let forges = backend.definitions::<Forge>("flotilla");
-    let wrong_name = forges.create(&InputMeta::builder().name("other".to_string()).build(), &lab()).await;
+    let engine = EngineReads::open("home-a");
+    let forges = engine.keyed::<Forge>();
+    let create = |name: &str, spec: ForgeSpec| {
+        let forges = forges.clone();
+        let meta = InputMeta::builder().name(name.to_string()).build();
+        async move { forges.create(ENGINE_NAMESPACE, &meta, spec).await }
+    };
+    let wrong_name = create("other", lab()).await;
     assert!(wrong_name.expect_err("forge_id must match resource name").to_string().contains("forge_id"));
     let mut no_hosts = lab();
     no_hosts.hosts.clear();
-    let invalid_hosts = forges.create(&InputMeta::builder().name("flotilla-lab".to_string()).build(), &no_hosts).await;
-    assert!(invalid_hosts.expect_err("empty aliases must be rejected").to_string().contains("hosts"));
+    assert!(create("flotilla-lab", no_hosts).await.expect_err("empty aliases must be rejected").to_string().contains("hosts"));
     let mut insecure_front = lab();
     insecure_front.https_url = "http://forgejo.lab.flotilla.work".to_string();
-    let invalid_front = forges.create(&InputMeta::builder().name("flotilla-lab".to_string()).build(), &insecure_front).await;
-    assert!(invalid_front.expect_err("HTTPS front is required").to_string().contains("HTTPS"));
+    assert!(create("flotilla-lab", insecure_front).await.expect_err("HTTPS front is required").to_string().contains("HTTPS"));
     let mut host_like_id = lab();
     host_like_id.forge_id = "lab.example".into();
-    let invalid_id = forges.create(&InputMeta::builder().name("lab.example".into()).build(), &host_like_id).await;
+    let invalid_id = create("lab.example", host_like_id).await;
     assert!(invalid_id.expect_err("forge ref cannot look like a host-derived service").to_string().contains("forge_id"));
 }

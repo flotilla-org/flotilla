@@ -13,7 +13,7 @@ use flotilla_resources::{
     Artifact, ArtifactSpec, FleetDesignation, HostImageAction, ImageBuildFailure, ImageBuildFailureClass, InputMeta, ResourceError,
     FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 
 use crate::blob_store::BlobStore;
 
@@ -24,7 +24,8 @@ use crate::blob_store::BlobStore;
 pub(crate) struct DaemonImageBuildMaterials {
     pub credentials: Arc<CredentialStore>,
     pub blobs: Arc<dyn BlobStore>,
-    pub backend: ResourceBackend,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub artifacts: Arc<dyn KindKeyed<Artifact>>,
     pub namespace: String,
     pub host: String,
     /// Private parent for per-build secret files.
@@ -68,7 +69,7 @@ impl ImageBuildMaterials for DaemonImageBuildMaterials {
     async fn push_auth(&self, repository: &str) -> Result<RegistryAuth, ImageBuildFailure> {
         // Read the binding per attempt: a rotated or newly installed push
         // credential applies to the next retry.
-        let cache = match self.backend.definitions::<FleetDesignation>(&self.namespace).get(FLEET_DESIGNATION_NAME).await {
+        let cache = match self.designations.get(&self.namespace, FLEET_DESIGNATION_NAME).await {
             Ok(fleet) => fleet.spec.image_cache,
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(infrastructure(format!("fleet designation unavailable: {error}"))),
@@ -105,7 +106,7 @@ impl ImageBuildMaterials for DaemonImageBuildMaterials {
             .recorded_at(now)
             .expires_at(now + chrono::Duration::days(30))
             .build();
-        match self.backend.using::<Artifact>(&self.namespace).create(&InputMeta::builder().name(name.clone()).build(), &artifact).await {
+        match self.artifacts.create(&self.namespace, &InputMeta::builder().name(name.clone()).build(), artifact).await {
             Ok(_) => Ok(name),
             // A resumed attempt keeps the log first recorded under its name.
             Err(ResourceError::Conflict { .. }) => Ok(name),
@@ -156,19 +157,17 @@ mod tests {
             CredentialSpec, CredentialSpecSpec, FleetDesignationSpec, HostActionSelector, HostSpec, ImageBuildCapacity, ImageCacheBinding,
             Project, ProjectSpec,
         };
-        let home = flotilla_provisioning_testkit::EngineBackend::open_in("home", "test");
-        let backend = home.backend.clone();
+        let home = flotilla_provisioning_testkit::EngineReads::open_in("home", "test");
         let repository = "registry.test/flotilla/crew-images";
-        backend
-            .definitions::<Project>("test")
-            .create(&InputMeta::builder().name("fleet".into()).build(), &ProjectSpec::builder().display_name("Fleet".into()).build())
+        home.keyed::<Project>()
+            .create("test", &InputMeta::builder().name("fleet".into()).build(), ProjectSpec::builder().display_name("Fleet".into()).build())
             .await
             .expect("project");
-        backend
-            .definitions::<FleetDesignation>("test")
+        home.keyed::<FleetDesignation>()
             .create(
+                "test",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                &FleetDesignationSpec {
+                FleetDesignationSpec {
                     fleet: None,
                     project: "fleet".into(),
                     image_cache: Some(ImageCacheBinding {
@@ -202,11 +201,11 @@ mod tests {
             ),
             ("npm-token", CredentialConsumer::Codex, "TEST_NPM"),
         ] {
-            backend
-                .definitions::<CredentialSpec>("test")
+            home.keyed::<CredentialSpec>()
                 .create(
+                    "test",
                     &InputMeta::builder().name(name.into()).build(),
-                    &CredentialSpecSpec {
+                    CredentialSpecSpec {
                         consumer,
                         source: CredentialSource::Env { name: env.into() },
                         lifecycle: CredentialLifecycle::Static,
@@ -220,11 +219,11 @@ mod tests {
         for (grant, action, credential) in
             [("push", HostImageAction::ImagePush, "crew-image-registry-push"), ("secrets", HostImageAction::ImageBuildSecret, "npm-token")]
         {
-            backend
-                .definitions::<CredentialGrant>("test")
+            home.keyed::<CredentialGrant>()
                 .create(
+                    "test",
                     &InputMeta::builder().name(grant.into()).build(),
-                    &CredentialGrantSpec::builder()
+                    CredentialGrantSpec::builder()
                         .selector(
                             CredentialGrantSelector::builder().host_action(HostActionSelector::builder().action(action).build()).build(),
                         )
@@ -236,7 +235,7 @@ mod tests {
         }
         let state = tempfile::tempdir().expect("state");
         let credentials = Arc::new(CredentialStore::new(
-            backend.clone(),
+            crate::kind_reads::credential_reads(&home),
             "test",
             Arc::new(flotilla_discovery_testkit::TestEnvVars::new([("TEST_PUSH", "push-secret"), ("TEST_NPM", "npm-secret")])),
             flotilla_discovery_api::EnvironmentBag::new(),
@@ -247,7 +246,8 @@ mod tests {
         let materials = DaemonImageBuildMaterials {
             credentials,
             blobs: blobs.clone(),
-            backend: backend.clone(),
+            designations: home.keyed(),
+            artifacts: home.keyed(),
             namespace: "test".into(),
             host: "builder".into(),
             secrets: state.path().join("image-builder/secrets"),
@@ -275,7 +275,7 @@ mod tests {
 
         let log_ref = materials.keep_log("image-abc-amd64", "image-build-log-image-abc-amd64-3-2", "step 1\n").await.expect("log kept");
         assert_eq!(log_ref, "image-build-log-image-abc-amd64-3-2");
-        let artifact = backend.using::<Artifact>("test").get(&log_ref).await.expect("artifact");
+        let artifact = home.keyed::<Artifact>().get("test", &log_ref).await.expect("artifact");
         assert_eq!(artifact.spec.kind, "build-log");
         assert_eq!(artifact.spec.subject, "image-abc-amd64");
         let digest = crate::blob_store::BlobDigest::parse(&artifact.spec.digest).expect("digest");

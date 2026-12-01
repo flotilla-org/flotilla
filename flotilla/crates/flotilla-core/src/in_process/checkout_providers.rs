@@ -18,7 +18,7 @@ use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{
     Checkout as ResourceCheckout, CheckoutPhase, CheckoutSpec as ResourceCheckoutSpec, Repository, RepositoryKey, ResourceObject,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 use tokio::sync::OnceCell;
 use tracing::warn;
 
@@ -50,7 +50,7 @@ pub(super) type CheckoutVcsCache = HashMap<CheckoutLifetimeKey, Arc<OnceCell<Arc
 /// CrewService uses lookup leases for archive pushes.
 #[derive(bon::Builder)]
 pub(super) struct CheckoutProviders {
-    resource_backend: ResourceBackend,
+    repositories: Arc<dyn KindKeyed<Repository>>,
     /// The checkouts this host's refresh discovered.
     discovered_checkouts: DiscoveredCheckouts,
     config: Arc<ConfigStore>,
@@ -104,9 +104,8 @@ impl CheckoutProviders {
             // Isolate Repository settings from identical paths in other environments.
             let scoped_config = ConfigStore::with_base(self.config.base_path().as_path());
             let repository = self
-                .resource_backend
-                .including_replicas::<Repository>(&namespace)
-                .get(&observed.spec.repo_ref().to_string())
+                .repositories
+                .get_read(&namespace, &observed.spec.repo_ref().to_string())
                 .await
                 .map_err(|error| error.to_string())?
                 .object;
@@ -356,7 +355,6 @@ mod lifecycle_contract {
     use crate::testkits::discovery::fake_discovery;
     use flotilla_provisioning_testkit::{CheckoutFixture, Ending};
     use flotilla_resources::CheckoutWorktreeSpec;
-    use flotilla_store_memory::engine_home_backend;
 
     // Provider facts and lifetime keys follow the engine's checkouts here: none while requested,
     // the ready path once ready, none once lost, and a failed read is an error.
@@ -364,13 +362,11 @@ mod lifecycle_contract {
     async fn provider_lifetimes_follow_engine_checkouts() {
         let temp = tempfile::tempdir().expect("config");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"provider-contract\"\n").expect("config");
-        let backend = engine_home_backend();
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             flotilla_protocol::HostName::new("local"),
-            backend.clone(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
@@ -408,12 +404,11 @@ mod lifecycle_contract {
         let _subscriber = tracing::dispatcher::set_default(&logging);
         let temp = tempfile::tempdir().expect("config");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"provider-startup\"\n").expect("config");
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             flotilla_protocol::HostName::new("local"),
-            engine_home_backend(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;

@@ -1,7 +1,6 @@
 //! Shared scenario fixtures and stand-ins for credential-controller and forge I/O.
 
 use flotilla_engine_messages_testkit::agent_session_request;
-use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +17,8 @@ use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
 use flotilla_protocol::HostName;
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords},
     Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CredentialExpiry, EnvironmentSpec as ResourceEnvironmentSpec, FulfilmentFacts,
@@ -27,7 +27,6 @@ use flotilla_resources::{
     TerminalSession as ResourceTerminalSession, VesselRequirement, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, GENERATION_LABEL,
     PROJECT_LABEL, ROLE_LABEL,
 };
-use flotilla_store::ResourceBackend;
 
 use crate::in_process::dispatch_board_tests::tests::board;
 use crate::in_process::InProcessDaemon;
@@ -40,7 +39,7 @@ use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 
 pub(super) struct RecordingWorkCredentials {
-    pub(super) backend: ResourceBackend,
+    pub(super) reads: ResourceReads,
     /// The launch whose work the turn reopens.
     pub(super) convoy: String,
     pub(super) delivered: tokio::sync::Mutex<BTreeSet<String>>,
@@ -51,7 +50,7 @@ pub(super) struct RecordingWorkCredentials {
 impl WorkCredentialReconciler for RecordingWorkCredentials {
     async fn reconcile(&self, namespace: &str, environment_ref: &str) -> Result<(), String> {
         assert_eq!(environment_ref, "credential-env");
-        let convoy = self.backend.clone().using::<ResourceConvoy>(namespace).get(&self.convoy).await.map_err(|error| error.to_string())?;
+        let convoy = self.reads.keyed::<ResourceConvoy>().get(namespace, &self.convoy).await.map_err(|error| error.to_string())?;
         let status = convoy.status.ok_or_else(|| "missing convoy status".to_string())?;
         // The turn's activation is its home's note of the resumed brief: the kept work's derived
         // phases stay as its promises left them.
@@ -75,7 +74,7 @@ impl WorkCredentialReconciler for RecordingWorkCredentials {
 }
 
 pub(super) struct SessionStagingProbe {
-    pub(super) backend: ResourceBackend,
+    pub(super) reads: ResourceReads,
     /// The launch of `resume-staging` the session works for.
     pub(super) convoy: String,
     pub(super) session: String,
@@ -90,7 +89,7 @@ pub(super) struct SessionStagingProbe {
 impl WorkCredentialReconciler for SessionStagingProbe {
     async fn reconcile(&self, namespace: &str, environment_ref: &str) -> Result<(), String> {
         assert_eq!(environment_ref, self.environment);
-        self.backend.clone().using::<ResourceTerminalSession>(namespace).get(&self.session).await.map_err(|error| error.to_string())?;
+        self.reads.keyed::<ResourceTerminalSession>().get(namespace, &self.session).await.map_err(|error| error.to_string())?;
         if self.fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("credential staging failed".to_string());
         }
@@ -99,36 +98,22 @@ impl WorkCredentialReconciler for SessionStagingProbe {
     }
 }
 
-pub(super) async fn resume_staging_fixture() -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_with_backend(engine_home_backend()).await
-}
-
-pub(super) async fn resume_staging_fixture_with_backend(
-    backend: ResourceBackend,
-) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_with_clock(backend, Arc::new(flotilla_store_testkit::PausedClock::start())).await
-}
-
-pub(super) async fn resume_staging_fixture_with_clock(
-    backend: ResourceBackend,
-    clock: Arc<dyn flotilla_resources::Clock>,
-) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_shaped(backend, clock, true, |_, _| {}).await
+pub(super) async fn resume_staging_fixture() -> (Arc<InProcessDaemon>, ResourceReads, Arc<SessionStagingProbe>) {
+    resume_staging_fixture_shaped(Arc::new(flotilla_store_testkit::PausedClock::start()), true, |_, _| {}).await
 }
 
 /// [`resume_staging_fixture`] whose coder's work is still open: the convoy is Active.
-pub(super) async fn resume_staging_fixture_open() -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
-    resume_staging_fixture_shaped(engine_home_backend(), Arc::new(flotilla_store_testkit::PausedClock::start()), false, |_, _| {}).await
+pub(super) async fn resume_staging_fixture_open() -> (Arc<InProcessDaemon>, ResourceReads, Arc<SessionStagingProbe>) {
+    resume_staging_fixture_shaped(Arc::new(flotilla_store_testkit::PausedClock::start()), false, |_, _| {}).await
 }
 
 /// The resume-staging convoy, its coder's work `complete` (Landing) or open (Active), its spec and
 /// frozen workflow as `shape` leaves them.
 pub(super) async fn resume_staging_fixture_shaped(
-    backend: ResourceBackend,
     clock: Arc<dyn flotilla_resources::Clock>,
     complete: bool,
     shape: impl FnOnce(&mut ConvoySpec, &mut flotilla_resources::WorkflowSnapshot),
-) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<SessionStagingProbe>) {
+) -> (Arc<InProcessDaemon>, ResourceReads, Arc<SessionStagingProbe>) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"resume-staging-test\"\n").expect("daemon config");
     let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
@@ -136,13 +121,13 @@ pub(super) async fn resume_staging_fixture_shaped(
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         clock,
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let engine = test_engine(&daemon);
-    designate_fleet(&backend).await;
+    let reads = daemon.resource_reads();
+    designate_fleet(&reads).await;
     // Its coder owes a decision ledger. When it is kept by an operator's verdict, the convoy is
     // Landing, its work Complete and its crew Done.
     let coder = claim_crew("coder");
@@ -186,7 +171,7 @@ pub(super) async fn resume_staging_fixture_shaped(
         },
     });
     let probe = Arc::new(SessionStagingProbe {
-        backend: backend.clone(),
+        reads: reads.clone(),
         convoy: launch,
         session: "resume-staging-session".to_string(),
         environment: "resume-env".to_string(),
@@ -195,7 +180,7 @@ pub(super) async fn resume_staging_fixture_shaped(
         engine,
     });
     daemon.set_work_credential_reconciler(probe.clone()).await;
-    (daemon, backend, probe)
+    (daemon, reads, probe)
 }
 
 /// The launch serving `work` of convoy `convoy`: what a crew's sessions are held for, whose
@@ -413,21 +398,21 @@ pub(super) fn host_direct_kind_spec(host_ref: &str) -> FulfilmentKindSpec {
         .build()
 }
 
-pub(super) async fn host_direct_kind(backend: &ResourceBackend, name: &str, host_ref: &str) -> ResourceObject<FulfilmentKind> {
-    backend.using::<FulfilmentKind>("flotilla").create(&test_meta(name), &host_direct_kind_spec(host_ref)).await.expect("host-direct kind")
+pub(super) async fn host_direct_kind(reads: &ResourceReads, name: &str, host_ref: &str) -> ResourceObject<FulfilmentKind> {
+    reads.keyed::<FulfilmentKind>().create("flotilla", &test_meta(name), host_direct_kind_spec(host_ref)).await.expect("host-direct kind")
 }
 
 /// Where a test writes Hosts: an engine's store, or a daemon's, holds only those homed at it (ADR
 /// 0064); another host's are written at its own home and replicated in.
 #[derive(Clone, Copy)]
 pub(super) enum HostsAt<'a> {
-    Store(&'a EngineBackend),
+    Store(&'a EngineReads),
     Daemon(&'a InProcessDaemon),
 }
 
-impl<'a> From<&'a EngineBackend> for HostsAt<'a> {
-    fn from(backend: &'a EngineBackend) -> Self {
-        Self::Store(backend)
+impl<'a> From<&'a EngineReads> for HostsAt<'a> {
+    fn from(resources: &'a EngineReads) -> Self {
+        Self::Store(resources)
     }
 }
 
@@ -444,29 +429,29 @@ impl<'a> From<&'a Arc<InProcessDaemon>> for HostsAt<'a> {
 }
 
 impl HostsAt<'_> {
-    pub(super) fn backend(self) -> ResourceBackend {
+    pub(super) fn reads(self) -> ResourceReads {
         match self {
-            Self::Store(backend) => backend.backend.clone(),
-            Self::Daemon(daemon) => daemon.resource_backend(),
+            Self::Store(engine) => engine.reads.clone(),
+            Self::Daemon(daemon) => daemon.resource_reads(),
         }
     }
 
     /// The decided store Hosts homed elsewhere are replicated into.
     fn service(self) -> Arc<flotilla_schema_sqlite::stream::Service> {
         match self {
-            Self::Store(backend) => Arc::clone(&backend.service),
+            Self::Store(resources) => Arc::clone(&resources.service),
             Self::Daemon(daemon) => daemon.decided_store(),
         }
     }
 
-    /// Whether Host `name` with `spec` is written through [`Self::backend`].
+    /// Whether Host `name` with `spec` is written through [`Self::reads`].
     fn homes(self, name: &str, spec: &HostSpec) -> bool {
         let home_host = match &spec.connection {
             flotilla_resources::HostConnection::Daemon => name,
             flotilla_resources::HostConnection::SshHost { owning_daemon, .. } => owning_daemon.as_str(),
         };
         match self {
-            Self::Store(backend) => backend.home() == home_host,
+            Self::Store(resources) => resources.home() == home_host,
             Self::Daemon(daemon) => daemon.local_host_id().is_some_and(|own| own.to_string() == home_host),
         }
     }
@@ -479,17 +464,17 @@ pub(super) async fn put_host<'a>(at: impl Into<HostsAt<'a>>, name: &str, spec: &
         flotilla_provisioning_testkit::put_host_at_its_home(&at.service(), name, spec, Some(status)).await;
         return;
     }
-    let hosts = at.backend().using::<ResourceHost>("flotilla");
-    let version = match hosts.get(name).await {
+    let hosts = at.reads().keyed::<ResourceHost>();
+    let version = match hosts.get("flotilla", name).await {
         Ok(held) => held.metadata.resource_version,
-        Err(_) => hosts.create(&test_meta(name), spec).await.expect("host create").metadata.resource_version,
+        Err(_) => hosts.create("flotilla", &test_meta(name), spec.clone()).await.expect("host create").metadata.resource_version,
     };
-    hosts.update_status(name, &version, status).await.expect("host status update");
+    hosts.set_status("flotilla", name, &version, status).await.expect("host status update");
 }
 
 /// Host `name` as read where it is held, from whichever home wrote it.
 pub(super) async fn read_host<'a>(at: impl Into<HostsAt<'a>>, name: &str) -> ResourceObject<ResourceHost> {
-    at.into().backend().including_replicas::<ResourceHost>("flotilla").get(name).await.expect("host").object
+    at.into().reads().keyed::<ResourceHost>().get_read("flotilla", name).await.expect("host").object
 }
 
 pub(super) async fn create_host_direct_placement<'a>(
@@ -500,7 +485,7 @@ pub(super) async fn create_host_direct_placement<'a>(
 ) {
     let at = at.into();
     create_host_direct_host(at, host_ref, agent_adapters).await;
-    host_direct_kind(&at.backend(), kind_name, host_ref).await;
+    host_direct_kind(&at.reads(), kind_name, host_ref).await;
 }
 
 /// A ready host for host-direct placements, offering `agent_adapters`.
@@ -616,7 +601,7 @@ pub(in crate::in_process) async fn admit_standing(
 /// Keeps every promise of launch `convoy`'s `work` by an operator's verdict: the work is
 /// Complete, its crew Done and, once nothing else is open, the convoy Landing.
 pub(in crate::in_process) async fn complete_work(daemon: &InProcessDaemon, convoy: &str, work: &str) {
-    let object = daemon.resource_backend().using::<ResourceConvoy>("flotilla").get(convoy).await.expect("convoy");
+    let object = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", convoy).await.expect("convoy");
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: work.to_string(), role: None };
     convoy_engine(daemon).keep_by_verdict(&object, &scope, "operator", "work done").await.expect("work complete");
 }
@@ -703,11 +688,12 @@ pub(super) async fn create_docker_placement<'a>(
         },
     )
     .await;
-    at.backend()
-        .using::<FulfilmentKind>("flotilla")
+    at.reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &test_meta(kind_name),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
                 .pool("passthrough".to_string())
                 .grants(BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::network("scoped".to_string())]))
@@ -728,7 +714,7 @@ pub(super) async fn set_host_credential_expiry<'a>(at: impl Into<HostsAt<'a>>, h
     put_host(at, host_ref, &host.spec, &status).await;
 }
 
-pub(super) type StallTestDaemon = (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir, tokio::task::JoinHandle<()>, TestEngine);
+pub(super) type StallTestDaemon = (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir, tokio::task::JoinHandle<()>, TestEngine);
 
 pub(super) async fn stall_test_daemon() -> StallTestDaemon {
     stall_test_daemon_with_clock(Arc::new(flotilla_store_testkit::PausedClock::start())).await
@@ -737,26 +723,25 @@ pub(super) async fn stall_test_daemon() -> StallTestDaemon {
 pub(super) async fn stall_test_daemon_with_clock(clock: Arc<dyn flotilla_resources::Clock>) -> StallTestDaemon {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"stall-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
     let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         clock,
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let engine = test_engine(&daemon);
-    designate_fleet(&backend).await;
+    let reads = daemon.resource_reads();
+    designate_fleet(&reads).await;
     let mut wakes = daemon.reconciler_wakes("flotilla".to_string());
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
             wake.expect("stall watch");
         }
     });
-    (daemon, backend, temp, task, engine)
+    (daemon, reads, temp, task, engine)
 }
 
 /// The daemon's AgentSessions, where its harness hooks and screen reads record a crew's activity
@@ -767,7 +752,7 @@ pub(super) fn agent_sessions(daemon: &InProcessDaemon, launches: &[impl AsRef<st
     let primitives = flotilla_engine_messages::MessagePrimitives::open(
         daemon.node_id().as_str(),
         service,
-        daemon.resource_backend(),
+        flotilla_engine_messages_testkit::message_kinds(&daemon.resource_reads()),
         daemon.clock_for_scenarios(),
     )
     .expect("open the AgentSessions");
@@ -784,22 +769,21 @@ pub(super) fn engine_at(at: chrono::DateTime<Utc>) -> flotilla_schema::Timestamp
 
 /// Convoy `name`'s status once its judge has it stalled (`expected`) or not, as its writes reach
 /// the store's watch. It fails at a virtual-time bound.
-pub(super) async fn wait_for_stall(backend: &ResourceBackend, name: &str, expected: bool) -> ConvoyStatus {
+pub(super) async fn wait_for_stall(reads: &ResourceReads, name: &str, expected: bool) -> ConvoyStatus {
     use futures::StreamExt;
-    let convoys = backend.clone().using::<ResourceConvoy>("flotilla");
-    let listed = convoys.list().await.expect("convoys");
-    let mut watch = convoys.watch(flotilla_resources::WatchStart::resuming_from(&listed)).await.expect("convoy watch");
-    let mut status = listed.items.into_iter().find(|convoy| convoy.metadata.name == name).and_then(|convoy| convoy.status);
+    let convoys = reads.listed::<ResourceConvoy>();
+    let mut watch = convoys.watch("flotilla").await.expect("convoy watch");
+    let mut status = convoys.get("flotilla", name).await.ok().and_then(|convoy| convoy.status);
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             if let Some(status) = status.take().filter(|status| status.stalled.is_some() == expected) {
                 return status;
             }
             match watch.next().await.expect("convoy watch open").expect("convoy event") {
-                flotilla_resources::WatchEvent::Added(convoy) | flotilla_resources::WatchEvent::Modified(convoy)
-                    if convoy.metadata.name == name =>
+                flotilla_resources::ReadWatchEvent::Added(read) | flotilla_resources::ReadWatchEvent::Modified(read)
+                    if read.object.metadata.name == name =>
                 {
-                    status = convoy.status;
+                    status = read.object.status;
                 }
                 _ => {}
             }
@@ -952,7 +936,7 @@ pub(in crate::in_process) async fn crew_messages(
 ) -> Vec<ResourceObject<flotilla_resources::Message>> {
     let primitives = install_engine_messages(daemon);
     let views =
-        flotilla_engine_messages_testkit::views(&primitives, &daemon.resource_backend, namespace).await.expect("crew Message views");
+        flotilla_engine_messages_testkit::views(&primitives, &daemon.resource_reads(), namespace).await.expect("crew Message views");
     views.into_iter().map(|read| read.object).collect()
 }
 
@@ -969,8 +953,8 @@ pub(in crate::in_process) async fn receive_turn(
 }
 
 /// Declare and designate the fleet whose roles the engine's Message delivery reads.
-pub(in crate::in_process) async fn designate_fleet(backend: &ResourceBackend) {
-    flotilla_engine_messages_testkit::designate_fleet(backend, "flotilla").await;
+pub(in crate::in_process) async fn designate_fleet(reads: &ResourceReads) {
+    flotilla_engine_messages_testkit::designate_fleet(reads, "flotilla").await;
 }
 
 /// Holds a checkout of `spec.repo_ref` named `name` among `daemon`'s discovered checkouts, beside
@@ -989,4 +973,15 @@ pub(in crate::in_process) fn discover_checkout(daemon: &InProcessDaemon, name: &
         spec,
     });
     daemon.discovered_checkouts.replace(&repository, found);
+}
+
+/// The credential kinds admission reads, as `reads` serves them.
+pub(super) fn account_access(reads: &ResourceReads) -> flotilla_admission::account_access::AccountAccessReads {
+    flotilla_admission::account_access::AccountAccessReads {
+        grants: reads.listed(),
+        credentials: reads.listed(),
+        repositories: reads.listed(),
+        hosts: reads.listed(),
+        templates: reads.keyed(),
+    }
 }

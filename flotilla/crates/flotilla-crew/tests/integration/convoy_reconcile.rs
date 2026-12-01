@@ -2,18 +2,15 @@ use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
 use flotilla_resources::convoy::reconcile::{evaluate_landing_settlement_with_disposition, LandingSettlement};
 use flotilla_resources::ResumeIntent;
 use flotilla_resources::{ConvoySpec, DeclaredSubject, ExitDeclaration, ResourceObject};
-use flotilla_store_memory::InMemoryBackend;
 use std::{collections::BTreeMap, time::Duration};
 
-use common::{bootstrapped_convoy_status, convoy_meta, convoy_object, task_provisioning_convoy_spec, timestamp, valid_convoy_spec};
+use common::{bootstrapped_convoy_status, convoy_object, task_provisioning_convoy_spec, timestamp, valid_convoy_spec};
 use flotilla_resources::{
     evaluate_landing_settlement, external_patches, implement_review_workflow_spec, BoundChangeRequest, ChangeRequest,
     ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, CheckoutSpec, Convoy, ConvoyPhase, ConvoyStatus,
-    ConvoyStatusPatch, CrewWorkPhase, InputMeta, Observation, ObservedChangeRequestState, ObservedCheckoutSpec, ObservedChecks,
-    ObservedMergeability, RepositoryKey, ReviewRefPair, SettlementClaimEvidence, StatusPatch, UnmetSettlementExpectation, WorkPhase,
-    WorkflowSnapshot,
+    ConvoyStatusPatch, CrewWorkPhase, Observation, ObservedChangeRequestState, ObservedCheckoutSpec, ObservedChecks, ObservedMergeability,
+    RepositoryKey, ReviewRefPair, SettlementClaimEvidence, StatusPatch, UnmetSettlementExpectation, WorkPhase, WorkflowSnapshot,
 };
-use flotilla_store::ResourceBackend;
 
 use flotilla_provisioning_testkit::{CheckoutFixture, Ending, VesselsFixture};
 use flotilla_resources::checkout_records::{latest_launches, CheckoutRecord, CheckoutRecords as _, Inspection, Landed};
@@ -73,6 +70,24 @@ fn merged_change_request_status(observed_at: chrono::DateTime<chrono::Utc>) -> C
     }
 }
 
+/// The change requests the forge observation found, by record name, as a judgement reads them.
+type ChangeRequests = BTreeMap<String, ResourceObject<ChangeRequest>>;
+
+/// Change request `number` of `scope` on github.com, observed by `authority` as `status`, under
+/// its record name.
+fn observed(change_requests: &mut ChangeRequests, (scope, number): (&str, u64), authority: &str, status: ChangeRequestStatus) -> String {
+    let name = cr_name("github.com", scope, number);
+    let spec = ChangeRequestSpec::builder()
+        .service("github.com".into())
+        .scope(scope.into())
+        .number(number)
+        .observing_authority(authority.into())
+        .build();
+    let record = ResourceObject { metadata: common::object_meta(&name, "flotilla", "1"), spec, status: Some(status) };
+    change_requests.insert(name.clone(), record);
+    name
+}
+
 /// A landing convoy whose checkout's inspection judged it `landed` (absent: no checkout), its
 /// landed evidence naming `observed_target_ref`; `failing` its home's inspections have failed
 /// since, so the evidence is no longer confirmed.
@@ -82,8 +97,6 @@ async fn reconcile_with_observed_change_request(
     observed_target_ref: Option<&str>,
     failing: bool,
 ) -> LandingSettlement {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = backend.clone().using::<Convoy>("flotilla");
     let checkouts = engine_checkouts("host-a", "convoy-a");
     let mut status = bootstrapped_convoy_status();
     status.engine_launch = Some(checkouts.launch("convoy-a"));
@@ -107,11 +120,6 @@ async fn reconcile_with_observed_change_request(
         .subpaths(Vec::new())
         .build()];
     let source = convoy_object("convoy-a", spec, Some(status));
-    let created = convoys.create(&convoy_meta("convoy-a"), &source.spec).await.expect("convoy create");
-    convoys
-        .update_status("convoy-a", &created.metadata.resource_version, source.status.as_ref().expect("status"))
-        .await
-        .expect("convoy status");
 
     // Each of the launch's vessels is live.
     let vessels = launch_vessels(&source, VesselsAre::Live);
@@ -138,8 +146,7 @@ async fn reconcile_with_observed_change_request(
         }
     }
 
-    let current = convoys.get("convoy-a").await.expect("convoy");
-    landing_judgement(&backend, &current, &checkouts, &vessels, timestamp(40)).await
+    landing_judgement(&ChangeRequests::new(), &source, &checkouts, &vessels, timestamp(40))
 }
 
 /// What has become of a launch's vessels.
@@ -172,28 +179,19 @@ fn launch_vessels(convoy: &ResourceObject<Convoy>, state: VesselsAre) -> Vessels
 /// The settlement judgement the convoy controller makes of `convoy` at `now`: from its vessel
 /// launches in `vessels`, the checkouts held for it and the change requests observed, with the
 /// controller's default windows. A disposition is what the controller delivers the launch with.
-async fn landing_judgement(
-    backend: &ResourceBackend,
+fn landing_judgement(
+    change_requests: &ChangeRequests,
     convoy: &ResourceObject<Convoy>,
     checkouts: &CheckoutFixture,
     vessels: &VesselsFixture,
     now: chrono::DateTime<chrono::Utc>,
 ) -> LandingSettlement {
     let launches = vessels.vessels.of_convoy(&convoy.metadata.name).expect("vessel launches");
-    let change_requests = backend
-        .using::<ChangeRequest>("flotilla")
-        .list()
-        .await
-        .expect("change requests")
-        .items
-        .into_iter()
-        .map(|record| (record.metadata.name.clone(), record))
-        .collect();
     evaluate_landing_settlement_with_disposition(
         convoy,
         &held_checkouts(checkouts),
         &launches,
-        &change_requests,
+        change_requests,
         &[],
         Duration::from_secs(180),
         Duration::from_secs(30),
@@ -204,21 +202,13 @@ async fn landing_judgement(
 async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Option<&str>, existing_attention: bool) -> LandingSettlement {
     // The engine confirms this home's inspection as of now: the reconcile runs now.
     let now = flotilla_resources::clock::now();
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = backend.clone().using::<Convoy>("flotilla");
     let checkouts = engine_checkouts("host-a", "digest-anchor");
     let repo_ref = RepositoryKey("repo-a".to_string());
-    let convoy = convoys
-        .create(
-            &convoy_meta("digest-anchor"),
-            &flotilla_resources::ConvoySpec::builder()
-                .project_ref("flotilla".into())
-                .workflow_ref("reviewless".to_string())
-                .adopted_checkout_refs(BTreeMap::from([(repo_ref.clone(), "checkout-a".to_string())]))
-                .build(),
-        )
-        .await
-        .expect("convoy create");
+    let spec = flotilla_resources::ConvoySpec::builder()
+        .project_ref("flotilla".into())
+        .workflow_ref("reviewless".to_string())
+        .adopted_checkout_refs(BTreeMap::from([(repo_ref.clone(), "checkout-a".to_string())]))
+        .build();
     let claim = SettlementClaimEvidence::builder()
         .refs(ReviewRefPair::builder().base("refs/heads/main".to_string()).head("refs/heads/topic".to_string()).build())
         .bundle_url("s3://reviews/digest-anchor/1/".to_string())
@@ -247,7 +237,7 @@ async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Opt
         )]),
     );
     status.work.insert("work".to_string(), flotilla_resources::WorkState::builder().phase(WorkPhase::Complete).build());
-    let convoy = convoys.update_status("digest-anchor", &convoy.metadata.resource_version, &status).await.expect("convoy status");
+    let convoy = convoy_object("digest-anchor", spec, Some(status));
     put_inspected(
         &checkouts,
         "digest-anchor",
@@ -256,7 +246,7 @@ async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Opt
         Inspection { remote_digest: observed_digest.map(str::to_string), ..Inspection::default() },
     );
 
-    landing_judgement(&backend, &convoy, &checkouts, &VesselsFixture::default(), now).await
+    landing_judgement(&ChangeRequests::new(), &convoy, &checkouts, &VesselsFixture::default(), now)
 }
 
 #[tokio::test(start_paused = true)]
@@ -661,14 +651,12 @@ fn a_change_request_without_an_address_holds_settlement_and_says_why() {
 }
 
 // Every accepted produced PR discovery completes the scan lifecycle, including
-// repeated discoveries from all sources. Read persisted status through the backend.
-#[tokio::test(start_paused = true)]
-async fn produced_subject_discovery_completes_branch_scan_from_every_source() {
+// repeated discoveries from all sources.
+#[test]
+fn produced_subject_discovery_completes_branch_scan_from_every_source() {
     use flotilla_protocol::{provider_data::IssueSource, Relationship, Subject, SubjectKind};
     use flotilla_resources::SubjectDiscoverySource;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = backend.using::<Convoy>("flotilla");
-    let mut current = convoys.create(&convoy_meta("discovery"), &valid_convoy_spec()).await.expect("create");
+    let mut status = ConvoyStatus::default();
     let subject = Subject {
         kind: SubjectKind::ChangeRequest,
         source: IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
@@ -677,16 +665,13 @@ async fn produced_subject_discovery_completes_branch_scan_from_every_source() {
     for source in
         [SubjectDiscoverySource::Branch, SubjectDiscoverySource::Claim, SubjectDiscoverySource::Relay, SubjectDiscoverySource::Operator]
     {
-        let mut status = current.status.unwrap_or_default();
         status.branch_subject_scan_at = None;
         status.branch_subject_scan_error = Some("lookup exceeded 10 pages".into());
         ConvoyStatusPatch::DiscoverSubjects { subjects: vec![(subject.clone(), Relationship::Produces)], source, at: timestamp(30) }
             .apply(&mut status);
-        current = convoys.update_status("discovery", &current.metadata.resource_version, &status).await.expect("persist discovery");
-        let stored = convoys.get("discovery").await.expect("get").status.expect("status");
-        assert_eq!(stored.branch_subject_scan_at, Some(timestamp(30)));
-        assert!(stored.branch_subject_scan_error.is_none());
-        assert_eq!(stored.subjects.len(), 1, "rediscovery remains idempotent");
+        assert_eq!(status.branch_subject_scan_at, Some(timestamp(30)));
+        assert!(status.branch_subject_scan_error.is_none());
+        assert_eq!(status.subjects.len(), 1, "rediscovery remains idempotent");
     }
 }
 
@@ -695,9 +680,6 @@ async fn produced_subject_discovery_completes_branch_scan_from_every_source() {
 #[tokio::test(start_paused = true)]
 async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
     for known_subject in [false, true] {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let convoys = backend.clone().using::<Convoy>("flotilla");
-        let requests = backend.clone().using::<ChangeRequest>("flotilla");
         let checkouts = engine_checkouts("host-a", "stale-scan");
         let mut spec = task_provisioning_convoy_spec();
         spec.repositories[0].url = "https://github.com/flotilla-org/flotilla".into();
@@ -741,27 +723,10 @@ async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
                 member.phase = CrewWorkPhase::Done;
             }
         }
-        let created = convoys.create(&convoy_meta("stale-scan"), &spec).await.expect("create");
-        convoys.update_status("stale-scan", &created.metadata.resource_version, &status).await.expect("status");
-        let name = cr_name("github.com", "flotilla-org/flotilla", 42);
-        let record = requests
-            .create(
-                &InputMeta::builder().name(name.clone()).build(),
-                &ChangeRequestSpec::builder()
-                    .service("github.com".into())
-                    .scope("flotilla-org/flotilla".into())
-                    .number(42)
-                    .observing_authority("host-a".into())
-                    .build(),
-            )
-            .await
-            .expect("PR");
-        requests
-            .update_status(&name, &record.metadata.resource_version, &merged_change_request_status(timestamp(40)))
-            .await
-            .expect("merged");
-        let current = convoys.get("stale-scan").await.expect("convoy");
-        let settlement = landing_judgement(&backend, &current, &checkouts, &VesselsFixture::default(), timestamp(40)).await;
+        let current = convoy_object("stale-scan", spec, Some(status));
+        let mut requests = ChangeRequests::new();
+        observed(&mut requests, ("flotilla-org/flotilla", 42), "host-a", merged_change_request_status(timestamp(40)));
+        let settlement = landing_judgement(&requests, &current, &checkouts, &VesselsFixture::default(), timestamp(40));
         let discovery_pending =
             settlement.evaluation.unmet.iter().any(|unmet| matches!(unmet, UnmetSettlementExpectation::SubjectDiscoveryPending { .. }));
         if known_subject {
@@ -901,7 +866,9 @@ struct TerminalChangeRequestReconcile {
     evaluation: flotilla_resources::SettlementEvaluation,
     /// The controller's judgement: its vessels, held checkouts and change requests.
     settlement: LandingSettlement,
-    backend: ResourceBackend,
+    /// The convoy's view, and the change requests observed.
+    convoy: ResourceObject<Convoy>,
+    change_requests: ChangeRequests,
     /// The engine's checkouts the convoy reads, and the launch of `checkout-a` when present.
     checkouts: CheckoutFixture,
     checkout_launch: Option<String>,
@@ -914,10 +881,7 @@ async fn reconcile_terminal_bound_change_request(
     vessels_are: VesselsAre,
     untouched_checkout: bool,
 ) -> TerminalChangeRequestReconcile {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = backend.clone().using::<Convoy>("flotilla");
     let checkouts = engine_checkouts("host-a", "convoy-a");
-    let change_requests = backend.clone().using::<ChangeRequest>("flotilla");
     let repo_ref = RepositoryKey("repo-a".to_string());
 
     let mut status = bootstrapped_convoy_status();
@@ -961,11 +925,6 @@ async fn reconcile_terminal_bound_change_request(
             .build(),
     );
     let source = convoy_object("convoy-a", spec, Some(status));
-    let created = convoys.create(&convoy_meta("convoy-a"), &source.spec).await.expect("convoy create");
-    convoys
-        .update_status("convoy-a", &created.metadata.resource_version, source.status.as_ref().expect("convoy status"))
-        .await
-        .expect("convoy status update");
 
     let not_landed = Inspection { landed: Some(false), ..Inspection::default() };
     let checkout_launch = checkout_present.then(|| {
@@ -981,40 +940,23 @@ async fn reconcile_terminal_bound_change_request(
         );
     }
 
-    let record_name = cr_name("github.com", "example/repo-a", 42);
-    let record = change_requests
-        .create(
-            &InputMeta::builder().name(record_name.clone()).build(),
-            &ChangeRequestSpec::builder()
-                .service("github.com".to_string())
-                .scope("example/repo-a".to_string())
-                .number(42)
-                .observing_authority("host-a".to_string())
-                .build(),
-        )
-        .await
-        .expect("change request create");
-    change_requests
-        .update_status(&record_name, &record.metadata.resource_version, &merged_change_request_status(timestamp(40)))
-        .await
-        .expect("publish terminal change request");
+    let mut change_requests = ChangeRequests::new();
+    observed(&mut change_requests, ("example/repo-a", 42), "host-a", merged_change_request_status(timestamp(40)));
 
     let vessels = launch_vessels(&source, vessels_are);
 
-    let current = convoys.get("convoy-a").await.expect("convoy get");
-    let change_request_objects = change_requests.list().await.expect("change requests").items;
     let evaluation = evaluate_landing_settlement(
-        &current,
+        &source,
         &held_checkouts(&checkouts),
         &vessels.vessels.of_convoy("convoy-a").expect("vessel launches"),
-        &change_request_objects.into_iter().map(|record| (record.metadata.name.clone(), record)).collect(),
+        &change_requests,
         &[],
         Duration::from_secs(180),
         Duration::from_secs(30),
         timestamp(40),
     );
-    let settlement = landing_judgement(&backend, &current, &checkouts, &vessels, timestamp(40)).await;
-    TerminalChangeRequestReconcile { evaluation, settlement, backend, checkouts, checkout_launch, vessels }
+    let settlement = landing_judgement(&change_requests, &source, &checkouts, &vessels, timestamp(40));
+    TerminalChangeRequestReconcile { evaluation, settlement, convoy: source, change_requests, checkouts, checkout_launch, vessels }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1028,19 +970,16 @@ async fn terminal_bound_change_request_settles_checkout_without_own_landed_evide
 // no refresh of its checks or reviews is necessary.
 #[tokio::test(start_paused = true)]
 async fn landing_settles_on_merged_record_older_than_stale_after() {
-    let TerminalChangeRequestReconcile { backend, checkouts, vessels, .. } =
+    let TerminalChangeRequestReconcile { convoy, mut change_requests, checkouts, vessels, .. } =
         reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
-    let records = backend.using::<ChangeRequest>("flotilla");
     let old = timestamp(40) - chrono::Duration::hours(1);
-    for record in records.list().await.expect("records").items {
-        let mut status = record.status.expect("status");
+    for record in change_requests.values_mut() {
+        let status = record.status.as_mut().expect("status");
         status.state.observed_at = old;
         status.checks.observed_at = old;
         status.review.actionable_at_head.observed_at = old;
-        records.update_status(&record.metadata.name, &record.metadata.resource_version, &status).await.expect("old merge");
     }
-    let current = backend.using::<Convoy>("flotilla").get("convoy-a").await.expect("convoy");
-    let settlement = landing_judgement(&backend, &current, &checkouts, &vessels, timestamp(40)).await;
+    let settlement = landing_judgement(&change_requests, &convoy, &checkouts, &vessels, timestamp(40));
     assert!(settlement.disposition.is_some(), "{:?}", settlement.evaluation.unmet);
 }
 
@@ -1086,7 +1025,7 @@ async fn terminal_bound_change_request_keeps_missing_checkout_expectation_before
 // bound change request merged, it still holds Landing.
 #[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_keeps_requested_checkout_expectation_for_live_vessel() {
-    let TerminalChangeRequestReconcile { backend, checkouts, vessels, .. } =
+    let TerminalChangeRequestReconcile { convoy, change_requests, checkouts, vessels, .. } =
         reconcile_terminal_bound_change_request(false, VesselsAre::Live, false).await;
     checkouts.request(
         "checkout-a",
@@ -1099,8 +1038,7 @@ async fn terminal_bound_change_request_keeps_requested_checkout_expectation_for_
         }),
         Some(&checkouts.holder("convoy-a")),
     );
-    let current = backend.using::<Convoy>("flotilla").get("convoy-a").await.expect("convoy");
-    let settlement = landing_judgement(&backend, &current, &checkouts, &vessels, timestamp(40)).await;
+    let settlement = landing_judgement(&change_requests, &convoy, &checkouts, &vessels, timestamp(40));
 
     assert_eq!(settlement.disposition, None);
     assert_eq!(settlement.evaluation.unmet, [UnmetSettlementExpectation::MissingCheckout { checkout: "checkout-a".into() }]);
@@ -1110,11 +1048,10 @@ async fn terminal_bound_change_request_keeps_requested_checkout_expectation_for_
 // while its vessel is still live.
 #[tokio::test(start_paused = true)]
 async fn terminal_bound_change_request_settles_with_an_ended_inspected_checkout_for_live_vessel() {
-    let TerminalChangeRequestReconcile { backend, checkouts, checkout_launch, vessels, .. } =
+    let TerminalChangeRequestReconcile { convoy, change_requests, checkouts, checkout_launch, vessels, .. } =
         reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
     checkouts.finish(&checkout_launch.expect("checkout launch"), Ending::Lost("gone"));
-    let current = backend.using::<Convoy>("flotilla").get("convoy-a").await.expect("convoy");
-    let settlement = landing_judgement(&backend, &current, &checkouts, &vessels, timestamp(40)).await;
+    let settlement = landing_judgement(&change_requests, &convoy, &checkouts, &vessels, timestamp(40));
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"), "{:?}", settlement.evaluation.unmet);
 }
@@ -1131,8 +1068,6 @@ async fn merged_change_request_discharges_present_context_checkout_without_chang
 
 #[tokio::test(start_paused = true)]
 async fn federated_open_checkout_holds_landing_on_authority_host() {
-    let authority = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = authority.clone().using::<Convoy>("flotilla");
     let remote_checkouts = engine_checkouts("feta", "cross-host");
     let mut status = bootstrapped_convoy_status();
     status.engine_launch = Some(remote_checkouts.launch("cross-host"));
@@ -1157,12 +1092,7 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
             .subpaths(Vec::new())
             .build(),
     );
-    let source = convoy_object("cross-host", spec, Some(status));
-    let created = convoys.create(&convoy_meta("cross-host"), &source.spec).await.expect("create authority convoy");
-    convoys
-        .update_status("cross-host", &created.metadata.resource_version, source.status.as_ref().expect("convoy status"))
-        .await
-        .expect("set landing status");
+    let current = convoy_object("cross-host", spec, Some(status));
 
     put_inspected(
         &remote_checkouts,
@@ -1172,30 +1102,13 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
         Inspection { landed: Some(false), change_request: Some(42), ..Inspection::default() },
     );
     // The forge observation found the change request open.
-    let records = authority.clone().using::<ChangeRequest>("flotilla");
-    let record_name = cr_name("github.com", "flotilla-org/flotilla", 42);
-    let record = records
-        .create(
-            &InputMeta::builder().name(record_name.clone()).build(),
-            &ChangeRequestSpec::builder()
-                .service("github.com".to_string())
-                .scope("flotilla-org/flotilla".to_string())
-                .number(42)
-                .observing_authority("feta".to_string())
-                .build(),
-        )
-        .await
-        .expect("change request create");
     let open = ChangeRequestStatus {
         state: Observation::known(ObservedChangeRequestState::Open, timestamp(40)),
         ..merged_change_request_status(timestamp(40))
     };
-    records.update_status(&record_name, &record.metadata.resource_version, &open).await.expect("open change request");
-
-    let current = convoys.get("cross-host").await.expect("get authority convoy");
     // What the controller reads: the remote checkout held for the launch, and the observed record.
-    let change_requests: BTreeMap<_, _> =
-        records.list().await.expect("records").items.into_iter().map(|record| (record.metadata.name.clone(), record)).collect();
+    let mut change_requests = ChangeRequests::new();
+    observed(&mut change_requests, ("flotilla-org/flotilla", 42), "feta", open);
     let state_of = |subject: &Subject| {
         let address = flotilla_resources::address::subject_address(subject, &[]).ok()?;
         change_requests.get(&flotilla_resources::address::record_name(&address)?)?.status.as_ref()?.state.value
@@ -1231,7 +1144,7 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
         .any(|promise| promise.state == flotilla_resources::promises::PromiseState::Submitted));
     let mut current = current;
     current.status = Some(status);
-    let settlement = landing_judgement(&authority, &current, &remote_checkouts, &VesselsFixture::default(), timestamp(40)).await;
+    let settlement = landing_judgement(&change_requests, &current, &remote_checkouts, &VesselsFixture::default(), timestamp(40));
     assert_eq!(settlement.disposition, None, "an open remote change request must hold Landing");
 }
 
@@ -1244,50 +1157,35 @@ async fn collected_merge_evidence_preserves_settlement() {
     for recognise_merge in [false, true] {
         for checkout_first in [false, true] {
             for legacy_disposition in [false, true] {
-                let TerminalChangeRequestReconcile { settlement, backend, checkouts, checkout_launch, .. } =
+                let TerminalChangeRequestReconcile { settlement, mut convoy, mut change_requests, checkouts, checkout_launch, .. } =
                     reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
-                let convoys = backend.using::<Convoy>("flotilla");
-                let changes = backend.using::<ChangeRequest>("flotilla");
                 if recognise_merge {
                     // The engine delivered the launch: its view reads Landed with the disposition.
-                    let current = convoys.get("convoy-a").await.expect("convoy");
-                    let mut status = current.status.clone().expect("status");
+                    let status = convoy.status.as_mut().expect("status");
                     status.phase = ConvoyPhase::Landed;
                     status.disposition = Some(settlement.disposition.clone().expect("merged exit"));
                     if legacy_disposition {
                         status.disposition = None;
                     }
-                    convoys.update_status("convoy-a", &current.metadata.resource_version, &status).await.expect("persist settlement");
                 }
                 if !recognise_merge {
                     let name = cr_name("github.com", "example/repo-a", 42);
-                    let record = changes.get(&name).await.expect("CR");
-                    let mut status = record.status.expect("CR status");
+                    let status = change_requests.get_mut(&name).and_then(|record| record.status.as_mut()).expect("CR status");
                     status.state = Observation::known(ObservedChangeRequestState::Open, timestamp(40));
-                    changes.update_status(&name, &record.metadata.resource_version, &status).await.expect("publish open CR");
                 }
                 for delete_checkout in [checkout_first, !checkout_first] {
                     if delete_checkout {
                         // Its home releases it: the launch ends.
                         checkouts.finish(checkout_launch.as_deref().expect("checkout present"), Ending::Released);
                     } else {
-                        changes.delete(&cr_name("github.com", "example/repo-a", 42)).await.expect("collect CR");
+                        change_requests.remove(&cr_name("github.com", "example/repo-a", 42)).expect("collect CR");
                     }
-                    let current = convoys.get("convoy-a").await.expect("convoy");
                     let checkout_objects = held_checkouts(&checkouts);
-                    let change_objects = changes
-                        .list()
-                        .await
-                        .expect("changes")
-                        .items
-                        .into_iter()
-                        .map(|object| (object.metadata.name.clone(), object))
-                        .collect();
                     let evaluation = evaluate_landing_settlement(
-                        &current,
+                        &convoy,
                         &checkout_objects,
                         &[],
-                        &change_objects,
+                        &change_requests,
                         &[],
                         Duration::from_secs(180),
                         Duration::from_secs(30),
@@ -1298,7 +1196,7 @@ async fn collected_merge_evidence_preserves_settlement() {
                         assert!(evaluation.unmet.is_empty());
                     } else {
                         assert!(!evaluation.satisfied, "unrecognised merge cannot discharge missing evidence");
-                        let judgement = landing_judgement(&backend, &current, &checkouts, &VesselsFixture::default(), timestamp(40)).await;
+                        let judgement = landing_judgement(&change_requests, &convoy, &checkouts, &VesselsFixture::default(), timestamp(40));
                         assert_eq!(judgement.disposition, None, "an unrecognised merge is not delivered");
                     }
                 }
@@ -1310,8 +1208,8 @@ async fn collected_merge_evidence_preserves_settlement() {
 // ADR 0061 / #2979: the first merged PR must not settle a three-PR crew.
 // Duplicate observation cannot settle after a partial merge; the promises keep
 // their states and submission evidence without any completion command.
-#[tokio::test(start_paused = true)]
-async fn three_pr_promises_hold_completion_and_landing() {
+#[test]
+fn three_pr_promises_hold_completion_and_landing() {
     use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource, PromiseState, Submission};
     // Span settlement before launch, during active work, and after interruption,
     // with each number of duplicate observations.
@@ -1319,9 +1217,6 @@ async fn three_pr_promises_hold_completion_and_landing() {
         for duplicates in 1..=3usize {
             let interrupted = envelope == 1;
             let pending = envelope == 2;
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let convoys = backend.using::<Convoy>("flotilla");
-            let requests = backend.using::<ChangeRequest>("flotilla");
             let mut workflow = implement_review_workflow_spec();
             workflow.vessels[0].crew.retain(|crew| crew.role == "coder");
             workflow.vessels[0].crew[0].completion_conditions.clear();
@@ -1384,34 +1279,28 @@ async fn three_pr_promises_hold_completion_and_landing() {
                     &PromiseOperation::Declare { id: format!("B{number}"), kind: PromiseKind::Pr, source: PromiseSource::Dispatch },
                 );
             }
-            let created = convoys
-                .create(
-                    &convoy_meta("three-pr"),
-                    &flotilla_resources::ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review-and-fix".into()).build(),
-                )
-                .await
-                .unwrap();
-            convoys.update_status("three-pr", &created.metadata.resource_version, &status).await.unwrap();
+            let mut current = convoy_object(
+                "three-pr",
+                flotilla_resources::ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review-and-fix".into()).build(),
+                Some(status),
+            );
+            let mut requests = ChangeRequests::new();
             // The controller's observer: each pass observes the next promise the records settle.
-            let observe = |at| {
-                let (convoys, requests) = (convoys.clone(), requests.clone());
-                async move {
-                    for _ in 0..16 {
-                        let current = convoys.get("three-pr").await.unwrap();
-                        let records = requests.list().await.unwrap().items.into_iter().map(|cr| (cr.metadata.name.clone(), cr)).collect();
-                        let Some(observation) = flotilla_resources::promises::next_observation(
-                            current.status.as_ref().unwrap(),
-                            "three-pr",
-                            &records,
-                            &BTreeMap::new(),
-                            &[],
-                            at,
-                            Duration::from_secs(180),
-                        ) else {
-                            break;
-                        };
-                        flotilla_store::apply_status_patch(&convoys, "three-pr", &observation).await.unwrap();
-                    }
+            let observe = |current: &mut ResourceObject<Convoy>, requests: &ChangeRequests, at| {
+                for _ in 0..16 {
+                    let status = current.status.as_mut().unwrap();
+                    let Some(observation) = flotilla_resources::promises::next_observation(
+                        status,
+                        "three-pr",
+                        requests,
+                        &BTreeMap::new(),
+                        &[],
+                        at,
+                        Duration::from_secs(180),
+                    ) else {
+                        break;
+                    };
+                    observation.apply(status);
                 }
             };
             for number in 1..=3 {
@@ -1420,56 +1309,33 @@ async fn three_pr_promises_hold_completion_and_landing() {
                     scope: "flotilla-org/flotilla".into(),
                     number,
                 };
-                let name = cr_name("github.com", "flotilla-org/flotilla", number);
-                let record = requests
-                    .create(
-                        &InputMeta::builder().name(name.clone()).build(),
-                        &ChangeRequestSpec::builder()
-                            .service("github.com".into())
-                            .scope("flotilla-org/flotilla".into())
-                            .number(number)
-                            .observing_authority("host-a".into())
-                            .build(),
-                    )
-                    .await
-                    .unwrap();
-                requests
-                    .update_status(&name, &record.metadata.resource_version, &merged_change_request_status(timestamp(40)))
-                    .await
-                    .unwrap();
-                flotilla_store::apply_status_patch(
-                    &convoys,
-                    "three-pr",
-                    &ConvoyStatusPatch::Promise {
-                        vessel: "work".into(),
-                        role: "coder".into(),
-                        operation: PromiseOperation::Submit {
-                            id: format!("B{number}"),
-                            kind: PromiseKind::Pr,
-                            source: PromiseSource::Crew,
-                            submission: Submission {
-                                reference: address.to_string(),
-                                metadata: BTreeMap::new(),
-                                submitted_at: Some(timestamp(30)),
-                                verdict: None,
-                            },
+                observed(&mut requests, ("flotilla-org/flotilla", number), "host-a", merged_change_request_status(timestamp(40)));
+                ConvoyStatusPatch::Promise {
+                    vessel: "work".into(),
+                    role: "coder".into(),
+                    operation: PromiseOperation::Submit {
+                        id: format!("B{number}"),
+                        kind: PromiseKind::Pr,
+                        source: PromiseSource::Crew,
+                        submission: Submission {
+                            reference: address.to_string(),
+                            metadata: BTreeMap::new(),
+                            submitted_at: Some(timestamp(30)),
+                            verdict: None,
                         },
                     },
-                )
-                .await
-                .unwrap();
-                observe(timestamp(55)).await;
-                let current = convoys.get("three-pr").await.unwrap();
+                }
+                .apply(current.status.as_mut().unwrap());
+                observe(&mut current, &requests, timestamp(55));
                 let promises = &current.status.as_ref().unwrap().promises["work"]["coder"];
                 assert_eq!(promises.iter().filter(|p| p.state == PromiseState::Kept).count(), number as usize + 1);
                 for _ in 0..duplicates {
-                    observe(timestamp(55)).await;
-                    let current = convoys.get("three-pr").await.unwrap();
+                    observe(&mut current, &requests, timestamp(55));
                     let evidence = evaluate_landing_settlement(
                         &current,
                         &BTreeMap::new(),
                         &[],
-                        &requests.list().await.unwrap().items.into_iter().map(|cr| (cr.metadata.name.clone(), cr)).collect(),
+                        &requests,
                         &[],
                         Duration::from_secs(180),
                         Duration::from_secs(180),
@@ -1479,8 +1345,7 @@ async fn three_pr_promises_hold_completion_and_landing() {
                     assert_eq!(evidence.promises.len(), 4);
                 }
             }
-            observe(timestamp(65)).await;
-            let current = convoys.get("three-pr").await.unwrap();
+            observe(&mut current, &requests, timestamp(65));
             let promises = &current.status.as_ref().unwrap().promises["work"]["coder"];
             assert_eq!(promises.len(), 4);
             assert!(promises.iter().all(|p| p.state == PromiseState::Kept));

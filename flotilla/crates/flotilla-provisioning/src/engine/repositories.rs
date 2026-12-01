@@ -326,11 +326,7 @@ impl EngineRepositories {
     }
 }
 
-impl flotilla_store::EnginePort for EngineRepositories {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<Repository>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineRepositories {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<Repository>(self.clone())]
     }

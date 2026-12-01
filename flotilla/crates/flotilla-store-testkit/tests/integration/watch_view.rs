@@ -1,321 +1,197 @@
 use std::{
-    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_protocol::NodeId;
-use flotilla_resources::{
-    Convoy, InputMeta, OwnerReference, ReadResourceList, ReadWatchEvent, ResourceError, ResourceList, ResourceProvenance, WatchStart,
-    WatchStream,
-};
-use flotilla_store::{LocalViewSource, OwnerQuery, ResourceBackend, StoreQuery, StoreViewSource, ViewSource, WatchView};
-use flotilla_store_memory::InMemoryBackend;
-use flotilla_store_testkit::fixtures::{convoy_meta, convoy_spec};
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
+use flotilla_resources::{InputMeta, ReadResourceObject, ReadWatchEvent, ResourceError, WorkflowTemplate, WorkflowTemplateSpec};
+use flotilla_store::{kind_ports::KindKeyed, ListedViewSource, StoreQuery, ViewSource, WatchView};
 use futures::{stream::BoxStream, StreamExt};
 
+type Events = BoxStream<'static, Result<ReadWatchEvent<WorkflowTemplate>, ResourceError>>;
+
+fn source(engine: &EngineReads) -> ListedViewSource<WorkflowTemplate> {
+    ListedViewSource::new(engine.listed(), NS)
+}
+
+fn template() -> WorkflowTemplateSpec {
+    WorkflowTemplateSpec::builder().vessels(Vec::new()).build()
+}
+
+fn meta(name: &str) -> InputMeta {
+    InputMeta::builder().name(name.into()).build()
+}
+
+fn named(names: &[&str]) -> StoreQuery {
+    StoreQuery::names(names.iter().map(|name| name.to_string()), true)
+}
+
+async fn changed(changes: &mut tokio::sync::watch::Receiver<u64>) {
+    tokio::time::timeout(Duration::from_secs(5), changes.changed()).await.expect("a change").expect("view running");
+}
+
+/// The source's watch with its next event replaced by an expiry while `gap` is set.
 struct GapSource {
-    source: StoreViewSource<Convoy>,
+    source: ListedViewSource<WorkflowTemplate>,
     gap: Arc<AtomicBool>,
 }
 #[async_trait]
-impl ViewSource<Convoy> for GapSource {
-    async fn list_and_watch(
-        &self,
-    ) -> Result<(ReadResourceList<Convoy>, BoxStream<'static, Result<ReadWatchEvent<Convoy>, ResourceError>>), ResourceError> {
+impl ViewSource<WorkflowTemplate> for GapSource {
+    async fn list_and_watch(&self) -> Result<(flotilla_resources::ReadResourceList<WorkflowTemplate>, Events), ResourceError> {
         let (listed, events) = self.source.list_and_watch().await?;
         let gap = self.gap.clone();
-        Ok((
-            listed,
-            events
-                .map(move |event| {
-                    if gap.swap(false, Ordering::SeqCst) {
-                        Err(ResourceError::WatchExpired {
-                            requested_version: "injected gap".into(),
-                            compacted_through: None,
-                            reason: "an injected gap".into(),
-                        })
-                    } else {
-                        event
-                    }
+        let events = events.map(move |event| {
+            if gap.swap(false, Ordering::SeqCst) {
+                Err(ResourceError::WatchExpired {
+                    requested_version: "injected gap".into(),
+                    compacted_through: None,
+                    reason: "an injected gap".into(),
                 })
-                .boxed(),
-        ))
+            } else {
+                event
+            }
+        });
+        Ok((listed, events.boxed()))
     }
 }
 
-// Inject failures at the transport boundary while preserving the real backend's
-// snapshot and resumed event stream. Recovery itself also fails transiently.
+/// Failures at the transport boundary over the real snapshot and stream: a watch error, then
+/// two failing relists.
 struct FaultSource {
-    source: StoreViewSource<Convoy>,
+    source: ListedViewSource<WorkflowTemplate>,
     fault: Arc<AtomicBool>,
     failures: Arc<AtomicUsize>,
 }
 #[async_trait]
-impl ViewSource<Convoy> for FaultSource {
-    async fn list_and_watch(
-        &self,
-    ) -> Result<(ReadResourceList<Convoy>, BoxStream<'static, Result<ReadWatchEvent<Convoy>, ResourceError>>), ResourceError> {
+impl ViewSource<WorkflowTemplate> for FaultSource {
+    async fn list_and_watch(&self) -> Result<(flotilla_resources::ReadResourceList<WorkflowTemplate>, Events), ResourceError> {
         if self.failures.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| count.checked_sub(1)).is_ok() {
             return Err(ResourceError::other("transient relist failure"));
         }
         let (listed, events) = self.source.list_and_watch().await?;
-        let fault = self.fault.clone();
-        let failures = self.failures.clone();
-        Ok((
-            listed,
-            events
-                .map(move |event| {
-                    if fault.swap(false, Ordering::SeqCst) {
-                        failures.store(2, Ordering::SeqCst);
-                        Err(ResourceError::other("transient watch failure"))
-                    } else {
-                        event
-                    }
-                })
-                .boxed(),
-        ))
+        let (fault, failures) = (self.fault.clone(), self.failures.clone());
+        let events = events.map(move |event| {
+            if fault.swap(false, Ordering::SeqCst) {
+                failures.store(2, Ordering::SeqCst);
+                Err(ResourceError::other("transient watch failure"))
+            } else {
+                event
+            }
+        });
+        Ok((listed, events.boxed()))
     }
 }
 
-struct RacingLocalSource {
-    backend: ResourceBackend,
-    writer: ResourceBackend,
-}
-#[async_trait]
-impl LocalViewSource<Convoy> for RacingLocalSource {
-    async fn list(&self) -> Result<ResourceList<Convoy>, ResourceError> {
-        self.backend.using::<Convoy>("flotilla").list().await
-    }
-    async fn watch(&self, start: WatchStart) -> Result<WatchStream<Convoy>, ResourceError> {
-        self.writer.using::<Convoy>("flotilla").create(&convoy_meta("racing"), &convoy_spec("template")).await?;
-        self.backend.using::<Convoy>("flotilla").watch(start).await
-    }
-}
-
-async fn contract(reader: ResourceBackend, writer: ResourceBackend) {
-    let source = RacingLocalSource { backend: reader.clone(), writer: writer.clone() };
-    let (listed, mut watch) = flotilla_store::recover_local_view(&source).await.unwrap();
-    assert!(listed.items.is_empty());
-    // A mutation between list and watch is replayed from the list's position.
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), watch.next()).await.unwrap().unwrap().unwrap();
-    assert!(matches!(event, flotilla_resources::WatchEvent::Added(object) if object.metadata.name == "racing"));
-    drop(watch);
-    writer.using::<Convoy>("flotilla").delete("racing").await.unwrap();
-
-    let convoys = writer.using::<Convoy>("flotilla");
-    let mut meta = convoy_meta("alpha");
-    meta.labels.insert("team".into(), "old".into());
-    meta.owner_references.push(OwnerReference {
-        api_version: "flotilla.work/v1".into(),
-        kind: "Project".into(),
-        name: "parent".into(),
-        controller: false,
-    });
-    let local = convoys.create(&meta, &convoy_spec("template")).await.unwrap();
-    writer
-        .replica_writer::<Convoy>(NodeId::new("local-root"), "flotilla")
-        .replace(
-            &ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None },
-            flotilla_store_testkit::fixed_now(),
-        )
-        .await
-        .unwrap();
-    writer
-        .replica_writer::<Convoy>(NodeId::new("remote-root"), "flotilla")
-        .replace(
-            &ResourceList { items: vec![local.clone()], resource_version: "1".into(), generation: None },
-            flotilla_store_testkit::fixed_now(),
-        )
-        .await
-        .unwrap();
+// A view follows a record's arrival, and a snapshot of it answers the same selection read-only.
+// A gap that hides a deletion is recovered by a relist that leaves the deleted record out.
+#[tokio::test]
+async fn a_view_follows_changes_and_recovers_a_lost_deletion() {
+    let engine = EngineReads::open("home-a");
+    let templates = engine.keyed::<WorkflowTemplate>();
     let gap = Arc::new(AtomicBool::new(false));
-    let view = WatchView::from_source(
-        Arc::new(GapSource { source: StoreViewSource::new(reader.clone(), "flotilla"), gap: gap.clone() }),
-        Some(NodeId::new("local-root")),
-    )
-    .await
-    .unwrap();
-    // Self-origin replicas are shadowed by unfiltered local existence; remote
-    // same-name sources retain distinct identities and local sorts first.
-    let listed = view.list().await.unwrap();
-    assert_eq!(listed.items.len(), 2);
-    assert!(matches!(listed.items[0].provenance, ResourceProvenance::Local));
+    let view = WatchView::from_source(Arc::new(GapSource { source: source(&engine), gap: gap.clone() }), Some(NodeId::new("home-a")))
+        .await
+        .expect("view");
     let mut changes = view.subscribe();
-    let mut meta = InputMeta::from(&local.metadata);
-    meta.labels.insert("team".into(), "new".into());
-    let updated = convoys.update(&meta, &local.metadata.resource_version, &local.spec).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
-    // Label, declared-field and owner selectors intersect maintained indexes;
-    // changing a label removes the old membership without a store read.
-    let query = StoreQuery {
-        labels: BTreeMap::from([("team".into(), "new".into())]),
-        fields: BTreeMap::from([("metadata.name".into(), "alpha".into())]),
-        owner: Some(OwnerQuery { api_version: "flotilla.work/v1".into(), kind: "Project".into(), name: "parent".into() }),
-        include_replicas: true,
-        ..StoreQuery::default()
-    };
-    assert_eq!(view.query(&query).await.unwrap().items.len(), 1);
-    // The immutable Store adapter exposes the same declared indexed selectors
-    // and refuses writes/missing kinds instead of falling back to live reads.
-    let mut snapshot = flotilla_store::ViewSnapshot::new(Some(NodeId::new("local-root")));
-    view.insert_snapshot("flotilla", &mut snapshot).await.unwrap();
-    let cached = ResourceBackend::from_arc(Arc::new(snapshot));
-    assert_eq!(cached.query_declared::<Convoy>("flotilla", &query).await.unwrap().items.len(), 1);
-    assert!(cached.using::<Convoy>("flotilla").delete("alpha").await.is_err());
-    assert!(cached.using::<flotilla_resources::Project>("flotilla").list().await.is_err());
-    assert_eq!(cached.query_declared::<Convoy>("flotilla", &query).await.unwrap().items.len(), 1);
-    let old = StoreQuery { labels: BTreeMap::from([("team".into(), "old".into())]), include_replicas: true, ..StoreQuery::default() };
-    assert_eq!(view.query(&old).await.unwrap().items.len(), 1);
-    assert_eq!(
-        cached.query_declared::<Convoy>("flotilla", &old).await.unwrap().items.len(),
-        1,
-        "snapshot shadowing uses unfiltered local existence"
-    );
-    // A gap hides the deletion event: recovery must replace the snapshot, remove
-    // the deleted local/index membership, and reveal its self-origin replica.
+    changes.borrow_and_update();
+    templates.create(NS, &meta("alpha"), template()).await.expect("create");
+    changed(&mut changes).await;
+    assert_eq!(view.query(&named(&["alpha"])).await.expect("alpha").items.len(), 1);
+
+    let mut snapshot = flotilla_store::ViewSnapshot::new(Some(NodeId::new("home-a")));
+    view.insert_snapshot(NS, &mut snapshot).await.expect("snapshot");
+    assert_eq!(snapshot.listed::<WorkflowTemplate>().query(NS, &named(&["alpha"])).await.expect("snapshot query").len(), 1);
+    assert!(snapshot.keyed::<WorkflowTemplate>().delete(NS, "alpha").await.is_err(), "a snapshot refuses writes");
+
     gap.store(true, Ordering::SeqCst);
-    convoys.delete(&updated.metadata.name).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
-    assert!(view.query(&query).await.unwrap().items.is_empty());
-    let listed = view.list().await.unwrap();
-    assert_eq!(listed.items.len(), 2);
-    assert!(listed.items.iter().all(|item| matches!(item.provenance, ResourceProvenance::Replica { .. })));
-    // Replica deletions clean up identity and index memberships too.
-    for root in ["local-root", "remote-root"] {
-        writer
-            .replica_writer::<Convoy>(NodeId::new(root), "flotilla")
-            .replace(&ResourceList { items: vec![], resource_version: "2".into(), generation: None }, flotilla_store_testkit::fixed_now())
-            .await
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
-    }
-    assert!(view.list().await.unwrap().items.is_empty());
-    // A transient watch error and two failing relists must resync, including
-    // the mutation whose event was lost, and continue delivering later events.
-    let fault = Arc::new(AtomicBool::new(false));
-    let recovered = WatchView::from_source(
-        Arc::new(FaultSource {
-            source: StoreViewSource::new(reader.clone(), "flotilla"),
-            fault: fault.clone(),
-            failures: Arc::new(AtomicUsize::new(0)),
-        }),
-        Some(NodeId::new("local-root")),
-    )
-    .await
-    .unwrap();
-    let mut recovered_changes = recovered.subscribe();
-    fault.store(true, Ordering::SeqCst);
-    convoys.create(&convoy_meta("after-error"), &convoy_spec("template")).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), recovered_changes.changed()).await.unwrap().unwrap();
-    assert_eq!(recovered.list().await.unwrap().items.len(), 1);
-    convoys.delete("after-error").await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), recovered_changes.changed()).await.unwrap().unwrap();
-    assert!(recovered.list().await.unwrap().items.is_empty());
-    // Definitions retain causal merge semantics. A view update must agree with
-    // the existing resolver, including replica-only fields and deletion state.
-    let projects = writer.definitions::<flotilla_resources::Project>("flotilla");
-    let project = projects
-        .create(
-            &InputMeta::builder().name("project".into()).build(),
-            &flotilla_resources::ProjectSpec::builder().display_name("Local".into()).build(),
-        )
-        .await
-        .unwrap();
-    let project_view = WatchView::from_source(
-        Arc::new(StoreViewSource::<flotilla_resources::Project>::new(reader, "flotilla")),
-        Some(NodeId::new("local-root")),
-    )
-    .await
-    .unwrap();
-    let mut changes = project_view.subscribe();
-    let mut replica = project.clone();
-    replica.metadata.merge = None;
-    replica.metadata.resource_version = "100".into();
-    replica.spec.display_name = "Remote".into();
-    writer
-        .replica_writer::<flotilla_resources::Project>(NodeId::new("remote-root"), "flotilla")
-        .replace(
-            &ResourceList { items: vec![replica], resource_version: "100".into(), generation: None },
-            flotilla_store_testkit::fixed_now(),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await.unwrap().unwrap();
-    let expected = projects.get("project").await.unwrap();
-    let actual = project_view.list().await.unwrap().items.remove(0).object;
-    assert_eq!(serde_json::to_value(actual.to_k8s_object()).unwrap(), serde_json::to_value(expected.to_k8s_object()).unwrap());
+    templates.delete(NS, "alpha").await.expect("delete");
+    changed(&mut changes).await;
+    assert!(view.query(&named(&["alpha"])).await.expect("after the gap").items.is_empty());
 }
 
-#[tokio::test(start_paused = true)]
-async fn memory_watch_view_contract() {
-    let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("local-root"));
-    contract(backend.clone(), backend).await;
+// A transient watch error and two failing relists resync, including the change whose event was
+// lost, and later events are still delivered.
+#[tokio::test]
+async fn a_failed_watch_resyncs_and_keeps_delivering() {
+    let engine = EngineReads::open("home-a");
+    let templates = engine.keyed::<WorkflowTemplate>();
+    let fault = Arc::new(AtomicBool::new(false));
+    let view = WatchView::from_source(
+        Arc::new(FaultSource { source: source(&engine), fault: fault.clone(), failures: Arc::new(AtomicUsize::new(0)) }),
+        Some(NodeId::new("home-a")),
+    )
+    .await
+    .expect("view");
+    let mut changes = view.subscribe();
+    changes.borrow_and_update();
+    fault.store(true, Ordering::SeqCst);
+    templates.create(NS, &meta("after-error"), template()).await.expect("create");
+    changed(&mut changes).await;
+    assert_eq!(view.query(&named(&["after-error"])).await.expect("resynced").items.len(), 1);
+    templates.delete(NS, "after-error").await.expect("delete");
+    changed(&mut changes).await;
+    assert!(view.query(&named(&["after-error"])).await.expect("followed").items.is_empty());
 }
-// Across empty inventories, duplicate names, label changes and deletes, shared
-// generations must agree with the maintained view's queries. Saved snapshots
-// remain unchanged when later watch events arrive, including their indexes.
+
+// Across empty inventories, creations and deletes, shared generations agree with the
+// maintained view's queries, and saved snapshots stay as they were when later events arrive,
+// their indexes included.
 #[hegel::test]
 fn shared_snapshot_generations_track_mutations(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    fn evidence(list: &ReadResourceList<Convoy>) -> Vec<(serde_json::Value, String)> {
-        list.items
-            .iter()
+    fn evidence<'a>(items: impl IntoIterator<Item = &'a ReadResourceObject<WorkflowTemplate>>) -> Vec<(serde_json::Value, String)> {
+        items
+            .into_iter()
             .map(|item| (serde_json::to_value(item.object.to_k8s_object()).unwrap(), format!("{:?}", item.provenance)))
             .collect()
     }
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
-    let operations: Vec<_> = (0..steps)
-        .map(|_| (tc.draw(gs::integers::<usize>().min_value(0).max_value(3)), tc.draw(gs::booleans()), tc.draw(gs::booleans())))
-        .collect();
+    let operations: Vec<_> =
+        (0..steps).map(|_| (tc.draw(gs::integers::<usize>().min_value(0).max_value(3)), tc.draw(gs::booleans()))).collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("local"));
-        let resolver = backend.using::<Convoy>("flotilla");
-        let view = WatchView::<Convoy>::start(backend, "flotilla").await.unwrap();
+        let engine = EngineReads::open("home-a");
+        let templates: Arc<dyn KindKeyed<WorkflowTemplate>> = engine.keyed();
+        let view = WatchView::<WorkflowTemplate>::start(engine.listed(), NS, NodeId::new("home-a")).await.unwrap();
         let all = StoreQuery { include_replicas: true, ..StoreQuery::default() };
-        let team = StoreQuery { labels: BTreeMap::from([("team".into(), "selected".into())]), ..all.clone() };
+        let selected = named(&["template-0", "template-1"]);
         let mut saved = Vec::new();
-        for (name, delete, selected) in operations {
+        for (name, delete) in operations {
             let before = view.shared_list().await.unwrap();
             assert!(Arc::ptr_eq(&before, &view.shared_list().await.unwrap()), "unchanged generation is shared");
-            let name = format!("convoy-{name}");
-            let current = resolver.get(&name).await.ok();
-            if delete {
-                if current.is_some() {
-                    resolver.delete(&name).await.unwrap();
-                }
-            } else {
-                let mut meta = current.as_ref().map(|object| InputMeta::from(&object.metadata)).unwrap_or_else(|| convoy_meta(&name));
-                meta.labels.insert("team".into(), if selected { "selected" } else { "other" }.into());
-                if let Some(object) = current {
-                    resolver.update(&meta, &object.metadata.resource_version, &object.spec).await.unwrap();
-                } else {
-                    resolver.create(&meta, &convoy_spec("template")).await.unwrap();
-                }
+            let name = format!("template-{name}");
+            let current = templates.get(NS, &name).await.ok();
+            let mut changes = view.subscribe();
+            changes.borrow_and_update();
+            // The view hears a write as its event arrives: a step that writes waits for it.
+            match (delete, current) {
+                (true, Some(_)) => drop(templates.delete(NS, &name).await.unwrap()),
+                (false, None) => drop(templates.create(NS, &meta(&name), template()).await.unwrap()),
+                _ => continue,
             }
+            changed(&mut changes).await;
             let listed = view.shared_list().await.unwrap();
-            assert_eq!(evidence(&listed), evidence(&view.list().await.unwrap()));
-            let mut snapshot = flotilla_store::ViewSnapshot::new(Some(NodeId::new("local")));
-            view.insert_snapshot("flotilla", &mut snapshot).await.unwrap();
-            let snapshot = ResourceBackend::new(snapshot);
-            for query in [&all, &team] {
-                assert_eq!(
-                    evidence(&snapshot.query_declared::<Convoy>("flotilla", query).await.unwrap()),
-                    evidence(&view.query(query).await.unwrap())
-                );
+            assert_eq!(evidence(&listed.items), evidence(&view.list().await.unwrap().items));
+            let mut snapshot = flotilla_store::ViewSnapshot::new(Some(NodeId::new("home-a")));
+            view.insert_snapshot(NS, &mut snapshot).await.unwrap();
+            let reads = snapshot.listed::<WorkflowTemplate>();
+            for query in [&all, &selected] {
+                assert_eq!(evidence(&reads.query(NS, query).await.unwrap()), evidence(&view.query(query).await.unwrap().items));
             }
-            for (old, want_all, want_team) in &saved {
-                let old: &ResourceBackend = old;
-                assert_eq!(&evidence(&old.query_declared::<Convoy>("flotilla", &all).await.unwrap()), want_all);
-                assert_eq!(&evidence(&old.query_declared::<Convoy>("flotilla", &team).await.unwrap()), want_team);
+            for (old, want_all, want_selected) in &saved {
+                let old: &flotilla_store::ViewSnapshot = old;
+                let old = old.listed::<WorkflowTemplate>();
+                assert_eq!(&evidence(&old.query(NS, &all).await.unwrap()), want_all);
+                assert_eq!(&evidence(&old.query(NS, &selected).await.unwrap()), want_selected);
             }
-            let want_all = evidence(&snapshot.query_declared::<Convoy>("flotilla", &all).await.unwrap());
-            let want_team = evidence(&snapshot.query_declared::<Convoy>("flotilla", &team).await.unwrap());
-            saved.push((snapshot, want_all, want_team));
+            let want_all = evidence(&reads.query(NS, &all).await.unwrap());
+            let want_selected = evidence(&reads.query(NS, &selected).await.unwrap());
+            saved.push((snapshot, want_all, want_selected));
         }
     });
 }

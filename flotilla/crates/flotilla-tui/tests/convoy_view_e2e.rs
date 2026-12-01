@@ -6,7 +6,6 @@
 
 #![cfg(unix)]
 
-use flotilla_store_memory::InMemoryBackend;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -22,7 +21,6 @@ use flotilla_protocol::HostName;
 use flotilla_resources::{
     Convoy, ConvoySpec, ConvoyStatus, ResourceObject, VesselRequirement, WorkflowSnapshot, GENERATION_LABEL, PROJECT_LABEL, ROLE_LABEL,
 };
-use flotilla_store::ResourceBackend;
 use flotilla_tui::{app::App, theme::Theme};
 
 fn test_config(dir: std::path::PathBuf) -> Arc<ConfigStore> {
@@ -87,13 +85,11 @@ async fn tui_shows_convoys_from_daemon() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -142,13 +138,11 @@ async fn generated_table_action_completes_work() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;

@@ -9,7 +9,7 @@ use crate::crew_ops::ConvoyResumeOutcome;
 
 #[tokio::test(start_paused = true)]
 async fn resume_restores_work_until_credentials_are_staged() {
-    let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
+    let (crew, surface, probe, held) = fixture(CrewWorkPhase::Done).await;
     let error = crew
         .convoy_resume_with_sender_internal(
             "flotilla",
@@ -23,7 +23,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
         .expect_err("credential failure");
     assert_eq!(error, "staging unavailable");
     // The failed resume is undone: the coder stays Done and its home no longer notes the resume.
-    let convoy = held.convoy(&backend).await;
+    let convoy = held.convoy().await;
     let coder = convoy.status.expect("status").crew_work["work"]["coder"].clone();
     assert_eq!(coder.phase, CrewWorkPhase::Done);
     assert_eq!(coder.resume_brief_id, None);
@@ -40,7 +40,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
         .expect("retry"),
         ConvoyResumeOutcome::Queued { displaced: None }
     );
-    let messages = backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("inbox").items;
+    let messages = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].spec.body, "continue");
     assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
@@ -50,11 +50,11 @@ async fn resume_restores_work_until_credentials_are_staged() {
 #[tokio::test(start_paused = true)]
 async fn convoy_resume_body_is_author_text() {
     for phase in [CrewWorkPhase::Working, CrewWorkPhase::Done] {
-        let (crew, backend, probe, held) = fixture(phase).await;
+        let (crew, surface, probe, held) = fixture(phase).await;
         probe.fail.store(false, Ordering::SeqCst);
         let prompt = "Continue the fix.\n\nKeep this paragraph.";
         crew.resume("flotilla", &held.launch, prompt, None, None).await.expect("resume");
-        let messages = backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("messages").items;
+        let messages = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("messages");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].spec.body, prompt);
     }
@@ -69,7 +69,7 @@ fn queued_resume_replaces_and_withdraws_without_staging(tc: hegel::TestCase) {
     let operations: Vec<u8> = (0..steps).map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(3))).collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
-        let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
+        let (crew, surface, probe, held) = fixture(CrewWorkPhase::Working).await;
         let launch = held.launch.as_str();
         let mut expected = None;
         for operation in operations {
@@ -89,7 +89,7 @@ fn queued_resume_replaces_and_withdraws_without_staging(tc: hegel::TestCase) {
                     crew.resume("flotilla", launch, "", None, None).await.expect_err("empty prompt refused");
                 }
             }
-            let records = backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("inbox").items;
+            let records = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
             let pending: Vec<_> =
                 records.iter().filter(|message| message.status.as_ref().is_none_or(|status| !status.phase.is_terminal())).collect();
             assert_eq!(pending.first().map(|message| message.spec.body.clone()), expected);

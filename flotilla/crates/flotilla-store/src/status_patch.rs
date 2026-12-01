@@ -2,12 +2,13 @@ use std::{future::Future, panic::Location};
 
 use flotilla_resources::{Resource, ResourceError, ResourceObject, StatusPatch};
 
-use crate::TypedResolver;
+use crate::kind_ports::KindKeyed;
 
 const MAX_RETRIES: usize = 3;
 #[track_caller]
 pub fn apply_status_patch<'a, T>(
-    resolver: &'a TypedResolver<T>,
+    records: &'a dyn KindKeyed<T>,
+    namespace: &'a str,
     name: &'a str,
     patch: &'a T::StatusPatch,
 ) -> impl Future<Output = Result<ResourceObject<T>, ResourceError>> + 'a
@@ -21,10 +22,10 @@ where
             name,
             patch,
             || async {
-                let current = resolver.get(name).await?;
+                let current = records.get(namespace, name).await?;
                 Ok((current.metadata.resource_version.clone(), current.status.clone(), current))
             },
-            |resource_version, new_status| async move { resolver.update_status(name, &resource_version, &new_status).await },
+            |resource_version, new_status| async move { records.set_status(namespace, name, &resource_version, &new_status).await },
             || async {},
             caller,
         )
@@ -34,11 +35,12 @@ where
 
 /// Applies an observer's patch to `name`'s status, for a writer that needs nothing back. A kind
 /// whose port keeps its own order of writes takes the patch there and compares it with what it
-/// holds, so nothing is read through the resolver; any other kind is patched as
+/// holds, so nothing is read first; any other kind is patched as
 /// [`apply_status_patch`] patches it.
 #[track_caller]
 pub fn observe_status<'a, T>(
-    resolver: &'a TypedResolver<T>,
+    records: &'a dyn KindKeyed<T>,
+    namespace: &'a str,
     name: &'a str,
     patch: &'a T::StatusPatch,
 ) -> impl Future<Output = Result<(), ResourceError>> + 'a
@@ -47,10 +49,10 @@ where
     T::Status: Default,
     T::StatusPatch: Sync,
 {
-    let patched = apply_status_patch(resolver, name, patch);
+    let patched = apply_status_patch(records, namespace, name, patch);
     async move {
         let apply = |status: &mut T::Status| patch.apply(status);
-        match resolver.patch_engine_status(name, &apply).await {
+        match records.port_patch_status(namespace, name, &apply).await {
             Some(written) => written.map(|_| ()),
             None => patched.await.map(|_| ()),
         }
@@ -64,7 +66,8 @@ where
 #[doc(hidden)]
 #[track_caller]
 pub fn apply_status_patch_with_before_update<'a, T, F, Fut>(
-    resolver: &'a TypedResolver<T>,
+    records: &'a dyn KindKeyed<T>,
+    namespace: &'a str,
     name: &'a str,
     patch: &'a T::StatusPatch,
     before_update: F,
@@ -81,10 +84,10 @@ where
             name,
             patch,
             || async {
-                let current = resolver.get(name).await?;
+                let current = records.get(namespace, name).await?;
                 Ok((current.metadata.resource_version.clone(), current.status.clone(), current))
             },
-            |resource_version, new_status| async move { resolver.update_status(name, &resource_version, &new_status).await },
+            |resource_version, new_status| async move { records.set_status(namespace, name, &resource_version, &new_status).await },
             before_update,
             caller,
         )
@@ -98,7 +101,8 @@ where
 /// keeping state-dependent validation in the same retry loop as the mutation it guards.
 #[track_caller]
 pub fn apply_status_patch_checked<'a, T, P>(
-    resolver: &'a TypedResolver<T>,
+    records: &'a dyn KindKeyed<T>,
+    namespace: &'a str,
     name: &'a str,
     patch: &'a P,
     check: impl Fn(&ResourceObject<T>) -> Result<(), ResourceError> + 'a,
@@ -114,11 +118,11 @@ where
             name,
             patch,
             || async {
-                let current = resolver.get(name).await?;
+                let current = records.get(namespace, name).await?;
                 check(&current)?;
                 Ok((current.metadata.resource_version.clone(), current.status.clone(), current))
             },
-            |resource_version, new_status| async move { resolver.update_status(name, &resource_version, &new_status).await },
+            |resource_version, new_status| async move { records.set_status(namespace, name, &resource_version, &new_status).await },
             || async {},
             caller,
         )

@@ -22,12 +22,12 @@ use flotilla_provisioning::engine::terminal_actuator::{
 };
 use flotilla_resources::{
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalRecord},
-    Convoy, FulfilmentKind, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalOccupancy, TerminalSession,
-    TerminalSessionSource, TerminalSessionTarget, Vessel, CONVOY_LABEL, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG,
+    Convoy, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalOccupancy, TerminalSession, TerminalSessionSource,
+    TerminalSessionTarget, Vessel, CONVOY_LABEL, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG,
     CREDENTIAL_SCOPES_SESSION_TAG, VESSEL_REF_LABEL,
 };
 use flotilla_state_machines::machines::agent_session::Activity;
-use flotilla_store::{ResourceBackend, TerminalViews};
+use flotilla_store::{kind_ports::KindKeyed, TerminalViews};
 use flotilla_terminal::{drafts::ComposerDrafts, ScreenActivity, TerminalPool, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use tokio::task::JoinHandle;
@@ -41,8 +41,10 @@ use super::ssh_host_vessels::{apply_reach_environment, compose_session_environme
 use super::state::ControllerRuntimeState;
 use crate::blob_store::BlobDigest;
 use crate::blob_store::BlobStore;
+use crate::kind_reads::card_records;
 use crate::server::HookLaunch;
 use flotilla_agent::adapter::{CLAUDE_CODE_SHELL_ENV, FLOTILLA_ENVIRONMENT_ID_ENV};
+use flotilla_crew::crew_capabilities::CardRecords;
 
 /// What one turn's typing into a crew's terminal came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,24 +283,23 @@ pub(super) async fn submit_and_confirm(
 /// A terminal context names the Vessel resource, while admission pins use its
 /// within-convoy name. Resolve that identity before looking up agent grants.
 pub(super) async fn fulfilment_grants_for_terminal(
-    backend: &ResourceBackend,
+    cards: &CardRecords,
     context: &flotilla_resources::TerminalCrewContext,
 ) -> Option<BTreeSet<flotilla_resources::FulfilmentGrant>> {
-    let convoy = backend.including_replicas::<Convoy>(&context.namespace).get(&context.convoy).await.ok()?.object;
-    let vessel_name = vessel_name_of(backend, context).await;
+    let convoy = cards.convoys.get_read(&context.namespace, &context.convoy).await.ok()?.object;
+    let vessel_name = vessel_name_of(&*cards.vessels, context).await;
     let selected_kind = vessel_name
         .as_deref()
         .and_then(|name| flotilla_resources::vessel_placement_pin(&convoy, name))
         .map(|pin| pin.decision.kind)
         .or_else(|| convoy.status.and_then(|status| status.placement_decision.map(|decision| decision.kind)))?;
-    backend.including_replicas::<FulfilmentKind>(&context.namespace).get(&selected_kind).await.ok().map(|source| source.object.spec.grants)
+    cards.fulfilment_kinds.get_read(&context.namespace, &selected_kind).await.ok().map(|source| source.object.spec.grants)
 }
 
 /// The within-convoy name of the vessel a terminal context names by its Vessel resource.
-async fn vessel_name_of(backend: &ResourceBackend, context: &flotilla_resources::TerminalCrewContext) -> Option<String> {
-    backend
-        .including_replicas::<Vessel>(&context.namespace)
-        .get(&context.vessel_ref)
+async fn vessel_name_of(vessels: &dyn KindKeyed<Vessel>, context: &flotilla_resources::TerminalCrewContext) -> Option<String> {
+    vessels
+        .get_read(&context.namespace, &context.vessel_ref)
         .await
         .ok()
         .map(|source| source.object.spec.vessel_name)
@@ -477,7 +478,7 @@ impl TerminalControllerRuntime {
                     let card = async {
                         let credentials = store.credentials(&spec.env_ref, &credential_refs).await?;
                         flotilla_crew::crew_capabilities::session_card(
-                            &self.state.daemon.resource_backend(),
+                            &card_records(&self.state.daemon.resource_reads()),
                             &context.namespace,
                             &context.convoy,
                             spec.spec,
@@ -506,7 +507,7 @@ impl TerminalControllerRuntime {
                 // A crew relaunched into a role that has kept promises is told what it delivered,
                 // so it does not deliver them again.
                 let kept = flotilla_crew::crew_capabilities::kept_promises(
-                    &self.state.daemon.resource_backend(),
+                    &card_records(&self.state.daemon.resource_reads()),
                     &self.state.daemon.convoy_engine_path(),
                     &context.namespace,
                     &context.convoy,
@@ -551,8 +552,7 @@ impl TerminalControllerRuntime {
                         adapter.prepare_with_vcs(&copy_root, &materialized_brief, &credential_env, vcs.as_ref()).await?;
                     }
                 }
-                let backend = self.state.daemon.resource_backend();
-                let fulfilment_grants = fulfilment_grants_for_terminal(&backend, context).await;
+                let fulfilment_grants = fulfilment_grants_for_terminal(&card_records(&self.state.daemon.resource_reads()), context).await;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),
@@ -877,7 +877,7 @@ impl TerminalControllerRuntime {
     /// loopback TCP; `None` keeps command hooks.
     async fn host_direct_hooks(&self, namespace: &str, session_name: &str) -> Option<HookLaunch> {
         let endpoint = self.state.hook_endpoint.as_ref()?;
-        endpoint.claude_code_launch(&self.state.daemon.resource_backend(), namespace, session_name).await
+        endpoint.claude_code_launch(&*self.state.daemon.resource_reads().keyed(), namespace, session_name).await
     }
 
     /// #3792: the prepared vessel a session on an SSH host runs in, and
@@ -1002,9 +1002,14 @@ impl TerminalControllerRuntime {
         .flatten()
         .collect::<Vec<_>>();
         let Some(vessel) = &launch.vessel else { return Ok(tags) };
-        let requirement =
-            flotilla_crew::reconcilers::vessel::vessel_requirement(&self.state.daemon.resource_backend(), &self.state.namespace, vessel)
-                .await?;
+        let reads = self.state.daemon.resource_reads();
+        let requirement = flotilla_crew::reconcilers::vessel::vessel_requirement(
+            &*reads.keyed::<Vessel>(),
+            &*reads.keyed::<Convoy>(),
+            &self.state.namespace,
+            vessel,
+        )
+        .await?;
         tags.extend(requirement.credential_refs.iter().map(|credential| TerminalSessionTag::new(CREDENTIAL_REF_SESSION_TAG, credential)));
         if !requirement.credential_scopes.is_empty() {
             let scopes = serde_json::to_string(&requirement.credential_scopes).map_err(|error| error.to_string())?;

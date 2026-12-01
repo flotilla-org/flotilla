@@ -5,16 +5,19 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use std::sync::Arc;
 
 use flotilla_engine_messages::MessagePrimitives;
-use flotilla_engine_messages_testkit::Served;
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference, StallOf};
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     FleetDesignation, FleetDesignationSpec, InputMeta, MessageRelation, Project, ProjectSpec, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
-use flotilla_store::ResourceBackend;
+
+#[path = "common/served.rs"]
+mod served;
+
+use served::Served;
 
 const NAMESPACE: &str = "flotilla";
 const CREW: &str = "flotilla/demo/work/coder";
@@ -29,44 +32,32 @@ async fn primitives(dir: &tempfile::TempDir) -> Served<MessagePrimitives> {
 }
 
 async fn primitives_at(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resources::Clock>) -> Served<MessagePrimitives> {
-    let home = EngineBackend::open("home-a");
-    let backend = home.backend.clone();
-    primitives_over(dir, backend, home, clock).await
-}
-
-/// The Message path over `backend`, whose records the conditions read, held with `held`, which
-/// owns that backend.
-async fn primitives_over(
-    dir: &tempfile::TempDir,
-    backend: ResourceBackend,
-    held: impl std::any::Any + Send + Sync,
-    clock: Arc<dyn flotilla_resources::Clock>,
-) -> Served<MessagePrimitives> {
-    backend
-        .clone()
-        .using::<Project>(NAMESPACE)
+    let resources = EngineReads::open("home-a");
+    resources
+        .keyed::<Project>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name("fleet".to_string()).build(),
-            &ProjectSpec::builder()
-                .display_name("Fleet".to_string())
-                .default_workflow_ref("w".to_string())
-                .repositories(Vec::new())
-                .build(),
+            ProjectSpec::builder().display_name("Fleet".to_string()).default_workflow_ref("w".to_string()).repositories(Vec::new()).build(),
         )
         .await
         .expect("fleet project");
-    backend
-        .definitions::<FleetDesignation>(NAMESPACE)
+    resources
+        .keyed::<FleetDesignation>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name(FLEET_DESIGNATION_NAME.to_string()).build(),
-            &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("designation");
     let service = Arc::new(
         Service::open(&dir.path().join("decided.sqlite"), "home-a", flotilla_engine_store::registry().expect("registry")).expect("store"),
     );
-    Served::holding(MessagePrimitives::open("home-a", service, backend, clock).expect("primitives"), held)
+    Served::holding(
+        MessagePrimitives::open("home-a", service, flotilla_engine_messages_testkit::message_kinds(&resources), clock).expect("primitives"),
+        resources,
+    )
 }
 
 /// A message from `sender` to `receiver`, each a crew seat, a `system:` producer or an address.
@@ -203,7 +194,7 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
     use flotilla_state_machines::machines::message::DropReason;
     // An open convoy, admitted on the engine; the crew's messages are under it.
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", NAMESPACE);
-    flotilla_engine_messages_testkit::designate_fleet(home.backend(), NAMESPACE).await;
+    flotilla_engine_messages_testkit::designate_fleet(home.reads(), NAMESPACE).await;
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".into()).build();
     let launch = home.admit("demo", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
     let phase = format!("{:?}", home.convoy(&launch).await.status.expect("a status").phase);
@@ -533,35 +524,35 @@ async fn a_role_senders_awaiting_is_recorded_as_theirs() {
 #[tokio::test(start_paused = true)]
 async fn fleet_identity_is_independent_of_the_designated_project() {
     use flotilla_engine_messages::roles::designated_fleet_roles;
-    let home = EngineBackend::open("home-a");
-    let backend = home.backend.clone();
+    let resources = EngineReads::open("home-a");
     for project in ["project-map", "renamed-charter"] {
-        backend
-            .definitions::<Project>(NAMESPACE)
+        resources
+            .keyed::<Project>()
             .apply(
-                &InputMeta::builder().name(project.into()).build(),
-                &ProjectSpec::builder().display_name(project.into()).default_workflow_ref("w".into()).repositories(Vec::new()).build(),
+                NAMESPACE,
+                flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name(project.into()).build()),
+                ProjectSpec::builder().display_name(project.into()).default_workflow_ref("w".into()).repositories(Vec::new()).build(),
             )
             .await
             .expect("charter Project");
     }
-    let designations = backend.definitions::<FleetDesignation>(NAMESPACE);
+    let designations = resources.listed::<FleetDesignation>();
     let meta = InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
     let mut spec: FleetDesignationSpec = serde_json::from_value(serde_json::json!({"project": "project-map"})).expect("old shape decodes");
-    designations.apply(&meta, &spec).await.expect("old designation");
-    let error = designated_fleet_roles(&backend, NAMESPACE).await.expect_err("no fallback");
+    designations.apply(NAMESPACE, flotilla_store::kind_ports::ApplyMeta::of(&meta), spec.clone()).await.expect("old designation");
+    let error = designated_fleet_roles(&*resources.keyed::<FleetDesignation>(), NAMESPACE).await.expect_err("no fallback");
     assert!(error.to_string().contains("FleetDesignation.spec.fleet is missing"), "{error}");
     for name in ["", "   "] {
         spec.fleet = Some(name.into());
-        designations.apply(&meta, &spec).await.expect("empty name stored");
-        let error = designated_fleet_roles(&backend, NAMESPACE).await.expect_err("empty name refused");
+        designations.apply(NAMESPACE, flotilla_store::kind_ports::ApplyMeta::of(&meta), spec.clone()).await.expect("empty name stored");
+        let error = designated_fleet_roles(&*resources.keyed::<FleetDesignation>(), NAMESPACE).await.expect_err("empty name refused");
         assert!(error.to_string().contains("nonempty fleet"), "{error}");
     }
     spec.fleet = Some("lab".into());
     for project in ["project-map", "renamed-charter"] {
         spec.project = project.into();
-        designations.apply(&meta, &spec).await.expect("designation");
-        let roles = designated_fleet_roles(&backend, NAMESPACE).await.expect("named fleet");
+        designations.apply(NAMESPACE, flotilla_store::kind_ports::ApplyMeta::of(&meta), spec.clone()).await.expect("designation");
+        let roles = designated_fleet_roles(&*resources.keyed::<FleetDesignation>(), NAMESPACE).await.expect("named fleet");
         assert_eq!(roles.address("nudge").expect("role").as_str(), "fleet:lab/role:nudge");
         assert_eq!(roles.fleet().as_str(), "fleet:lab");
     }

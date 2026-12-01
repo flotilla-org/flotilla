@@ -1,7 +1,5 @@
 //! Candidate-side validation of durable admission pins. Transport only supplies
 //! an inventory; the checker and probe ports do not depend on a running fleet.
-#[cfg(test)]
-use flotilla_store_memory::InMemoryBackend;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -443,11 +441,43 @@ pub(crate) fn load_tokens(path: Option<&Path>) -> Result<BTreeMap<String, PathBu
 #[cfg(test)]
 mod tests {
     use flotilla_resources::{
-        ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, InputMeta, ResolvedSkills, VesselRequirement, WorkflowSnapshot,
+        ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, ObjectMeta, ResolvedSkills, Resource, VesselRequirement, WorkflowSnapshot,
     };
-    use flotilla_store::ResourceBackend;
 
     use super::*;
+
+    /// Record `name` in namespace `fleet` as the store's inventory lists it.
+    fn document<T: Resource>(name: &str, spec: T::Spec, status: Option<T::Status>) -> Value {
+        let object = ResourceObject::<T> {
+            metadata: ObjectMeta {
+                name: name.to_owned(),
+                namespace: "fleet".to_owned(),
+                resource_version: "1".to_owned(),
+                labels: Default::default(),
+                annotations: Default::default(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: Default::default(),
+                merge: None,
+            },
+            spec,
+            status,
+        };
+        serde_json::to_value(object.to_k8s_object()).expect("document")
+    }
+
+    /// `document` as another home's copy appears in the merged read view: its provenance is the
+    /// read view's annotations.
+    fn replica_of(mut document: Value, origin: &str) -> Value {
+        let annotations = document["metadata"]["annotations"].as_object_mut().expect("annotations");
+        annotations.insert(flotilla_resources::ORIGIN_ROOT_ANNOTATION.to_owned(), Value::String(origin.to_owned()));
+        annotations.insert(
+            flotilla_store::replica::LAST_SYNCED_AT_ANNOTATION.to_owned(),
+            Value::String(flotilla_resources::clock::now().to_rfc3339()),
+        );
+        document
+    }
 
     // Operator map errors name their input; bounded reads accept the limit and
     // reject larger files while retaining optional and empty-map behavior.
@@ -472,7 +502,7 @@ mod tests {
     }
 
     // Stands in for Git fetch and registry/cache lookup, the two external
-    // boundaries. The durable inventory comes from a real in-memory backend.
+    // boundaries. The durable inventory is the records' documents as the store lists them.
     struct Supply {
         revision: String,
         image_available: bool,
@@ -495,16 +525,7 @@ mod tests {
         }
     }
 
-    async fn frozen_store() -> (ResourceBackend, Vec<Value>) {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let convoys = backend.clone().using::<Convoy>("fleet");
-        let created = convoys
-            .create(
-                &InputMeta::builder().name("governor".into()).build(),
-                &ConvoySpec::builder().project_ref("fleet".into()).workflow_ref("single-agent".into()).build(),
-            )
-            .await
-            .expect("convoy");
+    fn frozen_store() -> Vec<Value> {
         let selected = SkillCatalogEntry::builder()
             .source("sdlc".into())
             .repository("owner/skills".into())
@@ -529,23 +550,18 @@ mod tests {
             }),
             ..ConvoyStatus::default()
         };
-        convoys.update_status("governor", &created.metadata.resource_version, &status).await.expect("freeze admission");
-        let inventory = convoys
-            .list()
-            .await
-            .expect("list")
-            .items
-            .iter()
-            .map(|convoy| serde_json::to_value(convoy.to_k8s_object()).expect("document"))
-            .collect();
-        (backend, inventory)
+        vec![document::<Convoy>(
+            "governor",
+            ConvoySpec::builder().project_ref("fleet".into()).workflow_ref("single-agent".into()).build(),
+            Some(status),
+        )]
     }
 
     // #2875: a generation change that cannot fetch a governor's old pin refuses
     // the roll, even if the new generation's own skill revision is available.
     #[tokio::test]
     async fn missing_frozen_skill_revision_refuses_and_satisfiable_store_passes() {
-        let (_, inventory) = frozen_store().await;
+        let inventory = frozen_store();
         flotilla_store::validate_resource_document(&inventory[0]).expect("the previous decode-only gate accepts this frozen pin");
         let good = check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
         assert!(good.failures.is_empty(), "{:?}", good.failures);
@@ -561,7 +577,7 @@ mod tests {
     // blank markers do not waive anything and the unmet references stay visible.
     #[tokio::test]
     async fn readmission_marker_waives_and_reports_each_unsatisfied_reference() {
-        let (_, mut inventory) = frozen_store().await;
+        let mut inventory = frozen_store();
         let supply = Supply { revision: "2".repeat(40), image_available: false };
         inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String(" ".into());
         assert_eq!(check(&inventory, &BTreeSet::new(), &supply).await.expect("check").failures.len(), 1);
@@ -576,7 +592,7 @@ mod tests {
     // executable. A reference in another namespace is independent.
     #[tokio::test]
     async fn live_snapshot_refusing_retired_builtin_is_namespace_scoped() {
-        let (_, inventory) = frozen_store().await;
+        let inventory = frozen_store();
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         let retired = BTreeSet::from([("fleet".into(), "single-agent".into())]);
         let report = check(&inventory, &retired, &supply).await.expect("check");
@@ -593,13 +609,16 @@ mod tests {
     // just as admission does. Unknown definitions remain refusals.
     #[tokio::test]
     async fn pending_workflow_uses_supported_builtin_alias() {
-        let (backend, mut inventory) = frozen_store().await;
+        let mut inventory = frozen_store();
         inventory[0]["status"]["phase"] = serde_json::json!("Pending");
         inventory[0]["status"]["workflow_snapshot"] = Value::Null;
         inventory[0]["spec"]["workflow_ref"] = serde_json::json!("single-agent-contained");
         // The canonical template is built in: the merged inventory carries it without a stored copy.
-        let template =
-            backend.definitions::<flotilla_resources::WorkflowTemplate>("fleet").get("single-agent").await.expect("canonical template");
+        let template = flotilla_store::builtin_objects::<flotilla_resources::WorkflowTemplate>("WorkflowTemplate", "fleet")
+            .expect("builtin templates")
+            .into_iter()
+            .find(|template| template.metadata.name == "single-agent")
+            .expect("canonical template");
         inventory.push(serde_json::to_value(template.to_k8s_object()).expect("document"));
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         assert!(check(&inventory, &BTreeSet::new(), &supply).await.expect("check").failures.is_empty());
@@ -612,61 +631,38 @@ mod tests {
     #[tokio::test]
     async fn images_and_grants_use_the_frozen_vessel_and_namespace() {
         use flotilla_resources::{CredentialSpec, CredentialSpecSpec, DockerEnvironmentSpec, EnvironmentSpec, VesselSpec, VesselStatus};
-        let (backend, mut inventory) = frozen_store().await;
+        let mut inventory = frozen_store();
         inventory[0]["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["bot"]);
         let spec: CredentialSpecSpec = serde_json::from_value(
             serde_json::json!({"consumer":{"adapter":"gh"}, "source":{"kind":"file","path":"/test/token"},"lifecycle":"static"}),
         )
         .expect("credential");
-        let credential = backend
-            .clone()
-            .definitions::<CredentialSpec>("fleet")
-            .apply(&InputMeta::builder().name("bot".into()).build(), &spec)
-            .await
-            .expect("credential");
         let credential_index = inventory.len();
-        inventory.push(serde_json::to_value(credential.to_k8s_object()).expect("document"));
+        inventory.push(document::<CredentialSpec>("bot", spec, None));
         let docker: DockerEnvironmentSpec =
             serde_json::from_value(serde_json::json!({"host_ref":"host", "image":"old-tag"})).expect("docker");
-        let environment = backend
-            .clone()
-            .using::<Environment>("fleet")
-            .create(
-                &InputMeta::builder().name("environment".into()).build(),
-                &EnvironmentSpec { host_direct: None, docker: Some(docker), ..Default::default() },
-            )
-            .await
-            .expect("environment");
         let environment_index = inventory.len();
-        inventory.push(serde_json::to_value(environment.to_k8s_object()).expect("document"));
-        let vessels = backend.clone().using::<Vessel>("fleet");
-        let vessel = vessels
-            .create(
-                &InputMeta::builder().name("vessel".into()).build(),
-                &VesselSpec {
-                    convoy_ref: "governor".into(),
-                    vessel_name: "work".into(),
-                    fulfilment_kind_ref: "contained".into(),
-                    adopted_checkout_refs: BTreeMap::new(),
-                },
-            )
-            .await
-            .expect("vessel");
+        inventory.push(document::<Environment>(
+            "environment",
+            EnvironmentSpec { host_direct: None, docker: Some(docker), ..Default::default() },
+            None,
+        ));
         let digest = format!("registry.example/crew@sha256:{}", "a".repeat(64));
-        let vessel = vessels
-            .update_status(
-                "vessel",
-                &vessel.metadata.resource_version,
-                &VesselStatus {
-                    environment_ref: Some("environment".into()),
-                    registry_digest: Some(digest.clone()),
-                    ..VesselStatus::default()
-                },
-            )
-            .await
-            .expect("placed vessel");
         let vessel_index = inventory.len();
-        inventory.push(serde_json::to_value(vessel.to_k8s_object()).expect("document"));
+        inventory.push(document::<Vessel>(
+            "vessel",
+            VesselSpec {
+                convoy_ref: "governor".into(),
+                vessel_name: "work".into(),
+                fulfilment_kind_ref: "contained".into(),
+                adopted_checkout_refs: BTreeMap::new(),
+            },
+            Some(VesselStatus {
+                environment_ref: Some("environment".into()),
+                registry_digest: Some(digest.clone()),
+                ..VesselStatus::default()
+            }),
+        ));
         // A malformed retained Vessel stays actionable against its convoy and
         // cannot be waived; absent namespaces have no invented default scope.
         let mut malformed = inventory.clone();
@@ -711,80 +707,40 @@ mod tests {
         assert!(report.failures[0].contains(&digest), "{:?}", report.failures);
     }
 
-    async fn placed_image_inventory() -> (ResourceBackend, Vec<Value>) {
+    fn placed_image_inventory() -> Vec<Value> {
         use flotilla_resources::{Host, HostSpec, VesselSpec, VesselStatus};
-        let (backend, mut inventory) = frozen_store().await;
-        let host = backend
-            .clone()
-            .using::<Host>("fleet")
-            .create(&InputMeta::builder().name("host-b".into()).build(), &HostSpec::default())
-            .await
-            .expect("host B");
-        inventory.push(serde_json::to_value(host.to_k8s_object()).expect("host document"));
-        let vessels = backend.clone().using::<Vessel>("fleet");
-        let vessel = vessels
-            .create(
-                &InputMeta::builder().name("vessel".into()).build(),
-                &VesselSpec {
-                    convoy_ref: "governor".into(),
-                    vessel_name: "work".into(),
-                    fulfilment_kind_ref: "contained".into(),
-                    adopted_checkout_refs: BTreeMap::new(),
-                },
-            )
-            .await
-            .expect("vessel");
+        let mut inventory = frozen_store();
+        inventory.push(document::<Host>("host-b", HostSpec::default(), None));
         let decision = serde_json::from_value(serde_json::json!({
             "policy_name":"contained", "target_host":{"ref":"host-b","display_name":"B"}
         }))
         .expect("placement");
-        let vessel = vessels
-            .update_status(
-                "vessel",
-                &vessel.metadata.resource_version,
-                &VesselStatus {
-                    placement_decision: Some(decision),
-                    environment_ref: Some("environment".into()),
-                    ..VesselStatus::default()
-                },
-            )
-            .await
-            .expect("placed vessel");
-        inventory.push(serde_json::to_value(vessel.to_k8s_object()).expect("vessel document"));
-        (backend, inventory)
+        inventory.push(document::<Vessel>(
+            "vessel",
+            VesselSpec {
+                convoy_ref: "governor".into(),
+                vessel_name: "work".into(),
+                fulfilment_kind_ref: "contained".into(),
+                adopted_checkout_refs: BTreeMap::new(),
+            },
+            Some(VesselStatus {
+                placement_decision: Some(decision),
+                environment_ref: Some("environment".into()),
+                ..VesselStatus::default()
+            }),
+        ));
+        inventory
     }
 
     // #2933: a merged convoy placed on B passes on A without B's Environment;
     // B still checks its image and refuses a genuinely missing local Environment.
     #[tokio::test(start_paused = true)]
     async fn frozen_images_follow_placement_across_two_host_inventories() {
-        use flotilla_protocol::NodeId;
-        use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec, Host};
-        use flotilla_store::list_resource_kind_including_replicas;
-        let (backend, mut inventory) = placed_image_inventory().await;
+        use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec};
+        let mut inventory = placed_image_inventory();
         let supply = Supply { revision: "1".repeat(40), image_available: true };
-        let replica_backend = ResourceBackend::new(InMemoryBackend::default());
-        let origin = NodeId::new("root-b");
-        replica_backend
-            .replica_writer::<Convoy>(origin.clone(), "fleet")
-            .replace(&backend.using::<Convoy>("fleet").list().await.expect("convoys"), flotilla_resources::clock::now())
-            .await
-            .expect("replicate convoy to A");
-        replica_backend
-            .replica_writer::<Host>(origin.clone(), "fleet")
-            .replace(&backend.using::<Host>("fleet").list().await.expect("hosts"), flotilla_resources::clock::now())
-            .await
-            .expect("replicate host to A");
-        replica_backend
-            .replica_writer::<Vessel>(origin, "fleet")
-            .replace(&backend.using::<Vessel>("fleet").list().await.expect("vessels"), flotilla_resources::clock::now())
-            .await
-            .expect("replicate vessel to A");
-        let mut host_a = Vec::new();
-        for kind in ["convoys", "hosts", "vessels"] {
-            let merged = list_resource_kind_including_replicas(&replica_backend, "fleet", kind).await.expect("merged inventory");
-            host_a.extend(merged.value["items"].as_array().expect("items").iter().cloned());
-        }
+        // A's merged inventory holds B's convoy, host and vessel as B's copies.
+        let mut host_a: Vec<_> = inventory.iter().cloned().map(|document| replica_of(document, "root-b")).collect();
         let report = check(&host_a, &BTreeSet::new(), &supply).await.expect("A checks merged inventory");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 0);
@@ -812,22 +768,18 @@ mod tests {
         let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("B checks missing Environment");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains("frozen Environment"));
-        let environment = backend
-            .using::<Environment>("fleet")
-            .create(
-                &InputMeta::builder().name("environment".into()).build(),
-                &EnvironmentSpec {
-                    host_direct: None,
-                    docker: Some(
-                        serde_json::from_value::<DockerEnvironmentSpec>(serde_json::json!({"host_ref":"host-b", "image":"frozen-tag"}))
-                            .expect("docker"),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("environment");
-        inventory.push(serde_json::to_value(environment.to_k8s_object()).expect("environment document"));
+        inventory.push(document::<Environment>(
+            "environment",
+            EnvironmentSpec {
+                host_direct: None,
+                docker: Some(
+                    serde_json::from_value::<DockerEnvironmentSpec>(serde_json::json!({"host_ref":"host-b", "image":"frozen-tag"}))
+                        .expect("docker"),
+                ),
+                ..Default::default()
+            },
+            None,
+        ));
         let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("B checks image");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
@@ -857,7 +809,7 @@ mod tests {
         let waiver = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let (_, mut inventory) = placed_image_inventory().await;
+            let mut inventory = placed_image_inventory();
             let decision = inventory[2]["status"]["placement_decision"].take();
             match pin_source {
                 0 => inventory[2]["status"]["placement_decision"] = decision,
@@ -1027,28 +979,21 @@ mod tests {
         assert!(probes.image(&local).await.is_err(), "an uncached local ID is not available");
         assert_eq!(*runner.calls.lock().expect("calls"), 0);
 
-        let (backend, mut inventory) = placed_image_inventory().await;
+        let mut inventory = placed_image_inventory();
         inventory[0]["metadata"]["annotations"]["flotilla.work/frozen-image-layers"] = Value::String("{not json".into());
         let vessel_index = inventory.len() - 1;
-        let environment = backend
-            .clone()
-            .using::<Environment>("fleet")
-            .create(
-                &InputMeta::builder().name("environment".into()).build(),
-                &flotilla_resources::EnvironmentSpec {
-                    host_direct: None,
-                    docker: Some(
-                        serde_json::from_value(
-                            serde_json::json!({"host_ref":"host-b", "image":"", "image_build_ref": "image-identity-amd64"}),
-                        )
+        inventory.push(document::<Environment>(
+            "environment",
+            flotilla_resources::EnvironmentSpec {
+                host_direct: None,
+                docker: Some(
+                    serde_json::from_value(serde_json::json!({"host_ref":"host-b", "image":"", "image_build_ref": "image-identity-amd64"}))
                         .expect("docker"),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("environment");
-        inventory.push(serde_json::to_value(environment.to_k8s_object()).expect("environment document"));
+                ),
+                ..Default::default()
+            },
+            None,
+        ));
         assert!(inventory.iter().all(|document| document["kind"] != "ImageBuild"));
         let unavailable = Supply { revision: "1".repeat(40), image_available: false };
         let available = Supply { revision: "1".repeat(40), image_available: true };
@@ -1075,7 +1020,7 @@ mod tests {
         let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let (_, base) = frozen_store().await;
+            let base = frozen_store();
             let mut inventory = Vec::new();
             let mut expected_failures = 0;
             let mut expected_waivers = 0;

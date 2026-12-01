@@ -1,7 +1,5 @@
 #![allow(dead_code)]
 
-pub mod contract;
-
 use std::{collections::BTreeMap, future::Future, time::Duration};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -11,6 +9,7 @@ use flotilla_resources::{
     Repository, RepositoryKey, RepositorySpec, Resource, ResourceObject, Selector, StatusPatch, VesselRequirement, WorkCompletionAuthority,
     WorkPhase, WorkState, WorkflowTemplate, WorkflowTemplateSpec,
 };
+use flotilla_store::kind_ports::KindKeyed;
 use serde::{Deserialize, Serialize};
 use tokio::{
     task::JoinHandle,
@@ -77,38 +76,28 @@ pub fn input_meta(name: &str) -> InputMeta {
 }
 
 /// The project `project` with no repositories, for a convoy whose work needs none.
-pub async fn project(backend: &flotilla_store::ResourceBackend, namespace: &str, project: &str) {
+pub async fn project(projects: &dyn KindKeyed<Project>, namespace: &str, project: &str) {
     let spec = ProjectSpec::builder().display_name(project.to_string()).build();
-    backend
-        .clone()
-        .using::<Project>(namespace)
-        .create(&InputMeta::builder().name(project.to_string()).build(), &spec)
-        .await
-        .expect("project");
+    projects.create(namespace, &InputMeta::builder().name(project.to_string()).build(), spec).await.expect("project");
 }
 
 /// The project `project` on `repository` alone, whose default branch is
 /// `default_branch`: the project a created convoy names, and takes its
 /// repositories from.
 pub async fn project_on_repository(
-    backend: &flotilla_store::ResourceBackend,
+    (projects, repositories): (&dyn KindKeyed<Project>, &dyn KindKeyed<Repository>),
     namespace: &str,
     project: &str,
     repository: &RepositorySpec,
     default_branch: &str,
 ) -> RepositoryKey {
     let key = repository.key();
-    flotilla_store::ensure_repository(&backend.clone().using::<Repository>(namespace), &key, repository).await.expect("project repository");
+    flotilla_store::ensure_repository(repositories, namespace, &key, repository).await.expect("project repository");
     let spec = ProjectSpec::builder()
         .display_name(project.to_string())
         .repositories(vec![ProjectRepositorySpec::builder().repo(key.clone()).default_branch(default_branch.to_string()).build()])
         .build();
-    backend
-        .clone()
-        .using::<Project>(namespace)
-        .create(&InputMeta::builder().name(project.to_string()).build(), &spec)
-        .await
-        .expect("project");
+    projects.create(namespace, &InputMeta::builder().name(project.to_string()).build(), spec).await.expect("project");
     key
 }
 
@@ -128,36 +117,6 @@ pub fn convoy_spec(workflow_ref: &str) -> RealConvoySpec {
     let mut spec = valid_convoy_spec();
     spec.workflow_ref = workflow_ref.to_string();
     spec
-}
-
-/// Seed retained terminal history and a live tail for caller read-budget tests.
-#[bon::builder]
-pub async fn seed_convoy_history(
-    backend: &flotilla_store::ResourceBackend,
-    namespace: &str,
-    landed: usize,
-    active: usize,
-) -> Result<(), flotilla_resources::ResourceError> {
-    let convoys = backend.using::<RealConvoy>(namespace);
-    for index in 0..landed + active {
-        let convoy = convoys
-            .create(
-                &InputMeta::builder().name(format!("history-{index}")).build(),
-                &RealConvoySpec::builder().workflow_ref("workflow".into()).project_ref(namespace.into()).build(),
-            )
-            .await?;
-        convoys
-            .update_status(
-                &convoy.metadata.name,
-                &convoy.metadata.resource_version,
-                &RealConvoyStatus {
-                    phase: if index < landed { flotilla_resources::ConvoyPhase::Landed } else { flotilla_resources::ConvoyPhase::Active },
-                    ..Default::default()
-                },
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 pub fn convoy_status(phase: flotilla_resources::ConvoyPhase) -> RealConvoyStatus {

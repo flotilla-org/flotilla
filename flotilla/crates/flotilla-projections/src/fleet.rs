@@ -13,10 +13,8 @@ use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::LifecycleAuthority;
 use flotilla_resources::{
     crew_attention, Host as ResourceHost, HostStatus as ResourceHostStatus, ReadResourceObject, ResourceProvenance,
-    TerminalSession as ResourceTerminalSession, TerminalSessionPhase as ResourceTerminalSessionPhase, CONVOY_LABEL, ROLE_LABEL,
-    VESSEL_LABEL,
+    TerminalSessionPhase as ResourceTerminalSessionPhase, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
-use flotilla_store::ResourceBackend;
 use tracing::debug;
 
 use crate::aggregator_projection::AggregatorProjectionState;
@@ -264,9 +262,9 @@ impl FleetService {
 
     /// Project an explicit request inventory. Selection and storage reads belong
     /// to the caller; the same row/provenance logic serves scoped and full views.
-    pub async fn rows_with_backend(
+    pub async fn rows(
         &self,
-        backend: &ResourceBackend,
+        reads: &crate::read_projections::ProjectionReads,
         namespace: &str,
         host_registry: &HostRegistry,
         lifecycles: &dyn crate::ports::LifecycleReads,
@@ -274,9 +272,8 @@ impl FleetService {
         let now = flotilla_resources::clock::now();
         let streams = self.change_streams(now);
 
-        let session_list =
-            backend.including_replicas::<ResourceTerminalSession>(namespace).list().await.map_err(|err| err.to_string())?.items;
-        let host_sources = backend.including_replicas::<ResourceHost>(namespace).list().await.map_err(|err| err.to_string())?;
+        let session_list = reads.terminals.listed(namespace).await.map_err(|err| err.to_string())?;
+        let host_sources = reads.hosts.listed(namespace).await.map_err(|err| err.to_string())?;
         let result_sets = vec![self.aggregator_projection_state.result_set().await];
         let placement_by_convoy = result_sets
             .iter()
@@ -315,9 +312,7 @@ impl FleetService {
         let mut authority_by_convoy = HashMap::new();
         if !crewed.is_empty() {
             let checkouts = lifecycles.checkouts()?;
-            for source in
-                backend.including_replicas::<flotilla_resources::Convoy>(namespace).list().await.map_err(|err| err.to_string())?.items
-            {
+            for source in reads.convoys.listed(namespace).await.map_err(|err| err.to_string())? {
                 let convoy = source.object;
                 if !crewed.contains(&convoy.metadata.name) {
                     continue;
@@ -369,7 +364,7 @@ impl FleetService {
                 };
                 host
             } else if let Some(host_ref) = environment_map.get(&session.spec.env_ref).map(String::as_str) {
-                canonical_placement_host_ref_from_sources(&host_sources.items, host_ref).ok().flatten().map_or_else(
+                canonical_placement_host_ref_from_sources(&host_sources, host_ref).ok().flatten().map_or_else(
                     || {
                         if self.canonical_local_host_id.clone().is_some_and(|local| local.as_str() == host_ref) {
                             self.host_name.clone()
@@ -425,7 +420,7 @@ impl FleetService {
             }
         }
         {
-            let reports = replicated_host_reports(&host_sources.items, host_registry, &HashMap::new(), &streams).await;
+            let reports = replicated_host_reports(&host_sources, host_registry, &HashMap::new(), &streams).await;
             for row in &mut rows {
                 if row.host == self.host_name || !matches!(row.staleness, FleetStaleness::Local) {
                     continue;

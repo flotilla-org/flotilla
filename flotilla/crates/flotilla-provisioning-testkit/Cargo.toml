@@ -7,8 +7,8 @@ publish = false
 
 [dependencies]
 flotilla-store = { path = "../flotilla-store" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-flotilla-store-memory = { path = "../flotilla-store-memory" }
 flotilla-provisioning = { path = "../flotilla-provisioning" }
 flotilla-observation = { path = "../flotilla-observation" }
 flotilla-resources = { path = "../flotilla-resources" }

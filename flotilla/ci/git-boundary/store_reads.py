@@ -13,18 +13,13 @@ from ast_grep_py import SgRoot
 import check
 
 
-# Typed resolver lists (`using`, `including_replicas`, `definitions`) take no
-# arguments; the remaining names are distinctive raw, typed or registry entry
-# points that read a whole kind in one namespace (or every replica source).
-TYPED_LIST = "list"
-WHOLE_KIND_LISTS = {
-    "list_raw", "list_typed", "list_sources", "list_replica_sources", "list_replica_sources_raw",
-    "list_replica_sources_typed", "list_replicas_raw", "list_replicas_typed", "list_including_replicas_raw",
-    "list_including_replicas_typed", "list_resource_kind", "list_resource_kind_including_replicas",
-    "list_resource_kind_replica_sources", "list_and_watch",
-}
-# Resolver constructors whose `.list()` is a whole-kind read.
-RESOLVERS = {"using", "including_replicas", "definitions"}
+# A kind port's listings take the namespace alone (`KindListed`, the read
+# surface's per-kind reads and its type-erased kinds); an engine port's `list`
+# and `sources` take nothing. The remaining names read a whole kind whatever
+# their arguments.
+NAMESPACE_LISTS = {"listed", "resolved", "local", "sources", "definitions", "list_sources"}
+PORT_LISTS = {"list", "sources"}
+WHOLE_KIND_LISTS = {"positioned", "list_and_watch"}
 # Iterator and stream adapters whose closure runs once per item. Option and
 # Result share some names (`map`); see README for that conservative overlap.
 PER_ITEM = {
@@ -81,8 +76,9 @@ def bound_value(declaration):
 
 
 def resolver_expression(node, function):
-    """Whether an expression constructs a typed store resolver, through local
-    bindings, borrows and conversions. An unbound identifier is unknown."""
+    """Whether an expression may be a store port, through local bindings,
+    borrows and conversions. An unbound identifier is unknown; a local bound to
+    any other call is not one."""
     while node is not None:
         if node.kind() in {"reference_expression", "parenthesized_expression"}:
             node = check.named(node)[-1]
@@ -93,8 +89,6 @@ def resolver_expression(node, function):
             node = bound_value(declaration)
         elif node.kind() == "call_expression":
             name, receiver = callee(node)
-            if name in RESOLVERS:
-                return True
             if name not in TRANSPARENT or receiver is None:
                 return False
             node = receiver
@@ -110,15 +104,18 @@ def store_list(call):
     name, receiver = callee(call)
     if name in WHOLE_KIND_LISTS:
         return name
-    if name != TYPED_LIST or receiver is None or check.named(call.field("arguments")):
+    arguments = len(check.named(call.field("arguments")))
+    if name in NAMESPACE_LISTS and arguments == 1 and receiver is not None:
+        return name
+    if name not in PORT_LISTS or receiver is None or arguments:
         return None
-    # Without type information, a `.list()` receiver is a store resolver when it
-    # constructs one or is let-bound to one. Fields and parameters are unknown and
-    # stay checked; a local bound to anything else (an environment provider, say)
-    # is not a store read.
+    # Without type information, an argument-free `.list()` or `.sources()`
+    # receiver is a store port unless it is let-bound to something else. Fields
+    # and parameters are unknown and stay checked; a local bound to anything else
+    # (an environment provider, say) is not a store read.
     if receiver.kind() == "identifier":
         return name if resolver_expression(receiver, enclosing_function(call)) else None
-    if receiver.kind() == "call_expression" and callee(receiver)[0] not in RESOLVERS | TRANSPARENT:
+    if receiver.kind() == "call_expression" and callee(receiver)[0] not in TRANSPARENT:
         return None
     return name
 
@@ -164,10 +161,7 @@ def selectors(call):
             before = declaration
             node = bound_value(declaration) if declaration is not None else None
         elif node.kind() == "call_expression":
-            name, inner = callee(node)
-            if name in RESOLVERS:
-                found.update(bare(argument) for argument in check.named(node.field("arguments")))
-            node = inner
+            node = callee(node)[1]
         elif node.kind() in {"reference_expression", "parenthesized_expression"}:
             node = check.named(node)[-1]
         else:

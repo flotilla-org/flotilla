@@ -6,10 +6,9 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{Leaf, LeafAddress};
 use flotilla_resources::{
     address::{artifact_address, leaf_address, leaf_condition, leaf_record_name},
-    evaluate_leaf, expected_change_request_leaves, external_patches, template_leaf, Artifact, ArtifactLeafSubject, ChangeRequest,
-    ChangeRequestLeafSubject, Convoy, ConvoyAttention, HoldAct, Issue, IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError,
-    ResourceObject, StatusPatch, TerminalSession, TerminalSessionSource, ThreeValue, TurnDeliveryEpisode, TurnDeliveryOutcome,
-    TurnDeliveryRule, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    evaluate_leaf, expected_change_request_leaves, external_patches, template_leaf, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy,
+    ConvoyAttention, HoldAct, IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError, ResourceObject, StatusPatch,
+    TerminalSessionSource, ThreeValue, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
 
 use super::stalls::{is_active_change_request_probe, is_conflict_probe, is_merged_settlement_probe, launch_underway};
@@ -200,9 +199,8 @@ impl LeafSubscriptionTable {
         // its turn row stays armed and level-triggered, so the next observation
         // or convoy event re-fires the delivery, which fails again and records.
         let mut writer = FailureWriter::new(&self.inner.pending_failures, key);
-        let convoys = self.inner.backend.clone().using::<Convoy>(namespace);
         while let Some(failures) = writer.next_batch() {
-            match self.write_delivery_failures(&convoys, convoy, failures).await {
+            match self.write_delivery_failures(namespace, convoy, failures).await {
                 Ok(()) => writer.written(),
                 Err(error @ ResourceError::NotFound { .. }) => {
                     writer.abandon();
@@ -216,13 +214,13 @@ impl LeafSubscriptionTable {
 
     async fn write_delivery_failures(
         &self,
-        convoys: &flotilla_store::TypedResolver<Convoy>,
+        namespace: &str,
         convoy: &str,
         failures: BTreeMap<String, DeliveryError>,
     ) -> Result<(), ResourceError> {
         let patch = FailTurnDeliveries { failures, now: flotilla_resources::clock::now(), changed: Default::default() };
         // Read here, not in the note, so a missing convoy stays NotFound and its batch is pruned.
-        let current = convoys.get(convoy).await?;
+        let current = self.inner.reads.convoys.get(namespace, convoy).await?;
         let written =
             flotilla_resources::convoy::engine::note(&self.inner.convoy_engine, &current, &patch).map_err(ResourceError::other)?;
         let status = written.status.unwrap_or_default();
@@ -254,8 +252,8 @@ impl LeafSubscriptionTable {
             .get(&subscription_id)
             .map(|row| row.namespace.clone())
             .ok_or_else(|| "turn-delivery subscription disappeared".to_string())?;
-        let convoys = self.inner.backend.clone().using::<Convoy>(&namespace);
-        let convoy = convoys.get(convoy_name).await.map_err(|error| error.to_string())?;
+        let convoys = &*self.inner.reads.convoys;
+        let convoy = convoys.get(&namespace, convoy_name).await.map_err(|error| error.to_string())?;
         let status = convoy.status.as_ref().ok_or_else(|| format!("convoy `{convoy_name}` has no status"))?;
         if status.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref()).is_some_and(|failure| {
             failure.kind == flotilla_resources::TurnDeliveryFailureKind::Permanent || flotilla_resources::clock::now() < failure.retry_at
@@ -285,13 +283,8 @@ impl LeafSubscriptionTable {
         let (subject_revision, progress, evidence_at, brief, message_subject, owes) = match &leaf.address {
             LeafAddress::ChangeRequest { number, .. } => {
                 let record_name = leaf_record_name(&leaf.address, &forges)?;
-                let record = self
-                    .inner
-                    .backend
-                    .including_replicas::<ChangeRequest>(&namespace)
-                    .get(&record_name)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let record =
+                    self.inner.reads.change_requests.get_read(&namespace, &record_name).await.map_err(|error| error.to_string())?;
                 let cr =
                     record.object.status.as_ref().ok_or_else(|| format!("change-request observation `{record_name}` has no status"))?;
                 // A firing judged an earlier observation; deliver only what the current one still
@@ -408,13 +401,7 @@ impl LeafSubscriptionTable {
             }
             LeafAddress::Issue { .. } => {
                 let record_name = leaf_record_name(&leaf.address, &forges)?;
-                let record = self
-                    .inner
-                    .backend
-                    .including_replicas::<Issue>(&namespace)
-                    .get(&record_name)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let record = self.inner.reads.issues.get_read(&namespace, &record_name).await.map_err(|error| error.to_string())?;
                 let issue = record.object.status.as_ref().ok_or_else(|| format!("issue observation `{record_name}` has no status"))?;
                 let updated_at = issue.updated_at.value.ok_or_else(|| "issue updated-at is unknown".to_string())?;
                 if claim_at.is_some_and(|claim_at| updated_at <= claim_at) {
@@ -482,7 +469,7 @@ impl LeafSubscriptionTable {
                             continue;
                         }
                         let Ok(name) = leaf_record_name(&candidate.address, &forges) else { continue };
-                        let record = self.inner.backend.including_replicas::<ChangeRequest>(&namespace).get(&name).await;
+                        let record = self.inner.reads.change_requests.get_read(&namespace, &name).await;
                         if record.ok().and_then(|record| record.object.status.and_then(|status| status.head_sha.value)).as_deref()
                             == Some(subject.as_str())
                         {
@@ -496,14 +483,7 @@ impl LeafSubscriptionTable {
                 }
                 // TODO(#3366): resolve with the namespace's Forges rather than an empty list.
                 let name = leaf_record_name(&leaf.address, &[])?;
-                let artifact = self
-                    .inner
-                    .backend
-                    .including_replicas::<Artifact>(&namespace)
-                    .get(&name)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .object;
+                let artifact = self.inner.reads.artifacts.get_read(&namespace, &name).await.map_err(|error| error.to_string())?.object;
                 let bound_leaf = Leaf {
                     address: LeafAddress::Artifact {
                         convoy: artifact_convoy.clone(),
@@ -623,16 +603,23 @@ impl LeafSubscriptionTable {
             let actuator = self.inner.turn_delivery.lock().await.clone();
             let sessions = self
                 .inner
-                .backend
-                .including_replicas::<TerminalSession>(&namespace)
-                .list_matching_labels(&BTreeMap::from([
-                    (CONVOY_LABEL.to_string(), convoy_name.to_string()),
-                    (VESSEL_LABEL.to_string(), rule.to.vessel.clone()),
-                    (ROLE_LABEL.to_string(), rule.to.role.clone()),
-                ]))
+                .reads
+                .terminals
+                .query(
+                    &namespace,
+                    &flotilla_store::StoreQuery::labels(
+                        &BTreeMap::from([
+                            (CONVOY_LABEL.to_string(), convoy_name.to_string()),
+                            (VESSEL_LABEL.to_string(), rule.to.vessel.clone()),
+                            (ROLE_LABEL.to_string(), rule.to.role.clone()),
+                        ]),
+                        true,
+                        true,
+                    ),
+                )
                 .await
                 .map_err(|error| error.to_string())?;
-            if sessions.items.iter().any(|session| !matches!(session.object.spec.source, TerminalSessionSource::Agent { .. })) {
+            if sessions.iter().any(|session| !matches!(session.object.spec.source, TerminalSessionSource::Agent { .. })) {
                 return Err(DeliveryError::permanent("turn-delivery target is not an agent"));
             }
             let admission = actuator.deliver(&request).await?;
@@ -658,7 +645,7 @@ impl LeafSubscriptionTable {
         // The actuator may reopen the work before publishing the session message.
         // Apply the delivery record to that newer status rather than restoring
         // the pre-delivery snapshot (which would revoke credentials again).
-        flotilla_store::note_convoy(&self.inner.convoy_engine, &convoys, convoy_name, &patch).await?;
+        flotilla_store::note_convoy(&self.inner.convoy_engine, convoys, &namespace, convoy_name, &patch).await?;
         if let Some(row) = self.inner.rows.lock().await.get_mut(&subscription_id) {
             row.episode_key.subject_revision = Some(subject_revision);
         }

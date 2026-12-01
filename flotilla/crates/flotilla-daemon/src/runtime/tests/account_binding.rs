@@ -28,8 +28,8 @@ async fn grant(daemon: &InProcessDaemon, name: &str, credential: &str) {
         .selector(CredentialGrantSelector::builder().build())
         .credentials(BTreeSet::from([credential.to_string()]))
         .build();
-    let grants = daemon.resource_backend().definitions::<CredentialGrant>(NAMESPACE);
-    grants.create(&InputMeta::builder().name(name.into()).build(), &spec).await.expect("grant");
+    let grants = daemon.resource_reads().listed::<CredentialGrant>();
+    grants.create(NAMESPACE, &InputMeta::builder().name(name.into()).build(), spec).await.expect("grant");
 }
 
 /// Grants `credential` under fresh names until the wakes name a convoy, and returns those named.
@@ -57,7 +57,7 @@ async fn woken_by_grants(
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
 async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
-    let view = daemon.resource_backend().using::<Convoy>(NAMESPACE).get(convoy).await.expect("convoy");
+    let view = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, convoy).await.expect("convoy");
     let engine = daemon.convoy_engine_path();
     engine.abandon(&view, "operator", "ended").await.expect("convoy ended");
 }

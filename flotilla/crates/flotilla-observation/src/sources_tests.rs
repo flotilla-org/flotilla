@@ -1,7 +1,46 @@
 use super::*;
 use chrono::TimeZone;
 use flotilla_resources::{ConvoySpec, ConvoyStatus, ObjectMeta, VesselRequirement};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_resources::{ReadResourceList, ReadResourceObject, Resource, ResourceProvenance};
+use flotilla_store::ViewSnapshot;
+
+/// `object` named `name` in `ops`, as this home holds it.
+fn held<T: Resource>(name: &str, spec: T::Spec, status: Option<T::Status>) -> ReadResourceObject<T> {
+    let metadata = ObjectMeta {
+        name: name.to_string(),
+        namespace: "ops".to_string(),
+        resource_version: "1".to_string(),
+        labels: BTreeMap::new(),
+        annotations: BTreeMap::new(),
+        owner_references: Vec::new(),
+        finalizers: Vec::new(),
+        deletion_timestamp: None,
+        creation_timestamp: flotilla_resources::clock::now(),
+        merge: None,
+    };
+    ReadResourceObject { object: ResourceObject { metadata, spec, status }, provenance: ResourceProvenance::Local }
+}
+
+/// An observation's reads of a request snapshot of `namespace` holding `repositories` and `change_requests`.
+fn snapshot_reads(
+    namespace: &str,
+    repositories: Vec<ReadResourceObject<Repository>>,
+    change_requests: Vec<ReadResourceObject<ChangeRequest>>,
+) -> ChangeRequestSourceReads {
+    let mut snapshot = ViewSnapshot::new(None);
+    snapshot.insert(namespace, ReadResourceList { items: repositories }).expect("repositories");
+    snapshot.insert(namespace, ReadResourceList { items: change_requests }).expect("change requests");
+    snapshot.insert::<ResourceConvoy>(namespace, ReadResourceList { items: Vec::new() }).expect("convoys");
+    snapshot.insert::<Forge>(namespace, ReadResourceList { items: Vec::new() }).expect("forges");
+    snapshot.insert::<CredentialSpec>(namespace, ReadResourceList { items: Vec::new() }).expect("credentials");
+    ChangeRequestSourceReads {
+        change_requests: snapshot.listed(),
+        repositories: snapshot.listed(),
+        convoys: snapshot.listed(),
+        forges: snapshot.listed(),
+        credentials: snapshot.listed(),
+    }
+}
 // #2543: scope waits use the latest deadline independently of batch ordering;
 // hard errors and untimed limits remain substantive refusals for their subjects.
 #[hegel::test]
@@ -78,7 +117,7 @@ impl ChangeRequestQueryPort for NoCooldownForgeReads {
 #[tokio::test(start_paused = true)]
 async fn distinct_cooldowns_block_all_observation_reads() {
     let source =
-        ProviderChangeRequestObservationSource::new(ResourceBackend::new(InMemoryBackend::default()), Arc::new(NoCooldownForgeReads));
+        ProviderChangeRequestObservationSource::new(snapshot_reads("flotilla", Vec::new(), Vec::new()), Arc::new(NoCooldownForgeReads));
     let now = flotilla_resources::clock::now();
     let timed = |seconds| ObservationError::RateLimited {
         budget: "test".into(),
@@ -382,14 +421,8 @@ impl ChangeRequestQueryPort for BoundBatchReads {
 // can be read directly without a provider call. Closed requests still enter it.
 #[tokio::test(start_paused = true)]
 async fn merged_record_excluded_from_bound_batch() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let repository = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository");
-    backend
-        .using::<Repository>("ops")
-        .create(&flotilla_resources::InputMeta::builder().name(repository.key().to_string()).build(), &repository)
-        .await
-        .expect("repository");
-    let records = backend.using::<ChangeRequest>("ops");
+    let mut records = Vec::new();
     for (number, state) in [(41, ObservedChangeRequestState::Merged), (43, ObservedChangeRequestState::Closed)] {
         let spec = flotilla_resources::ChangeRequestSpec::builder()
             .service("github.com".into())
@@ -397,26 +430,19 @@ async fn merged_record_excluded_from_bound_batch() {
             .number(number)
             .observing_authority("node".into())
             .build();
-        let record =
-            records.create(&flotilla_resources::InputMeta::builder().name(format!("pr-{number}")).build(), &spec).await.expect("record");
-        records
-            .update_status(
-                &record.metadata.name,
-                &record.metadata.resource_version,
-                &flotilla_resources::ChangeRequestStatus {
-                    state: flotilla_resources::Observation::known(state, fixed_time()),
-                    ..flotilla_change_request::observation::parse_gh_observation(
-                        r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[]}"#,
-                        fixed_time(),
-                    )
-                    .expect("status")
-                },
+        let status = flotilla_resources::ChangeRequestStatus {
+            state: flotilla_resources::Observation::known(state, flotilla_resources::clock::now()),
+            ..flotilla_change_request::observation::parse_gh_observation(
+                r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[]}"#,
+                flotilla_resources::clock::now(),
             )
-            .await
-            .expect("state");
+            .expect("status")
+        };
+        records.push(held(&format!("pr-{number}"), spec, Some(status)));
     }
+    let reads = snapshot_reads("ops", vec![held(&repository.key().to_string(), repository, None)], records);
     let batches = Arc::new(Mutex::new(Vec::new()));
-    let source = ProviderChangeRequestObservationSource::new(backend, Arc::new(BoundBatchReads(batches.clone())));
+    let source = ProviderChangeRequestObservationSource::new(reads, Arc::new(BoundBatchReads(batches.clone())));
     let subjects = [41, 42, 43].map(|number| {
         ChangeRequestKey::new(
             "ops",
@@ -482,7 +508,6 @@ async fn a_forgejo_request_git_finds_conflicting_reads_conflicting() {
         ),
         "team/repo".into(),
     ));
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let forge = flotilla_resources::ForgeSpec {
         forge_id: "lab".into(),
         kind: flotilla_resources::ForgeKind::Forgejo,
@@ -492,11 +517,7 @@ async fn a_forgejo_request_git_finds_conflicting_reads_conflicting() {
     };
     let repository =
         RepositorySpec::remote("https://forgejo.example/team/repo.git").and_then(|spec| spec.on_forge(&forge)).expect("repository");
-    backend
-        .using::<Repository>("ops")
-        .create(&flotilla_resources::InputMeta::builder().name(repository.key().to_string()).build(), &repository)
-        .await
-        .expect("repository");
+    let reads = snapshot_reads("ops", vec![held(&repository.key().to_string(), repository, None)], Vec::new());
     let subject = ChangeRequestKey::new(
         "ops",
         flotilla_resources::address::stored_change_request_address("lab", "team/repo", 1, std::slice::from_ref(&forge)).expect("address"),
@@ -505,7 +526,7 @@ async fn a_forgejo_request_git_finds_conflicting_reads_conflicting() {
 
     for (judgement, conflicting) in [(Some(ObservedMergeability::Conflicting), true), (None, false)] {
         let port = Arc::new(ForgejoWithClone { provider: Arc::clone(&provider), judgement });
-        let source = ProviderChangeRequestObservationSource::new(backend.clone(), port);
+        let source = ProviderChangeRequestObservationSource::new(reads.clone(), port);
         let status = source.observe(&subject).await.expect("observed");
         assert_eq!(status.state.value, Some(ObservedChangeRequestState::Open));
         assert_eq!(status.mergeable.value, judgement);

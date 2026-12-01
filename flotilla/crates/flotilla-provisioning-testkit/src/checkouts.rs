@@ -192,18 +192,6 @@ impl CheckoutFixture {
         convoys.newest_launch(name, None).expect("convoy admitted").name().to_owned()
     }
 
-    /// Admits a launch of engine Convoy `of` here unless one is held, and names it on old convoy
-    /// `record` in `backend` as engine admission does: what that convoy's checkouts are held for.
-    /// Returns the launch.
-    pub async fn admit_for(&self, backend: &flotilla_store::ResourceBackend, namespace: &str, of: &str, record: &str) -> String {
-        let launch = self.ensure_convoy(of);
-        let convoys = backend.clone().using::<flotilla_resources::Convoy>(namespace);
-        let current = convoys.get(record).await.expect("convoy");
-        let status = flotilla_resources::ConvoyStatus { engine_launch: Some(launch.clone()), ..current.status.clone().unwrap_or_default() };
-        convoys.update_status(record, &current.metadata.resource_version, &status).await.expect("launch named");
-        launch
-    }
-
     /// The newest launch of engine Convoy `name` here; `name` itself, which names no launch, when
     /// none is held.
     pub fn launch(&self, name: &str) -> String {

@@ -618,8 +618,8 @@ mod tests {
             .pool("cleat".into())
             .realisation(FulfilmentRealisation::DockerPerVessel { image: Some("crew:latest".into()) })
             .build();
-        let kinds = home.resource_backend().using::<FulfilmentKind>("flotilla");
-        kinds.create(&InputMeta::builder().name(name.into()).build(), &spec).await.expect("seed kind");
+        let kinds = home.resource_reads().keyed::<FulfilmentKind>();
+        kinds.create("flotilla", &InputMeta::builder().name(name.into()).build(), spec.clone()).await.expect("seed kind");
         // A same-named caller record makes using the wrong store observable.
         if target == 2 {
             let mut decoy_spec = spec.clone();
@@ -627,9 +627,9 @@ mod tests {
             decoy_spec.pool = "caller-pool".into();
             topology
                 .leader
-                .resource_backend()
-                .using::<FulfilmentKind>("flotilla")
-                .create(&InputMeta::builder().name(name.into()).build(), &decoy_spec)
+                .resource_reads()
+                .keyed::<FulfilmentKind>()
+                .create("flotilla", &InputMeta::builder().name(name.into()).build(), decoy_spec)
                 .await
                 .expect("caller kind");
         }
@@ -637,10 +637,10 @@ mod tests {
         document["spec"]["pool"] = "applied-pool".into();
         let result = cli_apply_document(&*topology.client, node_id.clone(), document).await;
         assert!(matches!(result, CommandValue::ResourceObject(_)), "{result:?}");
-        let stored = kinds.get(name).await.expect("stored kind").spec;
+        let stored = kinds.get("flotilla", name).await.expect("stored kind").spec;
         assert_eq!((stored.host_ref.as_str(), stored.pool), (host_ref.as_str(), "applied-pool".to_owned()));
         if target == 2 {
-            let caller = topology.leader.resource_backend().using::<FulfilmentKind>("flotilla").get(name).await.expect("caller kind");
+            let caller = topology.leader.resource_reads().keyed::<FulfilmentKind>().get("flotilla", name).await.expect("caller kind");
             assert_eq!(caller.spec.pool, "caller-pool");
         }
     }

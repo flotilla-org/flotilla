@@ -38,7 +38,7 @@ use flotilla_provider_runtime::{
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
 use flotilla_resources::{TerminalSession, TerminalSessionTarget, Vessel};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -831,13 +831,17 @@ impl SshHostVessels {
 /// every vessel a session on `environment` names, since a session is torn
 /// down through its vessel's agent. Replicas count: a convoy homed on another
 /// daemon may place its vessel on this daemon's host.
-pub(super) async fn live_vessels(backend: &ResourceBackend, namespace: &str, environment: &str) -> Result<BTreeSet<String>, String> {
-    let vessels = backend.including_replicas::<Vessel>(namespace).list().await.map_err(|error| error.to_string())?;
-    let mut live = vessels.items.into_iter().map(|vessel| vessel.object.metadata.name).collect::<BTreeSet<_>>();
-    let sessions = backend.including_replicas::<TerminalSession>(namespace).list().await.map_err(|error| error.to_string())?;
+pub(super) async fn live_vessels(
+    vessels: &dyn KindListed<Vessel>,
+    sessions: &dyn KindListed<TerminalSession>,
+    namespace: &str,
+    environment: &str,
+) -> Result<BTreeSet<String>, String> {
+    let vessels = vessels.listed(namespace).await.map_err(|error| error.to_string())?;
+    let mut live = vessels.into_iter().map(|vessel| vessel.object.metadata.name).collect::<BTreeSet<_>>();
+    let sessions = sessions.listed(namespace).await.map_err(|error| error.to_string())?;
     live.extend(
         sessions
-            .items
             .iter()
             .filter(|session| session.object.spec.env_ref == environment)
             .filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string)),

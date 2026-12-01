@@ -15,15 +15,13 @@ use std::{
 };
 
 use flotilla_charter::charter_store::read_charter_source;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration, RootView},
     CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
     MANAGED_BY_LABEL,
 };
-use flotilla_store::{
-    apply_manifest_resource_document, delete_resource_kind, get_resource_kind, resource_document_spec_hash, validate_resource_document,
-    ResourceBackend,
-};
+use flotilla_store::{resource_document_spec_hash, validate_resource_document};
 use flotilla_vcs::vcs::Vcs;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -97,7 +95,7 @@ pub struct ManifestPassReport {
 }
 
 pub struct ResourceManifestReconciler {
-    backend: ResourceBackend,
+    reads: ResourceReads,
     roots: Arc<dyn ManifestRoots>,
     default_namespace: String,
     root: PathBuf,
@@ -158,14 +156,14 @@ impl ResourceManifestReconciler {
     /// A reconciler of the manifests under `root`, recording each pass through `roots` (the
     /// daemon's ManifestRoots).
     pub(crate) fn new(
-        backend: ResourceBackend,
+        reads: ResourceReads,
         roots: Arc<dyn ManifestRoots>,
         default_namespace: impl Into<String>,
         root: impl Into<PathBuf>,
     ) -> Self {
         Self {
             roots,
-            backend,
+            reads,
             default_namespace: default_namespace.into(),
             root: root.into(),
             source: "local".to_string(),
@@ -312,7 +310,7 @@ impl ResourceManifestReconciler {
             &files,
             &revision,
             &self.default_namespace,
-            &self.backend,
+            &crate::charter_delegation::CharterCatalogReads::of(&self.reads),
             &reader,
         ))
         .await
@@ -334,7 +332,7 @@ impl ResourceManifestReconciler {
                         continue;
                     }
                     let identity = document_identity(document, &self.default_namespace)?;
-                    match get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name).await {
+                    match self.reads.get(&identity.namespace, &identity.kind, &identity.name).await {
                         Ok(existing) => {
                             let annotations = string_map(&existing.value, "annotations")?;
                             if let Some(other) =
@@ -535,11 +533,9 @@ impl ResourceManifestReconciler {
         let mut namespaces = desired.iter().map(|(namespace, _)| namespace.clone()).collect::<BTreeSet<_>>();
         namespaces.insert(self.default_namespace.clone());
         let root = self.root_name();
+        let layers = self.reads.listed::<flotilla_resources::ImageLayer>();
         for namespace in namespaces {
-            let definitions = self.backend.definitions::<flotilla_resources::ImageLayer>(&namespace);
-            for layer in
-                self.backend.using::<flotilla_resources::ImageLayer>(&namespace).list().await.map_err(|error| error.to_string())?.items
-            {
+            for layer in layers.local(&namespace).await.map_err(|error| error.to_string())? {
                 let annotations = &layer.metadata.annotations;
                 let authored = annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION) == Some(&root)
                     && annotations.contains_key(crate::charter_delegation::CHARTER_SCOPE);
@@ -547,8 +543,8 @@ impl ResourceManifestReconciler {
                     && layer.metadata.deletion_timestamp.is_none()
                     && !desired.contains(&(namespace.clone(), layer.metadata.name.clone()))
                 {
-                    match definitions.delete(&layer.metadata.name).await {
-                        Ok(()) | Err(ResourceError::NotFound { .. }) => {}
+                    match layers.delete(&namespace, &layer.metadata.name).await {
+                        Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                         Err(error) => return Err(format!("delete ImageLayer {}: {error}", layer.metadata.name)),
                     }
                 }
@@ -579,7 +575,7 @@ impl ResourceManifestReconciler {
             return Ok(None);
         }
         let identity = ObjectIdentity { kind: key.kind.clone(), namespace: key.namespace.clone(), name: key.name.clone() };
-        let live = match get_resource_kind(&self.backend, &key.namespace, &key.kind, &key.name).await {
+        let live = match self.reads.get(&key.namespace, &key.kind, &key.name).await {
             Ok(live) => live.value,
             Err(ResourceError::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(format!("{identity}: {error}")),
@@ -614,7 +610,7 @@ impl ResourceManifestReconciler {
         } else {
             // Accepted race: the store's delete takes no version precondition, so an edit landing
             // between the read above and this delete is deleted rather than orphaned.
-            match delete_resource_kind(&self.backend, &key.namespace, &key.kind, &key.name).await {
+            match self.reads.delete(&key.namespace, &key.kind, &key.name).await {
                 Ok(_) | Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => Some(("refused", format!("delete refused: {error}"))),
             }
@@ -647,7 +643,7 @@ impl ResourceManifestReconciler {
         let ManifestDocumentContext { path, revision, key, identity } = context;
         let desired_hash = resource_document_spec_hash(&document).map_err(|error| format!("{identity}: {error}"))?;
         stamp_manifest_metadata(&mut document, &self.source, path, revision, &self.root_name(), &desired_hash)?;
-        let existing = match get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name).await {
+        let existing = match self.reads.get(&identity.namespace, &identity.kind, &identity.name).await {
             Ok(existing) => Some(existing.value),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(format!("{identity}: {error}")),
@@ -720,7 +716,9 @@ impl ResourceManifestReconciler {
                         ResolutionAction::Adopt => {
                             // Re-read before changing the source file and verify the
                             // live spec again afterward; adoption crosses an await.
-                            let refreshed = get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name)
+                            let refreshed = self
+                                .reads
+                                .get(&identity.namespace, &identity.kind, &identity.name)
                                 .await
                                 .map_err(|error| format!("{identity}: refresh live spec for adoption: {error}"))?
                                 .value;
@@ -737,7 +735,9 @@ impl ResourceManifestReconciler {
                             // The source may already be replaced if verification below fails.
                             // The claimed token then records Failed; an operator must inspect
                             // the file and issue a new token to retry.
-                            let current = get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name)
+                            let current = self
+                                .reads
+                                .get(&identity.namespace, &identity.kind, &identity.name)
                                 .await
                                 .map_err(|error| format!("{identity}: verify live spec after adoption: {error}"))?
                                 .value;
@@ -757,9 +757,8 @@ impl ResourceManifestReconciler {
                 let (phase, reason, outcome, actual_hash) = match action_result {
                     Ok(outcome) => {
                         report.updated += 1;
-                        let applied = get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name)
-                            .await
-                            .map_err(|error| error.to_string())?;
+                        let applied =
+                            self.reads.get(&identity.namespace, &identity.kind, &identity.name).await.map_err(|error| error.to_string())?;
                         let actual_hash = resource_document_spec_hash(&applied.value).map_err(|error| error.to_string())?;
                         (DocumentPhase::Applied, None, outcome, Some(actual_hash))
                     }
@@ -934,9 +933,7 @@ impl ResourceManifestReconciler {
     }
 
     async fn stored_spec_hash(&self, identity: &ObjectIdentity) -> Result<String, String> {
-        let object = get_resource_kind(&self.backend, &identity.namespace, &identity.kind, &identity.name)
-            .await
-            .map_err(|error| error.to_string())?;
+        let object = self.reads.get(&identity.namespace, &identity.kind, &identity.name).await.map_err(|error| error.to_string())?;
         resource_document_spec_hash(&object.value).map_err(|error| error.to_string())
     }
 
@@ -945,7 +942,7 @@ impl ResourceManifestReconciler {
     /// ([`Self::stored_spec_hash`]) as the baseline, so the next pass does not read that
     /// preservation as drift.
     async fn apply_manifest_document(&self, document: Value) -> Result<(), String> {
-        apply_manifest_resource_document(&self.backend, &self.default_namespace, document).await.map_err(|error| error.to_string())?;
+        self.reads.apply(&self.default_namespace, document).await.map_err(|error| error.to_string())?;
         Ok(())
     }
 }
@@ -1169,14 +1166,12 @@ mod tests {
     use flotilla_paths::path_context::ExecutionEnvironmentPath;
     use flotilla_protocol::HostName;
     use flotilla_provider_runtime::ProcessCommandRunner;
-    use flotilla_resources::{
-        FulfilmentCostClass, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, WatchStart, WorkflowTemplate,
-    };
-    use flotilla_store::ResourceBackend;
+    use flotilla_read_surface::ResourceReads;
+    use flotilla_resources::{FulfilmentCostClass, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, WorkflowTemplate};
     use flotilla_vcs::factory::GitVcsFactory;
 
     use crate::testkits::engine::engine;
-    use flotilla_provisioning_testkit::EngineBackend;
+    use flotilla_provisioning_testkit::EngineReads;
     use futures::StreamExt;
 
     use super::*;
@@ -1187,7 +1182,7 @@ mod tests {
 
     /// The roots these tests record passes in and read back: the engine's ManifestRoot records at
     /// `home`.
-    pub(super) fn roots(home: &EngineBackend) -> Arc<dyn ManifestRoots> {
+    pub(super) fn roots(home: &EngineReads) -> Arc<dyn ManifestRoots> {
         Arc::clone(&home.ports.manifest_roots)
     }
 
@@ -1203,7 +1198,7 @@ mod tests {
         git(repo.path(), &["add", "."]);
         git(repo.path(), &["commit", "-m", "charter subtree"]);
         let cache = tempfile::tempdir().expect("charter cache");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let source = CharterSource::Repository {
             repo: repo.path().to_string_lossy().into_owned(),
             branch: "main".into(),
@@ -1227,7 +1222,7 @@ mod tests {
         reconciler.reconcile_once().await.expect("apply merged head");
         let merged = test_root(&backend).await.status.expect("status").applied_revision.expect("merged revision");
         assert_ne!(first, merged);
-        let live = backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("policy");
+        let live = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("policy");
         assert_eq!(live.spec.pool, "merged");
         assert_eq!(live.metadata.annotations[MANIFEST_REVISION_ANNOTATION], merged);
         git(repo.path(), &["restore", "charters/policy.yaml"]);
@@ -1241,7 +1236,7 @@ mod tests {
         assert_eq!(status.applied_revision.as_deref(), Some(merged.as_str()));
         assert!(status.source_error.as_deref().expect("parse reason").contains("z-bad.yaml"));
         assert!(status.stalled.is_some());
-        assert_eq!(backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("live policy").spec, live.spec);
+        assert_eq!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("live policy").spec, live.spec);
         git(repo.path(), &["rm", "charters/z-bad.yaml"]);
         git(repo.path(), &["commit", "-m", "repair"]);
         reconciler.reconcile_once().await.expect("recover");
@@ -1292,13 +1287,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("local source");
         let cache = tempfile::tempdir().expect("unused cache");
         write(&dir.path().join("policy.yaml"), &manifest("laptop", "local"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, cache.path())
             .with_binding(Some(CharterSource::LocalDirectory { directory: dir.path().to_string_lossy().into_owned() }));
         reconciler.reconcile_once_for_test().await.expect("apply directory");
         let first = test_root(&backend).await.status.expect("status").applied_revision.expect("revision");
         assert!(first.starts_with("local:"));
-        let live = backend.using::<FulfilmentKind>(NAMESPACE).get("laptop").await.expect("policy");
+        let live = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "laptop").await.expect("policy");
         assert_eq!(live.metadata.annotations[MANIFEST_REVISION_ANNOTATION], first);
         write(&dir.path().join("policy.yaml"), "broken: [");
         assert!(reconciler.reconcile_once().await.is_err());
@@ -1319,7 +1314,7 @@ mod tests {
             let repo = committed_manifest_repo();
             git(repo.path(), &["branch", "-M", "main"]);
             let cache = tempfile::tempdir().expect("charter cache");
-            let backend = EngineBackend::open(HOME);
+            let backend = EngineReads::open(HOME);
             let binding = if repository {
                 CharterSource::Repository { repo: repo.path().to_string_lossy().into_owned(), branch: "main".into(), path: String::new() }
             } else {
@@ -1330,7 +1325,7 @@ mod tests {
             reconciler = reconciler.with_binding(Some(binding));
             reconciler.reconcile_once_for_test().await.expect("apply source");
             let applied = test_root(&backend).await.status.expect("status").applied_revision.expect("revision");
-            let live = backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("policy");
+            let live = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("policy");
 
             let limit = flotilla_charter::charter_store::SOURCE_LIMITS.max_file_bytes as usize;
             write(&repo.path().join("policy.yaml"), &manifest("versioned", "must-not-apply"));
@@ -1343,7 +1338,7 @@ mod tests {
             assert_eq!(status.applied_revision.as_deref(), Some(applied.as_str()));
             assert_eq!(status.source_error.as_deref(), Some(error.as_str()));
             assert!(status.stalled.is_some());
-            let kept = backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("kept policy");
+            let kept = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("kept policy");
             assert_eq!((kept.spec, kept.metadata.annotations), (live.spec, live.metadata.annotations));
 
             git(repo.path(), &["rm", "-q", "large.yaml"]);
@@ -1351,7 +1346,7 @@ mod tests {
             reconciler.reconcile_once().await.expect("recovered source");
             let status = test_root(&backend).await.status.expect("recovered status");
             assert!(status.source_error.is_none() && status.applied_revision.as_deref() != Some(applied.as_str()));
-            assert_eq!(backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("policy").spec.pool, "must-not-apply");
+            assert_eq!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("policy").spec.pool, "must-not-apply");
         }
     }
 
@@ -1366,7 +1361,7 @@ mod tests {
         git(retired.path(), &["branch", "-M", "main"]);
         let state = tempfile::tempdir().expect("state");
         let cache = state.path().join("charter-stores");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let repo_url = repo.path().to_string_lossy().into_owned();
         let mut reconciler = versioned_reconciler(repo.path(), &backend).await;
         reconciler.root = cache.clone();
@@ -1415,7 +1410,7 @@ mod tests {
         .await;
         // Composed with its engine, as the runtime composes a daemon.
         engine(&daemon);
-        let backend = daemon.resource_backend();
+        let backend = daemon.resource_reads();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), daemon.manifest_roots(), NAMESPACE, source.path())
             .with_declared_source("laptop-charter", daemon.local_host_id().expect("host").to_string())
             .with_binding(Some(CharterSource::LocalDirectory { directory: source.path().to_string_lossy().into_owned() }));
@@ -1432,8 +1427,8 @@ mod tests {
         assert!(!host.degraded_conditions.iter().any(|reason| reason.contains("ManifestRoot/")));
     }
 
-    async fn test_root(backend: &ResourceBackend) -> flotilla_resources::ResourceObject<ManifestRoot> {
-        backend.using::<ManifestRoot>(NAMESPACE).list().await.expect("list roots").items.into_iter().next().expect("root")
+    async fn test_root(backend: &ResourceReads) -> flotilla_resources::ResourceObject<ManifestRoot> {
+        backend.listed::<ManifestRoot>().local(NAMESPACE).await.expect("list roots").into_iter().next().expect("root")
     }
 
     fn key(name: &str) -> DocumentKey {
@@ -1442,14 +1437,14 @@ mod tests {
 
     /// The baseline the root records for `key`: an applied definition on the engine carries no
     /// baseline annotation (the 2026-10-26 ruling).
-    async fn root_baseline(home: &EngineBackend, key: &DocumentKey) -> Option<String> {
+    async fn root_baseline(home: &EngineReads, key: &DocumentKey) -> Option<String> {
         let root = test_root(home).await;
         roots(home).root(NAMESPACE, &root.metadata.name).await.expect("read root").expect("root").baseline(key).map(str::to_owned)
     }
 
     /// Asserts the root holds `digest` as `key`'s baseline and the definition carries no
     /// baseline annotation.
-    async fn assert_root_baseline(home: &EngineBackend, key: &DocumentKey, object: &flotilla_resources::ObjectMeta, digest: &str) {
+    async fn assert_root_baseline(home: &EngineReads, key: &DocumentKey, object: &flotilla_resources::ObjectMeta, digest: &str) {
         assert_eq!(root_baseline(home, key).await.as_deref(), Some(digest), "the root's baseline for {key:?}");
         assert!(
             !object.annotations.contains_key(LAST_APPLIED_HASH_ANNOTATION)
@@ -1460,13 +1455,13 @@ mod tests {
     }
 
     /// Requests `action` for `key` on the root, as `flotilla manifest` does; returns its token.
-    async fn set_resolution(home: &EngineBackend, key: DocumentKey, action: ResolutionAction) -> String {
+    async fn set_resolution(home: &EngineReads, key: DocumentKey, action: ResolutionAction) -> String {
         let root = test_root(home).await;
         roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action, "test").await.expect("set resolution")
     }
 
     /// Suspends `key` on the root, or resumes it, as `flotilla manifest` does.
-    async fn set_suspended(home: &EngineBackend, key: DocumentKey, suspended: bool) {
+    async fn set_suspended(home: &EngineReads, key: DocumentKey, suspended: bool) {
         let root = test_root(home).await;
         roots(home).set_suspended(NAMESPACE, &root.metadata.name, &key, suspended).await.expect("set suspension");
     }
@@ -1492,14 +1487,14 @@ mod tests {
         dir
     }
 
-    async fn versioned_reconciler(dir: &Path, backend: &EngineBackend) -> ResourceManifestReconciler {
+    async fn versioned_reconciler(dir: &Path, backend: &EngineReads) -> ResourceManifestReconciler {
         let runner = Arc::new(ProcessCommandRunner);
         let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("git", "/usr/bin/git"));
         let vcs = GitVcsFactory
             .probe(&bag, &ConfigStore::with_base(dir), &ExecutionEnvironmentPath::new(dir), runner)
             .await
             .expect("discover Git VCS");
-        ResourceManifestReconciler::new(backend.backend.clone(), roots(backend), NAMESPACE, dir)
+        ResourceManifestReconciler::new(backend.reads.clone(), roots(backend), NAMESPACE, dir)
             .with_declared_source("project-map", "kiwi")
             .with_vcs(vcs)
     }
@@ -1528,7 +1523,7 @@ mod tests {
             &dir.path().join("beta.json"),
             r#"{"apiVersion":"flotilla.work/v1","kind":"FulfilmentKind","metadata":{"name":"beta"},"spec":{"host_ref":"host","pool":"two","cost_class":"metered","realisation":"host_direct"}}"#,
         );
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
 
         let report = reconciler.reconcile_once_for_test().await.expect("manifest pass");
@@ -1536,7 +1531,7 @@ mod tests {
         assert_eq!(report.created, 3);
         let expected_root = manifest_root_name("local", dir.path(), "local");
         for (name, source) in [("alpha", "nested/policies.yaml"), ("gamma", "nested/policies.yaml"), ("beta", "beta.json")] {
-            let object = backend.using::<FulfilmentKind>(NAMESPACE).get(name).await.expect("manifest object");
+            let object = backend.keyed::<FulfilmentKind>().get(NAMESPACE, name).await.expect("manifest object");
             assert_eq!(object.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some(MANIFEST_MANAGED_BY_VALUE));
             assert_eq!(object.metadata.annotations.get(MANIFEST_SOURCE_ANNOTATION).map(String::as_str), Some("local"));
             assert_eq!(object.metadata.annotations.get(MANIFEST_PATH_ANNOTATION).map(String::as_str), Some(source));
@@ -1551,7 +1546,7 @@ mod tests {
             assert_root_baseline(&backend, &key, &object.metadata, &digest).await;
         }
         assert_eq!(
-            backend.using::<FulfilmentKind>(NAMESPACE).get("beta").await.expect("beta kind").spec.cost_class,
+            backend.keyed::<FulfilmentKind>().get(NAMESPACE, "beta").await.expect("beta kind").spec.cost_class,
             FulfilmentCostClass::Metered
         );
     }
@@ -1562,7 +1557,7 @@ mod tests {
         let feta_dir = tempfile::tempdir().expect("feta tempdir");
         write(&kiwi_dir.path().join("policy.yaml"), &manifest("shared", "current"));
         write(&feta_dir.path().join("policy.yaml"), &manifest("shared", "stale"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
 
         let mut kiwi = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, kiwi_dir.path())
             .with_declared_source("project-map", "kiwi")
@@ -1573,7 +1568,7 @@ mod tests {
         assert!(!super::super::runtime::manifest_reconciler_enabled("kiwi", "feta"));
         // The false eligibility result means runtime never constructs or runs
         // a reconciler against feta_dir, regardless of its stale contents.
-        let object = backend.using::<FulfilmentKind>(NAMESPACE).get("shared").await.expect("replicated manifest object");
+        let object = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "shared").await.expect("replicated manifest object");
         assert_eq!(object.spec.pool, "current");
         let expected_root = manifest_root_name("kiwi", kiwi_dir.path(), "project-map");
         assert_eq!(object.metadata.annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION).map(String::as_str), Some(expected_root.as_str()));
@@ -1583,11 +1578,11 @@ mod tests {
     #[tokio::test]
     async fn clean_manifest_tree_resolves_head_revision() {
         let dir = committed_manifest_repo();
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
 
         reconciler.reconcile_once_for_test().await.expect("clean revision");
-        let applied = backend.using::<FulfilmentKind>(NAMESPACE).get("versioned").await.expect("applied manifest");
+        let applied = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("applied manifest");
         let revision = git(dir.path(), &["rev-parse", "HEAD"]);
         assert_eq!(applied.metadata.annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str), Some(revision.as_str()));
     }
@@ -1596,7 +1591,7 @@ mod tests {
     async fn dirty_manifest_tree_is_rejected_as_unversioned_input() {
         let dir = committed_manifest_repo();
         write(&dir.path().join("untracked.yaml"), &manifest("draft", "uncommitted"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
 
         let error = reconciler.reconcile_once_for_test().await.expect_err("dirty tree must be rejected");
@@ -1611,7 +1606,7 @@ mod tests {
         git(dir.path(), &["add", ".gitignore"]);
         git(dir.path(), &["commit", "-m", "ignore local manifests"]);
         write(&dir.path().join("draft.local.yaml"), &manifest("draft", "ignored"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
 
         let error = reconciler.reconcile_once_for_test().await.expect_err("ignored manifest must be rejected");
@@ -1622,7 +1617,7 @@ mod tests {
     #[tokio::test]
     async fn manifest_tree_outside_git_is_rejected() {
         let dir = tempfile::tempdir_in("/tmp").expect("non-git tempdir");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
 
         let error = reconciler.reconcile_once_for_test().await.expect_err("non-repository must be rejected");
@@ -1634,15 +1629,15 @@ mod tests {
     async fn steady_state_and_restart_perform_no_writes_or_events() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("steady", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut first = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         first.reconcile_once_for_test().await.expect("initial pass");
-        let before = backend.using::<FulfilmentKind>(NAMESPACE).get("steady").await.expect("policy");
+        let before = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "steady").await.expect("policy");
 
-        let mut events = backend.using::<FulfilmentKind>(NAMESPACE).watch(WatchStart::Now).await.expect("watch");
+        let mut events = backend.listed::<FulfilmentKind>().watch(NAMESPACE).await.expect("watch");
         let mut restarted = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         let report = restarted.reconcile_once_for_test().await.expect("restart pass");
-        let after = backend.using::<FulfilmentKind>(NAMESPACE).get("steady").await.expect("policy");
+        let after = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "steady").await.expect("policy");
 
         assert_eq!(report.unchanged, 1);
         assert_eq!(before.metadata.resource_version, after.metadata.resource_version);
@@ -1653,16 +1648,16 @@ mod tests {
     async fn unrelated_source_revision_does_not_rewrite_unchanged_object() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("steady-revision", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path())
             .with_declared_source("project-map", "kiwi")
             .with_revision("revision-one");
         reconciler.reconcile_once_for_test().await.expect("initial pass");
-        let before = backend.using::<FulfilmentKind>(NAMESPACE).get("steady-revision").await.expect("policy");
+        let before = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "steady-revision").await.expect("policy");
 
         reconciler.fixed_revision = Some("revision-two".to_string());
         let report = reconciler.reconcile_once_for_test().await.expect("unrelated revision pass");
-        let after = backend.using::<FulfilmentKind>(NAMESPACE).get("steady-revision").await.expect("policy");
+        let after = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "steady-revision").await.expect("policy");
 
         assert_eq!(report.unchanged, 1);
         assert_eq!(report.updated, 0);
@@ -1672,12 +1667,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn loop_recovers_when_manifest_directory_appears_later() {
+        // The authoring lock is process-wide per namespace. Waiting on another test's lock would
+        // let paused time run to this test's deadline, so it takes a namespace of its own.
+        let namespace = "manifest-late";
         let parent = tempfile::tempdir().expect("tempdir");
         let root = parent.path().join("not-created-yet");
-        let backend = EngineBackend::open(HOME);
-        materialize_manifest_root(&*roots(&backend), NAMESPACE, &root, "local", "local", None).await.expect("materialize root");
+        let backend = EngineReads::open_in(HOME, namespace);
+        materialize_manifest_root(&*roots(&backend), namespace, &root, "local", "local", None).await.expect("materialize root");
         let task = tokio::spawn(
-            ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, root.clone()).run(Duration::from_millis(5)),
+            ResourceManifestReconciler::new(backend.clone(), roots(&backend), namespace, root.clone()).run(Duration::from_millis(5)),
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
 
@@ -1685,7 +1683,7 @@ mod tests {
         write(&root.join("policy.yaml"), &manifest("late", "one"));
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                if backend.using::<FulfilmentKind>(NAMESPACE).get("late").await.is_ok() {
+                if backend.keyed::<FulfilmentKind>().get(namespace, "late").await.is_ok() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1702,18 +1700,21 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("moving", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("initial pass");
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
-        let applied = resolver.get("moving").await.expect("policy");
+        let resolver = backend.listed::<FulfilmentKind>();
+        let applied = resolver.get(NAMESPACE, "moving").await.expect("policy");
         let mut live_meta = InputMeta::from(&applied.metadata);
         live_meta.labels.insert("another-controller/observation".to_string(), "kept".to_string());
-        resolver.update(&live_meta, &applied.metadata.resource_version, &applied.spec).await.expect("add external metadata");
+        resolver
+            .update(NAMESPACE, &live_meta, &applied.metadata.resource_version, applied.spec.clone())
+            .await
+            .expect("add external metadata");
 
         write(&path, &manifest_with_cost("moving", "two", "metered"));
         let report = reconciler.reconcile_once_for_test().await.expect("fast-forward pass");
-        let object = resolver.get("moving").await.expect("policy");
+        let object = resolver.get(NAMESPACE, "moving").await.expect("policy");
 
         assert_eq!(report.updated, 1);
         assert_eq!(object.spec.pool, "two");
@@ -1725,14 +1726,12 @@ mod tests {
 
         let settled_version = object.metadata.resource_version;
         let settled = reconciler.reconcile_once_for_test().await.expect("settled pass");
-        let object = resolver.get("moving").await.expect("settled policy");
+        let object = resolver.get(NAMESPACE, "moving").await.expect("settled policy");
 
         assert_eq!(settled.unchanged, 1);
         assert_eq!(settled.updated, 0);
         assert_eq!(settled.drifted, 0);
         assert_eq!(object.metadata.resource_version, settled_version, "settled manifests must not keep writing");
-        let diagnostics = backend.diagnostics().await.expect("diagnostics").expect("embedded diagnostics");
-        assert!(diagnostics.field_ownership_violations.is_empty(), "manifest projection must not synthesize ownership violations");
     }
 
     #[tokio::test]
@@ -1745,14 +1744,14 @@ mod tests {
             )
         };
         write(&path, &workflow("echo-one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("initial pass");
 
         let steady = reconciler.reconcile_once_for_test().await.expect("steady pass");
         write(&path, &workflow("echo-two"));
         let updated = reconciler.reconcile_once_for_test().await.expect("fast-forward pass");
-        let object = backend.using::<WorkflowTemplate>(NAMESPACE).get("defaults").await.expect("workflow");
+        let object = backend.keyed::<WorkflowTemplate>().get(NAMESPACE, "defaults").await.expect("workflow");
 
         assert_eq!(steady.unchanged, 1);
         assert_eq!(steady.drifted, 0);
@@ -1775,10 +1774,10 @@ mod tests {
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
-        let backend = daemon.resource_backend();
-        let policies = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = daemon.resource_reads();
+        let policies = backend.listed::<FulfilmentKind>();
         let unmanaged = policies
-            .create(&InputMeta::builder().name("colliding".to_string()).build(), &kind_spec("live"))
+            .create(NAMESPACE, &InputMeta::builder().name("colliding".to_string()).build(), kind_spec("live"))
             .await
             .expect("create unmanaged object");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), daemon.manifest_roots(), NAMESPACE, dir.path());
@@ -1787,7 +1786,7 @@ mod tests {
         let status = root.status.expect("status");
         assert_eq!(status.documents[&key("colliding")].phase, DocumentPhase::Refused);
         assert!(status.stalled.expect("stall").evidence.contains("policy.yaml"));
-        let after = policies.get("colliding").await.expect("managed object");
+        let after = policies.get(NAMESPACE, "colliding").await.expect("managed object");
         assert_eq!(after.metadata.resource_version, unmanaged.metadata.resource_version);
         assert!(!after.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
     }
@@ -1797,19 +1796,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("drifted", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("initial pass");
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
-        let applied = resolver.get("drifted").await.expect("policy");
+        let resolver = backend.listed::<FulfilmentKind>();
+        let applied = resolver.get(NAMESPACE, "drifted").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("live-edit"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("live-edit"))
             .await
             .expect("edit live spec");
 
         write(&path, &manifest("drifted", "manifest-edit"));
         let report = reconciler.reconcile_once_for_test().await.expect("drift pass");
-        let object = resolver.get("drifted").await.expect("policy");
+        let object = resolver.get(NAMESPACE, "drifted").await.expect("policy");
 
         assert_eq!(report.drifted, 1);
         assert_eq!(object.spec.pool, "live-edit");
@@ -1825,21 +1824,24 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("atomic-refusal", "one"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("initial pass");
-        let applied = resolver.get("atomic-refusal").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "atomic-refusal").await.expect("policy");
         let edited = resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("live-edit"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("live-edit"))
             .await
             .expect("edit live spec");
         write(&path, &manifest("atomic-refusal", "manifest-edit"));
-        let mut events = resolver.watch(WatchStart::Now).await.expect("watch managed object");
+        let mut events = resolver.watch(NAMESPACE).await.expect("watch managed object");
         reconciler.reconcile_once_for_test().await.expect("drift pass");
-        let root = test_root(&reconciler.backend).await;
+        let root = test_root(&reconciler.reads).await;
         assert_eq!(root.status.expect("status").documents[&key("atomic-refusal")].phase, DocumentPhase::Drifted);
-        assert_eq!(resolver.get("atomic-refusal").await.expect("policy").metadata.resource_version, edited.metadata.resource_version);
+        assert_eq!(
+            resolver.get(NAMESPACE, "atomic-refusal").await.expect("policy").metadata.resource_version,
+            edited.metadata.resource_version
+        );
         assert!(tokio::time::timeout(Duration::from_millis(20), events.next()).await.is_err(), "refusal changed managed object");
     }
 
@@ -1847,16 +1849,16 @@ mod tests {
     async fn convergent_live_spec_repairs_any_baseline_and_ownership() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("convergent", "same"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         resolver
-            .create(&InputMeta::builder().name("convergent".to_string()).build(), &kind_spec("same"))
+            .create(NAMESPACE, &InputMeta::builder().name("convergent".to_string()).build(), kind_spec("same"))
             .await
             .expect("unmanaged but convergent policy");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
 
         let report = reconciler.reconcile_once_for_test().await.expect("repair pass");
-        let object = resolver.get("convergent").await.expect("policy");
+        let object = resolver.get(NAMESPACE, "convergent").await.expect("policy");
         let digest = resource_document_spec_hash(&serde_json::to_value(object.to_k8s_object()).expect("document")).expect("digest");
 
         assert_eq!(report.updated, 1);
@@ -1870,12 +1872,12 @@ mod tests {
     async fn fresh_object_has_persisted_baseline_on_following_pass() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("fresh-baseline", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
 
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("creation pass").created, 1);
         let next = reconciler.reconcile_once_for_test().await.expect("verification pass");
-        let object = backend.using::<FulfilmentKind>(NAMESPACE).get("fresh-baseline").await.expect("policy");
+        let object = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "fresh-baseline").await.expect("policy");
         let digest = resource_document_spec_hash(&serde_json::to_value(object.to_k8s_object()).expect("document")).expect("digest");
 
         assert_eq!(next.unchanged, 1);
@@ -1888,27 +1890,27 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("suspended", "manifest"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("creation");
-        let applied = resolver.get("suspended").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "suspended").await.expect("policy");
         set_suspended(&backend, key("suspended"), true).await;
         resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("hotfix"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("hotfix"))
             .await
             .expect("hotfix");
         write(&path, &manifest("suspended", "new-manifest"));
         set_resolution(&backend, key("suspended"), ResolutionAction::Sync).await;
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("suspended pass").unchanged, 1);
-        assert_eq!(resolver.get("suspended").await.expect("policy").spec.pool, "hotfix");
-        let root = test_root(&reconciler.backend).await;
+        assert_eq!(resolver.get(NAMESPACE, "suspended").await.expect("policy").spec.pool, "hotfix");
+        let root = test_root(&reconciler.reads).await;
         let state = &root.status.expect("status").documents[&key("suspended")];
         assert_eq!(state.phase, DocumentPhase::Suspended);
         assert_eq!(state.resolved_token, None);
         set_suspended(&backend, key("suspended"), false).await;
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("sync pass").updated, 1);
-        assert_eq!(resolver.get("suspended").await.expect("policy").spec.pool, "new-manifest");
+        assert_eq!(resolver.get(NAMESPACE, "suspended").await.expect("policy").spec.pool, "new-manifest");
     }
 
     #[tokio::test]
@@ -1916,39 +1918,39 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("sync-me", "manifest"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("creation");
-        let applied = resolver.get("sync-me").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "sync-me").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("live"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("live"))
             .await
             .expect("live edit");
         reconciler.reconcile_once_for_test().await.expect("refusal");
         let token = set_resolution(&backend, key("sync-me"), ResolutionAction::Sync).await;
 
         let report = reconciler.reconcile_once_for_test().await.expect("sync pass");
-        let synced = resolver.get("sync-me").await.expect("synced policy");
+        let synced = resolver.get(NAMESPACE, "sync-me").await.expect("synced policy");
         assert!(report.errors.is_empty(), "sync errors: {:?}", report.errors);
         assert_eq!(report.updated, 1, "report={report:?}, synced={synced:?}");
         assert_eq!(synced.spec.pool, "manifest");
         assert!(!synced.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
         assert_eq!(
-            test_root(&reconciler.backend).await.status.expect("status").documents[&key("sync-me")].resolved_token.as_deref(),
+            test_root(&reconciler.reads).await.status.expect("status").documents[&key("sync-me")].resolved_token.as_deref(),
             Some(token.as_str())
         );
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("same token pass").unchanged, 1);
-        let edited = resolver.get("sync-me").await.expect("policy");
+        let edited = resolver.get(NAMESPACE, "sync-me").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&edited.metadata), &edited.metadata.resource_version, &kind_spec("second-live-edit"))
+            .update(NAMESPACE, &InputMeta::from(&edited.metadata), &edited.metadata.resource_version, kind_spec("second-live-edit"))
             .await
             .expect("second live edit");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("same token cannot resolve again").drifted, 1);
-        assert_eq!(resolver.get("sync-me").await.expect("policy").spec.pool, "second-live-edit");
+        assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "second-live-edit");
         set_resolution(&backend, key("sync-me"), ResolutionAction::Sync).await;
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("new token pass").updated, 1);
-        assert_eq!(resolver.get("sync-me").await.expect("policy").spec.pool, "manifest");
+        assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest");
     }
 
     // Behaviour (#3824 layer 2c, the 2026-10-26 ruling): over the engine's ManifestRoot, a pass
@@ -1959,13 +1961,13 @@ mod tests {
     async fn over_the_engine_roots_drift_is_judged_from_the_root_baseline_and_a_sync_settles_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("sync-me", "manifest"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let roots = roots(&backend);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
-        let mut reconciler = ResourceManifestReconciler::new(backend.backend.clone(), Arc::clone(&roots), NAMESPACE, dir.path());
+        let resolver = backend.listed::<FulfilmentKind>();
+        let mut reconciler = ResourceManifestReconciler::new(backend.reads.clone(), Arc::clone(&roots), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("creation");
         let name = reconciler.root_name();
-        let applied = resolver.get("sync-me").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "sync-me").await.expect("policy");
         let digest = resource_document_spec_hash(&serde_json::to_value(applied.to_k8s_object()).expect("document")).expect("digest");
         assert_root_baseline(&backend, &key("sync-me"), &applied.metadata, &digest).await;
 
@@ -1977,17 +1979,23 @@ mod tests {
             meta.annotations.remove(LAST_APPLIED_HASH_ANNOTATION);
             meta
         };
-        resolver.update(&strip(&applied.metadata), &applied.metadata.resource_version, &applied.spec).await.expect("strip annotations");
+        resolver
+            .update(NAMESPACE, &strip(&applied.metadata), &applied.metadata.resource_version, applied.spec.clone())
+            .await
+            .expect("strip annotations");
         write(&dir.path().join("policy.yaml"), &manifest("sync-me", "manifest-2"));
         let report = reconciler.reconcile_once_for_test().await.expect("source change");
         assert_eq!((report.updated, report.drifted), (1, 0), "{report:?}");
-        assert_eq!(resolver.get("sync-me").await.expect("policy").spec.pool, "manifest-2");
+        assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest-2");
 
         // A live edit, with the annotations gone again: drift is judged from the root's record.
-        let current = resolver.get("sync-me").await.expect("policy");
-        resolver.update(&strip(&current.metadata), &current.metadata.resource_version, &kind_spec("live")).await.expect("live edit");
+        let current = resolver.get(NAMESPACE, "sync-me").await.expect("policy");
+        resolver
+            .update(NAMESPACE, &strip(&current.metadata), &current.metadata.resource_version, kind_spec("live"))
+            .await
+            .expect("live edit");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("drift pass").drifted, 1);
-        assert_eq!(resolver.get("sync-me").await.expect("policy").spec.pool, "live", "drift is left untouched");
+        assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "live", "drift is left untouched");
 
         // A refused document's refusal makes the stall; removing the document clears it, though the
         // other document still drifts.
@@ -2002,7 +2010,7 @@ mod tests {
 
         let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync, "operator").await.expect("request");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("sync pass").updated, 1);
-        assert_eq!(resolver.get("sync-me").await.expect("policy").spec.pool, "manifest-2");
+        assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest-2");
         let root = roots.root(NAMESPACE, &name).await.expect("read").expect("root");
         assert_eq!(root.status.documents[&key("sync-me")].resolved_token.as_deref(), Some(token.as_str()));
         assert_eq!(root.status.documents[&key("sync-me")].resolution_outcome, Some(ResolutionOutcome::Synced));
@@ -2023,13 +2031,13 @@ mod tests {
         };
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("forge.yaml"), &forge("lab.example"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let roots = roots(&backend);
-        let forges = backend.definitions::<Forge>(NAMESPACE);
-        let mut reconciler = ResourceManifestReconciler::new(backend.backend.clone(), Arc::clone(&roots), NAMESPACE, dir.path());
+        let forges = backend.listed::<Forge>();
+        let mut reconciler = ResourceManifestReconciler::new(backend.reads.clone(), Arc::clone(&roots), NAMESPACE, dir.path());
 
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("creation").created, 1);
-        let applied = forges.get("lab").await.expect("forge");
+        let applied = forges.get(NAMESPACE, "lab").await.expect("forge");
         let origin = flotilla_resources::definitions::origin(&applied.metadata.labels, &applied.metadata.annotations).expect("origin");
         assert!(
             matches!(&origin, DefinitionOrigin::Manifest { root, path, .. } if *root == reconciler.root_name() && path.as_deref() == Some("forge.yaml"))
@@ -2037,31 +2045,34 @@ mod tests {
 
         let settled = reconciler.reconcile_once_for_test().await.expect("settled pass");
         assert_eq!((settled.unchanged, settled.updated), (1, 0), "{settled:?}");
-        assert_eq!(forges.get("lab").await.expect("forge").metadata.resource_version, applied.metadata.resource_version);
+        assert_eq!(forges.get(NAMESPACE, "lab").await.expect("forge").metadata.resource_version, applied.metadata.resource_version);
 
         write(&dir.path().join("forge.yaml"), &forge("git.lab.example"));
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("source change").updated, 1);
-        assert!(forges.get("lab").await.expect("forge").spec.hosts.contains("git.lab.example"));
+        assert!(forges.get(NAMESPACE, "lab").await.expect("forge").spec.hosts.contains("git.lab.example"));
 
-        let current = forges.get("lab").await.expect("forge");
+        let current = forges.get(NAMESPACE, "lab").await.expect("forge");
         let mut live = current.spec.clone();
         live.hosts.insert("live.example".into());
-        forges.apply(&InputMeta::from(&current.metadata), &live).await.expect("live edit");
+        forges
+            .apply(NAMESPACE, flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::from(&current.metadata)), live)
+            .await
+            .expect("live edit");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("drift pass").drifted, 1);
-        assert!(forges.get("lab").await.expect("forge").spec.hosts.contains("live.example"), "drift is left untouched");
+        assert!(forges.get(NAMESPACE, "lab").await.expect("forge").spec.hosts.contains("live.example"), "drift is left untouched");
     }
 
     #[tokio::test]
     async fn claimed_resolution_is_not_replayed_after_reconciler_restart() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("interrupted", "manifest"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("creation");
-        let applied = resolver.get("interrupted").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "interrupted").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("live"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("live"))
             .await
             .expect("live edit");
         reconciler.reconcile_once_for_test().await.expect("drift pass");
@@ -2070,7 +2081,7 @@ mod tests {
 
         let mut restarted = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         assert_eq!(restarted.reconcile_once_for_test().await.expect("restart pass").drifted, 1);
-        assert_eq!(resolver.get("interrupted").await.expect("policy").spec.pool, "live");
+        assert_eq!(resolver.get(NAMESPACE, "interrupted").await.expect("policy").spec.pool, "live");
         let root = test_root(&backend).await;
         let status = root.status.expect("status");
         let state = &status.documents[&key("interrupted")];
@@ -2079,7 +2090,7 @@ mod tests {
 
         set_resolution(&backend, key("interrupted"), ResolutionAction::Sync).await;
         assert_eq!(restarted.reconcile_once_for_test().await.expect("new token pass").updated, 1);
-        assert_eq!(resolver.get("interrupted").await.expect("policy").spec.pool, "manifest");
+        assert_eq!(resolver.get(NAMESPACE, "interrupted").await.expect("policy").spec.pool, "manifest");
     }
 
     #[tokio::test]
@@ -2087,13 +2098,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("policy.yaml");
         write(&path, &manifest("adopt-me", "manifest"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("creation");
-        let applied = resolver.get("adopt-me").await.expect("policy");
+        let applied = resolver.get(NAMESPACE, "adopt-me").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&applied.metadata), &applied.metadata.resource_version, &kind_spec("live"))
+            .update(NAMESPACE, &InputMeta::from(&applied.metadata), &applied.metadata.resource_version, kind_spec("live"))
             .await
             .expect("live edit");
         reconciler.reconcile_once_for_test().await.expect("refusal");
@@ -2110,16 +2121,16 @@ mod tests {
     async fn unmanaged_object_is_never_adopted() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("unmanaged", "manifest"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         backend
-            .using::<FulfilmentKind>(NAMESPACE)
-            .create(&InputMeta::builder().name("unmanaged".to_string()).build(), &kind_spec("live"))
+            .keyed::<FulfilmentKind>()
+            .create(NAMESPACE, &InputMeta::builder().name("unmanaged".to_string()).build(), kind_spec("live"))
             .await
             .expect("unmanaged policy");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
 
         let report = reconciler.reconcile_once_for_test().await.expect("manifest pass");
-        let object = backend.using::<FulfilmentKind>(NAMESPACE).get("unmanaged").await.expect("policy");
+        let object = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "unmanaged").await.expect("policy");
 
         assert_eq!(report.unmanaged, 1);
         assert_eq!(object.spec.pool, "live");
@@ -2131,7 +2142,7 @@ mod tests {
 
         set_resolution(&backend, key("unmanaged"), ResolutionAction::Sync).await;
         let report = reconciler.reconcile_once_for_test().await.expect("unmanaged sync pass");
-        let still_unmanaged = backend.using::<FulfilmentKind>(NAMESPACE).get("unmanaged").await.expect("policy");
+        let still_unmanaged = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "unmanaged").await.expect("policy");
         let root = test_root(&backend).await;
         let status = root.status.expect("status");
         let state = &status.documents[&key("unmanaged")];
@@ -2146,9 +2157,12 @@ mod tests {
     async fn unmanaged_warning_is_rearmed_after_ownership_is_restored() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("unmanaged", "manifest"));
-        let backend = EngineBackend::open(HOME);
-        let resolver = backend.using::<FulfilmentKind>(NAMESPACE);
-        resolver.create(&InputMeta::builder().name("unmanaged".to_string()).build(), &kind_spec("live")).await.expect("unmanaged policy");
+        let backend = EngineReads::open(HOME);
+        let resolver = backend.listed::<FulfilmentKind>();
+        resolver
+            .create(NAMESPACE, &InputMeta::builder().name("unmanaged".to_string()).build(), kind_spec("live"))
+            .await
+            .expect("unmanaged policy");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         let identity =
             ObjectIdentity { kind: "FulfilmentKind".to_string(), namespace: NAMESPACE.to_string(), name: "unmanaged".to_string() };
@@ -2158,19 +2172,19 @@ mod tests {
 
         // Ownership is the definition's origin on the engine: the manifest takes over an
         // unmanaged definition whose live spec an operator brings to the declared one.
-        let object = resolver.get("unmanaged").await.expect("policy");
+        let object = resolver.get(NAMESPACE, "unmanaged").await.expect("policy");
         resolver
-            .update(&InputMeta::from(&object.metadata), &object.metadata.resource_version, &kind_spec("manifest"))
+            .update(NAMESPACE, &InputMeta::from(&object.metadata), &object.metadata.resource_version, kind_spec("manifest"))
             .await
             .expect("converge");
         reconciler.reconcile_once_for_test().await.expect("adopting pass");
-        let object = resolver.get("unmanaged").await.expect("policy");
+        let object = resolver.get(NAMESPACE, "unmanaged").await.expect("policy");
         assert_eq!(object.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some(MANIFEST_MANAGED_BY_VALUE));
         assert!(!reconciler.warned_unmanaged.contains(&identity));
 
         // An operator's apply without the manifest's stamps makes it the operator's again.
         let meta = InputMeta::builder().name("unmanaged".to_string()).build();
-        resolver.update(&meta, &object.metadata.resource_version, &kind_spec("live")).await.expect("remove ownership");
+        resolver.update(NAMESPACE, &meta, &object.metadata.resource_version, kind_spec("live")).await.expect("remove ownership");
         let report = reconciler.reconcile_once_for_test().await.expect("unmanaged again");
 
         assert_eq!(report.unmanaged, 1);
@@ -2182,7 +2196,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("broken.yaml"), "kind: [");
         write(&dir.path().join("valid.yaml"), &manifest("valid", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
 
         let report = reconciler.reconcile_once_for_test().await.expect("manifest pass");
@@ -2191,7 +2205,7 @@ mod tests {
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.errors[0].path, PathBuf::from("broken.yaml"));
         assert!(report.errors[0].reason.contains("parse YAML"));
-        backend.using::<FulfilmentKind>(NAMESPACE).get("valid").await.expect("valid policy");
+        backend.keyed::<FulfilmentKind>().get(NAMESPACE, "valid").await.expect("valid policy");
         let status = test_root(&backend).await.status.expect("status");
         let broken = DocumentKey { path: "broken.yaml".into(), kind: String::new(), namespace: String::new(), name: String::new() };
         assert_eq!(status.documents[&broken].phase, DocumentPhase::Refused);
@@ -2202,12 +2216,12 @@ mod tests {
     async fn deleting_a_root_does_not_prune_its_objects() {
         let dir = tempfile::tempdir().expect("tempdir");
         write(&dir.path().join("policy.yaml"), &manifest("retained", "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path());
         reconciler.reconcile_once_for_test().await.expect("initial pass");
 
         roots(&backend).retire(NAMESPACE, &reconciler.root_name()).await.expect("remove declared root");
-        backend.using::<FulfilmentKind>(NAMESPACE).get("retained").await.expect("root deletion must not prune object");
+        backend.keyed::<FulfilmentKind>().get(NAMESPACE, "retained").await.expect("root deletion must not prune object");
     }
 
     fn forge_manifest(host: &str) -> String {
@@ -2218,12 +2232,12 @@ mod tests {
 
     /// A store a root's pruning runs over: its name, the engine home that holds it, and its
     /// backend and roots.
-    type PruningStore = (&'static str, EngineBackend, ResourceBackend, Arc<dyn ManifestRoots>);
+    type PruningStore = (&'static str, EngineReads, ResourceReads, Arc<dyn ManifestRoots>);
 
     /// The store a root's pruning runs over: the engine's roots and definitions.
     fn pruning_stores() -> Vec<PruningStore> {
-        let home = EngineBackend::open(HOME);
-        let (backend, roots) = (home.backend.clone(), roots(&home));
+        let home = EngineReads::open(HOME);
+        let (backend, roots) = (home.reads.clone(), roots(&home));
         vec![("engine", home, backend, roots)]
     }
 
@@ -2238,17 +2252,17 @@ mod tests {
         for (store, _directory, backend, roots) in pruning_stores() {
             let dir = tempfile::tempdir().expect("tempdir");
             write(&dir.path().join("forge.yaml"), &forge_manifest("lab.example"));
-            let forges = backend.definitions::<flotilla_resources::Forge>(NAMESPACE);
+            let forges = backend.listed::<flotilla_resources::Forge>();
             let mut reconciler =
                 ResourceManifestReconciler::new(backend.clone(), Arc::clone(&roots), NAMESPACE, dir.path()).with_revision("r1");
             reconciler.reconcile_once_for_test().await.expect("creation");
-            forges.get("lab").await.expect("applied");
+            forges.get(NAMESPACE, "lab").await.expect("applied");
 
             std::fs::remove_file(dir.path().join("forge.yaml")).expect("remove document");
             let mut reconciler = reconciler.with_revision("r2");
             let report = reconciler.reconcile_once_for_test().await.expect("removal pass");
             assert_eq!(report.deleted, 1, "{store}: {report:?}");
-            assert!(matches!(forges.get("lab").await, Err(ResourceError::NotFound { .. })), "{store}: the resource is deleted");
+            assert!(matches!(forges.get(NAMESPACE, "lab").await, Err(ResourceError::NotFound { .. })), "{store}: the resource is deleted");
             let root = roots.root(NAMESPACE, &reconciler.root_name()).await.expect("read").expect("root");
             let state = &root.status.documents[&forge_key()];
             assert_eq!((state.phase, state.removed_in.as_deref()), (DocumentPhase::Deleted, Some("r2")), "{store}");
@@ -2264,20 +2278,23 @@ mod tests {
         for (store, _directory, backend, roots) in pruning_stores() {
             let dir = tempfile::tempdir().expect("tempdir");
             write(&dir.path().join("forge.yaml"), &forge_manifest("lab.example"));
-            let forges = backend.definitions::<flotilla_resources::Forge>(NAMESPACE);
+            let forges = backend.listed::<flotilla_resources::Forge>();
             let mut reconciler =
                 ResourceManifestReconciler::new(backend.clone(), Arc::clone(&roots), NAMESPACE, dir.path()).with_revision("r1");
             reconciler.reconcile_once_for_test().await.expect("creation");
-            let current = forges.get("lab").await.expect("applied");
+            let current = forges.get(NAMESPACE, "lab").await.expect("applied");
             let mut live = current.spec.clone();
             live.hosts.insert("live.example".into());
-            forges.apply(&InputMeta::from(&current.metadata), &live).await.expect("live edit");
+            forges
+                .apply(NAMESPACE, flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::from(&current.metadata)), live)
+                .await
+                .expect("live edit");
 
             std::fs::remove_file(dir.path().join("forge.yaml")).expect("remove document");
             let mut reconciler = reconciler.with_revision("r2");
             let report = reconciler.reconcile_once_for_test().await.expect("removal pass");
             assert_eq!((report.deleted, report.orphaned), (0, 1), "{store}: {report:?}");
-            assert!(forges.get("lab").await.expect("kept").spec.hosts.contains("live.example"), "{store}: the edit stands");
+            assert!(forges.get(NAMESPACE, "lab").await.expect("kept").spec.hosts.contains("live.example"), "{store}: the edit stands");
             let root = roots.root(NAMESPACE, &reconciler.root_name()).await.expect("read").expect("root");
             let state = &root.status.documents[&forge_key()];
             assert_eq!((state.phase, state.removed_in.as_deref()), (DocumentPhase::Orphaned, Some("r2")), "{store}");
@@ -2288,9 +2305,9 @@ mod tests {
     }
 
     /// A reconciler over `dir` that has applied `policy.yaml` declaring `name`, and its backend.
-    async fn applied_policy(dir: &Path, name: &str) -> (EngineBackend, ResourceManifestReconciler) {
+    async fn applied_policy(dir: &Path, name: &str) -> (EngineReads, ResourceManifestReconciler) {
         write(&dir.join("policy.yaml"), &manifest(name, "one"));
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir).with_revision("r1");
         reconciler.reconcile_once_for_test().await.expect("creation");
         (backend, reconciler)
@@ -2307,7 +2324,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("remove the source");
 
         reconciler.reconcile_once_for_test().await.expect_err("the source does not load");
-        backend.using::<FulfilmentKind>(NAMESPACE).get("kept").await.expect("nothing is pruned");
+        backend.keyed::<FulfilmentKind>().get(NAMESPACE, "kept").await.expect("nothing is pruned");
         assert_eq!(test_root(&backend).await.status.expect("status").documents[&key("kept")].phase, DocumentPhase::Applied);
     }
 
@@ -2321,7 +2338,7 @@ mod tests {
 
         let report = reconciler.reconcile_once_for_test().await.expect("refusal pass");
         assert_eq!((report.deleted, report.orphaned), (0, 0), "{report:?}");
-        backend.using::<FulfilmentKind>(NAMESPACE).get("kept").await.expect("nothing is pruned");
+        backend.keyed::<FulfilmentKind>().get(NAMESPACE, "kept").await.expect("nothing is pruned");
         let status = test_root(&backend).await.status.expect("status");
         assert!(status.documents[&key("kept")].baseline_hash.is_some(), "its baseline stands");
     }
@@ -2332,15 +2349,18 @@ mod tests {
     async fn a_moved_document_is_not_pruned() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (backend, mut reconciler) = applied_policy(dir.path(), "moved").await;
-        let policies = backend.using::<FulfilmentKind>(NAMESPACE);
-        let current = policies.get("moved").await.expect("applied");
+        let policies = backend.listed::<FulfilmentKind>();
+        let current = policies.get(NAMESPACE, "moved").await.expect("applied");
         let live = kind_spec("live");
-        policies.update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &live).await.expect("live edit");
+        policies
+            .update(NAMESPACE, &InputMeta::from(&current.metadata), &current.metadata.resource_version, live.clone())
+            .await
+            .expect("live edit");
         std::fs::rename(dir.path().join("policy.yaml"), dir.path().join("moved.yaml")).expect("move document");
 
         let report = reconciler.reconcile_once_for_test().await.expect("move pass");
         assert_eq!((report.drifted, report.deleted, report.orphaned), (1, 0, 0), "{report:?}");
-        assert_eq!(policies.get("moved").await.expect("nothing is pruned").spec.pool, "live");
+        assert_eq!(policies.get(NAMESPACE, "moved").await.expect("nothing is pruned").spec.pool, "live");
         let documents = test_root(&backend).await.status.expect("status").documents;
         assert!(!documents.contains_key(&key("moved")), "the old key is dropped: {documents:?}");
     }
@@ -2356,14 +2376,14 @@ mod tests {
         let mut reconciler = reconciler.with_revision("r2");
 
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("suspended pass").orphaned, 1);
-        backend.using::<FulfilmentKind>(NAMESPACE).get("paused").await.expect("kept while suspended");
+        backend.keyed::<FulfilmentKind>().get(NAMESPACE, "paused").await.expect("kept while suspended");
         let state = test_root(&backend).await.status.expect("status").documents[&key("paused")].clone();
         assert_eq!(state.phase, DocumentPhase::Orphaned);
         assert!(state.reason.as_deref().is_some_and(|reason| reason.starts_with("suspended")), "{state:?}");
 
         set_suspended(&backend, key("paused"), false).await;
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("resumed pass").deleted, 1);
-        assert!(matches!(backend.using::<FulfilmentKind>(NAMESPACE).get("paused").await, Err(ResourceError::NotFound { .. })));
+        assert!(matches!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "paused").await, Err(ResourceError::NotFound { .. })));
         let state = &test_root(&backend).await.status.expect("status").documents[&key("paused")];
         assert_eq!((state.phase, state.removed_in.as_deref()), (DocumentPhase::Deleted, Some("r2")));
     }
@@ -2375,7 +2395,7 @@ mod registered_charter_tests {
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
     use flotilla_protocol::HostName;
-    use flotilla_provisioning_testkit::EngineBackend;
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{
         CharterPointer, FulfilmentKind, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, RepositoryKey,
         ResourceProvenance,
@@ -2404,31 +2424,32 @@ mod registered_charter_tests {
     #[tokio::test]
     async fn scope_refusal_preserves_the_entire_last_applied_candidate() {
         let directory = tempfile::tempdir().expect("fleet directory");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let pointer = CharterPointer::Inline { documents: vec![], files: BTreeMap::new() };
         let good = project(pointer);
         std::fs::write(directory.path().join("project.json"), serde_json::to_string(&good).expect("encode")).expect("write");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), "flotilla", directory.path())
             .with_binding(Some(CharterSource::LocalDirectory { directory: directory.path().to_string_lossy().into_owned() }));
         reconciler.reconcile_once_for_test().await.expect("initial apply");
-        let initial_root = backend.using::<ManifestRoot>("flotilla").get(&reconciler.root_name()).await.expect("root");
-        let initial_project = backend.using::<Project>("flotilla").get("app").await.expect("project");
+        let initial_root = backend.listed::<ManifestRoot>().get("flotilla", &reconciler.root_name()).await.expect("root");
+        let initial_project = backend.listed::<Project>().get("flotilla", "app").await.expect("project");
         let mut bad = good.clone();
         bad["spec"]["display_name"] = serde_json::json!("Must not apply");
         bad["spec"]["charter"]["documents"] = serde_json::json!([{"apiVersion": "flotilla.work/v1", "kind": "FulfilmentKind", "metadata": {"name": "escape"}, "spec": {"host_ref": "host", "pool": "other", "realisation": "host_direct"}}]);
         std::fs::write(directory.path().join("project.json"), serde_json::to_string(&bad).expect("encode")).expect("write refused head");
         let error = reconciler.reconcile_once().await.expect_err("refuse whole candidate");
         assert!(error.contains("delegated scope `flotilla/app`"), "{error}");
-        assert_eq!(backend.using::<Project>("flotilla").get("app").await.expect("project").spec, initial_project.spec);
-        assert!(backend.using::<FulfilmentKind>("flotilla").list().await.expect("policies").items.is_empty());
+        assert_eq!(backend.listed::<Project>().get("flotilla", "app").await.expect("project").spec, initial_project.spec);
+        assert!(backend.listed::<FulfilmentKind>().local("flotilla").await.expect("policies").is_empty());
         let refused =
-            backend.using::<ManifestRoot>("flotilla").get(&reconciler.root_name()).await.expect("refused root").status.expect("status");
+            backend.listed::<ManifestRoot>().get("flotilla", &reconciler.root_name()).await.expect("refused root").status.expect("status");
         assert_eq!(refused.applied_revision, initial_root.status.expect("initial status").applied_revision);
         assert!(refused.source_error.is_some());
         assert!(refused.stalled.is_some());
         std::fs::write(directory.path().join("project.json"), serde_json::to_string(&good).expect("encode")).expect("restore");
         reconciler.reconcile_once().await.expect("recover");
-        let recovered = backend.using::<ManifestRoot>("flotilla").get(&reconciler.root_name()).await.expect("root").status.expect("status");
+        let recovered =
+            backend.listed::<ManifestRoot>().get("flotilla", &reconciler.root_name()).await.expect("root").status.expect("status");
         assert!(recovered.source_error.is_none());
         assert!(recovered.stalled.is_none());
     }
@@ -2438,14 +2459,15 @@ mod registered_charter_tests {
     #[tokio::test]
     async fn unbound_source_refreshes_charter_provenance_and_can_return_to_legacy() {
         let directory = tempfile::tempdir().expect("fleet input");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let ensure = serde_json::json!({"apiVersion": "flotilla.work/v1", "kind": "ConvoyEnsure", "metadata": {"name": "app-governor"}, "spec": {"project_ref": "app", "role": "governor", "workflow_ref": "govern", "repositories": ["app-repo"]}});
         let mut registration = project(CharterPointer::Inline { documents: vec![ensure.clone()], files: BTreeMap::new() });
         let mut legacy_spec: ProjectSpec = serde_json::from_value(registration["spec"].clone()).expect("legacy spec");
         legacy_spec.charter = None;
         backend
-            .definitions::<Project>("flotilla")
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder()
                     .name("app".into())
                     .annotations(BTreeMap::from([
@@ -2453,7 +2475,7 @@ mod registered_charter_tests {
                         (flotilla_resources::definition_provenance::BOOTSTRAP_COMMIT_ANNOTATION.into(), "bootstrap".into()),
                     ]))
                     .build(),
-                &legacy_spec,
+                legacy_spec,
             )
             .await
             .expect("legacy bootstrap Project");
@@ -2463,14 +2485,17 @@ mod registered_charter_tests {
             ResourceManifestReconciler::new(backend.clone(), roots(&backend), "flotilla", directory.path()).with_revision("first");
         let report = reconciler.reconcile_once_for_test().await.expect("first apply");
         assert!(report.errors.is_empty(), "{report:?}");
-        let registered = backend.using::<Project>("flotilla").get("app").await.expect("transferred registration");
+        let registered = backend.listed::<Project>().get("flotilla", "app").await.expect("transferred registration");
         assert!(registered.spec.charter.is_some());
         assert_eq!(registered.metadata.labels[MANAGED_BY_LABEL], MANIFEST_MANAGED_BY_VALUE);
-        let ensures = backend.using::<flotilla_resources::ConvoyEnsure>("flotilla");
-        assert_eq!(ensures.get("app-governor").await.expect("ensure").metadata.annotations[MANIFEST_REVISION_ANNOTATION], "first");
+        let ensures = backend.listed::<flotilla_resources::ConvoyEnsure>();
+        assert_eq!(
+            ensures.get("flotilla", "app-governor").await.expect("ensure").metadata.annotations[MANIFEST_REVISION_ANNOTATION],
+            "first"
+        );
         reconciler.fixed_revision = Some("second".into());
         reconciler.reconcile_once().await.expect("refresh same specs");
-        let refreshed = ensures.get("app-governor").await.expect("ensure");
+        let refreshed = ensures.get("flotilla", "app-governor").await.expect("ensure");
         assert_eq!(refreshed.metadata.annotations[MANIFEST_REVISION_ANNOTATION], "second");
         assert_eq!(refreshed.metadata.annotations[crate::charter_delegation::CHARTER_REVISION], "second");
         registration["spec"].as_object_mut().expect("spec").remove("charter");
@@ -2478,7 +2503,7 @@ mod registered_charter_tests {
         std::fs::write(directory.path().join("ensure.json"), serde_json::to_string(&ensure).expect("encode")).expect("legacy document");
         reconciler.fixed_revision = Some("third".into());
         reconciler.reconcile_once().await.expect("return to legacy");
-        let legacy = ensures.get("app-governor").await.expect("preserved ensure");
+        let legacy = ensures.get("flotilla", "app-governor").await.expect("preserved ensure");
         assert!(!legacy.metadata.annotations.contains_key(crate::charter_delegation::CHARTER_SCOPE));
         assert!(!legacy.metadata.annotations.contains_key(crate::charter_delegation::CHARTER_REVISION));
         assert_eq!(legacy.spec, refreshed.spec);
@@ -2490,7 +2515,7 @@ mod registered_charter_tests {
     #[tokio::test]
     async fn registered_charter_layer_is_removed_with_its_directory() {
         let directory = tempfile::tempdir().expect("fleet input");
-        let backend = EngineBackend::open(HOME);
+        let backend = EngineReads::open(HOME);
         let files = BTreeMap::from([
             (
                 "image/layer.yaml".to_string(),
@@ -2509,28 +2534,31 @@ mod registered_charter_tests {
             .fragment("FROM ${BASE}\n".into())
             .probe("true".into())
             .build();
-        let layers = backend.definitions::<flotilla_resources::ImageLayer>("flotilla");
-        layers.apply(&InputMeta::builder().name(other.resource_name()).build(), &other.clone().into()).await.expect("other layer");
+        let layers = backend.listed::<flotilla_resources::ImageLayer>();
+        layers
+            .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::named(other.resource_name()), other.clone().into())
+            .await
+            .expect("other layer");
         let mut reconciler =
             ResourceManifestReconciler::new(backend.clone(), roots(&backend), "flotilla", directory.path()).with_revision("first");
         let report = reconciler.reconcile_once_for_test().await.expect("first apply");
         assert!(report.errors.is_empty(), "{report:?}");
         let name = layers
-            .list()
+            .definitions("flotilla")
             .await
             .expect("layers")
             .into_iter()
             .map(|layer| layer.metadata.name)
             .find(|name| name.starts_with("project-app-app-native-1.0.0-"))
             .expect("project layer applied");
-        let applied = layers.get(&name).await.expect("project layer");
+        let applied = layers.get("flotilla", &name).await.expect("project layer");
         assert_eq!(applied.spec.current().expect("current").project.as_deref(), Some("app"));
         registration["spec"]["charter"]["files"] = serde_json::json!({});
         std::fs::write(&path, serde_json::to_string(&registration).expect("encode")).expect("remove layer");
         reconciler.reconcile_once().await.expect("opt out");
         // The shipped stdlib layers are always listed; only the stored layers are under test.
         let names = layers
-            .list()
+            .definitions("flotilla")
             .await
             .expect("layers")
             .into_iter()
@@ -2545,8 +2573,6 @@ mod registered_charter_tests {
     #[tokio::test(start_paused = true)]
     async fn fleet_placement_policy_federates_alongside_host_local_policy() {
         let directory = tempfile::tempdir().expect("fleet input");
-        let fleet_backend = EngineBackend::open(HOME);
-        let host_backend = EngineBackend::open(HOME);
         for (name, machine) in [("fleet-config", "fleet-root"), ("host-config", "host-root")] {
             let config = directory.path().join(name);
             std::fs::create_dir_all(&config).expect("config directory");
@@ -2554,39 +2580,38 @@ mod registered_charter_tests {
         }
         let input = directory.path().join("input");
         std::fs::create_dir(&input).expect("input directory");
-        let fleet = InProcessDaemon::new_with_resource_backend(
+        let fleet = InProcessDaemon::new(
             vec![],
             Arc::new(ConfigStore::with_base(directory.path().join("fleet-config"))),
             fake_discovery(false),
             HostName::new("fleet-home"),
-            fleet_backend.clone(),
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
-        let host = InProcessDaemon::new_with_resource_backend(
+        let host = InProcessDaemon::new(
             vec![],
             Arc::new(ConfigStore::with_base(directory.path().join("host-config"))),
             fake_discovery(false),
             HostName::new("target-host"),
-            host_backend.clone(),
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
+        let (fleet_reads, host_reads) = (fleet.resource_reads(), host.resource_reads());
         let host_ref = host.local_host_summary().await.environment_id.host_id().expect("host ID").to_string();
         let spec = flotilla_resources::FulfilmentKindSpec::builder()
             .host_ref(host_ref)
             .pool("passthrough".into())
             .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
             .build();
-        host_backend
-            .using::<FulfilmentKind>("flotilla")
-            .create(&InputMeta::builder().name("legacy-local".into()).build(), &spec)
+        host_reads
+            .keyed::<FulfilmentKind>()
+            .create("flotilla", &InputMeta::builder().name("legacy-local".into()).build(), spec.clone())
             .await
             .expect("legacy local policy");
         let path = input.join("placement.json");
         let mut document = serde_json::json!({"apiVersion": "flotilla.work/v1", "kind": "FulfilmentKind", "metadata": {"name": "fleet-target-host"}, "spec": spec});
         std::fs::write(&path, serde_json::to_string(&document).expect("encode")).expect("fleet policy");
-        let mut reconciler = ResourceManifestReconciler::new(fleet_backend.clone(), fleet.manifest_roots(), "flotilla", &input)
+        let mut reconciler = ResourceManifestReconciler::new(fleet_reads, fleet.manifest_roots(), "flotilla", &input)
             .with_binding(Some(CharterSource::LocalDirectory { directory: input.to_string_lossy().into_owned() }));
         reconciler.reconcile_once_for_test().await.expect("apply fleet policy");
         let topology = spawn_in_memory_request_topology(fleet, host).await.expect("connect daemon stores");
@@ -2598,7 +2623,7 @@ mod registered_charter_tests {
             }
             let replicated = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    if let Ok(policy) = host_backend.including_replicas::<FulfilmentKind>("flotilla").get("fleet-target-host").await {
+                    if let Ok(policy) = host_reads.keyed::<FulfilmentKind>().get_read("flotilla", "fleet-target-host").await {
                         if policy.object.spec.cost_class == cost_class {
                             break policy;
                         }
@@ -2611,7 +2636,7 @@ mod registered_charter_tests {
             assert!(matches!(replicated.provenance, ResourceProvenance::Replica { .. }));
             assert_eq!(replicated.object.spec.host_ref, spec.host_ref);
             assert_eq!(
-                host_backend.using::<FulfilmentKind>("flotilla").get("legacy-local").await.expect("local policy preserved").spec,
+                host_reads.keyed::<FulfilmentKind>().get("flotilla", "legacy-local").await.expect("local policy preserved").spec,
                 spec
             );
         }

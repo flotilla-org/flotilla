@@ -1,6 +1,5 @@
 use flotilla_admission::support::{ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, prepared_snapshot_name};
 use flotilla_resources::checkout_integration::change_request_subjects_from_claim;
-use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +22,7 @@ use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::ChangeRequest;
 use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostName};
 use flotilla_provider_runtime::available_space::AvailableSpaceProbe;
-use flotilla_provisioning_testkit::{replicate_home, EngineBackend};
+use flotilla_provisioning_testkit::{replicate_home, EngineReads};
 use flotilla_resources::checkout_records::{CheckoutHolder, CheckoutRecords as _, Inspection};
 use flotilla_resources::{
     CapabilityNeed, ChangeRequest as ResourceChangeRequest, CheckoutSpec as ResourceCheckoutSpec,
@@ -45,7 +44,6 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
     .expect("daemon config");
     let token_path = temp.path().join("forgejo-token");
     std::fs::write(&token_path, "test-token").expect("token file");
-    let backend = engine_home_backend();
     let provider = Arc::new(FakeChangeRequest::new());
     provider
         .add_change_requests(vec![(
@@ -62,15 +60,15 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         .await;
     let mut discovery = fake_discovery(false);
     discovery.factories.change_requests = vec![Box::new(ForgeAwareTestChangeRequestFactory(provider))];
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let forge = flotilla_resources::ForgeSpec::builder()
         .forge_id("lab".to_string())
@@ -79,26 +77,26 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         .https_url("https://forgejo.lab.flotilla.work".to_string())
         .git_ssh_host("forgejo.lab.flotilla.work".to_string())
         .build();
-    backend.definitions::<flotilla_resources::Forge>("flotilla").create(&test_meta("lab"), &forge).await.expect("Forge");
+    resources.keyed::<flotilla_resources::Forge>().create("flotilla", &test_meta("lab"), forge.clone()).await.expect("Forge");
     let repository = RepositorySpec::remote("https://forgejo.lab.flotilla.work/robert/ghostty-ops")
         .expect("repository")
         .on_forge(&forge)
         .expect("forge identity");
     let repository_key = repository.key();
-    backend.clone().using::<Repository>("flotilla").create(&test_meta(&repository_key.to_string()), &repository).await.expect("repository");
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
     let remote_repository = RepositorySpec::remote("https://forgejo.lab.flotilla.work/robert/ghostty-ops").expect("remote repository");
     let remote_key = remote_repository.key();
-    backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&test_meta(&remote_key.to_string()), &remote_repository)
+    resources
+        .keyed::<Repository>()
+        .create("flotilla", &test_meta(&remote_key.to_string()), remote_repository)
         .await
         .expect("repository awaiting forge identity migration");
-    backend
-        .definitions::<CredentialSpec>("flotilla")
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("lab-forgejo-daemon"),
-            &CredentialSpecSpec::builder()
+            CredentialSpecSpec::builder()
                 .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() })
                 .source(CredentialSource::File { path: token_path.to_string_lossy().into_owned() })
                 .lifecycle(CredentialLifecycle::Static)
@@ -142,9 +140,9 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
     let second_repository = RepositorySpec::remote(second_url).expect("second repository").on_forge(&forge).expect("forge identity");
     let second_key = second_repository.key();
     daemon
-        .resource_backend()
-        .using::<Repository>("flotilla")
-        .create(&test_meta(&second_key.to_string()), &second_repository)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &test_meta(&second_key.to_string()), second_repository)
         .await
         .expect("second repository");
     probe(second_url).await;
@@ -171,10 +169,10 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         ])
         .r#ref("governor".to_string())
         .build();
-    let convoys = daemon.resource_backend().using::<ResourceConvoy>("flotilla");
+    let convoys = daemon.resource_reads().listed::<ResourceConvoy>();
     let multi_repo = admit(&daemon, "multi-repo", convoy_spec, single_agent("coder")).await;
     daemon.discover_convoy_branch_subjects("flotilla", &multi_repo, "governor").await.expect("branch discovery");
-    let convoy = convoys.get(&multi_repo).await.expect("convoy after discovery");
+    let convoy = convoys.get("flotilla", &multi_repo).await.expect("convoy after discovery");
     assert_eq!(convoy.status.as_ref().expect("status").subjects.len(), 2);
     assert!(convoy
         .status
@@ -195,7 +193,7 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         .link(&convoy, &claim[0], flotilla_resources::SubjectDiscoverySource::Claim, "coder")
         .await
         .expect("claim discovery");
-    let with_followup = convoys.get(&multi_repo).await.expect("convoy with follow-up");
+    let with_followup = convoys.get("flotilla", &multi_repo).await.expect("convoy with follow-up");
     let leaves = flotilla_resources::expected_change_request_leaves(&with_followup, &[]).expect("subject leaves");
     assert_eq!(leaves.len(), 6, "all three produced change requests require terminal observations");
     assert!(daemon
@@ -262,25 +260,25 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
     let mut discovery = fake_discovery(false);
     discovery.available_space_probe =
         Arc::new(ConcurrentCreateSpaceProbe { arrivals: std::sync::Barrier::new(2), calls: AtomicUsize::new(0) });
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     super::test_engine(&daemon);
     daemon.set_repository_inspector(Arc::new(ConcurrentCreateRepositoryInspector)).await;
-    let backend = daemon.resource_backend();
+    let resources = daemon.resource_reads();
     let local_host = daemon.local_host_id().expect("local host id").to_string();
     create_host_direct_placement(&daemon, "host-direct-local", &local_host, BTreeSet::new()).await;
-    backend
-        .using::<WorkflowTemplate>("flotilla")
+    resources
+        .keyed::<WorkflowTemplate>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("work".to_string()).build(),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .vessels(vec![VesselRequirement::builder()
                     .name("work".to_string())
                     // A convoy owes something to be admitted: its tool crew owes a decision ledger.
@@ -295,7 +293,14 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
         .await
         .expect("workflow");
     let repository = RepositorySpec::remote("https://github.com/owner/repo").expect("repository");
-    flotilla_store_testkit::fixtures::project_on_repository(&backend, "flotilla", "owner-repo", &repository, "main").await;
+    flotilla_store_testkit::fixtures::project_on_repository(
+        (&*resources.keyed::<flotilla_resources::Project>(), &*resources.keyed::<flotilla_resources::Repository>()),
+        "flotilla",
+        "owner-repo",
+        &repository,
+        "main",
+    )
+    .await;
     let command = Command::builder()
         .action(CommandAction::ConvoyCreate {
             name: "duplicate".to_string(),
@@ -324,7 +329,7 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
         1,
         "{results:?}"
     );
-    let convoys = backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items;
+    let convoys = resources.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys");
     assert_eq!(convoys.len(), 1);
     // The winner records the checkout it adopts for its vessel to request (#3108); the loser
     // publishes no checkout of its own.
@@ -335,16 +340,15 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
     assert!(discovered.iter().all(|checkout| owned.contains(&checkout.name)), "loser must not publish an orphan discovered checkout");
 }
 
-/// Every copy of snapshot `name` that `backend` holds: the home each came from, and its version.
-async fn snapshot_sources<T: Resource>(backend: &EngineBackend, name: &str) -> Vec<(String, String)> {
-    let sources = backend.including_replicas::<T>("flotilla").list_replica_sources().await.expect("read snapshot sources");
+/// Every copy of snapshot `name` that `resources` holds: the home each came from, and its version.
+async fn snapshot_sources<T: Resource>(resources: &EngineReads, name: &str) -> Vec<(String, String)> {
+    let sources = resources.listed::<T>().sources("flotilla").await.expect("read snapshot sources");
     sources
-        .items
         .into_iter()
         .filter(|read| read.object.metadata.name == name)
         .map(|read| {
             let home = match read.provenance {
-                ResourceProvenance::Local => backend.home().to_owned(),
+                ResourceProvenance::Local => resources.home().to_owned(),
                 ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str().to_owned(),
             };
             (home, read.object.metadata.resource_version)
@@ -361,16 +365,20 @@ fn assert_still_the_homes_copy(before: &[(String, String)], after: &[(String, St
 
 #[tokio::test(start_paused = true)]
 async fn prepared_workflow_snapshot_reuses_an_identical_replica() {
-    let home = EngineBackend::open("snapshot-home");
-    let driver = EngineBackend::open("snapshot-driver");
+    let home = EngineReads::open("snapshot-home");
+    let driver = EngineReads::open("snapshot-driver");
     let spec = flotilla_resources::single_agent_workflow_spec();
     let name = prepared_snapshot_name("workflow", &serde_json::to_value(&spec).expect("serialize workflow")).expect("snapshot name");
 
-    ensure_prepared_workflow_snapshot(&home, "flotilla", &name, "convoy#1", &spec).await.expect("author snapshot on home");
+    ensure_prepared_workflow_snapshot(&*home.keyed::<WorkflowTemplate>(), "flotilla", &name, "convoy#1", &spec)
+        .await
+        .expect("author snapshot on home");
     replicate_home(&home.service, home.home(), &driver.service);
     let before = snapshot_sources::<WorkflowTemplate>(&driver, &name).await;
 
-    ensure_prepared_workflow_snapshot(&driver, "flotilla", &name, "convoy#1", &spec).await.expect("reuse identical replicated snapshot");
+    ensure_prepared_workflow_snapshot(&*driver.keyed::<WorkflowTemplate>(), "flotilla", &name, "convoy#1", &spec)
+        .await
+        .expect("reuse identical replicated snapshot");
     assert_still_the_homes_copy(&before, &snapshot_sources::<WorkflowTemplate>(&driver, &name).await);
 }
 
@@ -380,31 +388,35 @@ fn snapshot_kind(pool: &str) -> FulfilmentKindSpec {
 
 #[tokio::test(start_paused = true)]
 async fn prepared_placement_snapshot_reuses_an_identical_replica() {
-    let home = EngineBackend::open("snapshot-home");
-    let driver = EngineBackend::open("snapshot-driver");
+    let home = EngineReads::open("snapshot-home");
+    let driver = EngineReads::open("snapshot-driver");
     let spec = snapshot_kind("passthrough");
     let name = prepared_snapshot_name("placement", &serde_json::to_value(&spec).expect("serialize placement")).expect("snapshot name");
 
-    ensure_prepared_placement_snapshot(&home, "flotilla", &name, "convoy", &spec).await.expect("author snapshot on home");
+    ensure_prepared_placement_snapshot(&*home.keyed::<FulfilmentKind>(), "flotilla", &name, "convoy", &spec)
+        .await
+        .expect("author snapshot on home");
     replicate_home(&home.service, home.home(), &driver.service);
     let before = snapshot_sources::<FulfilmentKind>(&driver, &name).await;
 
-    ensure_prepared_placement_snapshot(&driver, "flotilla", &name, "convoy", &spec).await.expect("reuse identical replicated snapshot");
+    ensure_prepared_placement_snapshot(&*driver.keyed::<FulfilmentKind>(), "flotilla", &name, "convoy", &spec)
+        .await
+        .expect("reuse identical replicated snapshot");
     assert_still_the_homes_copy(&before, &snapshot_sources::<FulfilmentKind>(&driver, &name).await);
 }
 
 #[tokio::test(start_paused = true)]
 async fn prepared_placement_snapshot_rejects_a_different_replica_spec() {
-    let home = EngineBackend::open("snapshot-home");
-    let driver = EngineBackend::open("snapshot-driver");
+    let home = EngineReads::open("snapshot-home");
+    let driver = EngineReads::open("snapshot-driver");
     let name = "placement-snapshot-collision";
     let authored = snapshot_kind("passthrough");
     let requested = snapshot_kind("cleat");
-    home.using::<FulfilmentKind>("flotilla").create(&test_meta(name), &authored).await.expect("author snapshot on home");
+    home.keyed::<FulfilmentKind>().create("flotilla", &test_meta(name), authored).await.expect("author snapshot on home");
     replicate_home(&home.service, home.home(), &driver.service);
     let before = snapshot_sources::<FulfilmentKind>(&driver, name).await;
 
-    let error = ensure_prepared_placement_snapshot(&driver, "flotilla", name, "convoy", &requested)
+    let error = ensure_prepared_placement_snapshot(&*driver.keyed::<FulfilmentKind>(), "flotilla", name, "convoy", &requested)
         .await
         .expect_err("mismatched replica must be refused");
     assert_eq!(error, format!("prepared placement snapshot {name} already exists with different contents"));
@@ -439,15 +451,13 @@ async fn abandon_archive_skips_pushed_head_pushes_unpushed_head_and_reports_push
         Err("base unknown".to_string()),
         Ok("archived stale head".to_string()),
     ]));
-    let backend = engine_home_backend();
     let mut discovery = fake_discovery_with_runner(false, runner.clone());
     discovery.repo_detectors.clear();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -502,15 +512,13 @@ async fn abandon_archive_skips_pushed_head_pushes_unpushed_head_and_reports_push
 async fn abandon_archive_names_replica_checkouts_left_to_their_own_host() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
-    let backend = engine_home_backend();
     let mut discovery = fake_discovery_with_runner(false, Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
     discovery.repo_detectors.clear();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -558,15 +566,13 @@ async fn abandon_archive_pushes_only_checkout_with_commits_beyond_base() {
     };
     let remote = temp.path().join("remote.git");
     git(temp.path(), &["init", "--bare", "-b", "main", remote.to_str().unwrap()]);
-    let backend = engine_home_backend();
     let mut discovery = fake_discovery_with_runner(false, Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
     discovery.repo_detectors.clear();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -616,15 +622,13 @@ async fn abandon_archive_pushes_only_checkout_with_commits_beyond_base() {
 async fn abandon_archive_of_a_checkout_in_an_unreachable_environment_names_it_and_where_the_work_stayed() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-test\"\n").unwrap();
-    let backend = engine_home_backend();
     let mut discovery = fake_discovery_with_runner(false, Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
     discovery.repo_detectors.clear();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -680,24 +684,23 @@ async fn host_direct_checkout_on_the_daemon_host_is_archived_and_passes_delete_i
     git(&path, &["remote", "set-head", "origin", "-a"]);
     git(&path, &["switch", "-c", "governor"]);
     git(&path, &[&commit[..], &["work"]].concat());
-    let backend = engine_home_backend();
     let mut discovery = fake_discovery_with_runner(false, Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
     discovery.repo_detectors.clear();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::local(),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let fixture = super::test_engine(&daemon);
     let engine = &fixture.checkouts;
     let env_ref = flotilla_resources::host_direct_environment_name(daemon.local_host_id().unwrap().as_str());
     assert_ne!(env_ref, daemon.local_environment_id.as_str());
     let repository = RepositorySpec::remote("https://github.com/acme/archive").unwrap();
-    backend.using::<Repository>("flotilla").create(&test_meta(&repository.key().to_string()), &repository).await.unwrap();
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&repository.key().to_string()), repository.clone()).await.unwrap();
     let governor = admit(
         &daemon,
         "governor",
@@ -744,34 +747,29 @@ async fn host_direct_checkout_on_the_daemon_host_is_archived_and_passes_delete_i
 async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_checkout() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"bound-pr-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     daemon.set_provisioning_namespace("flotilla".to_string()).await;
     let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla")
         .expect("repository spec")
         .with_remotes(["https://github.com/flotilla-org/flotilla".to_string(), "https://forgejo.example/flotilla/flotilla".to_string()])
         .expect("mirror declaration");
     let repository_key = repository_spec.key();
-    backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&test_meta(&repository_key.to_string()), &repository_spec)
-        .await
-        .expect("repository");
-    let change_requests = daemon.resource_backend().using::<ResourceChangeRequest>("flotilla");
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository_spec).await.expect("repository");
+    let change_requests = daemon.resource_reads().listed::<ResourceChangeRequest>();
     let change_request_name = cr_name("github.com", "flotilla-org/flotilla", 1696);
     let observation = change_requests
         .create(
+            "flotilla",
             &test_meta(&change_request_name),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".to_string())
                 .scope("flotilla-org/flotilla".to_string())
                 .number(1696)
@@ -782,7 +780,8 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
         .expect("change request observation");
     let observed_at = flotilla_resources::clock::now();
     change_requests
-        .update_status(
+        .set_status(
+            "flotilla",
             &observation.metadata.name,
             &observation.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
@@ -879,18 +878,17 @@ async fn rehearsal_binding_preserves_copied_forge_data() {
                 token.to_str().expect("path")
             ),
         ).expect("daemon config");
-        let backend = engine_home_backend();
         let config = Arc::new(ConfigStore::with_base(temp.path()));
         let discovery = fake_discovery(false);
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             config.clone(),
             discovery,
             HostName::new("rehearsal"),
-            backend.clone(),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
+        let resources = daemon.resource_reads();
         let mut repository = RepositorySpec::remote(format!("{service}/team/repo")).expect("copied repository");
         if declared {
             let github = service == "https://github.com";
@@ -903,20 +901,24 @@ async fn rehearsal_binding_preserves_copied_forge_data() {
                 .https_url(service.into())
                 .git_ssh_host("ssh-lab".into())
                 .build();
-            backend.definitions::<flotilla_resources::Forge>("flotilla").create(&test_meta(id), &forge).await.expect("copied forge");
+            resources.keyed::<flotilla_resources::Forge>().create("flotilla", &test_meta(id), forge.clone()).await.expect("copied forge");
             repository = repository.on_forge(&forge).expect("logical identity");
         }
-        let resolved = crate::in_process::forge_for_remote(&backend, "flotilla", &format!("{service}/team/repo"))
-            .await
-            .expect("logical forge resolution");
+        let resolved = crate::in_process::forge_for_remote(
+            &*resources.listed::<flotilla_resources::Forge>(),
+            "flotilla",
+            &format!("{service}/team/repo"),
+        )
+        .await
+        .expect("logical forge resolution");
         assert_eq!(resolved.as_ref().map(|forge| forge.https_url.as_str()), declared.then_some(service));
-        let copied = backend
-            .using::<Repository>("flotilla")
-            .create(&test_meta(&repository.key().to_string()), &repository)
+        let copied = resources
+            .keyed::<Repository>()
+            .create("flotilla", &test_meta(&repository.key().to_string()), repository.clone())
             .await
             .expect("copied record");
         let bag = super::super::repository_discovery::repository_provider_bag(
-            &backend,
+            &super::super::repository_discovery::ProviderBagReads::of(&resources),
             &config,
             &daemon.environment_manager,
             &daemon.local_environment_id,
@@ -929,7 +931,7 @@ async fn rehearsal_binding_preserves_copied_forge_data() {
         let identity = bag.repo_identity().expect("identity");
         assert_eq!(format!("https://{}", identity.authority), service);
         assert_eq!(identity.path, "team/repo");
-        let after = backend.using::<Repository>("flotilla").get(&repository.key().to_string()).await.expect("unchanged record");
+        let after = resources.keyed::<Repository>().get("flotilla", &repository.key().to_string()).await.expect("unchanged record");
         assert_eq!(serde_json::to_value(after).expect("after"), serde_json::to_value(copied).expect("before"));
         assert_eq!(bag.find_origin_forge().map(|forge| forge.https_url.as_str()), declared.then_some(service));
         assert!(flotilla_forge_github::discovery::github_repo_slug(&bag).is_err(), "real GitHub provider must decline override");

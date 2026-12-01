@@ -21,7 +21,6 @@ use flotilla_resources::{
     terminal_records::TerminalRecord, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, IssueLeafSubject,
     LeafSubject, ResourceObject, TerminalSession, ThreeValue, WorkLeafSubject,
 };
-use flotilla_store::{ResourceBackend, WeakResourceBackend};
 use tracing::{info_span, Instrument};
 
 use super::{
@@ -30,12 +29,6 @@ use super::{
     roles::FleetRoles,
     view::condition_leaf,
 };
-
-/// The backend a port reads, while it is alive: the backend holds the Message path, which holds
-/// these ports, so they hold it weakly.
-pub(crate) fn upgrade(backend: &WeakResourceBackend) -> Result<ResourceBackend, String> {
-    backend.upgrade().ok_or_else(|| "the resource backend serving messages is gone".to_owned())
-}
 
 /// A live crew session at this home and the role inboxes it holds.
 #[derive(Debug, Clone)]

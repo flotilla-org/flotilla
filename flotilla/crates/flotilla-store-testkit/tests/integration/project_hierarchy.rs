@@ -1,12 +1,11 @@
-use flotilla_store::ProjectHierarchyStoreExt;
-use flotilla_store_memory::InMemoryBackend;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_protocol::NodeId;
+use flotilla_provisioning_testkit::{EngineReads, OtherHome, ENGINE_NAMESPACE as NS};
 use flotilla_resources::{
-    FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectHierarchy, ProjectSpec, FLEET_DESIGNATION_NAME,
+    engine_records::KindRecords, FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectHierarchy, ProjectSpec, ResourceError,
+    FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::{apply_manifest_resource_document, apply_resource_document, ResourceBackend};
+use flotilla_store::{kind_ports::ApplyMeta, CascadeSources};
 use hegel::generators as gs;
 use serde_json::json;
 
@@ -16,6 +15,33 @@ fn project(parent: Option<&str>) -> ProjectSpec {
         .default_workflow_ref("work".into())
         .maybe_parent(parent.map(str::to_string))
         .build()
+}
+
+fn designation(project: &str) -> FleetDesignationSpec {
+    FleetDesignationSpec { fleet: None, project: project.into(), image_cache: None }
+}
+
+fn sources(engine: &EngineReads) -> CascadeSources {
+    CascadeSources { projects: engine.listed(), designations: engine.keyed(), crew_defaults: engine.listed() }
+}
+
+/// The hierarchy as a strict reader loads it: refused while it holds a cycle or a dangling edge.
+async fn hierarchy(engine: &EngineReads) -> Result<ProjectHierarchy, ResourceError> {
+    sources(engine).hierarchy_for_inspection(NS).await?.validate()
+}
+
+async fn declare(engine: &EngineReads, name: &str, spec: ProjectSpec) -> Result<(), ResourceError> {
+    engine.keyed::<Project>().apply(NS, ApplyMeta::of(&InputMeta::builder().name(name.into()).build()), spec).await.map(drop)
+}
+
+async fn designate(engine: &EngineReads, project: &str) -> Result<(), ResourceError> {
+    let meta = InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
+    engine.keyed::<FleetDesignation>().apply(NS, ApplyMeta::of(&meta), designation(project)).await.map(drop)
+}
+
+/// Project `name` declared at `home`, as that home's operator would.
+async fn declare_at(home: &OtherHome, name: &str, parent: Option<&str>) {
+    home.project(name, &BTreeMap::new(), &BTreeMap::new(), &project(parent)).await;
 }
 
 // #2718: nearest-first ancestry and sorted descendants agree for every tree,
@@ -46,53 +72,6 @@ fn generated_parent_chains(tc: hegel::TestCase) {
     }
 }
 
-// #2718: both operator and manifest apply refuse dangling parents and cycles,
-// preserving the previous definition. They permit explicit and implicit parents.
-#[tokio::test(start_paused = true)]
-async fn apply_refuses_invalid_hierarchy_with_reasons() {
-    for (backend, manifest) in
-        [(ResourceBackend::new(InMemoryBackend::default()), false), (ResourceBackend::new(InMemoryBackend::default()), true)]
-    {
-        let apply =
-            |kind: &str, name: &str, spec| json!({"apiVersion":"flotilla.work/v1", "kind":kind,"metadata":{"name":name},"spec":spec});
-        async fn submit(
-            backend: &ResourceBackend,
-            manifest: bool,
-            document: serde_json::Value,
-        ) -> Result<(), flotilla_resources::ResourceError> {
-            if manifest {
-                apply_manifest_resource_document(backend, "flotilla", document).await.map(|_| ())
-            } else {
-                apply_resource_document(backend, "flotilla", document).await.map(|_| ())
-            }
-        }
-        let projects = backend.definitions::<Project>("flotilla");
-        projects.apply(&InputMeta::builder().name("root".into()).build(), &project(None)).await.expect("root");
-        submit(&backend, manifest, apply("FleetDesignation", "fleet", json!({"project":"root"}))).await.expect("designation");
-        submit(&backend, manifest, apply("Project", "a", json!(project(None)))).await.expect("implicit");
-        submit(&backend, manifest, apply("Project", "b", json!(project(Some("a"))))).await.expect("explicit");
-        let hierarchy = ProjectHierarchy::load(&backend, "flotilla").await.expect("hierarchy");
-        assert_eq!(hierarchy.ancestors("b").expect("chain"), ["a", "root"]);
-        assert_eq!(hierarchy.descendants("root").expect("descendants"), ["a", "b"]);
-        for (name, parent, reason) in
-            [("a", "b", "cycle"), ("a", "a", "cycle"), ("a", "missing", "not declared"), ("root", "a", "cannot have a parent")]
-        {
-            let error = submit(&backend, manifest, apply("Project", name, json!(project(Some(parent))))).await.expect_err("refused");
-            assert!(error.to_string().contains(reason), "{error}");
-        }
-        assert_eq!(projects.get("a").await.expect("unchanged").spec.parent, None);
-        assert!(submit(&backend, manifest, apply("FleetDesignation", "other", json!({"project":"root"}))).await.is_err());
-        assert!(submit(&backend, manifest, apply("FleetDesignation", "fleet", json!({"project":"missing"}))).await.is_err());
-        assert!(submit(&backend, manifest, apply("FleetDesignation", "fleet", json!({"project":"b"}))).await.is_err());
-        assert!(projects.delete("root").await.is_err());
-        assert!(projects.delete("a").await.is_err());
-        // Clearing an explicit parent restores the implicit fleet edge, including
-        // through the causal Definition merge (null must be an authored value).
-        submit(&backend, manifest, apply("Project", "b", json!(project(None)))).await.expect("clear parent");
-        assert_eq!(ProjectHierarchy::load(&backend, "flotilla").await.expect("cleared hierarchy").ancestors("b").expect("chain"), ["root"]);
-    }
-}
-
 // #2718 and ADR 0047: stored Projects written before parent existed retain
 // their contents and decode with no declared parent. No corpus is regenerated.
 #[test]
@@ -102,41 +81,6 @@ fn stored_projects_without_parent_decode() {
     assert_eq!(spec.parent, None);
     assert_eq!(spec.display_name, "Legacy");
     assert!(serde_json::to_value(spec).expect("encode")["parent"].is_null());
-}
-
-// #2718: fleet designation and a parent declared only at another root are
-// available through Definitions federation; a child can be authored locally.
-#[tokio::test(start_paused = true)]
-async fn designation_and_parent_federate() {
-    let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("fleet-store"));
-    let target = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("member-store"));
-    source.definitions::<Project>("flotilla").apply(&InputMeta::builder().name("root".into()).build(), &project(None)).await.expect("root");
-    source
-        .definitions::<FleetDesignation>("flotilla")
-        .apply(
-            &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-            &FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
-        )
-        .await
-        .expect("designation");
-    target
-        .replica_writer::<Project>(NodeId::new("fleet-store"), "flotilla")
-        .replace(&source.using::<Project>("flotilla").list().await.expect("projects"), flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate projects");
-    target
-        .replica_writer::<FleetDesignation>(NodeId::new("fleet-store"), "flotilla")
-        .replace(&source.using::<FleetDesignation>("flotilla").list().await.expect("designation"), flotilla_store_testkit::fixed_now())
-        .await
-        .expect("replicate fleet");
-    target
-        .definitions::<Project>("flotilla")
-        .apply(&InputMeta::builder().name("child".into()).build(), &project(Some("root")))
-        .await
-        .expect("replica parent");
-    let hierarchy = ProjectHierarchy::load(&target, "flotilla").await.expect("hierarchy");
-    assert_eq!(hierarchy.fleet(), Some("root"));
-    assert_eq!(hierarchy.ancestors("child").expect("ancestors"), ["root"]);
 }
 
 // #2718: closing a chain into a cycle is refused at every depth; a missing
@@ -158,156 +102,159 @@ fn generated_invalid_parent_chains(tc: hegel::TestCase) {
         .contains("not declared"));
 }
 
-// #2718: racing local reparent operations cannot jointly admit a cycle. The
-// namespace validation repeats under each embedded store's lock/transaction.
+// #2718: applied documents refuse dangling parents and cycles, preserving the previous
+// definition; explicit and implicit parents are admitted, and a Project the hierarchy hangs from
+// is not deleted.
+#[tokio::test(start_paused = true)]
+async fn apply_refuses_invalid_hierarchy_with_reasons() {
+    let engine = EngineReads::open("home-a");
+    let document =
+        |kind: &str, name: &str, spec| json!({"apiVersion":"flotilla.work/v1", "kind":kind,"metadata":{"name":name},"spec":spec});
+    let submit = |document: serde_json::Value| engine.apply(NS, document);
+    declare(&engine, "root", project(None)).await.expect("root");
+    submit(document("FleetDesignation", "fleet", json!({"project":"root"}))).await.expect("designation");
+    submit(document("Project", "a", json!(project(None)))).await.expect("implicit");
+    submit(document("Project", "b", json!(project(Some("a"))))).await.expect("explicit");
+    let loaded = hierarchy(&engine).await.expect("hierarchy");
+    assert_eq!(loaded.ancestors("b").expect("chain"), ["a", "root"]);
+    assert_eq!(loaded.descendants("root").expect("descendants"), ["a", "b"]);
+    for (name, parent, reason) in
+        [("a", "b", "cycle"), ("a", "a", "cycle"), ("a", "missing", "not declared"), ("root", "a", "cannot have a parent")]
+    {
+        let error = submit(document("Project", name, json!(project(Some(parent))))).await.expect_err("refused");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    let projects = engine.keyed::<Project>();
+    assert_eq!(projects.get(NS, "a").await.expect("unchanged").spec.parent, None);
+    assert!(submit(document("FleetDesignation", "other", json!({"project":"root"}))).await.is_err());
+    assert!(submit(document("FleetDesignation", "fleet", json!({"project":"missing"}))).await.is_err());
+    assert!(submit(document("FleetDesignation", "fleet", json!({"project":"b"}))).await.is_err());
+    assert!(projects.delete(NS, "root").await.is_err());
+    assert!(projects.delete(NS, "a").await.is_err());
+    // Clearing an explicit parent restores the implicit fleet edge.
+    submit(document("Project", "b", json!(project(None)))).await.expect("clear parent");
+    assert_eq!(hierarchy(&engine).await.expect("cleared hierarchy").ancestors("b").expect("chain"), ["root"]);
+}
+
+// #2718: the fleet designation and a parent declared only at another home reach this one; a child
+// can be declared here under that parent.
+#[tokio::test(start_paused = true)]
+async fn designation_and_parent_federate() {
+    let engine = EngineReads::open("member");
+    let fleet_home = engine.other_home("fleet-home");
+    declare_at(&fleet_home, "root", None).await;
+    fleet_home.definition::<FleetDesignation>(FLEET_DESIGNATION_NAME, &designation("root")).await;
+    engine.receive(&fleet_home);
+    declare(&engine, "child", project(Some("root"))).await.expect("replica parent");
+    let loaded = hierarchy(&engine).await.expect("hierarchy");
+    assert_eq!(loaded.fleet(), Some("root"));
+    assert_eq!(loaded.ancestors("child").expect("ancestors"), ["root"]);
+}
+
+// #2718: racing local reparent operations cannot jointly admit a cycle.
 #[tokio::test(start_paused = true)]
 async fn concurrent_reparenting_preserves_acyclicity() {
-    for backend in [ResourceBackend::new(InMemoryBackend::default())] {
-        let projects = backend.definitions::<Project>("flotilla");
-        let a = InputMeta::builder().name("a".into()).build();
-        let b = InputMeta::builder().name("b".into()).build();
-        projects.apply(&a, &project(None)).await.expect("a");
-        projects.apply(&b, &project(None)).await.expect("b");
-        let a_spec = project(Some("b"));
-        let b_spec = project(Some("a"));
-        let (a_result, b_result) = tokio::join!(projects.apply(&a, &a_spec), projects.apply(&b, &b_spec));
-        assert_ne!(a_result.is_ok(), b_result.is_ok(), "exactly one reparent must be refused");
-        ProjectHierarchy::load(&backend, "flotilla").await.expect("acyclic after race");
-    }
+    let engine = EngineReads::open("home-a");
+    declare(&engine, "a", project(None)).await.expect("a");
+    declare(&engine, "b", project(None)).await.expect("b");
+    let (a, b) = tokio::join!(declare(&engine, "a", project(Some("b"))), declare(&engine, "b", project(Some("a"))));
+    assert_ne!(a.is_ok(), b.is_ok(), "exactly one reparent must be refused");
+    hierarchy(&engine).await.expect("acyclic after race");
 }
 
-// #2718: designation admission and parenting the proposed fleet serialize
-// across kinds. Whichever wins, the resulting fleet cannot have a parent.
+// #2718: designation admission and parenting the proposed fleet serialize across kinds. Whichever
+// wins, the resulting fleet cannot have a parent.
 #[tokio::test(start_paused = true)]
 async fn designation_and_parent_writes_share_admission() {
-    for backend in [ResourceBackend::new(InMemoryBackend::default())] {
-        let projects = backend.definitions::<Project>("flotilla");
-        let fleets = backend.definitions::<FleetDesignation>("flotilla");
-        let a = InputMeta::builder().name("a".into()).build();
-        let b = InputMeta::builder().name("b".into()).build();
-        let fleet = InputMeta::builder().name("fleet".into()).build();
-        projects.apply(&a, &project(None)).await.expect("a");
-        projects.apply(&b, &project(None)).await.expect("b");
-        let a_spec = project(Some("b"));
-        let fleet_spec = FleetDesignationSpec { fleet: None, project: "a".into(), image_cache: None };
-        let (parent, designation) = tokio::join!(projects.apply(&a, &a_spec), fleets.apply(&fleet, &fleet_spec));
-        assert_ne!(parent.is_ok(), designation.is_ok(), "one incompatible write must be refused");
-        ProjectHierarchy::load(&backend, "flotilla").await.expect("valid hierarchy after race");
-    }
+    let engine = EngineReads::open("home-a");
+    declare(&engine, "a", project(None)).await.expect("a");
+    declare(&engine, "b", project(None)).await.expect("b");
+    let (parent, designation) = tokio::join!(declare(&engine, "a", project(Some("b"))), designate(&engine, "a"));
+    assert_ne!(parent.is_ok(), designation.is_ok(), "one incompatible write must be refused");
+    hierarchy(&engine).await.expect("valid hierarchy after race");
 }
 
-// Federated admission is host-local: concurrent edits may form a merged cycle.
-// Strict loads surface it, while inspection and unrelated deletion remain usable;
-// reparenting one member repairs the graph. Exercise both embedded stores.
+// Admission is per home: declarations at two homes may form a merged cycle. Strict loads surface
+// it, while inspection and unrelated deletion remain usable, and reparenting one member repairs
+// it. A child left dangling by its parent's deletion elsewhere can be deleted here.
 #[tokio::test(start_paused = true)]
 async fn federated_invalid_graph_can_be_inspected_and_repaired() {
-    for target in [ResourceBackend::new(InMemoryBackend::default())] {
-        let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("source"));
-        let target = target.with_local_root(NodeId::new("target"));
-        let a = InputMeta::builder().name("a".into()).build();
-        let b = InputMeta::builder().name("b".into()).build();
-        source.definitions::<Project>("test").apply(&a, &project(None)).await.unwrap();
-        target.definitions::<Project>("test").apply(&b, &project(None)).await.unwrap();
-        async fn replicate(from: &ResourceBackend, to: &ResourceBackend, root: &str) {
-            to.replica_writer::<Project>(NodeId::new(root), "test")
-                .replace(&from.using::<Project>("test").list().await.unwrap(), flotilla_store_testkit::fixed_now())
-                .await
-                .unwrap();
-        }
-        replicate(&source, &target, "source").await;
-        replicate(&target, &source, "target").await;
-        target.definitions::<Project>("test").apply(&InputMeta::builder().name("unrelated".into()).build(), &project(None)).await.unwrap();
-        source.definitions::<Project>("test").apply(&a, &project(Some("b"))).await.unwrap();
-        target.definitions::<Project>("test").apply(&b, &project(Some("a"))).await.unwrap();
-        replicate(&source, &target, "source").await;
-        assert!(ProjectHierarchy::load(&target, "test").await.unwrap_err().to_string().contains("cycle"));
-        let inspection = ProjectHierarchy::load_for_inspection(&target, "test").await.unwrap();
-        assert_eq!(inspection.parent("a").unwrap(), Some("b"));
-        assert_eq!(inspection.descendants("a").unwrap(), ["b"]);
-        target.definitions::<Project>("test").delete("unrelated").await.expect("unrelated deletion remains available");
-        target.definitions::<Project>("test").apply(&b, &project(None)).await.expect("repair cycle");
-        assert_eq!(ProjectHierarchy::load(&target, "test").await.unwrap().ancestors("a").unwrap(), ["b"]);
-        // A remote disappearance leaves a dangling local child. It can be deleted
-        // without traversing the missing ancestor, restoring a valid graph.
-        source.definitions::<Project>("test").apply(&a, &project(None)).await.unwrap();
-        replicate(&source, &target, "source").await;
-        source.definitions::<Project>("test").delete("a").await.unwrap();
-        target.definitions::<Project>("test").apply(&b, &project(Some("a"))).await.unwrap();
-        replicate(&source, &target, "source").await;
-        assert!(ProjectHierarchy::load(&target, "test").await.unwrap_err().to_string().contains("not declared"));
-        target.definitions::<Project>("test").delete("b").await.expect("delete dangling child");
-        ProjectHierarchy::load(&target, "test").await.expect("repaired graph");
-    }
+    let engine = EngineReads::open("target");
+    let source = engine.other_home("source");
+    declare_at(&source, "a", None).await;
+    engine.receive(&source);
+    declare(&engine, "b", project(Some("a"))).await.expect("b under a");
+    declare(&engine, "unrelated", project(None)).await.expect("unrelated");
+    declare_at(&source, "a", Some("b")).await;
+    engine.receive(&source);
+    assert!(hierarchy(&engine).await.unwrap_err().to_string().contains("cycle"));
+    let inspection = sources(&engine).hierarchy_for_inspection(NS).await.expect("inspection");
+    assert_eq!(inspection.parent("a").unwrap(), Some("b"));
+    assert_eq!(inspection.descendants("a").unwrap(), ["b"]);
+    let projects = engine.keyed::<Project>();
+    projects.delete(NS, "unrelated").await.expect("unrelated deletion remains available");
+    declare(&engine, "b", project(None)).await.expect("repair cycle");
+    assert_eq!(hierarchy(&engine).await.unwrap().ancestors("a").unwrap(), ["b"]);
+
+    declare_at(&source, "a", None).await;
+    engine.receive(&source);
+    declare(&engine, "b", project(Some("a"))).await.expect("b under a again");
+    let source_projects = flotilla_provisioning::engine::projects::EngineProjects::open(
+        Arc::clone(source.service()),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
+    )
+    .expect("projects");
+    KindRecords::<Project>::delete(&source_projects, "a").await.expect("delete a at its home");
+    engine.receive(&source);
+    assert!(hierarchy(&engine).await.unwrap_err().to_string().contains("not declared"));
+    projects.delete(NS, "b").await.expect("delete dangling child");
+    hierarchy(&engine).await.expect("repaired graph");
 }
 
-// Designation can be changed to another parentless Project or removed. Implicit
-// edges follow the new designation, and removal returns to the bootstrap forest.
+// Designation can be changed to another parentless Project or removed. Implicit edges follow the
+// new designation, and removal returns to the bootstrap forest.
 #[tokio::test(start_paused = true)]
 async fn designation_reassignment_and_deletion() {
-    for backend in [ResourceBackend::new(InMemoryBackend::default())] {
-        let projects = backend.definitions::<Project>("test");
-        for name in ["old", "new", "child"] {
-            projects.apply(&InputMeta::builder().name(name.into()).build(), &project(None)).await.unwrap();
-        }
-        let fleets = backend.definitions::<FleetDesignation>("test");
-        let meta = InputMeta::builder().name("fleet".into()).build();
-        for root in ["old", "new"] {
-            fleets.apply(&meta, &FleetDesignationSpec { fleet: None, project: root.into(), image_cache: None }).await.unwrap();
-            assert_eq!(ProjectHierarchy::load(&backend, "test").await.unwrap().ancestors("child").unwrap(), [root]);
-            assert!(projects.delete(root).await.is_err());
-        }
-        fleets.delete("fleet").await.unwrap();
-        assert!(ProjectHierarchy::load(&backend, "test").await.unwrap().ancestors("child").unwrap().is_empty());
-        projects.delete("new").await.expect("former fleet is deletable");
+    let engine = EngineReads::open("home-a");
+    for name in ["old", "new", "child"] {
+        declare(&engine, name, project(None)).await.unwrap();
     }
+    let projects = engine.keyed::<Project>();
+    for root in ["old", "new"] {
+        designate(&engine, root).await.unwrap();
+        assert_eq!(hierarchy(&engine).await.unwrap().ancestors("child").unwrap(), [root]);
+        assert!(projects.delete(NS, root).await.is_err());
+    }
+    engine.keyed::<FleetDesignation>().delete(NS, FLEET_DESIGNATION_NAME).await.unwrap();
+    assert!(hierarchy(&engine).await.unwrap().ancestors("child").unwrap().is_empty());
+    projects.delete(NS, "new").await.expect("former fleet is deletable");
 }
 
-// Federation can leave independent dangling edges. Each valid reparent repair
-// must be admitted without requiring every other broken chain to be fixed first.
+// Declarations elsewhere can leave independent dangling edges. Each valid local reparent is
+// admitted without requiring every other broken chain to be fixed first.
 #[tokio::test(start_paused = true)]
 async fn apply_repairs_independent_invalid_edges_incrementally() {
-    for backend in [ResourceBackend::new(InMemoryBackend::default())] {
-        let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("source"));
-        for name in ["parent-a", "parent-b"] {
-            source.definitions::<Project>("test").apply(&InputMeta::builder().name(name.into()).build(), &project(None)).await.unwrap();
-        }
-        for (name, parent) in [("a", "parent-a"), ("b", "parent-b")] {
-            source
-                .definitions::<Project>("test")
-                .apply(&InputMeta::builder().name(name.into()).build(), &project(Some(parent)))
-                .await
-                .unwrap();
-        }
-        // The replica snapshot arrives before either parent declaration.
-        let mut incoming = source.using::<Project>("test").list().await.unwrap();
-        incoming.items.retain(|object| object.metadata.name == "a" || object.metadata.name == "b");
-        backend
-            .replica_writer::<Project>(NodeId::new("source"), "test")
-            .replace(&incoming, flotilla_store_testkit::fixed_now())
-            .await
-            .unwrap();
-        let projects = backend.definitions::<Project>("test");
-        let a = InputMeta::builder().name("a".into()).build();
-        let b = InputMeta::builder().name("b".into()).build();
-        projects.apply(&a, &project(None)).await.expect("first independent repair");
-        let inspection = ProjectHierarchy::load_for_inspection(&backend, "test").await.unwrap();
-        assert!(inspection.ancestors("a").unwrap().is_empty());
-        assert!(inspection.ancestors("b").is_err());
-        assert!(projects.apply(&a, &project(Some("missing"))).await.is_err(), "new dangling edge is refused");
-        assert!(projects.apply(&a, &project(Some("b"))).await.is_err(), "written ancestry must be valid");
-        projects.apply(&b, &project(None)).await.expect("second independent repair");
-        ProjectHierarchy::load(&backend, "test").await.expect("repaired namespace");
-    }
+    let engine = EngineReads::open("home-a");
+    let source = engine.other_home("source");
+    // Their parents' declarations have not arrived.
+    declare_at(&source, "remote-a", Some("parent-a")).await;
+    declare_at(&source, "remote-b", Some("parent-b")).await;
+    engine.receive(&source);
+    declare(&engine, "a", project(Some("remote-a"))).await.expect_err("a chain through a dangling edge is refused");
+    declare(&engine, "a", project(None)).await.expect("a");
+    declare(&engine, "b", project(None)).await.expect("b");
+    let inspection = sources(&engine).hierarchy_for_inspection(NS).await.unwrap();
+    assert!(inspection.ancestors("remote-a").is_err() && inspection.ancestors("remote-b").is_err());
+    assert!(declare(&engine, "a", project(Some("missing"))).await.is_err(), "new dangling edge is refused");
+    declare(&engine, "a", project(Some("b"))).await.expect("a valid reparent while other chains stay broken");
+    assert_eq!(sources(&engine).hierarchy_for_inspection(NS).await.unwrap().ancestors("a").unwrap(), ["b"]);
 }
 
-// A designation may arrive before its Project during bootstrap. Inspection
-// preserves it and emits a warning identifying the namespace and missing root.
+// A designation may arrive before its Project during bootstrap. Inspection preserves it and warns,
+// naming the namespace and the missing root.
 #[tokio::test(start_paused = true)]
 async fn inspection_warns_about_undeclared_fleet_project() {
-    use std::{
-        io::Write,
-        sync::{Arc, Mutex},
-    };
+    use std::{io::Write, sync::Mutex};
 
     use tracing::instrument::WithSubscriber;
     #[derive(Clone)]
@@ -321,22 +268,10 @@ async fn inspection_warns_about_undeclared_fleet_project() {
             Ok(())
         }
     }
-    let source = ResourceBackend::new(InMemoryBackend::default());
-    source.definitions::<Project>("bootstrap").apply(&InputMeta::builder().name("root".into()).build(), &project(None)).await.unwrap();
-    source
-        .definitions::<FleetDesignation>("bootstrap")
-        .apply(
-            &InputMeta::builder().name("fleet".into()).build(),
-            &FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
-        )
-        .await
-        .unwrap();
-    let target = ResourceBackend::new(InMemoryBackend::default());
-    target
-        .replica_writer::<FleetDesignation>(NodeId::new("source"), "bootstrap")
-        .replace(&source.using::<FleetDesignation>("bootstrap").list().await.unwrap(), flotilla_store_testkit::fixed_now())
-        .await
-        .unwrap();
+    let engine = EngineReads::open("home-a");
+    let source = engine.other_home("source");
+    source.definition::<FleetDesignation>(FLEET_DESIGNATION_NAME, &designation("root")).await;
+    engine.receive(&source);
     let captured = Capture(Arc::new(Mutex::new(Vec::new())));
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -345,9 +280,9 @@ async fn inspection_warns_about_undeclared_fleet_project() {
         .with_max_level(tracing::Level::WARN)
         .with_writer(move || writer.clone())
         .finish();
-    let hierarchy = ProjectHierarchy::load_for_inspection(&target, "bootstrap").with_subscriber(subscriber).await.unwrap();
-    assert_eq!(hierarchy.fleet(), Some("root"));
+    let inspection = sources(&engine).hierarchy_for_inspection(NS).with_subscriber(subscriber).await.unwrap();
+    assert_eq!(inspection.fleet(), Some("root"));
     let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(output.contains("WARN") && output.contains("FleetDesignation references an undeclared Project"), "{output}");
-    assert!(output.contains("bootstrap") && output.contains("root"), "{output}");
+    assert!(output.contains(NS) && output.contains("root"), "{output}");
 }

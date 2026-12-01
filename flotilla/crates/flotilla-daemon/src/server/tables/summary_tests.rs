@@ -4,7 +4,6 @@
 //! read with the `scope` and the `where` clauses that do not mention only that field. Generated
 //! clauses know which fields they mention, apart from the server's walk of the parsed condition.
 use super::{compare, Message, Row, DISTINCT};
-use crate::server::http::reads_over;
 use flotilla_protocol::table::ValueCount;
 use hegel::generators as gs;
 use serde_json::Value;
@@ -174,9 +173,9 @@ mod sources {
         super::{live, page, DerivedSet, Live, Query, TableSource, PROGRESS},
         *,
     };
+    use flotilla_read_surface::ResourceReads;
     use flotilla_resources::{access_delivery::access_key, AccessDelivery, AccessDeliverySpec, InputMeta};
     use flotilla_schema::{ColumnType, Layout};
-    use flotilla_store::ResourceBackend;
     use futures::{stream::BoxStream, FutureExt, StreamExt};
     use std::{collections::VecDeque, sync::Arc};
 
@@ -404,7 +403,7 @@ mod sources {
 
     /// An engine home serving AccessDelivery from a decided store in `test`, and its table; the
     /// directory holds the store.
-    fn resource_source() -> (tempfile::TempDir, ResourceBackend, TableSource) {
+    fn resource_source() -> (tempfile::TempDir, ResourceReads, TableSource) {
         use flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries;
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(
@@ -415,12 +414,12 @@ mod sources {
             )
             .unwrap(),
         );
-        let backend = flotilla_store_memory::engine_home_backend();
-        backend.serve_engine_in("test");
+        let reads = ResourceReads::new();
+        reads.serve_in("test");
         let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
-        backend.install_engine_records(Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), clock).unwrap()));
+        flotilla_provisioning_testkit::serve(&reads, Arc::new(EngineAccessDeliveries::open(Arc::clone(&service), clock).unwrap()));
         let source = TableSource::Resource {
-            reads: reads_over(&backend),
+            reads: reads.clone(),
             kind: "AccessDelivery",
             name: "accessdeliveries".into(),
             service,
@@ -428,13 +427,13 @@ mod sources {
             run: "test".into(),
             subject: None,
         };
-        (directory, backend, source)
+        (directory, reads, source)
     }
 
     /// Writes `name` with `sample`'s group as its convoy (none for the empty group) and its number
     /// in its place; its phase has no field to land in.
-    async fn write_delivery(backend: &ResourceBackend, name: &str, sample: Sample) {
-        let deliveries = backend.using::<AccessDelivery>("test");
+    async fn write_delivery(reads: &ResourceReads, name: &str, sample: Sample) {
+        let deliveries = reads.keyed::<AccessDelivery>();
         let meta = InputMeta::builder().name(name.into()).build();
         let spec = AccessDeliverySpec {
             access: access_key("flotilla", GROUPS[sample.group], "implement", "coder"),
@@ -444,9 +443,9 @@ mod sources {
             needs: BTreeMap::new(),
             retry: None,
         };
-        match deliveries.get(name).await {
-            Ok(current) => drop(deliveries.update(&meta, &current.metadata.resource_version, &spec).await.unwrap()),
-            Err(_) => drop(deliveries.create(&meta, &spec).await.unwrap()),
+        match deliveries.get("test", name).await {
+            Ok(current) => drop(deliveries.update("test", &meta, &current.metadata.resource_version, spec).await.unwrap()),
+            Err(_) => drop(deliveries.create("test", &meta, spec).await.unwrap()),
         }
     }
 
@@ -456,18 +455,18 @@ mod sources {
         let (scope, wheres) = (clauses(&tc, RESOURCE_FIELDS, 2), clauses(&tc, RESOURCE_FIELDS, 3));
         let writes = ops(&tc);
         runtime().block_on(async move {
-            let (_directory, backend, source) = resource_source();
+            let (_directory, reads, source) = resource_source();
             let mut names = Names::default();
             for sample in initial {
-                write_delivery(&backend, &names.fresh(), sample).await;
+                write_delivery(&reads, &names.fresh(), sample).await;
             }
             let base = [("namespace".to_owned(), "test".to_owned())];
             contract(&source, &base, &scope, &wheres, RESOURCE_VALUES, writes, |op| {
-                let (backend, (name, sample)) = (backend.clone(), names.target(op));
+                let (reads, (name, sample)) = (reads.clone(), names.target(op));
                 async move {
                     match sample {
-                        Some(sample) => write_delivery(&backend, &name, sample).await,
-                        None => backend.using::<AccessDelivery>("test").delete(&name).await.unwrap(),
+                        Some(sample) => write_delivery(&reads, &name, sample).await,
+                        None => drop(reads.keyed::<AccessDelivery>().delete("test", &name).await.unwrap()),
                     }
                 }
             })
@@ -544,11 +543,11 @@ mod sources {
     // watch's list stays a fresh read's.
     #[tokio::test(start_paused = true)]
     async fn values_hold_the_hundred_most_frequent_through_deltas() {
-        let (_directory, backend, source) = resource_source();
+        let (_directory, reads, source) = resource_source();
         // Every name is distinct; group `b` is the most frequent label and `a` the next.
         for index in 0..105 {
             let group = if index < 3 { 0 } else { 1 };
-            write_delivery(&backend, &format!("n{index:03}"), Sample { phase: 0, group, number: 1 }).await;
+            write_delivery(&reads, &format!("n{index:03}"), Sample { phase: 0, group, number: 1 }).await;
         }
         let summary = summarised(&params(&[("namespace".to_owned(), "test".to_owned())], [], []), &["metadata.name", "metadata.labels"]);
         let first = read(&source, summary.clone()).await;
@@ -581,7 +580,7 @@ mod sources {
         while let Some(Some(message)) = stream.next().now_or_never() {
             mirror.apply(&message);
         }
-        backend.using::<AccessDelivery>("test").delete("n000").await.unwrap();
+        drop(reads.keyed::<AccessDelivery>().delete("test", "n000").await.unwrap());
         signal.unbounded_send(()).unwrap();
         let mut deltas = Vec::new();
         deltas.push(stream.next().await.unwrap());

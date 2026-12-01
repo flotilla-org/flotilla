@@ -138,15 +138,16 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let repo_url = format!("file://{}", source.path().display());
     let repository_spec = RepositorySpec::remote(&repo_url).expect("test repository spec");
-    flotilla_store::ensure_repository(&kiwi.resource_backend().using::<Repository>(NAMESPACE), &repository_spec.key(), &repository_spec)
+    flotilla_store::ensure_repository(&*kiwi.resource_reads().keyed::<Repository>(), NAMESPACE, &repository_spec.key(), &repository_spec)
         .await
         .expect("repository create should succeed");
     // A file remote has no forge to name its default branch: the project names it.
-    kiwi.resource_backend()
-        .definitions::<flotilla_resources::Project>(NAMESPACE)
+    kiwi.resource_reads()
+        .keyed::<flotilla_resources::Project>()
         .create(
+            NAMESPACE,
             &empty_meta("remote-placement"),
-            &flotilla_resources::ProjectSpec::builder()
+            flotilla_resources::ProjectSpec::builder()
                 .display_name("Remote placement".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder()
                     .repo(repository_spec.key())
@@ -157,11 +158,12 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .await
         .expect("create project");
     let workflow_name = if docker { "remote-docker" } else { "remote-host-direct" };
-    kiwi.resource_backend()
-        .using::<WorkflowTemplate>(NAMESPACE)
+    kiwi.resource_reads()
+        .keyed::<WorkflowTemplate>()
         .create(
+            NAMESPACE,
             &empty_meta(workflow_name),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .exit(flotilla_resources::ExitDeclaration::standard_table())
                 .inputs(Vec::new())
                 .vessels(vec![VesselRequirement::builder()
@@ -186,9 +188,9 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
             FulfilmentRealisation::HostDirect
         })
         .build();
-    kiwi.resource_backend()
-        .using::<FulfilmentKind>(NAMESPACE)
-        .create(&empty_meta(policy_name), &kind)
+    kiwi.resource_reads()
+        .keyed::<FulfilmentKind>()
+        .create(NAMESPACE, &empty_meta(policy_name), kind)
         .await
         .expect("create remote fulfilment kind");
     // The kind is a decided record homed at kiwi: it reaches feta as kiwi's log does.
@@ -220,25 +222,25 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .await
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
-    let convoy_name = convoy_record_name(&kiwi.resource_backend(), "remote-placement").await;
+    let convoy_name = convoy_record_name(&kiwi.resource_reads(), "remote-placement").await;
     assert_eq!(created, created_launch("remote-placement", &convoy_name));
-    let convoys = kiwi.resource_backend().using::<Convoy>(NAMESPACE);
+    let convoys = kiwi.resource_reads().listed::<Convoy>();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let running = convoys.get(&convoy_name).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
+        let running = convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
             status.phase == ConvoyPhase::Active && status.work.get("work").is_some_and(|work| work.phase == WorkPhase::Running)
         });
         if running {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
-            let kiwi_convoy = convoys.get(&convoy_name).await.expect("kiwi Convoy");
-            let kiwi_vessels = kiwi.resource_backend().using::<Vessel>(NAMESPACE).list().await.expect("kiwi Vessels");
-            let feta_vessels = feta.resource_backend().using::<Vessel>(NAMESPACE).list().await.expect("feta Vessels");
-            let feta_clones = feta.resource_backend().using::<Clone>(NAMESPACE).list().await.expect("feta Clones");
+            let kiwi_convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("kiwi Convoy");
+            let kiwi_vessels = kiwi.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("kiwi Vessels");
+            let feta_vessels = feta.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("feta Vessels");
+            let feta_clones = feta.resource_reads().listed::<Clone>().local(NAMESPACE).await.expect("feta Clones");
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
-            let feta_terminals = feta.resource_backend().using::<TerminalSession>(NAMESPACE).list().await.expect("feta TerminalSessions");
+            let feta_terminals = feta.resource_reads().listed::<TerminalSession>().local(NAMESPACE).await.expect("feta TerminalSessions");
             let feta_environments = feta.lifecycle_reads().environments().and_then(|environments| environments.live());
             panic!(
                 "remote placement did not reach Running: convoy={kiwi_convoy:?} kiwi_vessels={kiwi_vessels:?} \
@@ -258,7 +260,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .into_iter()
         .find(|launch| !launch.ended())
         .expect("feta's launch of the work");
-    let actuator = feta.resource_backend().using::<Vessel>(NAMESPACE).get(&feta_launch.name).await.expect("feta actuator Vessel");
+    let actuator = feta.resource_reads().keyed::<Vessel>().get(NAMESPACE, &feta_launch.name).await.expect("feta actuator Vessel");
     assert_eq!(actuator.status.as_ref().map(|status| status.phase), Some(flotilla_resources::VesselPhase::Ready));
     assert_eq!(actuator.metadata.annotations.get(ACTUATOR_HOST_REF_ANNOTATION).map(String::as_str), Some(feta_host_ref.as_str()));
     // The admitting side requests no launch of its own for remote work (#3108): it has no

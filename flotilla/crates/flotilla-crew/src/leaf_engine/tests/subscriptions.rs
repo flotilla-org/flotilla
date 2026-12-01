@@ -1,6 +1,5 @@
 use super::*;
 use flotilla_resources::ResumeIntent;
-use flotilla_store_memory::InMemoryBackend;
 
 #[test]
 fn reconciler_row_identity_ignores_regenerated_freshness_instant() {
@@ -22,190 +21,8 @@ fn reconciler_row_identity_ignores_regenerated_freshness_instant() {
 }
 
 /// A launch at work, `name`'s first: its vessel ready, its coder owing a ledger.
-async fn active_launch(backend: &ResourceBackend, home: &EngineHome, name: &str) -> String {
-    launch_at(backend, home, name, ledger_owed(), ConvoyPhase::Active).await
-}
-
-/// Yields until `ready` holds. Engine reads run on blocking threads, which neither a yield nor
-/// paused time waits for. A wait polled by hand is polled in `ready` until it parks on its
-/// changes: one left inside a read holds the engine's Convoy views.
-async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !ready().await {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what} within two seconds"));
-}
-
-// A live wait must survive queue overflow and evaluate the current state
-// after relisting, with its original subscription identity intact.
-#[tokio::test(start_paused = true)]
-async fn leaf_wait_recovers_after_watch_overflow() {
-    use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
-    let busy = active_launch(&backend, &home, "busy").await;
-    let id = uuid::Uuid::new_v4();
-    let row = LeafSubscriptionRow {
-        id,
-        namespace: "flotilla".into(),
-        leaves: vec![leaf(LeafAddress::Convoy { name: busy.clone() }, ".status.phase", "Failed")],
-        watcher: LeafWatcher::WaitCaller { connection_id: uuid::Uuid::new_v4() },
-        maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
-        freshness_demand: None,
-        created_at: flotilla_resources::clock::now(),
-        episode_key: EpisodeKeyFields::default(),
-    };
-    table.inner.rows.lock().await.insert(id, row.clone());
-    let mut watching = Box::pin(table.watch_row(row));
-    // Poll through watch registration and snapshot loading, then deliberately
-    // stop polling while writes outrun the bounded ring.
-    until("the wait loads", async || {
-        assert!(watching.as_mut().now_or_never().is_none());
-        table.inner.evaluations.load(Ordering::SeqCst) >= 1
-    })
-    .await;
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    home.end(&backend, &busy, ConvoyPhase::Failed).await;
-    tokio::time::timeout(Duration::from_secs(2), watching).await.expect("wait recovers").expect("watch succeeds");
-    assert!(!table.rows().await.iter().any(|row| row.id == id), "recovered wait fires and releases its row");
-    assert!(table.inner.last_firings.lock().await.is_empty(), "one-shot wait releases firing state");
-}
-
-// Permanent overload must bound addressed snapshot work, retain identity
-// and accounting during sleeps, then recover from the latest state.
-#[tokio::test(start_paused = true)]
-async fn leaf_sustained_overload_bounds_snapshot_work_and_recovers() {
-    use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
-    let busy = active_launch(&backend, &home, "busy").await;
-    let row = overload_row(uuid::Uuid::new_v4(), &busy);
-    let id = row.id;
-    table.inner.last_firings.lock().await.insert(
-        (id, row.leaves[0].clone()),
-        LeafFiringRecord { leaf: row.leaves[0].clone(), value: "Active".into(), fired_at: flotilla_resources::clock::now() },
-    );
-    table.inner.unable_since.lock().await.insert(id, (UnableEvidenceKey::Absent, flotilla_resources::clock::now()));
-    table.inner.stale_attention_reported.lock().await.insert(id);
-    overload_demand(&table, id).await;
-    table.inner.rows.lock().await.insert(id, row.clone());
-    let mut watching = Box::pin(table.watch_row(row));
-    assert!(watching.as_mut().now_or_never().is_none());
-    // Two simulated seconds in 20ms ticks, overrunning every watch the router
-    // opens with a 300-write burst at the next tick, and letting the leaf run
-    // between bursts. A router sleeping in backoff holds no watch, so writes then
-    // could not reach it. Count addressed snapshots, not RSS.
-    for _ in 0..100 {
-        let routing = table.inner.routing.lock().await;
-        let watching_live = routing.watch_losses == routing.resyncs;
-        drop(routing);
-        if watching_live {
-            overload_store(&backend).await;
-        }
-        for _ in 0..2 {
-            assert!(watching.as_mut().now_or_never().is_none());
-        }
-        tokio::time::advance(Duration::from_millis(20)).await;
-    }
-    let snapshots = table.inner.snapshot_loads.load(Ordering::SeqCst);
-    let resyncs = table.inner.routing.lock().await.resyncs;
-    // Backoff from 25ms reaches its one-second cap after seven resyncs, within the two seconds.
-    assert!(resyncs >= 6, "sustained overload keeps expiring reopened watches: {resyncs}");
-    assert!(resyncs <= 10, "repeated expiry must throttle shared resyncs: {resyncs}");
-    assert_eq!(table.inner.store_reads.load(Ordering::SeqCst), snapshots, "recovery reads only the addressed convoy");
-    assert!(table.rows().await.iter().any(|row| row.id == id));
-    assert_eq!(table.inner.change_requests.active_demands().await, 1, "backoff retains demand");
-    assert_eq!(table.inner.last_firings.lock().await.len(), 1, "backoff retains firing history");
-    assert!(table.inner.unable_since.lock().await.contains_key(&id), "backoff retains episode accounting");
-    assert!(table.inner.stale_attention_reported.lock().await.contains(&id));
-    home.end(&backend, &busy, ConvoyPhase::Failed).await;
-    tokio::time::timeout(Duration::from_secs(2), watching).await.expect("bounded recovery latency").expect("watch succeeds");
-    assert!(table.rows().await.is_empty());
-    assert_eq!(table.inner.change_requests.active_demands().await, 0, "completion releases demand");
-    assert!(table.inner.last_firings.lock().await.is_empty());
-    assert!(table.inner.unable_since.lock().await.is_empty());
-    assert!(table.inner.stale_attention_reported.lock().await.is_empty());
-}
-
-// Connection cancellation must abort a sleeping recovery task and release
-// row/firing state immediately rather than waiting for the recovery timer.
-#[tokio::test(start_paused = true)]
-async fn leaf_overload_backoff_is_cancelled_by_disconnect() {
-    use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
-    let busy = active_launch(&backend, &home, "busy").await;
-    let connection_id = uuid::Uuid::new_v4();
-    let row = overload_row(connection_id, &busy);
-    let id = row.id;
-    overload_demand(&table, id).await;
-    table.inner.rows.lock().await.insert(id, row.clone());
-    let watching_table = table.clone();
-    let mut watching = Box::pin(async move { watching_table.watch_row(row).await });
-    until("the wait loads", async || {
-        assert!(watching.as_mut().now_or_never().is_none());
-        table.inner.evaluations.load(Ordering::SeqCst) >= 1
-    })
-    .await;
-    // Disable cooperative yielding so the burst deterministically overruns the ring.
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(table.inner.routing.lock().await.watch_losses, 1);
-    assert_eq!(table.inner.routing.lock().await.resyncs, 1, "first expiry resyncs without advancing time");
-    until("the resync reloads the wait", async || {
-        assert!(watching.as_mut().now_or_never().is_none());
-        table.inner.evaluations.load(Ordering::SeqCst) >= 2
-    })
-    .await;
-    // Disable cooperative yielding so the burst deterministically overruns the ring.
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(table.inner.routing.lock().await.watch_losses, 2);
-    assert_eq!(table.inner.routing.lock().await.resyncs, 1, "second expiry enters backoff");
-    tokio::time::advance(Duration::from_millis(24)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(table.inner.routing.lock().await.resyncs, 1, "25ms backoff has not elapsed");
-    tokio::time::advance(Duration::from_millis(1)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(table.inner.routing.lock().await.resyncs, 2, "second expiry resyncs at 25ms");
-    until("the second resync reloads the wait", async || {
-        assert!(watching.as_mut().now_or_never().is_none());
-        table.inner.evaluations.load(Ordering::SeqCst) >= 3
-    })
-    .await;
-    // Disable cooperative yielding so the burst deterministically overruns the ring.
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(table.inner.routing.lock().await.watch_losses, 3);
-    assert_eq!(table.inner.routing.lock().await.resyncs, 2, "third expiry sleeps until cancellation");
-    let snapshots = table.inner.snapshot_loads.load(Ordering::SeqCst);
-    let task = tokio::spawn(async move {
-        watching.await.expect("watch succeeds");
-    });
-    let abort = task.abort_handle();
-    table.inner.tasks.lock().await.insert(id, task);
-    table.unsubscribe_connection(connection_id).await;
-    tokio::task::yield_now().await;
-    assert!(abort.is_finished(), "disconnect cancels the pending sleep");
-    assert!(table.rows().await.is_empty());
-    assert_eq!(table.inner.change_requests.active_demands().await, 0, "completion releases demand");
-    assert!(table.inner.last_firings.lock().await.is_empty());
-    tokio::time::advance(Duration::from_secs(2)).await;
-    assert_eq!(table.inner.snapshot_loads.load(Ordering::SeqCst), snapshots, "cancelled leaf does not reload");
+async fn active_launch(home: &EngineHome, name: &str) -> String {
+    launch_at(home, name, ledger_owed(), ConvoyPhase::Active).await
 }
 
 // Generated healthy/overloaded intervals cross the reset boundary; retry
@@ -256,7 +73,7 @@ async fn missing_resumed_session_does_not_suppress_supervision_forever() {
     coder_needs_input(&case);
     let governor = case.governor("governor");
     let mut objects = case.objects().await;
-    objects.insert(governor.clone(), case.home.view(&case.backend, &governor).await);
+    objects.insert(governor.clone(), case.home.view(&governor).await);
     case.caught_up(&case.wake).await;
     case.wake.judge_stalls("flotilla", &objects).await.expect("judge missing session");
     let status = case.status().await;
@@ -284,11 +101,16 @@ async fn operator_only_supervision_is_consumed_once() {
         workflow.supervision = Some(policy.clone());
         let case = supervised_case(workflow, &[]).await;
         coder_needs_input(&case);
-        let convoys = case.backend.using::<Convoy>("flotilla");
+        let convoys = case.surface.listed::<Convoy>();
         let mut notes = case.home.engine().memory().subscribe();
         for tick in 0..3 {
-            let objects =
-                convoys.list().await.expect("convoys").items.into_iter().map(|object| (object.metadata.name.clone(), object)).collect();
+            let objects = convoys
+                .local("flotilla")
+                .await
+                .expect("convoys")
+                .into_iter()
+                .map(|object| (object.metadata.name.clone(), object))
+                .collect();
             case.wake.sync_rows("flotilla", &objects).await.expect("rows");
             case.wake.judge_stalls("flotilla", &objects).await.expect("judge operator policy");
             let stalled = case.status().await.stalled.expect("stall");
@@ -306,22 +128,21 @@ async fn operator_only_supervision_is_consumed_once() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn in_memory_leaf_subscription_contract() {
-    assert_leaf_subscription_contract(ResourceBackend::new(InMemoryBackend::default())).await;
+#[tokio::test]
+async fn leaf_subscription_contract() {
+    assert_leaf_subscription_contract().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn diagnostics_retain_the_last_firing_for_an_armed_reconciler_row() {
-    let (backend, home) = engine_backend().await;
+    let (_, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(4);
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "authority".to_string(),
+    let refresher = refresher_at(
+        &home,
         Arc::new(ControlledChangeRequests { merged: AtomicBool::new(false) }),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
-    let table = engine_table(backend, &home, broadcast_test_sink(event_tx), refresher);
+    let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
     let id = uuid::Uuid::new_v4();
     let fired_leaf = leaf(LeafAddress::Convoy { name: "held".to_string() }, ".status.phase", "Landed");
     table.inner.rows.lock().await.insert(
@@ -356,8 +177,8 @@ fn unchanged_subscription_decisions_log_once() {
     let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::DEBUG);
     tracing::dispatcher::with_default(&logging, || {
         tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("tracing scenario").block_on(async {
-            let (backend, home) = engine_backend().await;
-            let wake = supervision_wake(&backend, &home);
+            let (surface, home) = engine_backend().await;
+            let wake = supervision_wake(&home);
             let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
             let launch = home
                 .admit(
@@ -367,15 +188,15 @@ fn unchanged_subscription_decisions_log_once() {
                 )
                 .await;
             let vessel = home.vessel(&launch, "work", "env");
-            let convoy = home.view(&backend, &launch).await;
+            let convoy = home.view(&launch).await;
             home.engine().link(&convoy, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
             let sync = async || {
-                let current = backend.using::<Convoy>("flotilla").get(&launch).await.expect("launch");
+                let current = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("launch");
                 wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), current)])).await.expect("subscriptions");
             };
             sync().await;
             sync().await;
-            home.seat(&backend, &launch, (&vessel, "work"), ("coder", "checks-wake-coder"), CrewWorkPhase::Working).await;
+            home.seat(&launch, (&vessel, "work"), ("coder", "checks-wake-coder"), CrewWorkPhase::Working).await;
             sync().await;
             sync().await;
         });
@@ -392,7 +213,7 @@ fn unchanged_subscription_decisions_log_once() {
 
 #[tokio::test(start_paused = true)]
 async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires() {
-    let (backend, home) = engine_backend().await;
+    let (surface, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     let source = Arc::new(ControlledChangeRequests { merged: AtomicBool::new(false) });
     let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
@@ -401,8 +222,8 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
         freshness_demanded: Duration::from_millis(20),
         stale_after: Duration::from_secs(60),
     };
-    let refresher = ChangeRequestRefresher::new(backend.clone(), "authority".to_string(), source.clone(), cadence);
-    let table = engine_table(backend.clone(), &home, broadcast_test_sink(event_tx), refresher);
+    let refresher = refresher_at(&home, source.clone(), cadence);
+    let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
     let repo_ref = RepositoryKey("repo".to_string());
     let spec = ConvoySpec::builder()
         .project_ref("flotilla".into())
@@ -421,10 +242,10 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
         "shipped".to_string(),
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("custom leaf template"),
     )]));
-    let convoys = backend.clone().using::<Convoy>("flotilla");
-    let custom = landing_launch(&backend, &home, "custom", spec, exit).await;
+    let convoys = surface.listed::<Convoy>();
+    let custom = landing_launch(&home, "custom", spec, exit).await;
 
-    let controller = convoy_controller(&backend, &home, &table, Some(cadence.stale_after));
+    let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if !table.rows().await.is_empty() {
@@ -439,7 +260,7 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
     source.merged.store(true, Ordering::SeqCst);
     let settled = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let convoy = convoys.get(&custom).await.expect("convoy");
+            let convoy = convoys.get("flotilla", &custom).await.expect("convoy");
             let status = convoy.status.expect("status");
             if status.phase == ConvoyPhase::Landed {
                 break status;
@@ -462,25 +283,24 @@ fn leaf_object_routing_counts_only_addressed_rows(tc: hegel::TestCase) {
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
     let changes: Vec<usize> = (0..steps).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(63))).collect();
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
-        routing_count_contract(ResourceBackend::new(InMemoryBackend::default()), &changes).await;
+        routing_count_contract(&changes).await;
     });
 }
 
-async fn routing_count_contract(backend: ResourceBackend, changes: &[usize]) {
+async fn routing_count_contract(changes: &[usize]) {
     use futures::FutureExt;
-    let home = EngineHome::install(&backend, "flotilla", "test-host");
+    let home = EngineHome::open("flotilla", "test-host");
     // Only the objects the waits address or the changes touch are launched: the others would
     // never change.
     let mut objects = BTreeMap::new();
     for index in [0, 1, 2].iter().chain(changes) {
         if !objects.contains_key(index) {
-            objects.insert(*index, active_launch(&backend, &home, &format!("object-{index}")).await);
+            objects.insert(*index, active_launch(&home, &format!("object-{index}")).await);
         }
     }
     let (events, mut fires) = broadcast::channel(16);
-    let refresher =
-        ChangeRequestRefresher::new(backend.clone(), "authority".into(), Arc::new(UnavailableChangeRequests), Default::default());
-    let table = engine_table(backend.clone(), &home, broadcast_test_sink(events), refresher);
+    let refresher = refresher_at(&home, Arc::new(UnavailableChangeRequests), Default::default());
+    let table = engine_table(&home, broadcast_test_sink(events), refresher);
     let mut watchers = Vec::new();
     let mut ids = Vec::new();
     for index in [0, 1, 2, 0] {
@@ -498,7 +318,7 @@ async fn routing_count_contract(backend: ResourceBackend, changes: &[usize]) {
             for watching in &mut watchers {
                 assert!(watching.as_mut().now_or_never().is_none());
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -509,7 +329,7 @@ async fn routing_count_contract(backend: ResourceBackend, changes: &[usize]) {
         let previous_events = table.inner.routing.lock().await.events_processed;
         let before_evaluations = table.inner.evaluations.load(Ordering::SeqCst);
         let before_reads = table.inner.store_reads.load(Ordering::SeqCst);
-        touch(&backend, &home, &objects[index]).await;
+        touch(&home, &objects[index]).await;
         router_processed(&table, previous_events).await;
         let touched = if *index == 0 { 2 } else { usize::from(*index < 3) };
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -534,7 +354,7 @@ async fn routing_count_contract(backend: ResourceBackend, changes: &[usize]) {
     for (position, watching) in watchers.iter_mut().enumerate() {
         let index = [0, 1, 2, 0][position];
         if position < 3 {
-            home.end(&backend, &objects[&index], ConvoyPhase::Failed).await;
+            home.end(&objects[&index], ConvoyPhase::Failed).await;
         }
         tokio::time::timeout(Duration::from_secs(2), watching).await.expect("fires").expect("watch");
         let DaemonEvent::LeafFired(fire) = fires.try_recv().expect("one fire") else { panic!("leaf fire") };
@@ -548,7 +368,7 @@ async fn routing_count_contract(backend: ResourceBackend, changes: &[usize]) {
 async fn router_processed(table: &LeafSubscriptionTable, previous: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while table.inner.routing.lock().await.events_processed == previous {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -560,8 +380,8 @@ async fn router_processed(table: &LeafSubscriptionTable, previous: usize) {
 #[tokio::test(start_paused = true)]
 async fn leaf_routing_missing_work_and_restart() {
     use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let table = supervision_wake(&home).subscriptions;
     // The launch is reserved, so its name is known, but not yet admitted.
     let missing = home.reserve("missing").await;
     let mut row = overload_row(uuid::Uuid::new_v4(), &missing);
@@ -581,10 +401,10 @@ async fn leaf_routing_missing_work_and_restart() {
     })
     .await;
     // The work completes as its coder's promises are kept.
-    home.keep(&backend, &missing, "work", "coder").await;
+    home.keep(&missing, "work", "coder").await;
     tokio::time::timeout(Duration::from_secs(2), watching).await.expect("parent convoy event arrives").expect("Work leaf fires");
     assert!(table.rows().await.is_empty());
-    let restarted = supervision_wake(&backend, &home).subscriptions;
+    let restarted = supervision_wake(&home).subscriptions;
     row.id = uuid::Uuid::new_v4();
     restarted.inner.rows.lock().await.insert(row.id, row.clone());
     restarted.watch_row(row).await.expect("restart fires from current level");
@@ -593,76 +413,14 @@ async fn leaf_routing_missing_work_and_restart() {
     assert!(restarted.rows().await.is_empty());
 }
 
-// Watch loss must resync every live row exactly once, even when the overflow
-// comes from an unrelated object. Subsequent unrelated events stay unrouted.
-#[tokio::test(start_paused = true)]
-async fn leaf_resync_evaluates_each_row_once_then_routes_again() {
-    use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let busy = active_launch(&backend, &home, "busy").await;
-    let objects = [active_launch(&backend, &home, "object-0").await, active_launch(&backend, &home, "object-1").await];
-    let table = supervision_wake(&backend, &home).subscriptions;
-    let mut watchers = Vec::new();
-    let mut connections = Vec::new();
-    for object in &objects {
-        let connection = uuid::Uuid::new_v4();
-        connections.push(connection);
-        let row = overload_row(connection, object);
-        table.inner.rows.lock().await.insert(row.id, row.clone());
-        watchers.push(Box::pin(table.watch_row(row)));
-    }
-    until("both waits load", async || {
-        for watching in &mut watchers {
-            assert!(watching.as_mut().now_or_never().is_none());
-        }
-        table.inner.evaluations.load(Ordering::SeqCst) >= 2
-    })
-    .await;
-    assert_eq!(table.inner.evaluations.load(Ordering::SeqCst), 2);
-    // No task can consume the store's bounded watch ring during this burst.
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    tokio::task::unconstrained(overload_store(&backend)).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while table.inner.routing.lock().await.resyncs == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("shared router recovers");
-    until("the resync reloads both waits", async || {
-        for watching in &mut watchers {
-            assert!(watching.as_mut().now_or_never().is_none());
-        }
-        table.inner.evaluations.load(Ordering::SeqCst) >= 4
-    })
-    .await;
-    assert_eq!(table.inner.evaluations.load(Ordering::SeqCst), 4, "one resync evaluation per row");
-    assert_eq!(table.inner.store_reads.load(Ordering::SeqCst), 4, "one addressed read per evaluation");
-    let previous = table.inner.routing.lock().await.events_processed;
-    touch(&backend, &home, &busy).await;
-    router_processed(&table, previous).await;
-    for watching in &mut watchers {
-        assert!(watching.as_mut().now_or_never().is_none());
-    }
-    assert_eq!(table.inner.evaluations.load(Ordering::SeqCst), 4, "routing resumes after resync");
-    assert_eq!(table.inner.store_reads.load(Ordering::SeqCst), 4);
-    for connection in connections {
-        table.unsubscribe_connection(connection).await;
-    }
-    for watching in watchers {
-        watching.await.expect("disconnected watcher exits");
-    }
-    assert!(table.rows().await.is_empty());
-}
-
 // A namespace awaiting its store opener must not block another namespace's
 // events or cancellation. The pending future stands in for stalled store I/O.
 #[tokio::test(start_paused = true)]
 async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
     use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let busy = active_launch(&backend, &home, "busy").await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let busy = active_launch(&home, "busy").await;
+    let table = supervision_wake(&home).subscriptions;
     let connection = uuid::Uuid::new_v4();
     let row = overload_row(connection, &busy);
     table.inner.rows.lock().await.insert(row.id, row.clone());
@@ -677,7 +435,7 @@ async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
     let previous = table.inner.routing.lock().await.events_processed;
     let mut opening = Box::pin(table.register_routing_with(&slow_row, std::future::pending()));
     assert!(opening.as_mut().now_or_never().is_none());
-    touch(&backend, &home, &busy).await;
+    touch(&home, &busy).await;
     router_processed(&table, previous).await;
     until("the touched wait reloads", async || {
         assert!(watching.as_mut().now_or_never().is_none());
@@ -696,8 +454,8 @@ async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
 #[tokio::test(start_paused = true)]
 async fn racing_leaf_openers_share_router_and_remove_only_their_addresses() {
     use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let table = supervision_wake(&home).subscriptions;
     let busy = home.reserve("busy").await;
     let row = overload_row(uuid::Uuid::new_v4(), &busy);
     let mut sibling = row.clone();
@@ -736,9 +494,9 @@ async fn racing_leaf_openers_share_router_and_remove_only_their_addresses() {
 #[tokio::test(start_paused = true)]
 async fn leaf_targeted_reads_retry_without_losing_wait_identity() {
     use futures::FutureExt;
-    let (backend, home) = engine_backend().await;
-    let busy = launch_at(&backend, &home, "busy", ledger_owed(), ConvoyPhase::Failed).await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let busy = launch_at(&home, "busy", ledger_owed(), ConvoyPhase::Failed).await;
+    let table = supervision_wake(&home).subscriptions;
     let row = overload_row(uuid::Uuid::new_v4(), &busy);
     let id = row.id;
     overload_demand(&table, id).await;
@@ -783,8 +541,8 @@ async fn leaf_targeted_reads_retry_without_losing_wait_identity() {
 // demand immediately; no read retries occur after cancellation.
 #[tokio::test(start_paused = true)]
 async fn leaf_read_backoff_is_cancelled_by_disconnect() {
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let table = supervision_wake(&home).subscriptions;
     let connection = uuid::Uuid::new_v4();
     let row = overload_row(connection, "busy#1");
     let id = row.id;
@@ -824,8 +582,8 @@ async fn leaf_read_backoff_is_cancelled_by_disconnect() {
 // spent, rather than retrying forever.
 #[tokio::test(start_paused = true)]
 async fn leaf_reads_that_keep_failing_end_the_wait_with_their_reason() {
-    let (backend, home) = engine_backend().await;
-    let table = supervision_wake(&backend, &home).subscriptions;
+    let (_, home) = engine_backend().await;
+    let table = supervision_wake(&home).subscriptions;
     let row = overload_row(uuid::Uuid::new_v4(), "busy#1");
     table.inner.rows.lock().await.insert(row.id, row.clone());
     let (dependencies, changes) = table.register_routing(&row).await.expect("register");

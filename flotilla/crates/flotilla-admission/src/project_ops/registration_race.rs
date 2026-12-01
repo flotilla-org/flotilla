@@ -14,7 +14,7 @@ use flotilla_resources::{
     engine_records::{KindCode, KindRecords, LogPosition, Record, Since},
     Repository, RepositorySpec, RepositoryStatus,
 };
-use flotilla_store::{apply_status_patch, WeakResourceBackend};
+use flotilla_store::{apply_status_patch, kind_ports::KindKeyed};
 use futures::stream::BoxStream;
 
 #[derive(Debug, Clone, Copy)]
@@ -27,10 +27,10 @@ pub(crate) enum Contention {
 }
 
 /// The engine's Repository port, with the startup Repository controller racing registration.
-#[derive(Debug)]
 pub(crate) struct RacingRepositories {
     pub inner: Arc<dyn KindRecords<Repository>>,
-    pub backend: WeakResourceBackend,
+    /// The Repository records as the daemon serves them, which route back through this port.
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
     pub namespace: String,
     pub armed: Arc<AtomicBool>,
     pub discovered: DiscoveredCheckouts,
@@ -39,31 +39,30 @@ pub(crate) struct RacingRepositories {
     pub racing: AtomicBool,
 }
 
-impl flotilla_store::EnginePort for RacingRepositories {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<Repository>(self);
-    }
-
-    fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
-        vec![flotilla_resources::engine_records::KindPort::of::<Repository>(self.clone())]
+impl std::fmt::Debug for RacingRepositories {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RacingRepositories")
+            .field("inner", &self.inner)
+            .field("contention", &self.contention)
+            .finish_non_exhaustive()
     }
 }
 
 impl RacingRepositories {
-    /// One pass of the startup Repository controller over `name`, written through the backend.
+    /// One pass of the startup Repository controller over `name`, written through the served records.
     async fn controller_pass(&self, name: &str) -> Result<(), String> {
         self.racing.store(true, Ordering::SeqCst);
         let pass = async {
-            let backend = self.backend.upgrade().ok_or("the backend is gone")?;
-            let repositories = backend.using::<Repository>(&self.namespace);
-            let repository = repositories.get(name).await.map_err(|error| error.to_string())?;
+            let repositories = &*self.repositories;
+            let repository = repositories.get(&self.namespace, name).await.map_err(|error| error.to_string())?;
             let observer = flotilla_provisioning::reconcilers::RepositoryObserver::new(
                 self.discovered.clone(),
                 Arc::clone(crate::test_support::no_held_checkouts()),
             );
             let status = observer.observe(name, &repository.spec).await.map_err(|error| error.to_string())?;
             let patch = flotilla_resources::RepositoryStatusPatch::Replace(status);
-            apply_status_patch(&repositories, name, &patch).await.map(drop).map_err(|error| error.to_string())
+            apply_status_patch(repositories, &self.namespace, name, &patch).await.map(drop).map_err(|error| error.to_string())
         }
         .await;
         self.racing.store(false, Ordering::SeqCst);

@@ -14,7 +14,7 @@ use flotilla_resources::{
     address::artifact_slot_record_name, Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject, TerminalSession,
     TerminalSessionSource,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 
 use self::retention::Retention;
 use crate::blob_store::{BlobDigest, BlobStore, TieredBlobStore};
@@ -73,21 +73,20 @@ pub(crate) fn read_decision_ledger(path: &Path) -> Result<Vec<u8>, String> {
 /// Records, on each of this home's artifacts whose body is `digest` (every one not yet recorded
 /// uploaded, when none is named) and whose upload to the fleet landed, that it did.
 pub(crate) async fn record_uploaded(
-    backend: &ResourceBackend,
+    artifacts: &dyn KindListed<Artifact>,
     namespace: &str,
     blobs: &TieredBlobStore,
     digest: Option<&BlobDigest>,
 ) -> Result<(), String> {
-    let resolver = backend.using::<Artifact>(namespace);
-    let artifacts = resolver.list().await.map_err(|error| error.to_string())?;
-    for artifact in artifacts.items.into_iter().filter(|artifact| artifact.spec.uploaded.is_none()) {
+    let listed = artifacts.local(namespace).await.map_err(|error| error.to_string())?;
+    for artifact in listed.into_iter().filter(|artifact| artifact.spec.uploaded.is_none()) {
         let named = BlobDigest::parse(&artifact.spec.digest)?;
         if digest.is_some_and(|digest| *digest != named) || !blobs.uploaded(&named).await {
             continue;
         }
         let spec = ArtifactSpec { uploaded: Some(flotilla_resources::clock::now()), ..artifact.spec.clone() };
         let meta = InputMeta::builder().name(artifact.metadata.name.clone()).build();
-        match resolver.update(&meta, &artifact.metadata.resource_version, &spec).await {
+        match artifacts.update(namespace, &meta, &artifact.metadata.resource_version, spec).await {
             // Rewritten meanwhile: its writer saw the body uploaded, or a newer body is pending.
             Ok(_) | Err(ResourceError::Conflict { .. }) => {}
             Err(error) => return Err(format!("record artifact {} uploaded: {error}", artifact.metadata.name)),
@@ -98,7 +97,7 @@ pub(crate) async fn record_uploaded(
 
 /// Records each upload the fleet sync lands on the artifacts that name its body, until the blob
 /// store goes.
-pub(crate) async fn run_upload_records(backend: ResourceBackend, namespace: String, blobs: Arc<TieredBlobStore>) {
+pub(crate) async fn run_upload_records(artifacts: Arc<dyn KindListed<Artifact>>, namespace: String, blobs: Arc<TieredBlobStore>) {
     let mut uploaded = blobs.follow_uploaded();
     loop {
         let digest = match uploaded.recv().await {
@@ -107,14 +106,14 @@ pub(crate) async fn run_upload_records(backend: ResourceBackend, namespace: Stri
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
-        if let Err(error) = record_uploaded(&backend, &namespace, &blobs, digest.as_ref()).await {
+        if let Err(error) = record_uploaded(&*artifacts, &namespace, &blobs, digest.as_ref()).await {
             tracing::warn!(%error, "an artifact's upload could not be recorded");
         }
     }
 }
 
 pub struct SystemBriefArtifactWriter {
-    pub backend: ResourceBackend,
+    pub artifacts: Arc<dyn KindListed<Artifact>>,
     pub blobs: Arc<TieredBlobStore>,
     pub retention_days: u64,
 }
@@ -131,8 +130,7 @@ impl BriefArtifactWriter for SystemBriefArtifactWriter {
         charter_commit: Option<&str>,
     ) -> Result<String, String> {
         let name = artifact_slot_record_name(convoy, role, "brief", subject)?;
-        let resolver = self.backend.using::<Artifact>(namespace);
-        let prior = match resolver.get(&name).await {
+        let prior = match self.artifacts.get(namespace, &name).await {
             Ok(prior) => Some(prior),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
@@ -165,15 +163,15 @@ impl BriefArtifactWriter for SystemBriefArtifactWriter {
         // The spec's convoy is the artifact's owner.
         let meta = InputMeta::builder().name(name).build();
         let written = match prior {
-            Some(prior) => resolver.update(&meta, &prior.metadata.resource_version, &spec).await,
-            None => resolver.create(&meta, &spec).await,
+            Some(prior) => self.artifacts.update(namespace, &meta, &prior.metadata.resource_version, spec).await,
+            None => self.artifacts.create(namespace, &meta, spec).await,
         };
         if let Err(error) = written {
             self.blobs.unwritten(&digest);
             return Err(error.to_string());
         }
         // An upload that landed before the artifact was written told no one.
-        if let Err(error) = record_uploaded(&self.backend, namespace, &self.blobs, Some(&digest)).await {
+        if let Err(error) = record_uploaded(&*self.artifacts, namespace, &self.blobs, Some(&digest)).await {
             tracing::warn!(%error, "a brief's upload could not be recorded");
         }
         Ok(digest.as_str().to_string())
@@ -198,7 +196,9 @@ pub enum ArtifactBody {
 
 /// The daemon owns both the envelope write and every blob-store operation.
 pub struct ArtifactService<'a> {
-    pub backend: &'a ResourceBackend,
+    pub artifacts: &'a dyn KindListed<Artifact>,
+    /// Listed: a caller's session is found by its crew id, which no index answers.
+    pub terminals: &'a dyn KindListed<TerminalSession>,
     pub blobs: &'a dyn BlobStore,
     pub namespace: &'a str,
 }
@@ -212,8 +212,7 @@ impl ArtifactService<'_> {
     ) -> Result<ResourceObject<Artifact>, String> {
         let (name, spec) = self.prepare_put(caller, input, retention_days).await?;
         let written = async {
-            let resolver = self.backend.using::<Artifact>(self.namespace);
-            let prior = match resolver.get(&name).await {
+            let prior = match self.artifacts.get(self.namespace, &name).await {
                 Ok(prior) => Some(prior),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => return Err(error),
@@ -221,8 +220,8 @@ impl ArtifactService<'_> {
             // The spec's convoy is the artifact's owner.
             let meta = InputMeta::builder().name(name).build();
             match prior {
-                Some(prior) => resolver.update(&meta, &prior.metadata.resource_version, &spec).await,
-                None => resolver.create(&meta, &spec).await,
+                Some(prior) => self.artifacts.update(self.namespace, &meta, &prior.metadata.resource_version, spec.clone()).await,
+                None => self.artifacts.create(self.namespace, &meta, spec.clone()).await,
             }
         };
         self.written(&spec, written.await.map_err(|error| error.to_string()))
@@ -266,7 +265,7 @@ impl ArtifactService<'_> {
             }
         }
         let name = artifact_slot_record_name(&caller.convoy, &producer, &input.kind, &input.subject)?;
-        let prior = match self.backend.including_replicas::<Artifact>(self.namespace).get(&name).await {
+        let prior = match self.artifacts.get_read(self.namespace, &name).await {
             Ok(prior) => Some(prior.object),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
@@ -307,9 +306,8 @@ impl ArtifactService<'_> {
         if caller.namespace != self.namespace {
             return Err("crew namespace does not match daemon namespace".into());
         }
-        let sessions = self.backend.using::<TerminalSession>(self.namespace).list().await.map_err(|error| error.to_string())?;
+        let sessions = self.terminals.local(self.namespace).await.map_err(|error| error.to_string())?;
         let session = sessions
-            .items
             .iter()
             .find(|session| session.status.as_ref().and_then(|status| status.crew.as_ref()).is_some_and(|crew| crew.id == caller.crew_id))
             .ok_or_else(|| "calling process has no active crew session".to_string())?;
@@ -329,12 +327,10 @@ impl ArtifactService<'_> {
         subject: Option<&str>,
     ) -> Result<Vec<ResourceObject<Artifact>>, String> {
         let mut items = self
-            .backend
-            .including_replicas::<Artifact>(self.namespace)
-            .list()
+            .artifacts
+            .listed(self.namespace)
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .map(|item| item.object)
             .filter(|item| convoy.is_none_or(|value| item.spec.convoy == value))
@@ -361,12 +357,7 @@ impl ArtifactService<'_> {
         } else {
             let name = reference.strip_prefix("artifact/").unwrap_or(reference);
             let (namespace, name) = name.split_once('/').unwrap_or((self.namespace, name));
-            self.backend
-                .including_replicas::<Artifact>(namespace)
-                .get(name)
-                .await
-                .map(|item| Some(item.object))
-                .map_err(|error| error.to_string())
+            self.artifacts.get_read(namespace, name).await.map(|item| Some(item.object)).map_err(|error| error.to_string())
         }
     }
 
@@ -383,10 +374,10 @@ impl ArtifactService<'_> {
     /// What retention reads, from one listing of every home's artifacts; a blob's last reference
     /// going makes it collectable `grace` later.
     pub(crate) async fn retention(&self, grace: std::time::Duration) -> Result<Retention, String> {
-        let listed = self.backend.including_replicas::<Artifact>(self.namespace).list_replica_sources().await;
+        let listed = self.artifacts.sources(self.namespace).await;
         let mut retention = Retention::new(grace);
         let now = flotilla_resources::clock::now();
-        for item in listed.map_err(|error| error.to_string())?.items {
+        for item in listed.map_err(|error| error.to_string())? {
             retention.apply(ReadWatchEvent::Added(item), now);
         }
         Ok(retention)
@@ -395,9 +386,8 @@ impl ArtifactService<'_> {
     /// Deletes this home's artifacts `names`, each leaving `retention` as it goes. The first that
     /// fails stops it; the rest stay held.
     pub(crate) async fn delete(&self, retention: &mut Retention, names: impl IntoIterator<Item = String>) -> Result<(), String> {
-        let resolver = self.backend.using::<Artifact>(self.namespace);
         for name in names {
-            match resolver.delete(&name).await {
+            match self.artifacts.delete(self.namespace, &name).await.map(drop) {
                 Ok(()) | Err(ResourceError::NotFound { .. }) => retention.deleted(&name, flotilla_resources::clock::now()),
                 Err(error) => return Err(format!("delete artifact {name}: {error}")),
             }
@@ -410,9 +400,9 @@ impl ArtifactService<'_> {
 mod tests {
     use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
     use flotilla_protocol::CallerCrew;
-    use flotilla_provisioning_testkit::{EngineBackend, TerminalsFixture};
+    use flotilla_provisioning_testkit::{EngineReads, TerminalsFixture};
     use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts};
-    use flotilla_store::apply_resource_document;
+    use flotilla_store::kind_ports::ApplyMeta;
 
     use super::{ArtifactBody, *};
     use crate::blob_store::MemoryBlobStore;
@@ -427,7 +417,7 @@ mod tests {
         let remote_blobs = TieredBlobStore::new(remote_dir.path(), vec![("fleet".into(), fleet)]);
         let namespace = "flotilla";
         let home = EngineHome::open_in("home", namespace);
-        let backend = home.backend().clone();
+        let artifacts = home.reads().listed::<Artifact>();
         let launch = home
             .admit(
                 "convoy-cross-host",
@@ -436,13 +426,13 @@ mod tests {
             )
             .await;
         let convoy = launch.as_str();
-        let writer = SystemBriefArtifactWriter { backend: backend.clone(), blobs: Arc::clone(&home_blobs), retention_days: 3650 };
+        let writer = SystemBriefArtifactWriter { artifacts: Arc::clone(&artifacts), blobs: Arc::clone(&home_blobs), retention_days: 3650 };
         let body = b"# crew brief\nExact bytes survive another host.\n";
         let digest =
             writer.put_brief(namespace, convoy, "coder", convoy, body, Some("charter-revision")).await.expect("write admission brief");
-        let artifact = backend
-            .using::<Artifact>(namespace)
+        let artifact = artifacts
             .get(
+                namespace,
                 &flotilla_resources::address::record_name(
                     &flotilla_resources::address::artifact_address(convoy, "coder", "brief", convoy).expect("artifact address"),
                 )
@@ -457,7 +447,7 @@ mod tests {
         // The launch ends; its brief outlives it.
         let ended = home.convoy(convoy).await;
         home.convoys.path().abandon(&ended, "operator", "abandoned").await.expect("end the launch");
-        assert!(backend.using::<Artifact>(namespace).get(&artifact.metadata.name).await.is_ok());
+        assert!(artifacts.get(namespace, &artifact.metadata.name).await.is_ok());
         let fetched = remote_blobs.get(&BlobDigest::parse(&digest).expect("valid digest")).await.expect("fetch on remote host");
         assert_eq!(fetched.as_deref(), Some(body.as_slice()));
     }
@@ -471,19 +461,19 @@ mod tests {
         let blobs = Arc::new(TieredBlobStore::new(state.path(), vec![("fleet".into(), fleet)]));
         let namespace = "flotilla";
         let home = EngineHome::open_in("home", namespace);
-        let backend = home.backend().clone();
-        let records = tokio::spawn(run_upload_records(backend.clone(), namespace.into(), Arc::clone(&blobs)));
+        let artifacts = home.reads().listed::<Artifact>();
+        let records = tokio::spawn(run_upload_records(Arc::clone(&artifacts), namespace.into(), Arc::clone(&blobs)));
         tokio::task::yield_now().await;
-        let writer = SystemBriefArtifactWriter { backend: backend.clone(), blobs: Arc::clone(&blobs), retention_days: 30 };
+        let writer = SystemBriefArtifactWriter { artifacts: Arc::clone(&artifacts), blobs: Arc::clone(&blobs), retention_days: 30 };
         let uploaded = || async {
-            let artifacts = backend.using::<Artifact>(namespace).list().await.expect("artifacts").items;
+            let artifacts = artifacts.local(namespace).await.expect("artifacts");
             let [artifact] = artifacts.as_slice() else { panic!("one brief: {artifacts:?}") };
             artifact.spec.uploaded
         };
         writer.put_brief(namespace, "c1", "coder", "c1", b"# brief\n", None).await.expect("put");
         assert_eq!(uploaded().await, None, "not uploaded before the sync");
         blobs.sync_once().await.expect("sync to the fleet");
-        let mut changes = backend.including_replicas::<Artifact>(namespace).watch().await.expect("watch");
+        let mut changes = artifacts.watch(namespace).await.expect("watch");
         let recorded = async {
             while uploaded().await.is_none() {
                 futures::StreamExt::next(&mut changes).await.expect("an artifact change").expect("read");
@@ -545,7 +535,7 @@ mod tests {
     async fn artifact_contract() {
         let namespace = "flotilla";
         let home = EngineHome::open_in("home", namespace);
-        let backend = home.backend().clone();
+        let artifacts = home.reads().listed::<Artifact>();
         let launch = home
             .admit(
                 "demo",
@@ -560,7 +550,8 @@ mod tests {
         engine.terminals.ready(&crew, "crew-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
         let blobs = MemoryBlobStore::default();
         let retention = BTreeMap::from([("review-round".to_string(), 10)]);
-        let service = ArtifactService { backend: &backend, blobs: &blobs, namespace };
+        let terminals = home.reads().listed::<TerminalSession>();
+        let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: &blobs, namespace };
         // The crew as its session reads: its convoy is the launch its vessel serves.
         let caller = CallerCrew::builder()
             .namespace(namespace.to_string())
@@ -591,7 +582,7 @@ mod tests {
         assert_eq!(foreign_subject.spec.convoy, convoy);
         assert_eq!(foreign_subject.spec.subject, "other-convoy");
         assert!(service.list(Some("other-convoy"), None, None).await.unwrap().is_empty());
-        backend.using::<Artifact>(namespace).delete(&foreign_subject.metadata.name).await.unwrap();
+        artifacts.delete(namespace, &foreign_subject.metadata.name).await.unwrap();
         let first = service
             .put(&caller, input("head-1", BTreeMap::from([("disposition".into(), serde_json::json!("approve"))]), b"one"), &retention)
             .await
@@ -606,29 +597,30 @@ mod tests {
         let remote_home = EngineHome::open_in("remote", namespace);
         let (remote_name, remote_spec) =
             service.prepare_put(&caller, input("head-2", BTreeMap::new(), b"remote"), &retention).await.expect("prepare remote envelope");
-        apply_resource_document(
-            &remote_home,
-            namespace,
-            serde_json::json!({
-                "apiVersion": "flotilla.work/v1",
-                "kind": "Artifact",
-                "metadata": {"name": remote_name.clone()},
-                "spec": remote_spec,
-            }),
-        )
-        .await
-        .expect("apply envelope on convoy home");
-        assert!(matches!(backend.using::<Artifact>(namespace).get(&remote_name).await, Err(ResourceError::NotFound { .. })));
-        assert_eq!(remote_home.using::<Artifact>(namespace).get(&remote_name).await.expect("remote owns envelope").spec.producer, "coder");
+        remote_home
+            .reads()
+            .keyed::<Artifact>()
+            .apply(namespace, ApplyMeta::named(remote_name.clone()), remote_spec)
+            .await
+            .expect("apply envelope on convoy home");
+        assert!(matches!(artifacts.get(namespace, &remote_name).await, Err(ResourceError::NotFound { .. })));
+        assert_eq!(
+            remote_home.reads().keyed::<Artifact>().get(namespace, &remote_name).await.expect("remote owns envelope").spec.producer,
+            "coder"
+        );
         let mut spoofed = caller.clone();
         spoofed.role = "reviewer".into();
         assert!(service.put(&spoofed, input("head-1", BTreeMap::new(), b"spoof"), &retention).await.is_err());
 
-        let resolver = backend.using::<Artifact>(namespace);
         let mut expired = second.spec.clone();
         expired.expires_at = flotilla_resources::clock::now() - Duration::days(1);
-        resolver
-            .update(&InputMeta::builder().name(second.metadata.name.clone()).build(), &second.metadata.resource_version, &expired)
+        artifacts
+            .update(
+                namespace,
+                &InputMeta::builder().name(second.metadata.name.clone()).build(),
+                &second.metadata.resource_version,
+                expired.clone(),
+            )
             .await
             .expect("expire artifact");
         assert!(reap_expired(&service).await.referenced().is_empty());
@@ -640,7 +632,7 @@ mod tests {
             &flotilla_resources::address::artifact_address(convoy, "coder", "review-round", "pinned-head").expect("artifact address"),
         )
         .expect("record name");
-        resolver.create(&InputMeta::builder().name(pinned_name).build(), &expired).await.expect("create pinned artifact");
+        artifacts.create(namespace, &InputMeta::builder().name(pinned_name).build(), expired).await.expect("create pinned artifact");
         assert_eq!(reap_expired(&service).await.referenced().len(), 1);
         assert_eq!(service.list(None, None, None).await.expect("list pinned").len(), 1);
     }
@@ -650,8 +642,9 @@ mod tests {
         let namespace = "flotilla";
         let state = tempfile::tempdir().expect("blob state");
         let blobs = TieredBlobStore::new(state.path(), Vec::new());
-        let home = EngineBackend::open_in("this-home", namespace);
-        let backend = home.backend.clone();
+        let home = EngineReads::open_in("this-home", namespace);
+        let artifacts = home.listed::<Artifact>();
+        let terminals = home.listed::<TerminalSession>();
         let spec = |subject: &str, digest: String| {
             ArtifactSpec::builder()
                 .convoy("demo".into())
@@ -671,12 +664,11 @@ mod tests {
             .expect("record name")
         };
         let digest = blobs.put(b"body").await.expect("store the expired artifact's body");
-        backend
-            .using::<Artifact>(namespace)
-            .create(&InputMeta::builder().name(name("expired")).build(), &spec("expired", digest.as_str().to_owned()))
+        artifacts
+            .create(namespace, &InputMeta::builder().name(name("expired")).build(), spec("expired", digest.as_str().to_owned()))
             .await
             .expect("expired artifact");
-        let service = ArtifactService { backend: &backend, blobs: &blobs, namespace };
+        let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: &blobs, namespace };
 
         let reaped = reap_expired(&service).await;
         assert!(reaped.referenced().is_empty());

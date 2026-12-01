@@ -6,9 +6,7 @@ use flotilla_protocol::{
     ConvoyPhase, ConvoyRow, DaemonEvent, HostName, IssueSource, NodeId, Relationship, ResourceCursor, ResourceReadEnvelope,
     ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, ResourceRef, Subject, SubjectKind,
 };
-use flotilla_resources::{Forge, ForgeKind, ForgeSpec, InputMeta};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_resources::{Forge, ForgeKind, ForgeSpec, ObjectMeta, ResourceObject};
 use tracing::instrument::WithSubscriber;
 
 // #2512: each connector warns on first uncovered services and recurrence,
@@ -45,21 +43,28 @@ async fn connector_rebuilds_warn_only_on_gap_transitions() {
         rows: Rows::Convoys { scope: None, rows: vec![convoy] },
         state: Default::default(),
     }));
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let forge = backend
-        .using::<Forge>("dev")
-        .create(
-            &InputMeta::builder().name("forge-a".into()).build(),
-            &ForgeSpec::builder()
-                .forge_id("forge-a".into())
-                .kind(ForgeKind::Forgejo)
-                .hosts(["forge-a.example".into()].into_iter().collect())
-                .https_url("https://forge-a.example".into())
-                .git_ssh_host("forge-a.example".into())
-                .build(),
-        )
-        .await
-        .expect("forge");
+    let forge = ResourceObject::<Forge> {
+        metadata: ObjectMeta {
+            name: "forge-a".into(),
+            namespace: "dev".into(),
+            resource_version: "1".into(),
+            labels: Default::default(),
+            annotations: Default::default(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: Default::default(),
+            merge: None,
+        },
+        spec: ForgeSpec::builder()
+            .forge_id("forge-a".into())
+            .kind(ForgeKind::Forgejo)
+            .hosts(["forge-a.example".into()].into_iter().collect())
+            .https_url("https://forge-a.example".into())
+            .git_ssh_host("forge-a.example".into())
+            .build(),
+        status: None,
+    };
     let mut envelope = ResourceReadEnvelope::builder()
         .api_version("flotilla.work/v1".into())
         .resource_kind("Forge".into())
