@@ -68,6 +68,8 @@ async fn stale_episode_reads_one_schedule_and_does_not_rewrite_lag() {
             assert!(!noted, "unchanged lag rewrote the launch at {age}s");
         }
     }
+    // The observer reports after the episode began: the port stamps an observation when it lands.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let records = surface.listed::<ChangeRequest>();
     let name = cr_name("github.com", "team/one", 1);
     let created = records

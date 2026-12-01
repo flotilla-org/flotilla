@@ -94,7 +94,12 @@ fn forge_grace_and_merged_finality(tc: hegel::TestCase) {
     let age = tc.draw(gs::integers::<i64>().min_value(0).max_value(40));
     let missing = tc.draw(gs::booleans());
     let merged = tc.draw(gs::booleans());
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(forge_grace_case(field, age, missing, merged));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(forge_grace_case(field, age, missing, merged));
 }
 
 async fn forge_grace_case(field: &str, age: i64, missing: bool, merged: bool) {

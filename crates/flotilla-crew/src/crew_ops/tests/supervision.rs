@@ -664,7 +664,7 @@ async fn escalation_without_receiver_preserves_owner() {
 
 // Escalation either transfers the obligation to a bound receiver, or refuses
 // without changing ownership. Repeated judgments must not return it to the caller.
-#[hegel::test]
+#[hegel::test(suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn escalation_admission_and_ownership(tc: hegel::TestCase) {
     use hegel::generators as gs;
     // Span absent/present bindings, delivery failure/success, legacy cursors,
@@ -677,16 +677,12 @@ fn escalation_admission_and_ownership(tc: hegel::TestCase) {
     let collocated = tc.draw(gs::booleans());
     let missing_terminal = tc.draw(gs::booleans());
     let repeats = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(run_escalation_scenarios(
-        bound,
-        reachable,
-        cursor,
-        operator,
-        conflict,
-        collocated,
-        missing_terminal,
-        repeats,
-    ));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(run_escalation_scenarios(bound, reachable, cursor, operator, conflict, collocated, missing_terminal, repeats));
 }
 
 use crate::leaf_engine::{CrewTurnAdmission, CrewTurnIntent, TurnDeliveryActuator};

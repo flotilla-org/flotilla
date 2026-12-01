@@ -186,6 +186,8 @@ async fn overload_demand(table: &LeafSubscriptionTable, id: uuid::Uuid) {
 
 /// Changes launch `launch` as its view reads, through a note no leaf reads: an event on it.
 async fn touch(home: &EngineHome, launch: &str) {
+    // A touch is a change only when its stamp differs from the last.
+    tokio::time::advance(Duration::from_secs(1)).await;
     home.note(launch, |status| status.branch_subject_scan_at = Some(flotilla_resources::clock::now())).await;
 }
 
@@ -1225,6 +1227,8 @@ async fn produced_pr_launch(home: &EngineHome, workflow_ref: &str, role: &str, p
     home.engine().link(&convoy, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
     let session = format!("{}-{role}", launch.replace('#', "-"));
     home.seat(&launch, (&vessel, "work"), (role, &session), phase).await;
+    // What is observed of the PR comes after the work started: evidence no newer asks for nothing.
+    tokio::time::advance(Duration::from_secs(1)).await;
     launch
 }
 
@@ -1712,6 +1716,8 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     let vessel = home.vessel(launch, "work", "env");
     home.seat(launch, (&vessel, "work"), ("coder", "wake-turn-coder"), CrewWorkPhase::Working).await;
     submit_ledger(&home, launch, "https://github.com/flotilla-org/flotilla/pull/1392#issuecomment-1", base).await;
+    // The claim lands after the submission, as it does in a running daemon.
+    tokio::time::advance(Duration::from_secs(1)).await;
     home.keep(launch, "work", "coder").await;
     assert_eq!(convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Landing);
     let leaf = Leaf {

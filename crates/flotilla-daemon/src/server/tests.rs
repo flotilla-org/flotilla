@@ -1198,6 +1198,8 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             (idle_event, idle_payload, TerminalAttentionState::Idle),
             (idle_event, idle_payload, TerminalAttentionState::Idle),
         ] {
+            // Each event is heard at a time of its own, as hooks are in life: the newer one wins.
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
             if harness_name == "codex" && expected == TerminalAttentionState::Working {
                 let attention = flotilla_resources::TerminalAttention {
                     state: TerminalAttentionState::Working,

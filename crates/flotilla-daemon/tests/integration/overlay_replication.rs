@@ -85,6 +85,8 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
         .await
         .expect("publish feta host self-report");
 
+    // Feta is heard after it reported, not at the same instant.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
     let replicated = await_host_replica(&kiwi, &feta).await;
     assert_eq!(replicated.status.as_ref().and_then(|status| status.daemon_generation.as_deref()), Some("feta-generation"));

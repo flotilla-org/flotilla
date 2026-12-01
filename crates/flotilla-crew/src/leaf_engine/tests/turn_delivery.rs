@@ -273,172 +273,179 @@ fn delivery_failures_are_durable_and_log_once() {
         let permanent = kind == 2;
         let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
         tracing::dispatcher::with_default(&logging, || {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tracing scenario").block_on(async {
-                let (surface, home) = engine_backend().await;
-                let limit = if kind == 2 || kind == 3 { 0 } else { 3 };
-                let mut wake = supervision_wake_with_limit(&home, limit);
-                let convoys = surface.listed::<Convoy>();
-                // The turn's target, the coder, is absent while a reviewer crews the work; the
-                // reviewer hands its work to the coder to bring it back.
-                let crewed = if kind == 3 || kind == 4 { "reviewer" } else { "coder" };
-                let mut status = single_agent(crewed);
-                status.workflow_snapshot.as_mut().expect("workflow").vessels[0].crew[0].promises =
-                    vec![flotilla_resources::TemplatePromise::decision_ledger(crewed)];
-                let launch = home.admit("stalled-work", convoy_spec(), status).await;
-                let launch = launch.as_str();
-                let vessel = home.vessel(launch, "work", "env");
-                home.seat(launch, (&vessel, "work"), (crewed, "crew-session"), CrewWorkPhase::Done).await;
-                let phase = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario").phase;
-                assert_eq!(phase, ConvoyPhase::Landing);
-                let rule = TurnDeliveryRule::builder()
-                    .on(flotilla_resources::parse_leaf_template(if kind == 2 || kind == 3 {
-                        "$issue.state == closed"
-                    } else {
-                        "$cr.checks == fail"
-                    })
-                    .expect("tracing scenario"))
-                    .to(flotilla_resources::TurnDeliveryTarget::builder().vessel("work".into()).role("coder".into()).build())
-                    .brief("continue".into())
-                    .hold(HoldAct::State)
-                    .build();
-                let mut leaf = Leaf {
-                    address: LeafAddress::ChangeRequest { service: "github.com".into(), scope: "team/repo".into(), number: 1 },
-                    field_path: ".checks".into(),
-                    operator: LeafOperator::Equal,
-                    literal: "fail".into(),
-                };
-                if kind == 2 || kind == 3 {
-                    let records = surface.listed::<Issue>();
-                    let name = flotilla_resources::address::record_name(
-                        &flotilla_resources::address::stored_issue_address("github.com", "team/repo", 1, &[]).expect("issue address"),
-                    )
-                    .expect("record name");
-                    let record = records
-                        .create(
-                            "flotilla",
-                            &InputMeta::builder().name(name.clone()).build(),
-                            flotilla_resources::IssueSpec::builder()
-                                .service("github.com".into())
-                                .scope("team/repo".into())
-                                .number(1)
-                                .observing_authority("test-host".into())
-                                .build(),
+            tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("tracing scenario").block_on(
+                async {
+                    let (surface, home) = engine_backend().await;
+                    let limit = if kind == 2 || kind == 3 { 0 } else { 3 };
+                    let mut wake = supervision_wake_with_limit(&home, limit);
+                    let convoys = surface.listed::<Convoy>();
+                    // The turn's target, the coder, is absent while a reviewer crews the work; the
+                    // reviewer hands its work to the coder to bring it back.
+                    let crewed = if kind == 3 || kind == 4 { "reviewer" } else { "coder" };
+                    let mut status = single_agent(crewed);
+                    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].crew[0].promises =
+                        vec![flotilla_resources::TemplatePromise::decision_ledger(crewed)];
+                    let launch = home.admit("stalled-work", convoy_spec(), status).await;
+                    let launch = launch.as_str();
+                    let vessel = home.vessel(launch, "work", "env");
+                    home.seat(launch, (&vessel, "work"), (crewed, "crew-session"), CrewWorkPhase::Done).await;
+                    let phase = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario").phase;
+                    assert_eq!(phase, ConvoyPhase::Landing);
+                    // What is observed comes after the crew's claim: evidence no newer asks for nothing.
+                    tokio::time::advance(Duration::from_secs(1)).await;
+                    let rule = TurnDeliveryRule::builder()
+                        .on(flotilla_resources::parse_leaf_template(if kind == 2 || kind == 3 {
+                            "$issue.state == closed"
+                        } else {
+                            "$cr.checks == fail"
+                        })
+                        .expect("tracing scenario"))
+                        .to(flotilla_resources::TurnDeliveryTarget::builder().vessel("work".into()).role("coder".into()).build())
+                        .brief("continue".into())
+                        .hold(HoldAct::State)
+                        .build();
+                    let mut leaf = Leaf {
+                        address: LeafAddress::ChangeRequest { service: "github.com".into(), scope: "team/repo".into(), number: 1 },
+                        field_path: ".checks".into(),
+                        operator: LeafOperator::Equal,
+                        literal: "fail".into(),
+                    };
+                    if kind == 2 || kind == 3 {
+                        let records = surface.listed::<Issue>();
+                        let name = flotilla_resources::address::record_name(
+                            &flotilla_resources::address::stored_issue_address("github.com", "team/repo", 1, &[]).expect("issue address"),
                         )
-                        .await
-                        .expect("tracing scenario");
-                    let now = flotilla_resources::clock::now();
-                    records
-                        .set_status(
-                            "flotilla",
-                            &name,
-                            &record.metadata.resource_version,
-                            &flotilla_resources::IssueStatus {
-                                state: flotilla_resources::Observation::known(flotilla_resources::ObservedIssueState::Closed, now),
-                                updated_at: flotilla_resources::Observation::known(now, now),
-                                title: Default::default(),
-                                assignees: Default::default(),
-                                labels: Default::default(),
-                            },
-                        )
-                        .await
-                        .expect("tracing scenario");
-                    leaf.address = LeafAddress::Issue { service: "github.com".into(), scope: "team/repo".into(), number: 1 };
-                    leaf.field_path = if permanent { ".unsupported" } else { ".state" }.into();
-                    leaf.literal = "closed".into();
-                }
-                for tick in 0..10 {
-                    if tick == 5 {
-                        wake = supervision_wake_with_limit(&home, limit);
+                        .expect("record name");
+                        let record = records
+                            .create(
+                                "flotilla",
+                                &InputMeta::builder().name(name.clone()).build(),
+                                flotilla_resources::IssueSpec::builder()
+                                    .service("github.com".into())
+                                    .scope("team/repo".into())
+                                    .number(1)
+                                    .observing_authority("test-host".into())
+                                    .build(),
+                            )
+                            .await
+                            .expect("tracing scenario");
+                        let now = flotilla_resources::clock::now();
+                        records
+                            .set_status(
+                                "flotilla",
+                                &name,
+                                &record.metadata.resource_version,
+                                &flotilla_resources::IssueStatus {
+                                    state: flotilla_resources::Observation::known(flotilla_resources::ObservedIssueState::Closed, now),
+                                    updated_at: flotilla_resources::Observation::known(now, now),
+                                    title: Default::default(),
+                                    assignees: Default::default(),
+                                    labels: Default::default(),
+                                },
+                            )
+                            .await
+                            .expect("tracing scenario");
+                        leaf.address = LeafAddress::Issue { service: "github.com".into(), scope: "team/repo".into(), number: 1 };
+                        leaf.field_path = if permanent { ".unsupported" } else { ".state" }.into();
+                        leaf.literal = "closed".into();
                     }
-                    let id = uuid::Uuid::new_v4();
-                    wake.subscriptions.inner.rows.lock().await.insert(
-                        id,
-                        LeafSubscriptionRow {
+                    for tick in 0..10 {
+                        if tick == 5 {
+                            wake = supervision_wake_with_limit(&home, limit);
+                        }
+                        let id = uuid::Uuid::new_v4();
+                        wake.subscriptions.inner.rows.lock().await.insert(
                             id,
-                            namespace: "flotilla".into(),
-                            leaves: vec![leaf.clone()],
-                            watcher: LeafWatcher::TurnDelivery {
-                                convoy: launch.into(),
-                                source: "checks".into(),
-                                rule: Box::new(rule.clone()),
+                            LeafSubscriptionRow {
+                                id,
+                                namespace: "flotilla".into(),
+                                leaves: vec![leaf.clone()],
+                                watcher: LeafWatcher::TurnDelivery {
+                                    convoy: launch.into(),
+                                    source: "checks".into(),
+                                    rule: Box::new(rule.clone()),
+                                },
+                                maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
+                                freshness_demand: None,
+                                created_at: flotilla_resources::clock::now(),
+                                episode_key: Default::default(),
                             },
-                            maker: LeafMaker::Observed { refresher: "test".into(), external_party: "test".into() },
-                            freshness_demand: None,
-                            created_at: flotilla_resources::clock::now(),
-                            episode_key: Default::default(),
-                        },
-                    );
+                        );
+                        wake.subscriptions
+                            .fire(
+                                id,
+                                LeafFire { subscription_id: id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() },
+                            )
+                            .await;
+                        let status = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario");
+                        let failure = status.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
+                        assert_eq!(failure.kind == flotilla_resources::TurnDeliveryFailureKind::Permanent, permanent);
+                        assert_eq!(failure.attempts, 1);
+                        assert!(failure.retry_at > flotilla_resources::clock::now());
+                    }
+                    let retry_at = |at: DateTime<Utc>| {
+                        move |status: &mut ConvoyStatus| {
+                            let delivery = status.turn_deliveries.get_mut("checks").expect("delivery retry fixture");
+                            delivery.failure.as_mut().expect("delivery retry fixture").retry_at = at;
+                        }
+                    };
+                    if kind == 3 {
+                        // No observation or convoy event after the watch starts:
+                        // its own deadline must re-evaluate this level-triggered leaf.
+                        home.note(launch, retry_at(flotilla_resources::clock::now() + chrono::Duration::milliseconds(30))).await;
+                        let row = wake.subscriptions.rows().await.into_iter().next().expect("row");
+                        let _ = tokio::time::timeout(Duration::from_millis(150), wake.subscriptions.watch_row_once(row)).await;
+                        let status =
+                            convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
+                        assert_eq!(status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture").attempts, 2);
+                        return;
+                    }
+                    // Advance the durable deadline without a wall-clock sleep.
+                    home.note(launch, retry_at(flotilla_resources::clock::now() - chrono::Duration::seconds(1))).await;
+                    let row = wake
+                        .subscriptions
+                        .rows()
+                        .await
+                        .into_iter()
+                        .find(|row| matches!(&row.watcher, LeafWatcher::TurnDelivery { source, .. } if source == "checks"))
+                        .expect("tracing scenario");
                     wake.subscriptions
-                        .fire(id, LeafFire { subscription_id: id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() })
+                        .fire(
+                            row.id,
+                            LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() },
+                        )
                         .await;
                     let status = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario");
                     let failure = status.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
-                    assert_eq!(failure.kind == flotilla_resources::TurnDeliveryFailureKind::Permanent, permanent);
-                    assert_eq!(failure.attempts, 1);
-                    assert!(failure.retry_at > flotilla_resources::clock::now());
-                }
-                let retry_at = |at: DateTime<Utc>| {
-                    move |status: &mut ConvoyStatus| {
-                        let delivery = status.turn_deliveries.get_mut("checks").expect("delivery retry fixture");
-                        delivery.failure.as_mut().expect("delivery retry fixture").retry_at = at;
+                    assert_eq!(failure.attempts, if permanent { 1 } else { 2 });
+                    if !permanent {
+                        assert_eq!(failure.retry_at.signed_duration_since(failure.failed_at), chrono::Duration::seconds(10));
                     }
-                };
-                if kind == 3 {
-                    // No observation or convoy event after the watch starts:
-                    // its own deadline must re-evaluate this level-triggered leaf.
-                    home.note(launch, retry_at(flotilla_resources::clock::now() + chrono::Duration::milliseconds(30))).await;
-                    let row = wake.subscriptions.rows().await.into_iter().next().expect("row");
-                    let _ = tokio::time::timeout(Duration::from_millis(150), wake.subscriptions.watch_row_once(row)).await;
-                    let status =
-                        convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
-                    assert_eq!(status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture").attempts, 2);
-                    return;
-                }
-                // Advance the durable deadline without a wall-clock sleep.
-                home.note(launch, retry_at(flotilla_resources::clock::now() - chrono::Duration::seconds(1))).await;
-                let row = wake
-                    .subscriptions
-                    .rows()
-                    .await
-                    .into_iter()
-                    .find(|row| matches!(&row.watcher, LeafWatcher::TurnDelivery { source, .. } if source == "checks"))
-                    .expect("tracing scenario");
-                wake.subscriptions
-                    .fire(
-                        row.id,
-                        LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() },
-                    )
-                    .await;
-                let status = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario");
-                let failure = status.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
-                assert_eq!(failure.attempts, if permanent { 1 } else { 2 });
-                if !permanent {
-                    assert_eq!(failure.retry_at.signed_duration_since(failure.failed_at), chrono::Duration::seconds(10));
-                }
-                if kind == 4 {
-                    // The reviewer hands its work to the coder: the coder is crewed.
-                    let convoy = convoys.get("flotilla", launch).await.expect("delivery retry fixture");
-                    home.engine()
-                        .reassign(&convoy, ("work", "reviewer"), ("work", "coder"), &[])
-                        .await
-                        .expect("hand the work to the coder");
-                    let status =
-                        home.note(launch, retry_at(flotilla_resources::clock::now())).await.status.expect("delivery retry fixture");
-                    assert_eq!(status.phase, ConvoyPhase::Landing);
-                    assert!(status.crew_work["work"].contains_key("coder"), "the coder is crewed");
-                    wake.subscriptions
-                        .fire(row.id, LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf, value: "fail".into() })
-                        .await;
-                    let status =
-                        convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
-                    let failure = status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture");
-                    assert_eq!(failure.attempts, 3);
-                    assert!(
-                        !failure.reason.contains("phase") && !failure.reason.contains("crew is absent"),
-                        "recovery must get past the old failure"
-                    );
-                }
-            });
+                    if kind == 4 {
+                        // The reviewer hands its work to the coder: the coder is crewed.
+                        let convoy = convoys.get("flotilla", launch).await.expect("delivery retry fixture");
+                        home.engine()
+                            .reassign(&convoy, ("work", "reviewer"), ("work", "coder"), &[])
+                            .await
+                            .expect("hand the work to the coder");
+                        let status =
+                            home.note(launch, retry_at(flotilla_resources::clock::now())).await.status.expect("delivery retry fixture");
+                        assert_eq!(status.phase, ConvoyPhase::Landing);
+                        assert!(status.crew_work["work"].contains_key("coder"), "the coder is crewed");
+                        wake.subscriptions
+                            .fire(row.id, LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf, value: "fail".into() })
+                            .await;
+                        let status =
+                            convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
+                        let failure = status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture");
+                        assert_eq!(failure.attempts, 3);
+                        assert!(
+                            !failure.reason.contains("phase") && !failure.reason.contains("crew is absent"),
+                            "recovery must get past the old failure"
+                        );
+                    }
+                },
+            );
         });
         let text = logs.text();
         assert_eq!(text.matches("turn delivery failed").count(), if kind == 4 { 2 } else { 1 }, "{text}");
@@ -575,6 +582,8 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
     let watched_row = table.inner.rows.lock().await[&subscription_id].clone();
     let watching_table = table.clone();
     let watch = tokio::spawn(async move { watching_table.watch_row(watched_row).await });
+    // The issue changes after the launch landed: a change no later than the claim asks for nothing.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let changed_at = stored_now();
     records
         .set_status(
@@ -681,6 +690,8 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
             )
             .await
             .unwrap();
+        // The PR closes after the work started: evidence no newer asks for nothing.
+        tokio::time::advance(Duration::from_secs(1)).await;
         let observed = flotilla_resources::ChangeRequestStatus {
             state: Observation::known(ObservedChangeRequestState::Closed, flotilla_resources::clock::now()),
             head_sha: Observation::known("closed-head".into(), flotilla_resources::clock::now()),
@@ -1040,6 +1051,7 @@ async fn replica_status_turn_delivery() {
                 // never a turn, so an observation from between the judgement and now still follows it.
                 let status = convoys.get("flotilla", launch).await.unwrap().status.unwrap();
                 let judged = status.crew_work["work"]["coder"].finished_at.or(status.started_at).expect("launch started");
+                tokio::time::advance(Duration::from_secs(1)).await;
                 let setup = ReplicaTurnSetup {
                     home: &engine,
                     observer: &observer,
@@ -1153,6 +1165,8 @@ async fn review_rounds_fixture(phase: CrewWorkPhase, custom: Option<&str>) -> Ro
     for task in wake.subscriptions.inner.tasks.lock().await.drain().map(|(_, task)| task) {
         task.abort();
     }
+    // What is observed of the PR comes after the work started: evidence no newer asks for nothing.
+    tokio::time::advance(Duration::from_secs(1)).await;
     Rounds { surface, wake, actuator, name, launch, _home: home }
 }
 

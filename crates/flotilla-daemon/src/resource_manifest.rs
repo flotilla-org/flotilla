@@ -1667,12 +1667,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn loop_recovers_when_manifest_directory_appears_later() {
+        // The authoring lock is process-wide per namespace. Waiting on another test's lock would
+        // let paused time run to this test's deadline, so it takes a namespace of its own.
+        let namespace = "manifest-late";
         let parent = tempfile::tempdir().expect("tempdir");
         let root = parent.path().join("not-created-yet");
-        let backend = EngineReads::open(HOME);
-        materialize_manifest_root(&*roots(&backend), NAMESPACE, &root, "local", "local", None).await.expect("materialize root");
+        let backend = EngineReads::open_in(HOME, namespace);
+        materialize_manifest_root(&*roots(&backend), namespace, &root, "local", "local", None).await.expect("materialize root");
         let task = tokio::spawn(
-            ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, root.clone()).run(Duration::from_millis(5)),
+            ResourceManifestReconciler::new(backend.clone(), roots(&backend), namespace, root.clone()).run(Duration::from_millis(5)),
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
 
@@ -1680,7 +1683,7 @@ mod tests {
         write(&root.join("policy.yaml"), &manifest("late", "one"));
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                if backend.keyed::<FulfilmentKind>().get(NAMESPACE, "late").await.is_ok() {
+                if backend.keyed::<FulfilmentKind>().get(namespace, "late").await.is_ok() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;

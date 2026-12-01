@@ -103,7 +103,10 @@ pub fn admission(daemon: &InProcessDaemon) -> &dyn ConvoyEnsureAdmission {
 }
 
 async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioController, replica_before_admission: bool) {
-    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_for(factory, "feta", true).await;
+    // The second origin declared the ensure first, so it stays the ensure's home once the first
+    // origin's copy replicates to it: an ensure belongs to its earliest declaration.
+    let declared_later = standing_epoch() + chrono::Duration::seconds(1);
+    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_at(factory, "feta", true, declared_later).await;
     let (second, second_reads, _second_clock, _second_temp) = standing_ensure_fixture_for(factory, "udder", true).await;
     for daemon in [&first, &second] {
         configure_standing_ensure_agent(daemon, Vec::new()).await;
@@ -284,9 +287,23 @@ async fn standing_ensure_fixture_for(
     host: &str,
     materialize_ensure: bool,
 ) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
+    standing_ensure_fixture_at(factory, host, materialize_ensure, standing_epoch()).await
+}
+
+/// The instant a standing fixture's daemon starts at.
+fn standing_epoch() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("timestamp")
+}
+
+/// [`standing_ensure_fixture_for`], its daemon started, and its ensure declared, at `now`.
+async fn standing_ensure_fixture_at(
+    factory: &dyn EnsureScenarioController,
+    host: &str,
+    materialize_ensure: bool,
+    now: chrono::DateTime<Utc>,
+) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"standing-{host}\"\n")).expect("daemon config");
-    let now = Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("timestamp");
     let clock = Arc::new(VirtualClock::new(now));
     let daemon = start_daemon(temp.path(), host, clock.clone()).await;
     let reads = daemon.resource_reads();

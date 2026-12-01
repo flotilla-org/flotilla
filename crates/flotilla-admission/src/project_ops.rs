@@ -1852,8 +1852,10 @@ mod tests {
     }
 
     async fn registration_scenario(contention: super::registration_race::Contention) {
+        // The authoring lock is process-wide per namespace. Waiting on another test's lock would let
+        // paused time run to this test's deadline, so each scenario takes a namespace of its own.
         let test_namespace = match contention {
-            super::registration_race::Contention::Once => "flotilla",
+            super::registration_race::Contention::Once => "registration-once",
             super::registration_race::Contention::Persistent => "registration-persistent",
         };
         let temp = tempfile::tempdir().expect("checkout directory");
@@ -1953,23 +1955,23 @@ mod tests {
         .expect("bootstrap and fleet authoring must not deadlock");
         assert_eq!(registration.expect("register"), ("app".into(), 1));
         assert!(!armed.load(Ordering::SeqCst), "startup reconciler must have raced registration");
-        let repository = engine.keyed::<Repository>().get("flotilla", &repository_spec.key().to_string()).await.expect("repository");
+        let repository = engine.keyed::<Repository>().get(test_namespace, &repository_spec.key().to_string()).await.expect("repository");
         assert_eq!(repository.status.expect("controller status must survive registration").default_branch.as_deref(), Some("main"));
         assert!(
             !repository.metadata.annotations.contains_key(BOOTSTRAP_COMMIT_ANNOTATION),
             "the declaration's provenance is the Project's, not its member Repository's"
         );
         assert_eq!(operations.identity_resolutions.load(Ordering::SeqCst), 1);
-        let project = engine.keyed::<Project>().get("flotilla", "app").await.expect("registered project");
+        let project = engine.keyed::<Project>().get(test_namespace, "app").await.expect("registered project");
         assert_eq!(project.spec.repositories[0].repo, repository_spec.key());
         assert_eq!(project.metadata.annotations[BOOTSTRAP_COMMIT_ANNOTATION], "abc123");
         service
-            .patch_project_operational_entries("flotilla", "app", false, None, "source unavailable: no checkout")
+            .patch_project_operational_entries(test_namespace, "app", false, None, "source unavailable: no checkout")
             .await
             .expect("source-level refusal");
         let refused = engine
             .keyed::<Project>()
-            .get("flotilla", "app")
+            .get(test_namespace, "app")
             .await
             .expect("project")
             .status

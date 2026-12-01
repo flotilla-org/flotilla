@@ -112,7 +112,8 @@ async fn a_request_to_an_unbound_inspector_fails() {
     let primitives = primitives(&dir).await;
     let message = primitives.inbox().enqueue(inspection(&primitives, "home-b").await).await.expect("enqueued");
     let mut open = OpenMessages::default();
-    let later = Timestamp(now().0 + 1_000_000);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let later = now();
     let report = primitives.sweep(NAMESPACE, later, &mut open).await.expect("sweep");
     assert_eq!(report.undeliverable, 1);
     assert!(matches!(primitives.request_answer(&message).await.expect("answer"), RequestAnswer::Dropped { .. }));

@@ -128,6 +128,7 @@ fn generated_active_checks_settlement_deduplicates_heads(tc: hegel::TestCase) {
     let outcomes = (0..count).map(|_| tc.draw(hegel::generators::booleans())).collect::<Vec<_>>();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .start_paused(true)
         .build()
         .expect("runtime")
         .block_on(active_checks_scenario(&outcomes, false, role));
