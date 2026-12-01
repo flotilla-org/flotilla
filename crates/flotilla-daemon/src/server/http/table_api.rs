@@ -134,8 +134,7 @@ async fn respond(
         }
         if matches!(format, Format::Mermaid | Format::Observed) {
             let get = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
-            return match source.diagram(matches!(format, Format::Observed), get("namespace").unwrap_or("default".into()), get("name")).await
-            {
+            return match source.diagram(matches!(format, Format::Observed), get("namespace"), get("name")).await {
                 Ok(diagram) => wire::vary_accept(
                     ([(header::CONTENT_TYPE, "text/vnd.mermaid; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], diagram)
                         .into_response(),

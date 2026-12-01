@@ -296,7 +296,7 @@ impl Store {
         crate::table_read::statement(&self.runtime.kinds, name, filter).map(|(sql, arguments, _)| (sql, arguments))
     }
     /// Counts of observed state transitions, scoped to one registered kind and home.
-    pub fn observed_edges(&self, kind: &str, home: &str, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
+    pub fn observed_edges(&self, kind: &str, home: Option<&str>, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
         crate::table_read::observed(&self.conn, kind, home, name)
     }
 

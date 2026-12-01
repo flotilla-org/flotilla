@@ -104,6 +104,12 @@ impl ResourceReads {
         Ok(reads)
     }
 
+    /// `requested`, or the namespace the surface serves when none is requested: the engine's
+    /// records are all in it. A surface serving none stamps no namespace.
+    pub fn in_namespace(&self, requested: Option<&str>) -> String {
+        requested.map(str::to_owned).or_else(|| self.serving.namespace()).unwrap_or_default()
+    }
+
     /// Serves the engine's records in `namespace` alone: every other holds only the built-ins.
     pub fn serve_in(&self, namespace: &str) {
         *self.serving.namespace.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(namespace.to_owned());
