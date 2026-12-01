@@ -46,9 +46,7 @@ use super::{
 };
 use crate::blob_store::{BlobDigest, BlobStore};
 
-/// How long a server just started has to answer on its socket, and a feeder to declare the thread
-/// the harness picked. Both are real processes, so these wait in real time.
-const SERVER_READY_WITHIN: Duration = Duration::from_secs(10);
+/// How long a feeder has to declare the thread the harness picked.
 const THREAD_DECLARED_WITHIN: Duration = Duration::from_secs(30);
 const POLL_EVERY: Duration = Duration::from_millis(50);
 
@@ -140,12 +138,20 @@ impl Place {
         self.runner().run("sh", &["-c", script, "fearnought", &dir, &program], Path::new("/"), &ChannelLabel::Default).await
     }
 
-    /// Starts the server detached in its directory, recording its process id.
+    /// Starts the server detached in its directory, recording its process id, and returns once it
+    /// listens on its socket, or fails if it exits first or does not within 10s. The wait runs in
+    /// the script, so the runtime waits on it as on any child.
     async fn start(&self) -> Result<(), String> {
         let script = r#"set -e
 mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s"
 nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
-echo $! >"$1/pid""#;
+echo $! >"$1/pid"
+tries=200
+until [ -S "$1/s" ]; do
+    if ! kill -0 "$(cat "$1/pid")" 2>/dev/null || [ "$tries" -eq 0 ]; then cat "$1/log" >&2; exit 1; fi
+    tries=$((tries - 1))
+    sleep 0.05
+done"#;
         self.sh(script).await.map(drop)
     }
 
@@ -191,20 +197,10 @@ impl FearnoughtServers {
         if feeders(&local).await.is_ok() {
             return Ok((place, local));
         }
-        place.start().await?;
-        let deadline = std::time::Instant::now() + SERVER_READY_WITHIN;
-        loop {
-            match feeders(&local).await {
-                Ok(_) => {
-                    info!(vessel = %record.vessel, socket = %place.socket().display(), "started the vessel's Fearnought server");
-                    return Ok((place, local));
-                }
-                Err(error) if std::time::Instant::now() >= deadline => {
-                    return Err(format!("the vessel's Fearnought server did not answer: {error}"));
-                }
-                Err(_) => real_sleep(POLL_EVERY).await,
-            }
-        }
+        place.start().await.map_err(|error| format!("the vessel's Fearnought server did not start: {error}"))?;
+        feeders(&local).await.map_err(|error| format!("the vessel's Fearnought server did not answer: {error}"))?;
+        info!(vessel = %record.vessel, socket = %place.socket().display(), "started the vessel's Fearnought server");
+        Ok((place, local))
     }
 
     /// The crew's role, from its process's name: `feeder-<vessel>-<role>`.
@@ -370,7 +366,7 @@ impl FearnoughtServers {
 
     /// The thread feeder `id` declared, once it has.
     async fn declared_thread(&self, local: &Path, id: u64) -> Result<String, String> {
-        let deadline = std::time::Instant::now() + THREAD_DECLARED_WITHIN;
+        let deadline = flotilla_resources::clock::now() + THREAD_DECLARED_WITHIN;
         loop {
             let entry = feeders(local).await?.into_iter().find(|entry| entry.id == id).ok_or_else(|| format!("feeder {id} is gone"))?;
             if let Some(thread) = entry.threads.first() {
@@ -379,10 +375,10 @@ impl FearnoughtServers {
             if let FeederState::Exited { why } = &entry.state {
                 return Err(format!("the feeder exited before it declared a thread: {why}"));
             }
-            if std::time::Instant::now() >= deadline {
+            if flotilla_resources::clock::now() >= deadline {
                 return Err("the feeder declared no thread".into());
             }
-            real_sleep(POLL_EVERY).await;
+            tokio::time::sleep(POLL_EVERY).await;
         }
     }
 
@@ -476,12 +472,6 @@ async fn place(
 /// publication.
 pub(super) async fn server_socket(state: &Arc<ControllerRuntimeState>, environment: &str, vessel: &str) -> Result<PathBuf, String> {
     place(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner), environment, vessel).await?.local().await
-}
-
-/// Sleeps in real time, as the runtime's own work: the server is a real process, and a paused
-/// clock must not jump past it.
-async fn real_sleep(duration: Duration) {
-    let _ = tokio::task::spawn_blocking(move || std::thread::sleep(duration)).await;
 }
 
 /// The server's feeders.
