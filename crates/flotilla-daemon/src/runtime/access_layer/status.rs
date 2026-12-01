@@ -411,8 +411,8 @@ pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntim
     if state.ssh_host.is_empty() {
         return Vec::new();
     }
-    let convoys = match state.daemon.resource_backend().using::<flotilla_resources::Convoy>(&state.namespace).list().await {
-        Ok(convoys) => convoys.items,
+    let convoys = match state.daemon.resource_reads().listed::<flotilla_resources::Convoy>().local(&state.namespace).await {
+        Ok(convoys) => convoys,
         Err(error) => return vec![format!("list convoys: {error}")],
     };
     let ended = convoys

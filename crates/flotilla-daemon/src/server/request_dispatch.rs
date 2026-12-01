@@ -7,6 +7,7 @@ use flotilla_protocol::{
     AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
     RepoSelector, Request, Response,
 };
+use flotilla_resources::{Artifact, TerminalSession};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::warn;
 
@@ -174,9 +175,10 @@ impl<'a> RequestDispatcher<'a> {
             let subject = if kind == "decision-ledger" && subject.is_empty() { caller.convoy.clone() } else { subject };
             let settings = self.daemon.config_store().load_daemon_config()?;
             let blobs = self.remote_command_router.blob_store()?;
-            let backend = self.daemon.resource_backend();
+            let reads = self.daemon.resource_reads();
+            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { backend: &backend, blobs: blobs.as_ref(), namespace: &namespace };
+            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
             let session = service.caller_session(caller).await?;
             // A crew's files are read where it runs: through its vessel's
             // agent on an SSH host (#3792).
@@ -250,9 +252,10 @@ impl<'a> RequestDispatcher<'a> {
                 }
             }
             let blobs = self.remote_command_router.blob_store()?;
-            let backend = self.daemon.resource_backend();
+            let reads = self.daemon.resource_reads();
+            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { backend: &backend, blobs: blobs.as_ref(), namespace: &namespace };
+            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let artifact = service.artifact_for_reference(&reference).await?;
             let view_url =
@@ -300,9 +303,10 @@ impl<'a> RequestDispatcher<'a> {
         };
         let result = Box::pin(async {
             let blobs = self.remote_command_router.blob_store()?;
-            let backend = self.daemon.resource_backend();
+            let reads = self.daemon.resource_reads();
+            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { backend: &backend, blobs: blobs.as_ref(), namespace: &namespace };
+            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
             let items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let items = items

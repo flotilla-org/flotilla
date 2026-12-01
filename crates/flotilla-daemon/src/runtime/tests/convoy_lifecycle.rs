@@ -71,9 +71,9 @@ impl CloneRuntime for UnusedCloneRuntime {
 // ensure admission through the engine's clone changes, not an old Clone watch.
 #[tokio::test(start_paused = true)]
 async fn a_requested_clone_wakes_standing_ensure_admission() {
-    let backend = flotilla_store_memory::engine_home_backend();
+    let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", NAMESPACE);
     let engine = flotilla_provisioning_testkit::clones::RunningClones::start("home", Arc::new(UnusedCloneRuntime));
-    let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(&backend, NAMESPACE, &engine.reads).await;
+    let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(home.reads(), &*home.messages.attentions(), &engine.reads).await;
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
     flotilla_resources::clone_records::CloneRecords::request(
         engine.clones.as_ref(),
@@ -94,12 +94,23 @@ async fn a_requested_clone_wakes_standing_ensure_admission() {
         .expect("a wake");
 }
 
+/// Waits for the next wake of standing ensure admission, then lets any others the same change
+/// raised pass, so the next change is judged on its own wakes.
+async fn next_wake(wakes: &mut (impl futures::Stream<Item = Result<serde_json::Value, ResourceError>> + Unpin), change: &str) {
+    tokio::time::timeout(Duration::from_secs(1), wakes.next())
+        .await
+        .unwrap_or_else(|_| panic!("{change} should wake promptly"))
+        .expect("the wakes stay open")
+        .expect("a wake");
+    while tokio::time::timeout(Duration::from_millis(100), wakes.next()).await.is_ok() {}
+}
+
 #[tokio::test(start_paused = true)]
 async fn standing_ensure_dependency_changes_emit_wakes() {
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", NAMESPACE);
-    let backend = home.backend().clone();
+    let lifecycle = home.engine.lifecycle();
     for kind in ["Convoy", "ConvoyEnsure", "WorkflowTemplate"] {
-        let mut watch = watch_resource_kind_including_replicas(&backend, NAMESPACE, kind).await.expect("dependency watch").stream;
+        let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(home.reads(), &*home.messages.attentions(), &lifecycle).await;
         match kind {
             "Convoy" => {
                 // Admitted, then ended: a launch is never deleted.
@@ -110,16 +121,18 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                         flotilla_engine_convoys_testkit::single_agent("coder"),
                     )
                     .await;
-                watch.next().await.expect("watch should remain open").expect("convoy admit event");
+                next_wake(&mut wakes, "a convoy admit").await;
                 let view = home.convoy(&launch).await;
                 home.convoys.path().abandon(&view, "operator", "abandoned").await.expect("end the launch");
+                next_wake(&mut wakes, "a convoy's end").await;
             }
             "ConvoyEnsure" => {
-                backend
-                    .using::<ConvoyEnsure>(NAMESPACE)
+                home.reads()
+                    .keyed::<ConvoyEnsure>()
                     .create(
+                        NAMESPACE,
                         &empty_meta("readmitted"),
-                        &ConvoyEnsureSpec::builder()
+                        ConvoyEnsureSpec::builder()
                             .project_ref("project".to_string())
                             .role("governor".to_string())
                             .workflow_ref("workflow".to_string())
@@ -128,29 +141,26 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                     )
                     .await
                     .expect("create readmitted ensure");
+                next_wake(&mut wakes, "an ensure create").await;
             }
             "WorkflowTemplate" => {
-                let templates = backend.clone().using::<WorkflowTemplate>(NAMESPACE);
+                let templates = home.reads().keyed::<WorkflowTemplate>();
                 let created = templates
-                    .create(&empty_meta("workflow"), &WorkflowTemplateSpec::builder().vessels(Vec::new()).build())
+                    .create(NAMESPACE, &empty_meta("workflow"), WorkflowTemplateSpec::builder().vessels(Vec::new()).build())
                     .await
                     .expect("create workflow template");
-                watch.next().await.expect("watch should remain open").expect("template create event");
+                next_wake(&mut wakes, "a template create").await;
                 // A spec edit: the engine keeps a definition's typed origin, not free annotations.
                 let mut edited = created.spec.clone();
                 edited.repository_refs = Some(vec![RepositoryKey("github.com/flotilla-org/flotilla".to_string())]);
                 templates
-                    .update(&InputMeta::from(&created.metadata), &created.metadata.resource_version, &edited)
+                    .update(NAMESPACE, &InputMeta::from(&created.metadata), &created.metadata.resource_version, edited)
                     .await
                     .expect("update workflow template");
+                next_wake(&mut wakes, "a template edit").await;
             }
             _ => unreachable!(),
         }
-        tokio::time::timeout(Duration::from_secs(1), watch.next())
-            .await
-            .unwrap_or_else(|_| panic!("a {kind} change should wake promptly"))
-            .expect("watch should remain open")
-            .expect("dependency event");
     }
 }
 
@@ -165,7 +175,7 @@ async fn convoy_reclaims_vessels_after_checkout_authority_collected_the_checkout
     fs::write(config_base.join("daemon.toml"), "machine_id = \"checkout-authority-collected-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let daemon = in_memory_daemon(Vec::new(), config).await;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let engine = engine(&daemon);
     // The convoy, admitted and landed.
     let convoy = admit_convoy(
@@ -178,7 +188,7 @@ async fn convoy_reclaims_vessels_after_checkout_authority_collected_the_checkout
         ),
     )
     .await;
-    let admitted = backend.clone().using::<Convoy>(NAMESPACE).get(&convoy).await.expect("admitted convoy");
+    let admitted = surface.keyed::<Convoy>().get(NAMESPACE, &convoy).await.expect("admitted convoy");
     flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &admitted).await;
     let host = daemon.local_host_id().expect("local host");
     let launch = engine.vessels.request(&convoy, "work", host.as_str());
@@ -383,7 +393,7 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let mut first_profile = manual_profile(&host_id, false);
     first_profile.available_agent_adapters = BTreeSet::from(["claude-code".to_string(), "codex".to_string()]);
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
     apply_host_heartbeat_with_credentials(
         &daemon,
         NAMESPACE,
@@ -398,12 +408,12 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
     )
     .await
     .expect("first generation heartbeat");
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    let first_host = hosts.get(&host_id).await.expect("first generation host");
+    let hosts = daemon.resource_reads().listed::<Host>();
+    let first_host = hosts.get(NAMESPACE, &host_id).await.expect("first generation host");
     let mut legacy_status = first_host.status.expect("first generation status");
     legacy_status.agent_adapter_baseline = None;
     hosts
-        .update_status(&host_id, &first_host.metadata.resource_version, &legacy_status)
+        .set_status(NAMESPACE, &host_id, &first_host.metadata.resource_version, &legacy_status)
         .await
         .expect("simulate status written before the baseline field existed");
 
@@ -424,9 +434,9 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
     }
 
     let status = daemon
-        .resource_backend()
-        .using::<Host>(NAMESPACE)
-        .get(&host_id)
+        .resource_reads()
+        .keyed::<Host>()
+        .get(NAMESPACE, &host_id)
         .await
         .expect("host after restart")
         .status
@@ -475,9 +485,9 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
         .expect("third generation heartbeat");
     }
     let third_status = daemon
-        .resource_backend()
-        .using::<Host>(NAMESPACE)
-        .get(&host_id)
+        .resource_reads()
+        .keyed::<Host>()
+        .get(NAMESPACE, &host_id)
         .await
         .expect("host after repeated restart")
         .status
@@ -497,16 +507,14 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
 #[tokio::test(start_paused = true)]
 async fn checkout_authority_observes_replicated_landing_and_convoy_authority_settles_from_evidence() {
     let temp = TempDir::new().expect("tempdir");
-    let authority_root = flotilla_protocol::NodeId::new("authority-root");
-    let authority = flotilla_store_memory::engine_home_backend().with_local_root(authority_root);
     // Checkout host B is another home, its engine serving its own records.
-    let checkout_home = flotilla_provisioning_testkit::EngineBackend::open_in("checkout-root", NAMESPACE);
-    let checkout_host = checkout_home.backend.clone();
+    let checkout_home = flotilla_provisioning_testkit::EngineReads::open_in("checkout-root", NAMESPACE);
+    let checkout_host = checkout_home.reads.clone();
     let authority_config_base = temp.path().join("authority-config");
     fs::create_dir_all(&authority_config_base).expect("config directory");
     fs::write(authority_config_base.join("daemon.toml"), "machine_id = \"checkout-authority-evidence-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(authority_config_base));
-    let authority_daemon = daemon_with_backend(Vec::new(), config, authority.clone()).await;
+    let authority_daemon = in_memory_daemon(Vec::new(), config).await;
     let repository_key = flotilla_resources::RepositoryKey("repo-a".to_string());
 
     // A's engine readings, which read every home's records in its decided store.
@@ -550,10 +558,10 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         .build();
     let convoy_name = admit_convoy(&authority_daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, "cross-host", spec, status)).await;
     // Its branch's change request is linked and its work done: it lands once evidence settles it.
-    let convoys = authority_daemon.resource_backend().using::<Convoy>(NAMESPACE);
+    let convoys = authority_daemon.resource_reads().listed::<Convoy>();
     let engine_path = authority_daemon.convoy_engine_path();
     let engine = &engine_path;
-    let admitted = convoys.get(&convoy_name).await.expect("admitted convoy");
+    let admitted = convoys.get(NAMESPACE, &convoy_name).await.expect("admitted convoy");
 
     engine
         .link(
@@ -582,13 +590,14 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         .expect("work done");
     flotilla_store::note_convoy(
         &engine_path,
-        &convoys,
+        &*convoys,
+        NAMESPACE,
         &convoy_name,
         &flotilla_resources::ConvoyStatusPatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
     )
     .await
     .expect("branch scanned");
-    assert_eq!(convoys.get(&convoy_name).await.expect("landing convoy").status.expect("status").phase, ConvoyPhase::Landing);
+    assert_eq!(convoys.get(NAMESPACE, &convoy_name).await.expect("landing convoy").status.expect("status").phase, ConvoyPhase::Landing);
     // A's launch reaches B, which holds its adopted checkout for it.
     flotilla_provisioning_testkit::replicate_home(&decided, decided.home(), &checkout_home.service);
 
@@ -611,16 +620,20 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     publish_merged_change_request(&checkout_host, 1367, "checkout-root").await;
     let runner = Arc::new(MergedPrProcessRunner::new(1367));
     let vcs = test_controller_vcs(runner.clone(), &git_repo.path().to_string_lossy());
-    let records = checkout_host.using::<flotilla_resources::ChangeRequest>(NAMESPACE);
-    let record = records.list().await.expect("records").items.into_iter().find(|record| record.spec.number == 1367).expect("merged record");
+    let records = checkout_host.listed::<flotilla_resources::ChangeRequest>();
+    let record =
+        records.local(NAMESPACE).await.expect("records").into_iter().find(|record| record.spec.number == 1367).expect("merged record");
     let mut status = record.status.expect("merged status");
     status.head_sha.value =
         Some(vcs.read_repository(git_repo.path(), flotilla_vcs::vcs::RepositoryRead::HeadRevision).await.expect("HEAD").trim().to_string());
-    records.update_status(&record.metadata.name, &record.metadata.resource_version, &status).await.expect("replicated head");
+    records.set_status(NAMESPACE, &record.metadata.name, &record.metadata.resource_version, &status).await.expect("replicated head");
     // Checkout host B inspects its checkout against the change request the convoy binds, as its
     // Checkout controller does, and records what it found.
-    let inspector =
-        CheckoutControllerRuntime::new(runner, Some(vcs), Some(ChangeRequestObservations::new(checkout_host.clone(), NAMESPACE)));
+    let inspector = CheckoutControllerRuntime::new(
+        runner,
+        Some(vcs),
+        Some(ChangeRequestObservations::new(checkout_host.listed(), checkout_host.listed(), NAMESPACE)),
+    );
     let observed = inspector
         .inspect_at(
             &git_repo.path().display().to_string(),
@@ -653,15 +666,15 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         authority_daemon.crew_message_path(),
     )
     .with_change_requests(
-        authority.including_replicas::<flotilla_resources::ChangeRequest>(NAMESPACE),
+        authority_daemon.resource_reads().keyed::<flotilla_resources::ChangeRequest>(),
         authority_daemon.change_request_stale_after(),
     );
     // Fresh replicated evidence settles it: the reconciler observes the branch's change request,
     // one edge a pass as the controller runs it, then delivers the launch.
-    let mut current = convoys.get(&convoy_name).await.expect("get Landing convoy");
+    let mut current = convoys.get(NAMESPACE, &convoy_name).await.expect("get Landing convoy");
     for _ in 0..4 {
         reconciler.pass(&current).await.expect("consume replicated checkout evidence");
-        current = convoys.get(&convoy_name).await.expect("get convoy");
+        current = convoys.get(NAMESPACE, &convoy_name).await.expect("get convoy");
         if engine.delivered(&current).is_some() {
             break;
         }
@@ -677,7 +690,10 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
             .await;
         panic!("fresh replicated evidence should deliver the convoy: {explained:?}");
     }
-    assert_eq!(convoys.get(&convoy_name).await.expect("settled convoy").status.expect("convoy status").phase, ConvoyPhase::Landed);
+    assert_eq!(
+        convoys.get(NAMESPACE, &convoy_name).await.expect("settled convoy").status.expect("convoy status").phase,
+        ConvoyPhase::Landed
+    );
     {
         assert!(
             authority_daemon
@@ -705,14 +721,9 @@ async fn in_memory_stage4a_flow_reaches_running_and_completes_convoy() {
     config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
     std::fs::create_dir_all(config.state_dir()).expect("state dir");
     let runner = Arc::new(Stage4aGitRunner { inner: Arc::new(NoPrProcessRunner), upstream: repo.clone() });
-    let daemon = daemon_with_backend_runner_and_change_requests(
-        vec![repo.clone()],
-        Arc::clone(&config),
-        flotilla_store_memory::engine_home_backend(),
-        runner,
-        Some(Arc::new(FakeChangeRequest::new())),
-    )
-    .await;
+    let daemon =
+        daemon_with_runner_and_change_requests(vec![repo.clone()], Arc::clone(&config), runner, Some(Arc::new(FakeChangeRequest::new())))
+            .await;
     run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::Retain).await;
 }
 
@@ -728,10 +739,9 @@ async fn deleting_a_live_convoy_ends_it_and_releases_its_vessel_checkout_and_ses
     fs::write(config_base.join("daemon.toml"), "machine_id = \"delete-live-convoy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
-    let daemon = daemon_with_backend_runner_and_change_requests(
+    let daemon = daemon_with_runner_and_change_requests(
         vec![repo.clone()],
         Arc::clone(&config),
-        flotilla_store_memory::engine_home_backend(),
         Arc::new(Stage4aGitRunner { inner: Arc::new(NoPrProcessRunner), upstream: repo.clone() }),
         Some(Arc::new(FakeChangeRequest::new())),
     )
@@ -765,10 +775,9 @@ async fn passing_teardown_gate_removes_the_managed_worktree_path() {
             },
         )])
         .await;
-    let daemon = daemon_with_backend_runner_and_change_requests(
+    let daemon = daemon_with_runner_and_change_requests(
         vec![repo.clone()],
         Arc::clone(&config),
-        flotilla_store_memory::engine_home_backend(),
         Arc::new(Stage4aGitRunner { inner: Arc::new(MergedPrProcessRunner::new(884)), upstream: repo.clone() }),
         Some(requests),
     )
@@ -806,10 +815,9 @@ async fn checkout_released(
     fs::write(config_base.join("daemon.toml"), "machine_id = \"change-request-release-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
-    let daemon = daemon_with_backend_runner_and_change_requests(
+    let daemon = daemon_with_runner_and_change_requests(
         vec![repo.clone()],
         Arc::clone(&config),
-        flotilla_store_memory::engine_home_backend(),
         Arc::new(Stage4aGitRunner { inner: Arc::new(MergedPrProcessRunner::new(884)), upstream: repo.clone() }),
         Some(Arc::new(FakeChangeRequest::new())),
     )
@@ -955,27 +963,26 @@ async fn the_checkout_controller_finds_a_forgejo_change_request_landed() {
             None,
         )
         .expect("register environment");
-    let backend = daemon.resource_backend();
-    declare_mapping_forge(&backend, NAMESPACE).await;
+    let surface = daemon.resource_reads();
+    declare_mapping_forge(&surface, NAMESPACE).await;
     let git_repo = TestGitRepo::init(temp.path().join("checkout")).with_initial_commit();
     let head = ProcessCommand::new("git").arg("-C").arg(git_repo.path()).args(["rev-parse", "HEAD"]).output().expect("HEAD");
     let head = String::from_utf8(head.stdout).expect("utf-8 HEAD").trim().to_owned();
 
     // The merged change request, as the forge observer records it: under the forge id `lab`.
-    let forges =
-        backend.using::<Forge>(NAMESPACE).list().await.expect("forges").items.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+    let forges = surface.listed::<Forge>().local(NAMESPACE).await.expect("forges").into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
     let name = flotilla_resources::address::record_name(
         &flotilla_resources::address::stored_change_request_address("lab", "robert/engine-trial", 4, &forges).expect("address"),
     )
     .expect("record name");
-    let records = backend.using::<flotilla_resources::ChangeRequest>(NAMESPACE);
+    let records = surface.listed::<flotilla_resources::ChangeRequest>();
     let spec = flotilla_resources::ChangeRequestSpec::builder()
         .service("lab".to_string())
         .scope("robert/engine-trial".to_string())
         .number(4)
         .observing_authority("test-host".to_string())
         .build();
-    let created = records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.expect("change request");
+    let created = records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("change request");
     let observed_at = flotilla_resources::clock::now();
     let status = flotilla_resources::ChangeRequestStatus {
         title: Default::default(),
@@ -990,7 +997,7 @@ async fn the_checkout_controller_finds_a_forgejo_change_request_landed() {
         },
         mergeable: flotilla_resources::Observation::unknown(observed_at),
     };
-    records.update_status(&name, &created.metadata.resource_version, &status).await.expect("merged");
+    records.set_status(NAMESPACE, &name, &created.metadata.resource_version, &status).await.expect("merged");
 
     let state = Arc::new(ControllerRuntimeState::new(daemon, config, passthrough_registry(), None, "local".into(), "local-env".into()));
     let path = git_repo.path().display().to_string();

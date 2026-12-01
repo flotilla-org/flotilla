@@ -48,7 +48,10 @@ use super::{
     primitives::Channel,
     state::ControllerRuntimeState,
 };
-use crate::blob_store::{BlobDigest, BlobStore};
+use crate::{
+    blob_store::{BlobDigest, BlobStore},
+    kind_reads::card_records,
+};
 
 /// How long a feeder has to declare the thread the harness picked.
 const THREAD_DECLARED_WITHIN: Duration = Duration::from_secs(30);
@@ -238,9 +241,9 @@ impl FearnoughtServers {
         place: &Place,
     ) -> Result<BTreeMap<String, String>, String> {
         let namespace = self.state.namespace.clone();
+        let cards = card_records(&self.state.daemon.resource_reads());
         let requirement =
-            flotilla_crew::reconcilers::vessel::vessel_requirement(&self.state.daemon.resource_backend(), &namespace, &record.vessel)
-                .await?;
+            flotilla_crew::reconcilers::vessel::vessel_requirement(&*cards.vessels, &*cards.convoys, &namespace, &record.vessel).await?;
         let mut env: Vec<(String, String)> = match &self.state.credential_store {
             Some(store) => {
                 store
@@ -305,7 +308,7 @@ impl FearnoughtServers {
             convoy: convoy.to_owned(),
             vessel_ref: record.vessel.clone(),
         };
-        let grants = super::terminal::fulfilment_grants_for_terminal(&self.state.daemon.resource_backend(), &context).await;
+        let grants = super::terminal::fulfilment_grants_for_terminal(&card_records(&self.state.daemon.resource_reads()), &context).await;
         may_run_unattended(grants.as_ref())
     }
 
@@ -387,17 +390,19 @@ impl FearnoughtServers {
     /// Adds to a brief what a terminal launch's adds: the crew's capabilities, and what its role
     /// already delivered when it is launched again.
     async fn tell(&self, brief: &mut String, record: &FeederRecord, vessel: &VesselRecord, role: &str) {
-        let (namespace, backend) = (self.state.namespace.clone(), self.state.daemon.resource_backend());
+        let (namespace, cards) = (self.state.namespace.clone(), card_records(&self.state.daemon.resource_reads()));
         if let Some(store) = &self.state.credential_store {
             let card = async {
-                let requirement = flotilla_crew::reconcilers::vessel::vessel_requirement(&backend, &namespace, &record.vessel).await?;
+                let requirement =
+                    flotilla_crew::reconcilers::vessel::vessel_requirement(&*cards.vessels, &*cards.convoys, &namespace, &record.vessel)
+                        .await?;
                 let credentials = store.credentials(&record.environment, &requirement.credential_refs).await?;
                 let endpoints =
                     RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&record.environment, &record.name).await?;
                 let seat = CardSeat { role, cwd: &record.cwd, env_ref: &record.environment };
                 let reads = self.state.daemon.lifecycle_reads();
                 seat_card(
-                    &backend,
+                    &cards,
                     &namespace,
                     &vessel.convoy,
                     vessel.work(),
@@ -417,7 +422,7 @@ impl FearnoughtServers {
                 Err(error) => warn!(feeder = %record.name, %error, "the feeder's brief carries no capability card"),
             }
         }
-        let kept = kept_promises(&backend, &self.state.daemon.convoy_engine_path(), &namespace, &vessel.convoy, &record.vessel, role).await;
+        let kept = kept_promises(&cards, &self.state.daemon.convoy_engine_path(), &namespace, &vessel.convoy, &record.vessel, role).await;
         match kept {
             Ok(Some(kept)) => {
                 brief.push_str("\n\n");

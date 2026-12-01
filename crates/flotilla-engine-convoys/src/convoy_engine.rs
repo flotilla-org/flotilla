@@ -131,14 +131,7 @@ impl ConvoyEngine {
     }
 
     async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
-        Ok(self
-            .forges
-            .definitions(namespace)
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect())
+        Ok(self.forges.definitions(namespace).await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect())
     }
 }
 

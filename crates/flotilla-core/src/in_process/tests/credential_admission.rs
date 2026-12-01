@@ -1,10 +1,9 @@
-use flotilla_store_memory::engine_home_backend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     ConvoyRepositorySpec, CredentialConsumer, CredentialExpiry, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec,
     CredentialLifecycle, CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec,
@@ -12,7 +11,7 @@ use flotilla_resources::{
     RepositoryTrust, Selector, VesselRequirement, WorkflowTemplateSpec,
 };
 
-use super::support::{create_docker_placement, put_host, read_host, set_host_credential_expiry, test_meta};
+use super::support::{account_access, create_docker_placement, put_host, read_host, set_host_credential_expiry, test_meta};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::account_access::validate_account_access;
@@ -22,13 +21,11 @@ use flotilla_admission::convoy_admission::{resolve_workflow_credentials, validat
 async fn docker_placement_refuses_instance_readiness_before_selection() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -63,24 +60,25 @@ async fn docker_placement_refuses_instance_readiness_before_selection() {
 
 #[tokio::test(start_paused = true)]
 async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_isolation() {
-    let backend = EngineBackend::open("root-a");
+    let resources = EngineReads::open("root-a");
     let own = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("own repository");
     let fork = RepositorySpec::remote("https://github.com/example/flotilla")
         .expect("fork repository")
         .with_upstream("https://github.com/flotilla-org/flotilla", flotilla_resources::RepositoryRelation::Fork)
         .expect("upstream");
     for repository in [&own, &fork] {
-        backend
-            .using::<Repository>("flotilla")
-            .create(&test_meta(&repository.key().to_string()), repository)
+        resources
+            .keyed::<Repository>()
+            .create("flotilla", &test_meta(&repository.key().to_string()), repository.clone())
             .await
             .expect("create repository");
     }
-    backend
-        .definitions::<CredentialSpec>("flotilla")
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("github-app"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::GithubApp {
                     actor_login: None,
                     installation_id: Some(1),
@@ -113,11 +111,12 @@ async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_is
         ),
         ("reviewer", BTreeSet::from(["reviewer".to_string()]), None, BTreeMap::from([("contents".to_string(), "read".to_string())])),
     ] {
-        backend
-            .definitions::<CredentialGrant>("flotilla")
+        resources
+            .keyed::<CredentialGrant>()
             .create(
+                "flotilla",
                 &test_meta(name),
-                &CredentialGrantSpec::builder()
+                CredentialGrantSpec::builder()
                     .selector(
                         CredentialGrantSelector::builder()
                             .projects(BTreeSet::from(["flotilla".to_string()]))
@@ -135,7 +134,7 @@ async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_is
     let resolve = |role: &str, repository: &RepositorySpec| {
         let role = role.to_string();
         let repository = repository.clone();
-        let backend = backend.clone();
+        let resources = resources.reads.clone();
         async move {
             let mut workflow = WorkflowTemplateSpec::builder()
                 .vessels(vec![VesselRequirement::builder()
@@ -151,7 +150,7 @@ async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_is
                 .workspace_slug("flotilla".to_string())
                 .subpaths(Vec::new())
                 .build()];
-            resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &repositories, &mut workflow)
+            resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &repositories, &mut workflow)
                 .await
                 .expect("resolve grants");
             workflow.vessels.remove(0)
@@ -184,12 +183,13 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
         EmptyExplicit,
     }
     for mode in [Mode::Unlisted, Mode::UnlistedNoCap, Mode::Explicit, Mode::Mixed, Mode::EmptyExplicit] {
-        let backend = EngineBackend::open("root-a");
-        backend
-            .definitions::<CredentialSpec>("flotilla")
+        let resources = EngineReads::open("root-a");
+        resources
+            .keyed::<CredentialSpec>()
             .create(
+                "flotilla",
                 &test_meta("app"),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
                         actor_login: None,
                         installation_id: Some(1),
@@ -220,11 +220,12 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
             } else {
                 BTreeMap::from([("actions".into(), "write".into()), ("workflows".into(), "write".into())])
             };
-            backend
-                .definitions::<CredentialGrant>("flotilla")
+            resources
+                .keyed::<CredentialGrant>()
                 .create(
+                    "flotilla",
                     &test_meta(name),
-                    &CredentialGrantSpec::builder()
+                    CredentialGrantSpec::builder()
                         .selector(CredentialGrantSelector::builder().build())
                         .credentials(BTreeSet::from(["app".into()]))
                         .permissions(if listed { BTreeMap::from([("app".into(), permissions)]) } else { BTreeMap::new() })
@@ -236,7 +237,7 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
         let mut workflow = WorkflowTemplateSpec::builder()
             .vessels(vec![VesselRequirement::builder().name("work".into()).crew(Vec::new()).build()])
             .build();
-        let result = resolve_workflow_credentials(&backend, "flotilla", None, &[], &mut workflow).await;
+        let result = resolve_workflow_credentials(&account_access(&resources), "flotilla", None, &[], &mut workflow).await;
         if matches!(mode, Mode::Mixed) {
             assert_eq!(
                 result.expect_err("mixed grant admission refused"),
@@ -261,13 +262,13 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
 
 #[tokio::test(start_paused = true)]
 async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() },
                 source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -297,7 +298,7 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
         .build();
 
     // #3907: the requirement resolves through grants; with none, admission refuses.
-    let error = validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &workflow, None)
+    let error = validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &workflow, None)
         .await
         .expect_err("contained Claude must not reach interactive login without OAuth");
     assert_eq!(
@@ -305,12 +306,12 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
         "agent adapter `claude-code` for role `coder` requires `claude:subscription`, but no CredentialGrant authorizes a credential that supplies it"
     );
 
-    backend
-        .clone()
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("claude-max-contained"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
                 .credentials(BTreeSet::from(["claude-max".to_string()]))
                 .build(),
@@ -318,37 +319,40 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
         .await
         .expect("create project-selected Claude grant");
     let mut with_grant = workflow;
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut with_grant)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant)
         .await
         .expect("resolve matching Claude grant");
     assert!(with_grant.vessels[0].credential_refs.is_empty(), "a subscription credential is never vessel-wide");
 
-    create_docker_placement(&backend, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
-    let placement = backend.using::<FulfilmentKind>("flotilla").get("docker-claude").await.expect("get placement");
-    validate_workflow_credentials(&backend, "flotilla", &with_grant, Some(&placement))
+    create_docker_placement(&resources, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
+    let placement = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-claude").await.expect("get placement");
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &with_grant, Some(&placement))
         .await
         .expect("matching held OAuth grant admits contained Claude");
-    let alternatives = validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &with_grant, Some(&placement))
-        .await
-        .expect("matching held OAuth grant admits contained Claude");
+    let alternatives =
+        validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &with_grant, Some(&placement))
+            .await
+            .expect("matching held OAuth grant admits contained Claude");
     assert_eq!(alternatives[0].usable().into_iter().map(|name| name.0.as_str()).collect::<Vec<_>>(), ["claude-max"]);
-    create_docker_placement(&backend, "docker-bare", "host-b", BTreeSet::new()).await;
-    let bare = backend.using::<FulfilmentKind>("flotilla").get("docker-bare").await.expect("get placement");
+    create_docker_placement(&resources, "docker-bare", "host-b", BTreeSet::new()).await;
+    let bare = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-bare").await.expect("get placement");
     assert_eq!(
-        validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &with_grant, Some(&bare)).await.expect_err("unheld"),
+        validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &with_grant, Some(&bare))
+            .await
+            .expect_err("unheld"),
         "role `coder` has no usable credential for `claude:subscription`: `claude-max`: host `host-b` does not hold it"
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() },
                 source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -358,12 +362,12 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
         )
         .await
         .expect("create Claude credential declaration");
-    backend
-        .clone()
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("claude-max-contained"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
                 .credentials(BTreeSet::from(["claude-max".to_string()]))
                 .build(),
@@ -384,37 +388,41 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
             .build()
     };
     let mut workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("claude", "claude-code"), vessel("codex", "codex")]).build();
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut workflow).await.expect("resolve grants");
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow)
+        .await
+        .expect("resolve grants");
     // #3907: the Claude requirement is per requester, never vessel-wide; Codex declares none.
     assert!(workflow.vessels[0].credential_refs.is_empty());
-    let alternatives = validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &workflow, None).await.expect("alternatives");
+    let alternatives = validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &workflow, None)
+        .await
+        .expect("alternatives");
     assert_eq!(alternatives.iter().map(|alternative| alternative.requester.vessel.as_str()).collect::<Vec<_>>(), ["claude"]);
     assert!(workflow.vessels[1].credential_refs.is_empty());
     assert!(workflow.vessels[1].credential_scopes.is_empty());
-    create_docker_placement(&backend, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
-    let placement = backend.using::<FulfilmentKind>("flotilla").get("docker-claude").await.expect("get placement");
-    validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    create_docker_placement(&resources, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
+    let placement = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-claude").await.expect("get placement");
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect("codex vessel admits without the Claude credential");
     // The regression scenario: the placement holds no Claude credential at all.
     let mut codex_only = workflow.clone();
     codex_only.vessels.remove(0);
-    create_docker_placement(&backend, "docker-codex", "host-b", BTreeSet::new()).await;
-    let bare = backend.using::<FulfilmentKind>("flotilla").get("docker-codex").await.expect("get placement");
-    validate_workflow_credentials(&backend, "flotilla", &codex_only, Some(&bare))
+    create_docker_placement(&resources, "docker-codex", "host-b", BTreeSet::new()).await;
+    let bare = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-codex").await.expect("get placement");
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &codex_only, Some(&bare))
         .await
         .expect("codex vessel admits on a placement without the Claude credential");
 }
 
 #[tokio::test(start_paused = true)]
 async fn docker_placement_selects_credentials_for_the_effective_contained_stance() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("github-crew-pr"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Gh,
                 source: CredentialSource::Env { name: "GITHUB_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -424,43 +432,43 @@ async fn docker_placement_selects_credentials_for_the_effective_contained_stance
         )
         .await
         .expect("create GitHub credential declaration");
-    backend
-        .clone()
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("github-contained"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
                 .credentials(BTreeSet::from(["github-crew-pr".to_string()]))
                 .build(),
         )
         .await
         .expect("create contained GitHub grant");
-    create_docker_placement(&backend, "docker-crew", "host-a", BTreeSet::from(["github-crew-pr".to_string()])).await;
-    let placement = backend.using::<FulfilmentKind>("flotilla").get("docker-crew").await.expect("get Docker placement");
+    create_docker_placement(&resources, "docker-crew", "host-a", BTreeSet::from(["github-crew-pr".to_string()])).await;
+    let placement = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-crew").await.expect("get Docker placement");
     let mut workflow = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder().name("work".to_string()).crew(Vec::new()).build()])
         .build();
 
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut workflow)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow)
         .await
         .expect("resolve credentials against effective stance");
 
     assert_eq!(workflow.vessels[0].credential_refs, BTreeSet::from(["github-crew-pr".to_string()]));
-    validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect("contained grant held by the placement admits dispatch");
 }
 
 #[tokio::test(start_paused = true)]
 async fn project_grant_entitlement_is_independent_of_vessel_stance() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("github-crew-pr"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Gh,
                 source: CredentialSource::Env { name: "GITHUB_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -474,12 +482,12 @@ async fn project_grant_entitlement_is_independent_of_vessel_stance() {
         .vessels(vec![VesselRequirement::builder().name("work".to_string()).crew(Vec::new()).build()])
         .build();
 
-    backend
-        .clone()
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("github-project"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
                 .credentials(BTreeSet::from(["github-crew-pr".to_string()]))
                 .build(),
@@ -489,20 +497,24 @@ async fn project_grant_entitlement_is_independent_of_vessel_stance() {
 
     let mut host_direct = workflow.clone();
 
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut host_direct).await.expect("resolve host-direct grant");
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut host_direct)
+        .await
+        .expect("resolve host-direct grant");
 
     let mut contained = workflow;
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut contained).await.expect("resolve contained grant");
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut contained)
+        .await
+        .expect("resolve contained grant");
     assert_eq!(host_direct.vessels[0].credential_refs, BTreeSet::from(["github-crew-pr".to_string()]));
     assert_eq!(host_direct.vessels[0].credential_refs, contained.vessels[0].credential_refs);
 }
 
 #[tokio::test(start_paused = true)]
 async fn remote_placement_uses_replicated_host_capabilities() {
-    let backend = EngineBackend::open("kiwi-root");
+    let resources = EngineReads::open("kiwi-root");
     let now = flotilla_resources::clock::now();
     // Feta's daemon reports its own Host at its home; kiwi hears it.
-    let feta = backend.other_home("feta-root");
+    let feta = resources.other_home("feta-root");
     feta.host(
         "feta-host",
         &HostSpec { display_name: "feta".to_string(), connection: Default::default(), ..HostSpec::default() },
@@ -521,16 +533,17 @@ async fn remote_placement_uses_replicated_host_capabilities() {
         }),
     )
     .await;
-    backend.receive(&feta);
+    resources.receive(&feta);
 
-    let sources = backend.including_replicas::<ResourceHost>("flotilla").list().await.expect("list host sources");
-    assert_eq!(sources.items.len(), 1, "a Host should have only its home-authored source");
+    let sources = resources.listed::<ResourceHost>().listed("flotilla").await.expect("list host sources");
+    assert_eq!(sources.len(), 1, "a Host should have only its home-authored source");
 
-    let placement = backend
-        .using::<FulfilmentKind>("flotilla")
+    let placement = resources
+        .keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &test_meta("feta-docker"),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref("feta-host".to_string())
                 .pool("passthrough".to_string())
                 .realisation(FulfilmentRealisation::DockerPerVessel {
@@ -545,12 +558,12 @@ async fn remote_placement_uses_replicated_host_capabilities() {
         .build();
     workflow.vessels[0].credential_refs = BTreeSet::from(["claude-max".to_string()]);
 
-    validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect("kiwi-to-feta admission should use feta's fresh self-report");
 
     workflow.vessels[0].credential_refs.insert("github-crew-pr".to_string());
-    let error = validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    let error = validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect_err("a real missing credential should still refuse admission");
     assert_eq!(
@@ -561,13 +574,13 @@ async fn remote_placement_uses_replicated_host_capabilities() {
 
 #[tokio::test(start_paused = true)]
 async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() },
                 source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -597,7 +610,7 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
         .build();
 
     // #3907: the requirement resolves through grants; with none, admission refuses.
-    let error = validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &workflow, None)
+    let error = validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &workflow, None)
         .await
         .expect_err("trusted Claude must not reach ambient login without delivered OAuth");
     assert_eq!(
@@ -605,12 +618,12 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
         "agent adapter `claude-code` for role `coder` requires `claude:subscription`, but no CredentialGrant authorizes a credential that supplies it"
     );
 
-    backend
-        .clone()
-        .definitions::<CredentialGrant>("flotilla")
+    resources
+        .keyed::<CredentialGrant>()
         .create(
+            "flotilla",
             &test_meta("claude-max-trusted"),
-            &CredentialGrantSpec::builder()
+            CredentialGrantSpec::builder()
                 .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
                 .credentials(BTreeSet::from(["claude-max".to_string()]))
                 .build(),
@@ -618,37 +631,37 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
         .await
         .expect("create project-selected trusted Claude grant");
     let mut with_grant = workflow;
-    resolve_workflow_credentials(&backend, "flotilla", Some("flotilla"), &[], &mut with_grant)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant)
         .await
         .expect("resolve matching trusted Claude grant");
     assert!(with_grant.vessels[0].credential_refs.is_empty(), "a subscription credential is never vessel-wide");
 
-    create_docker_placement(&backend, "host-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
-    let placement = backend.using::<FulfilmentKind>("flotilla").get("host-claude").await.expect("get placement");
+    create_docker_placement(&resources, "host-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
+    let placement = resources.keyed::<FulfilmentKind>().get("flotilla", "host-claude").await.expect("get placement");
     let expired_ambient = CredentialExpiry::builder().refresh_expires_at("2026-07-30T00:00:00Z".parse().expect("timestamp")).build();
     set_host_credential_expiry(
-        &backend,
+        &resources,
         "host-a",
         BTreeMap::from([(flotilla_resources::AMBIENT_CLAUDE_CREDENTIAL_SCOPE.to_string(), expired_ambient)]),
     )
     .await;
-    validate_workflow_credentials(&backend, "flotilla", &with_grant, Some(&placement))
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &with_grant, Some(&placement))
         .await
         .expect("delivered OAuth admits trusted Claude despite an expired ambient login");
-    validate_account_access(&backend, "flotilla", Some("flotilla"), &[], &with_grant, Some(&placement))
+    validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &with_grant, Some(&placement))
         .await
         .expect("delivered OAuth admits trusted Claude despite an expired ambient login");
 }
 
 #[tokio::test(start_paused = true)]
 async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_and_host_named() {
-    let backend = EngineBackend::open("root-a");
-    backend
-        .clone()
-        .definitions::<CredentialSpec>("flotilla")
+    let resources = EngineReads::open("root-a");
+    resources
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &test_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() },
                 source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -677,12 +690,12 @@ async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_a
             .build()])
         .build();
     workflow.vessels[0].credential_refs = BTreeSet::from(["claude-max".to_string()]);
-    create_docker_placement(&backend, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
-    let placement = backend.using::<FulfilmentKind>("flotilla").get("docker-claude").await.expect("get placement");
+    create_docker_placement(&resources, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;
+    let placement = resources.keyed::<FulfilmentKind>().get("flotilla", "docker-claude").await.expect("get placement");
 
     let near_expiry = CredentialExpiry::builder().refresh_expires_at(flotilla_resources::clock::now() + chrono::Duration::days(3)).build();
-    set_host_credential_expiry(&backend, "host-a", BTreeMap::from([("claude-max".to_string(), near_expiry)])).await;
-    validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    set_host_credential_expiry(&resources, "host-a", BTreeMap::from([("claude-max".to_string(), near_expiry)])).await;
+    validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect("near-expiry material still admits dispatch");
 
@@ -690,8 +703,8 @@ async fn dispatch_against_an_expired_credential_is_refused_with_the_credential_a
         .expires_at("2020-01-01T00:00:00Z".parse().expect("timestamp"))
         .refresh_expires_at("2020-02-01T00:00:00Z".parse().expect("timestamp"))
         .build();
-    set_host_credential_expiry(&backend, "host-a", BTreeMap::from([("claude-max".to_string(), expired)])).await;
-    let error = validate_workflow_credentials(&backend, "flotilla", &workflow, Some(&placement))
+    set_host_credential_expiry(&resources, "host-a", BTreeMap::from([("claude-max".to_string(), expired)])).await;
+    let error = validate_workflow_credentials(&*resources.listed::<ResourceHost>(), "flotilla", &workflow, Some(&placement))
         .await
         .expect_err("expired credential must refuse dispatch");
     assert_eq!(error, "credential `claude-max` expired on host `host-a` on 2020-02-01 — refresh its material before dispatching");

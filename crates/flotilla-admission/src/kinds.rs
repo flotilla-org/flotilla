@@ -112,12 +112,12 @@ pub async fn selected_definitions<R: Resource>(
     namespace: &str,
     selection: StoreQuery,
 ) -> Result<Vec<ResourceObject<R>>, ResourceError> {
-    let query = StoreQuery { include_replicas: true, suppress_self_origin: false, merged_definitions: true, ..selection };
-    Ok(records
-        .query(namespace, &query)
-        .await?
-        .into_iter()
-        .map(|read| read.object)
-        .filter(|object| !is_builtin(R::API_PATHS.kind, &object.metadata.name))
-        .collect())
+    let stored: Vec<_> =
+        records.definitions(namespace).await?.into_iter().filter(|object| !is_builtin(R::API_PATHS.kind, &object.metadata.name)).collect();
+    let mut index = flotilla_store::QueryIndex::default();
+    for object in &stored {
+        index.update_object(&object.metadata.name, Some(object))?;
+    }
+    let selected = index.names(&selection);
+    Ok(stored.into_iter().filter(|object| selected.contains(&object.metadata.name)).collect())
 }

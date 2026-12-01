@@ -17,8 +17,8 @@ pub use profile::{profile_of, Profile};
 pub use records::MemoryRecords;
 
 /// Kind `R`'s engine records at `home`, held in memory and served as its real port serves them.
-/// Install it where the engine's port would be (`ResourceBackend::install_engine_kind`); another
-/// home's record arrives with [`MemoryRecords::hold`].
+/// Serve it where the engine's port would be, through a read surface's `ResourceReads::install`;
+/// another home's record arrives with [`MemoryRecords::hold`].
 pub fn memory_records<R: Resource>(home: &str) -> Arc<MemoryRecords<R>> {
     Arc::new(MemoryRecords::at(home))
 }

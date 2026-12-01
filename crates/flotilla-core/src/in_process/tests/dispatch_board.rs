@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,33 +17,33 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     use flotilla_resources::{DispatchQueueEntry, ProjectStatus};
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dispatch-board-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "org/large".into() };
     let provider = Arc::new(SuspendedBoardProvider {
         calls: AtomicUsize::new(0),
         issue_calls: AtomicUsize::new(0),
         release: tokio::sync::Semaphore::new(0),
     });
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::default().with_issue_tracker(provider.clone())),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     // The engine's readings, which a running daemon always has.
     super::test_engine(&daemon);
-    let projects = backend.using::<Project>("flotilla");
+    let projects = resources.listed::<Project>();
     let mut binding = flotilla_resources::IssueSourceBindingSpec::from(source.clone());
     binding.alias = Some("large".into());
     let now = flotilla_resources::clock::now();
     for name in ["large", "shared"] {
         projects
             .create(
+                "flotilla",
                 &test_meta(name),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name(name.to_string())
                     .issue_source_bindings(vec![binding.clone()])
                     .dispatch_policy(
@@ -62,9 +61,10 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
             )
             .await
             .expect("project");
-        let project = projects.get(name).await.expect("current project");
+        let project = projects.get("flotilla", name).await.expect("current project");
         projects
-            .update_status(
+            .set_status(
+                "flotilla",
                 name,
                 &project.metadata.resource_version,
                 &ProjectStatus {
@@ -132,8 +132,9 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     cold_binding.alias = Some("cold".into());
     projects
         .create(
+            "flotilla",
             &test_meta("cold"),
-            &ProjectSpec::builder().display_name("Cold".to_string()).issue_source_bindings(vec![cold_binding]).build(),
+            ProjectSpec::builder().display_name("Cold".to_string()).issue_source_bindings(vec![cold_binding]).build(),
         )
         .await
         .expect("cold project");
@@ -141,9 +142,9 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     assert_eq!(daemon.dispatch_board_internal(Some("large")).await.expect("healthy project").repositories[0].issues.len(), 400);
     // #2860: overlapping Projects read each cached source once per pass,
     // share the immutable observation, and isolate cold/broken bindings.
-    let shared_spec = projects.get("large").await.expect("large project").spec;
+    let shared_spec = projects.get("flotilla", "large").await.expect("large project").spec;
     for id in 0..20 {
-        projects.create(&test_meta(&format!("overlap-{id}")), &shared_spec).await.expect("overlap");
+        projects.create("flotilla", &test_meta(&format!("overlap-{id}")), shared_spec.clone()).await.expect("overlap");
     }
     let mut broken = shared_spec.clone();
     broken.repositories = vec![flotilla_resources::ProjectRepositorySpec {
@@ -154,8 +155,8 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         subpath: None,
         default_branch: None,
     }];
-    projects.create(&test_meta("broken"), &broken).await.expect("broken binding");
-    let inventory = projects.list().await.expect("projects").items;
+    projects.create("flotilla", &test_meta("broken"), broken).await.expect("broken binding");
+    let inventory = projects.local("flotilla").await.expect("projects");
     let running = daemon.running_dispatch_issues(&inventory).await.expect("running issues");
     let inputs = daemon.collect_dispatch_board_inputs(&inventory, running).await.expect("pass inputs");
     assert!(inputs["cold"].is_err());

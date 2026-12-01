@@ -6,3 +6,6 @@ pub mod observed_resources;
 pub mod sources;
 
 pub mod engine_observers;
+
+#[cfg(test)]
+mod test_support;

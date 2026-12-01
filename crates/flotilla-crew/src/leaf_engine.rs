@@ -459,3 +459,29 @@ pub(crate) use turn_delivery::turn_message_producer_key;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl LeafSubscriptionTable {
+    /// Waits until the table's views have heard `convoy` at its version: a stall pass skips a
+    /// launch whose view lags, until the surface's watch catches up.
+    pub(crate) async fn heard(&self, namespace: &str, convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>) {
+        let (name, current) = (&convoy.metadata.name, &convoy.metadata.resource_version);
+        let cell = ReconcilerWake::new(self.clone()).views(namespace).await.expect("views");
+        let views = cell.get().expect("initialized views");
+        let mut changes = views.convoys.subscribe_local_keys();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let heard = views.convoys.shared_named(name).await.expect("view");
+                if heard.iter().any(|read| read.object.metadata.resource_version == *current) {
+                    return;
+                }
+                match changes.recv().await {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => panic!("the convoy view stopped"),
+                }
+            }
+        })
+        .await
+        .expect("the views hear the launch");
+    }
+}

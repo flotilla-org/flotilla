@@ -16,6 +16,16 @@ fn facts() -> TerminalLaunchFacts {
     }
 }
 
+/// The session views over `lifecycle`, served through a read surface as the composition root serves them.
+fn session_reads(
+    lifecycle: std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+) -> flotilla_read_surface::ResourceReads {
+    let reads = flotilla_read_surface::ResourceReads::new();
+    reads.serve_in("flotilla");
+    flotilla_provisioning_testkit::serve(&reads, std::sync::Arc::new(flotilla_store::TerminalViews::new("flotilla", lifecycle)));
+    reads
+}
+
 fn names(records: Vec<TerminalRecord>) -> Vec<String> {
     let mut names: Vec<_> = records.into_iter().map(|record| record.name).collect();
     names.sort();
@@ -105,19 +115,18 @@ fn a_session_never_requested_here_cannot_be_renewed() {
     assert!(fixture.terminals.get("terminal-v9-lead", None).expect("read").is_none());
 }
 
-// Behaviour (#3108): the old store's TerminalSession reads are served from the launches. Each
+// Behaviour (#3108): TerminalSession reads are served from the launches. Each
 // session reads as its newest launch, with the engine's identity, phase and ending reason, and
 // its writes are refused: sessions are requested and renewed through the terminal port. Its
 // live Vessel launch holds an ended session for its resume; once the vessel ends too, nothing
 // holds it and it retires: absent from the listing and from a read by name (#4421).
-#[tokio::test(start_paused = true)]
-async fn old_store_reads_see_each_sessions_newest_launch() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_reads_see_each_sessions_newest_launch() {
     use std::sync::Arc;
 
     use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
     use flotilla_provisioning_testkit::VesselsFixture;
     use flotilla_resources::{terminal_records::TerminalRecords, vessel_records::VesselRecords, TerminalSession, TerminalSessionPhase};
-    use flotilla_store::{ResourceBackend, TerminalViews};
 
     let fixture = TerminalsFixture::default();
     let vessels = VesselsFixture::over(&fixture.home, Arc::clone(&fixture.store));
@@ -127,15 +136,13 @@ async fn old_store_reads_see_each_sessions_newest_launch() {
             .with_terminals(Arc::clone(&fixture.terminals) as Arc<dyn TerminalRecords>)
             .with_vessels(Arc::clone(&vessels.vessels) as Arc<dyn VesselRecords>),
     );
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", reads)));
-    backend.serve_engine_in("flotilla");
-    let sessions = backend.using::<TerminalSession>("flotilla");
+    let surface = session_reads(reads);
+    let sessions = surface.of::<TerminalSession>().expect("sessions served");
     let request = flotilla_resources::terminal_records::TerminalLaunchRequest {
         vessel: Some(vessel.clone()),
         ..TerminalsFixture::agent("v1", "lead", "env-a")
     };
-    let read = || async { sessions.get(&request.session).await.expect("session").status.expect("status") };
+    let read = || async { sessions.get("flotilla", &request.session).await.expect("session").status.expect("status") };
 
     let first = fixture.request(&request);
     assert_eq!(read().await.phase, TerminalSessionPhase::Starting);
@@ -154,13 +161,13 @@ async fn old_store_reads_see_each_sessions_newest_launch() {
     assert_eq!(failed.phase, TerminalSessionPhase::Failed);
     assert!(failed.message.expect("reason").contains("engine ending reason"));
 
-    assert_eq!(sessions.list().await.expect("list").items.len(), 1, "its live vessel holds the ended session");
+    assert_eq!(sessions.local("flotilla").await.expect("list").len(), 1, "its live vessel holds the ended session");
 
     // The vessel ends: nothing holds the failed launch, so it retires.
     vessels.step(&vessel, flotilla_resources::vessel_records::VesselStep::Failed { cause: "no capacity".into(), retryable: false });
-    assert!(sessions.list().await.expect("list").items.is_empty(), "an unheld ended session leaves the listing");
-    assert!(sessions.get(&request.session).await.is_err(), "and reads by name as absent");
-    assert!(sessions.delete(&request.session).await.is_err(), "a session ends with its holder; it is not deleted");
+    assert!(sessions.local("flotilla").await.expect("list").is_empty(), "an unheld ended session leaves the listing");
+    assert!(sessions.get("flotilla", &request.session).await.is_err(), "and reads by name as absent");
+    assert!(sessions.delete("flotilla", &request.session).await.is_err(), "a session ends with its holder; it is not deleted");
 }
 
 // Behaviour (#3108): a session's view says when its environment cannot serve it, from the
@@ -172,15 +179,13 @@ async fn a_sessions_view_explains_an_environment_that_cannot_serve_it() {
 
     use flotilla_provisioning_testkit::EnvironmentFixture;
     use flotilla_resources::{environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession};
-    use flotilla_store::{ResourceBackend, TerminalViews};
 
     let environments = EnvironmentFixture::at("home");
     let terminals = TerminalsFixture::over("home", Arc::clone(&environments.store));
     let environments = environments.serving_terminals(terminals.terminals.clone() as Arc<dyn TerminalRecords>);
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", environments.reads.clone())));
+    let surface = session_reads(environments.reads.clone());
     let status = || async {
-        let session = backend.using::<TerminalSession>("flotilla").get("terminal-work-coder").await.expect("session view");
+        let session = surface.keyed::<TerminalSession>().get("flotilla", "terminal-work-coder").await.expect("session view");
         session.status.expect("status")
     };
 
@@ -247,7 +252,6 @@ async fn a_sessions_next_launch_moves_its_version_past_the_last() {
     use std::sync::Arc;
 
     use flotilla_resources::{environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession};
-    use flotilla_store::{ResourceBackend, TerminalViews};
 
     let store = flotilla_provisioning_testkit::OtherHome::open("home");
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
@@ -256,10 +260,8 @@ async fn a_sessions_next_launch_moves_its_version_past_the_last() {
         engine.environments.environments.follow(Arc::clone(store.service())).expect("follow environments"),
         engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
     ];
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", engine.reads())));
-    backend.serve_engine_in("flotilla");
-    let mut watch = backend.including_replicas::<TerminalSession>("flotilla").watch().await.expect("watch sessions");
+    let surface = session_reads(engine.reads());
+    let mut watch = surface.listed::<TerminalSession>().watch("flotilla").await.expect("watch sessions");
 
     let spec = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
@@ -293,7 +295,6 @@ async fn the_session_listing_follows_each_launch_and_its_environment() {
     use flotilla_resources::{
         environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession, TerminalSessionPhase,
     };
-    use flotilla_store::{ResourceBackend, TerminalViews};
 
     let store = flotilla_provisioning_testkit::OtherHome::open("home");
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
@@ -302,12 +303,10 @@ async fn the_session_listing_follows_each_launch_and_its_environment() {
         engine.environments.environments.follow(Arc::clone(store.service())).expect("follow environments"),
         engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
     ];
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", engine.reads())));
-    backend.serve_engine_in("flotilla");
-    let sessions = backend.including_replicas::<TerminalSession>("flotilla");
-    let mut watch = sessions.watch().await.expect("watch sessions");
-    let listed = || async { sessions.list().await.expect("list").items.into_iter().map(|read| read.object).collect::<Vec<_>>() };
+    let surface = session_reads(engine.reads());
+    let sessions = surface.listed::<TerminalSession>();
+    let mut watch = sessions.watch("flotilla").await.expect("watch sessions");
+    let listed = || async { sessions.listed("flotilla").await.expect("list").into_iter().map(|read| read.object).collect::<Vec<_>>() };
 
     let spec = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
@@ -351,21 +350,17 @@ async fn the_session_listing_follows_each_launch_and_its_environment() {
 // read after it.
 #[tokio::test(start_paused = true)]
 async fn a_listing_read_with_no_commit_since_the_last_pass_reads_no_store() {
-    use std::sync::Arc;
-
     use flotilla_resources::{
         environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy, TerminalSession,
         TerminalSessionPhase,
     };
-    use flotilla_store::{load_metrics::measure, ResourceBackend, TerminalViews};
+    use flotilla_store::load_metrics::measure;
 
     let store = flotilla_provisioning_testkit::OtherHome::open("home");
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", engine.reads())));
-    backend.serve_engine_in("flotilla");
-    let sessions = backend.including_replicas::<TerminalSession>("flotilla");
-    let listed = || async { sessions.list().await.expect("list").items.into_iter().map(|read| read.object).collect::<Vec<_>>() };
+    let surface = session_reads(engine.reads());
+    let sessions = surface.listed::<TerminalSession>();
+    let listed = || async { sessions.listed("flotilla").await.expect("list").into_iter().map(|read| read.object).collect::<Vec<_>>() };
 
     let spec = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
@@ -419,13 +414,15 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession, TerminalSessionPhase,
     };
     use flotilla_schema_sqlite::stream::{CommitListener, Committed};
-    use flotilla_store::{ResourceBackend, TerminalViews};
 
     type Read = Box<dyn FnOnce() + Send>;
 
-    async fn phase_of(backend: &ResourceBackend, session: &str) -> Option<TerminalSessionPhase> {
-        let listed = backend.including_replicas::<TerminalSession>("flotilla").list().await.expect("list");
-        listed.items.into_iter().find(|read| read.object.metadata.name == session)?.object.status.map(|status| status.phase)
+    async fn phase_of(
+        sessions: &dyn flotilla_store::kind_ports::KindListed<TerminalSession>,
+        session: &str,
+    ) -> Option<TerminalSessionPhase> {
+        let listed = sessions.listed("flotilla").await.expect("list");
+        listed.into_iter().find(|read| read.object.metadata.name == session)?.object.status.map(|status| status.phase)
     }
 
     let store = flotilla_provisioning_testkit::OtherHome::open("home");
@@ -442,9 +439,8 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
     };
     store.service().on_commit(Arc::downgrade(&listener));
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(TerminalViews::new("flotilla", engine.reads())));
-    backend.serve_engine_in("flotilla");
+    let surface = session_reads(engine.reads());
+    let sessions = surface.listed::<TerminalSession>();
 
     let spec = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
@@ -457,15 +453,15 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         let vessel = engine.vessels.request(&format!("c{n}"), "work", "host");
         let launch = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
         let session = launched(&launch).to_owned();
-        let requested = phase_of(&backend, &session).await;
+        let requested = phase_of(&*sessions, &session).await;
         assert!(requested.is_some_and(|phase| phase != TerminalSessionPhase::Running), "requested, not yet realised: {requested:?}");
 
         let (sent, read) = mpsc::channel();
-        let (backend_, runtime_, session_) = (backend.clone(), runtime.clone(), session.clone());
+        let (sessions_, runtime_, session_) = (Arc::clone(&sessions), runtime.clone(), session.clone());
         let reader: Read = Box::new(move || {
             let (done, finished) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sent.send(runtime_.block_on(phase_of(&backend_, &session_)));
+                let _ = sent.send(runtime_.block_on(phase_of(&*sessions_, &session_)));
                 let _ = done.send(());
             });
             // A read served without the store's lock answers at once; one that reads the store

@@ -7,13 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_address::Address;
-use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
+use flotilla_engine_convoys_testkit::EngineHome;
+use flotilla_engine_messages_testkit::designate_fleet;
 use flotilla_inbox::InboxBackend;
 use flotilla_resources::{Clock, Message, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 const CODER: &str = "flotilla/coder";
@@ -39,11 +38,10 @@ fn at(seconds: i64) -> DateTime<Utc> {
 
 #[tokio::test]
 async fn a_message_reads_its_admission_time_after_it_is_delivered() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
     let clock = Arc::new(ManualClock(Mutex::new(at(1_000))));
-    let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
-    let primitives = home.primitives();
+    let home = EngineHome::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+    designate_fleet(home.reads(), NAMESPACE).await;
+    let primitives = home.messages.primitives();
     let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
     let session =
         primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&at(1_000))).await.expect("register");
@@ -61,6 +59,6 @@ async fn a_message_reads_its_admission_time_after_it_is_delivered() {
     assert_eq!(viewed.object.metadata.creation_timestamp, at(1_000), "the old-shaped view reads the admission time");
     let seats = primitives.seat_messages(NAMESPACE, &[CODER.to_owned()], &[]).await.expect("seat read");
     assert_eq!(seats.iter().map(|read| read.object.metadata.creation_timestamp).collect::<Vec<_>>(), [at(1_000)]);
-    let listed = backend.using::<Message>(NAMESPACE).list().await.expect("verb listing").items;
+    let listed = home.listed::<Message>().local(NAMESPACE).await.expect("verb listing");
     assert_eq!(listed.iter().map(|message| message.metadata.creation_timestamp).collect::<Vec<_>>(), [at(1_000)]);
 }

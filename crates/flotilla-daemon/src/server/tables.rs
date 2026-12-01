@@ -1580,7 +1580,6 @@ pub(crate) fn resource_rows(document: &Value, table: &Table, subject: Option<&Su
 #[cfg(test)]
 mod source_contract_tests {
     use super::*;
-    use crate::server::http::reads_over;
     #[derive(flotilla_schema::Stored)]
     #[store(kind = "FeedSample", code = "fs")]
     struct FeedSample {
@@ -1594,11 +1593,10 @@ mod source_contract_tests {
         let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
         // Convoys are served from the engine, composed with its vessels, as on the daemon.
         let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", "default");
-        let backend = home.backend().clone();
         let decided = Arc::clone(home.service());
         for source in [
             TableSource::Resource {
-                reads: reads_over(&backend),
+                reads: home.reads().clone(),
                 kind: "Convoy",
                 name: "convoys".into(),
                 service: decided.clone(),

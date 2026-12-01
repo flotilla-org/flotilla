@@ -3,9 +3,8 @@
 use super::*;
 use crate::blob_store::{BlobDigest, BlobStore, TieredBlobStore};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{Artifact, ArtifactSpec};
-use flotilla_store::TypedResolver;
 
 use crate::runtime::{
     health::RuntimeHealth,
@@ -36,10 +35,10 @@ fn spec(convoy: &str, kind: &str, subject: &str, digest: &BlobDigest, expires_at
 /// Waits until artifact `name` is deleted, read by name: a watch converts each batch's names as
 /// they read when it is taken, so one written and deleted before the test takes its batch is never
 /// seen deleted there.
-async fn deleted(artifacts: &TypedResolver<Artifact>, name: &str) {
+async fn deleted(artifacts: &dyn KindKeyed<Artifact>, name: &str) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match artifacts.get(name).await {
+            match artifacts.get(NAMESPACE, name).await {
                 Ok(_) => tokio::task::yield_now().await,
                 Err(ResourceError::NotFound { .. }) => break,
                 Err(error) => panic!("read artifact {name}: {error}"),
@@ -56,24 +55,27 @@ async fn deleted(artifacts: &TypedResolver<Artifact>, name: &str) {
 async fn an_artifact_is_reaped_at_its_expiry_without_a_timer() {
     let state = tempfile::tempdir().expect("state dir");
     let blobs = Arc::new(TieredBlobStore::new(state.path(), Vec::new()));
-    let home = EngineBackend::open_in("home", NAMESPACE);
-    let backend = home.backend.clone();
-    let task = tokio::spawn(run_artifact_gc(backend.clone(), NAMESPACE.into(), Arc::clone(&blobs), BLOB_GRACE, RuntimeHealth::default()));
-    let artifacts = backend.using::<Artifact>(NAMESPACE);
+    let home = EngineReads::open_in("home", NAMESPACE);
+    let surface = home.reads.clone();
+    let task = tokio::spawn(run_artifact_gc(surface.clone(), NAMESPACE.into(), Arc::clone(&blobs), BLOB_GRACE, RuntimeHealth::default()));
+    let artifacts = surface.listed::<Artifact>();
     let digest = blobs.put(b"review notes").await.expect("put blob");
     for (subject, pinned) in [("soon", false), ("kept", true)] {
         let spec =
             spec("demo", "review-round", subject, &digest, flotilla_resources::clock::now() + chrono::Duration::milliseconds(300), pinned);
-        artifacts.create(&InputMeta::builder().name(name("demo", "review-round", subject)).build(), &spec).await.expect("create artifact");
+        artifacts
+            .create(NAMESPACE, &InputMeta::builder().name(name("demo", "review-round", subject)).build(), spec)
+            .await
+            .expect("create artifact");
     }
     tokio::time::timeout(Duration::from_secs(10), async {
-        while artifacts.get(&name("demo", "review-round", "soon")).await.is_ok() {
+        while artifacts.get(NAMESPACE, &name("demo", "review-round", "soon")).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the expired artifact is reaped at its expiry");
-    assert!(artifacts.get(&name("demo", "review-round", "kept")).await.is_ok(), "a pinned artifact is never reaped");
+    assert!(artifacts.get(NAMESPACE, &name("demo", "review-round", "kept")).await.is_ok(), "a pinned artifact is never reaped");
     assert!(!task.is_finished());
     task.abort();
 }
@@ -85,24 +87,25 @@ async fn an_artifact_is_reaped_at_its_expiry_without_a_timer() {
 async fn a_blob_whose_artifact_write_failed_is_collected_without_a_restart() {
     let state = tempfile::tempdir().expect("state dir");
     let blobs = Arc::new(TieredBlobStore::new(state.path(), Vec::new()));
-    let home = EngineBackend::open_in("home", NAMESPACE);
-    let backend = home.backend.clone();
-    let artifacts = backend.using::<Artifact>(NAMESPACE);
+    let home = EngineReads::open_in("home", NAMESPACE);
+    let surface = home.reads.clone();
+    let artifacts = surface.listed::<Artifact>();
     // The brief's slot holds an artifact of another address, so the brief's write is refused. It
     // is written before retention starts: with no grace, retention's first look at the stores
     // collects a blob put before it whose artifact its listing does not yet hold.
     let held = blobs.put(b"held body").await.expect("put blob");
     let far = flotilla_resources::clock::now() + chrono::Duration::days(3650);
     let squatter = spec("demo", "brief", "another", &held, far, true);
-    artifacts.create(&InputMeta::builder().name(name("demo", "brief", "brief")).build(), &squatter).await.expect("squatter");
+    artifacts.create(NAMESPACE, &InputMeta::builder().name(name("demo", "brief", "brief")).build(), squatter).await.expect("squatter");
     let task =
-        tokio::spawn(run_artifact_gc(backend.clone(), NAMESPACE.into(), Arc::clone(&blobs), Duration::ZERO, RuntimeHealth::default()));
+        tokio::spawn(run_artifact_gc(surface.clone(), NAMESPACE.into(), Arc::clone(&blobs), Duration::ZERO, RuntimeHealth::default()));
     // Retention has started once it has reaped a probe.
     let probe = spec("demo", "probe", "probe", &held, flotilla_resources::clock::now() - chrono::Duration::seconds(1), false);
-    artifacts.create(&InputMeta::builder().name(name("demo", "probe", "probe")).build(), &probe).await.expect("probe");
-    deleted(&artifacts, &name("demo", "probe", "probe")).await;
+    artifacts.create(NAMESPACE, &InputMeta::builder().name(name("demo", "probe", "probe")).build(), probe).await.expect("probe");
+    deleted(&*artifacts, &name("demo", "probe", "probe")).await;
 
-    let briefs = crate::artifact::SystemBriefArtifactWriter { backend: backend.clone(), blobs: Arc::clone(&blobs), retention_days: 3650 };
+    let briefs =
+        crate::artifact::SystemBriefArtifactWriter { artifacts: surface.listed(), blobs: Arc::clone(&blobs), retention_days: 3650 };
     briefs.put_brief(NAMESPACE, "demo", "coder", "brief", b"the brief", None).await.expect_err("the brief's write is refused");
     let orphan = BlobDigest::of(b"the brief");
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -126,26 +129,31 @@ async fn retention_reads_each_artifact_change_once() {
     const RETENTION: &str = "artifact gc (retention_reads_each_artifact_change_once)";
     const CONVOYS: usize = 24;
     let directory = tempfile::tempdir().expect("temp dir");
-    let home = EngineBackend::open_in("here", NAMESPACE);
-    let backend = home.backend.clone();
+    let home = EngineReads::open_in("here", NAMESPACE);
+    let surface = home.reads.clone();
     let blobs = Arc::new(TieredBlobStore::new(directory.path(), Vec::new()));
-    let artifacts = backend.using::<Artifact>(NAMESPACE);
+    let artifacts = surface.listed::<Artifact>();
     let task = tokio::spawn(flotilla_schema::reads::attributed(
         flotilla_schema::reads::caller(RETENTION),
-        run_artifact_gc(backend.clone(), NAMESPACE.into(), Arc::clone(&blobs), BLOB_GRACE, RuntimeHealth::default()),
+        run_artifact_gc(surface.clone(), NAMESPACE.into(), Arc::clone(&blobs), BLOB_GRACE, RuntimeHealth::default()),
     ));
     let digest = blobs.put(b"decision ledger").await.expect("put blob");
     let far = flotilla_resources::clock::now() + chrono::Duration::days(3650);
     for convoy in (0..CONVOYS).map(|n| format!("convoy-{n}")) {
         let ledger = spec(&convoy, "decision-ledger", "ledger", &digest, far, true);
-        artifacts.create(&InputMeta::builder().name(name(&convoy, "decision-ledger", "ledger")).build(), &ledger).await.expect("ledger");
+        artifacts
+            .create(NAMESPACE, &InputMeta::builder().name(name(&convoy, "decision-ledger", "ledger")).build(), ledger)
+            .await
+            .expect("ledger");
         let probe = spec(&convoy, "probe", "probe", &digest, flotilla_resources::clock::now() - chrono::Duration::seconds(1), false);
-        artifacts.create(&InputMeta::builder().name(name(&convoy, "probe", "probe")).build(), &probe).await.expect("probe");
-        deleted(&artifacts, &name(&convoy, "probe", "probe")).await;
+        artifacts.create(NAMESPACE, &InputMeta::builder().name(name(&convoy, "probe", "probe")).build(), probe).await.expect("probe");
+        deleted(&*artifacts, &name(&convoy, "probe", "probe")).await;
     }
     task.abort();
     let reads = flotilla_schema::reads::callers().remove(RETENTION).unwrap_or_default();
-    let rows: u64 = reads.iter().filter(|(kind, _)| kind.starts_with("Artifact")).map(|(_, counts)| counts.rows).sum();
+    // The rows retention reads through its Artifact port; the store's own count of the same reads
+    // sits beneath it.
+    let rows = reads.get("Artifact port").map_or(0, |counts| counts.rows);
     assert!(rows <= 4 * CONVOYS as u64, "{CONVOYS} convoys' artifact writes read {rows} artifact rows in retention: {reads:?}");
 }
 

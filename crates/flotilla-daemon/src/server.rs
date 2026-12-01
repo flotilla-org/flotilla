@@ -34,10 +34,7 @@ use flotilla_protocol::{
     ConfigLabel, ConnectionRole, EnvironmentId, GoodbyeReason, HostName, Message, NodeId, PROTOCOL_FINGERPRINT, PROTOCOL_VERSION,
 };
 
-use flotilla_store::{
-    load_metrics::{attributed, caller as reads_caller},
-    ResourceBackend,
-};
+use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
 use tokio::{
     net::UnixListener,
@@ -251,12 +248,6 @@ fn build_peer_manager(
     info!(host = %host_name, %peer_count, "initialized PeerManager");
 
     Ok(Arc::new(Mutex::new(peer_manager)))
-}
-
-/// The resource API's backend, the engine's home: the engine holds every registered kind, so
-/// its store holds nothing and is not durable.
-fn build_embedded_resource_backend() -> ResourceBackend {
-    flotilla_store_memory::engine_home_backend()
 }
 
 pub fn spawn_embedded_peer_networking(daemon: Arc<InProcessDaemon>, config: &ConfigStore) -> Result<tokio::task::JoinHandle<()>, String> {
@@ -547,7 +538,6 @@ impl DaemonServer {
     ) -> Result<Self, String> {
         let daemon_config = config.load_daemon_config()?;
         let host_name = daemon_config.host_name.map(HostName::new).unwrap_or_else(HostName::local);
-        let resource_backend = build_embedded_resource_backend();
         let load_metrics = Arc::new(http::metrics::LoadMetrics::default());
         let engine = crate::runtime::engine_opener(&config);
         let daemon = phase(
@@ -557,7 +547,6 @@ impl DaemonServer {
                 Arc::clone(&config),
                 discovery,
                 host_name.clone(),
-                resource_backend,
                 Arc::new(flotilla_resources::SystemClock),
                 std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
                 engine,

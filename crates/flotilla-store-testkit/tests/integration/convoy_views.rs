@@ -16,6 +16,7 @@ use futures::StreamExt;
 
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_protocol::{LifecycleReading, PrincipalRef};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     convoy_records::{
@@ -34,9 +35,8 @@ use flotilla_resources::{
 };
 use flotilla_store::{
     load_metrics::{measure, ReadCounts},
-    ConvoyViews, EnginePort, ResourceBackend,
+    ConvoyViews,
 };
-use flotilla_store_memory::InMemoryBackend;
 
 const HERE: &str = "home-a";
 
@@ -496,12 +496,12 @@ fn views_of(names: &[&str]) -> (Arc<Reads>, ConvoyViews) {
     (reads, views)
 }
 
-/// `reads` served as a backend's Convoy kind.
-fn installed(reads: &Arc<Reads>) -> ResourceBackend {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.serve_engine_in("flotilla");
-    Arc::new(ConvoyViews::new("flotilla", reads.clone())).install(&backend);
-    backend
+/// `reads` served as the surface's Convoy kind, as the composition root serves it.
+fn installed(reads: &Arc<Reads>) -> ResourceReads {
+    let surface = ResourceReads::new();
+    surface.serve_in("flotilla");
+    flotilla_provisioning_testkit::serve(&surface, Arc::new(ConvoyViews::new("flotilla", reads.clone())));
+    surface
 }
 
 /// Each launch's version as the engine port lists it, by name.
@@ -591,12 +591,12 @@ async fn a_get_a_listing_and_a_watch_agree_on_a_version() {
         vec![vessel.clone()],
         vec![session(&vessel.name, "coder", LifecycleReading::Ready { identity: "s1".into() })],
     );
-    let backend = installed(&reads);
-    let convoys = backend.including_replicas::<Convoy>("flotilla");
-    let got = convoys.get("fix-it#1").await.expect("get").object.metadata.resource_version;
-    let listed = convoys.list().await.expect("list").items.remove(0).object.metadata.resource_version;
+    let surface = installed(&reads);
+    let convoys = surface.listed::<Convoy>();
+    let got = convoys.get_read("flotilla", "fix-it#1").await.expect("get").object.metadata.resource_version;
+    let listed = convoys.listed("flotilla").await.expect("list").remove(0).object.metadata.resource_version;
     assert_eq!(got, listed);
-    let mut watch = convoys.watch().await.expect("watch");
+    let mut watch = convoys.watch("flotilla").await.expect("watch");
 
     // A session ending changes what the launch shows: the watch, a get and a listing read the same
     // new version.
@@ -606,8 +606,8 @@ async fn a_get_a_listing_and_a_watch_agree_on_a_version() {
         other => panic!("unexpected {other:?}"),
     };
     assert_ne!(next, got);
-    assert_eq!(convoys.list().await.expect("list").items.remove(0).object.metadata.resource_version, next);
-    assert_eq!(convoys.get("fix-it#1").await.expect("get").object.metadata.resource_version, next);
+    assert_eq!(convoys.listed("flotilla").await.expect("list").remove(0).object.metadata.resource_version, next);
+    assert_eq!(convoys.get_read("flotilla", "fix-it#1").await.expect("get").object.metadata.resource_version, next);
 }
 
 // Behaviour (#4412 C): what changed since a position names the launches whose records were
@@ -673,16 +673,16 @@ async fn a_read_by_name_converts_only_that_launch() {
 #[tokio::test(start_paused = true)]
 async fn a_retired_launch_reads_by_name_with_its_ending() {
     let reads = Reads::new(vec![abandoned("retired#1", HERE, true), launch("open#1", HERE)], Vec::new(), Vec::new());
-    let backend = installed(&reads);
-    let convoys = backend.using::<Convoy>("flotilla");
+    let surface = installed(&reads);
+    let convoys = surface.listed::<Convoy>();
 
-    let names: Vec<_> = convoys.list().await.expect("list").items.into_iter().map(|convoy| convoy.metadata.name).collect();
+    let names: Vec<_> = convoys.local("flotilla").await.expect("list").into_iter().map(|convoy| convoy.metadata.name).collect();
     assert_eq!(names, ["open#1"], "a listing leaves a retired launch out");
-    let read = convoys.get("retired#1").await.expect("a retired launch reads by name");
+    let read = convoys.get("flotilla", "retired#1").await.expect("a retired launch reads by name");
     let status = read.status.expect("status");
     assert_eq!(status.phase, ConvoyPhase::Abandoned);
     assert_eq!(status.message.as_deref(), Some("stopped"));
-    let copies = backend.including_replicas::<Convoy>("flotilla").get_all("retired#1").await.expect("copies").items;
+    let copies = convoys.get_all("flotilla", "retired#1").await.expect("copies");
     assert_eq!(copies.len(), 1, "every copy of the name reads it too");
 }
 
@@ -702,9 +702,9 @@ async fn a_read_by_name_gives_an_unreadable_copy_beside_the_others() {
         created_at: at(100),
         reason: "its end is not held here".into(),
     });
-    let backend = installed(&reads);
+    let surface = installed(&reads);
 
-    let copies = backend.including_replicas::<Convoy>("flotilla").get_all("gone#1").await.expect("no copy fails the read").items;
+    let copies = surface.listed::<Convoy>().get_all("flotilla", "gone#1").await.expect("no copy fails the read");
     let read: BTreeMap<_, _> = copies
         .iter()
         .map(|copy| {
@@ -725,11 +725,11 @@ async fn a_read_by_name_gives_an_unreadable_copy_beside_the_others() {
 #[tokio::test(start_paused = true)]
 async fn a_read_by_name_gives_a_live_and_a_retired_launch_of_the_name() {
     let reads = Reads::new(vec![launch("shared#1", HERE), abandoned("shared#1", "home-b", true)], Vec::new(), Vec::new());
-    let backend = installed(&reads);
-    let convoys = backend.including_replicas::<Convoy>("flotilla");
-    assert_eq!(convoys.list().await.expect("list").items.len(), 1, "the listing holds the open launch alone");
+    let surface = installed(&reads);
+    let convoys = surface.listed::<Convoy>();
+    assert_eq!(convoys.listed("flotilla").await.expect("list").len(), 1, "the listing holds the open launch alone");
 
-    let copies = convoys.get_all("shared#1").await.expect("every home's launch").items;
+    let copies = convoys.get_all("flotilla", "shared#1").await.expect("every home's launch");
     let read: BTreeMap<_, _> = copies
         .iter()
         .map(|copy| {
@@ -766,9 +766,9 @@ async fn next_event<E: std::fmt::Debug>(
 #[tokio::test(start_paused = true)]
 async fn a_launch_that_ends_then_retires_is_told_ended_then_leaves() {
     let reads = Reads::new(vec![launch("open#1", HERE)], Vec::new(), Vec::new());
-    let backend = installed(&reads);
-    let convoys = backend.including_replicas::<Convoy>("flotilla");
-    let mut watch = convoys.watch().await.expect("watch");
+    let surface = installed(&reads);
+    let convoys = surface.listed::<Convoy>();
+    let mut watch = convoys.watch("flotilla").await.expect("watch");
 
     reads.convoys.commit(launch("fix-it#1", HERE));
     assert_eq!(next_event(&mut watch).await, ("fix-it#1".to_owned(), Some((ConvoyPhase::Active, None))));
@@ -777,8 +777,8 @@ async fn a_launch_that_ends_then_retires_is_told_ended_then_leaves() {
     reads.convoys.commit(abandoned("fix-it#1", HERE, true));
     assert_eq!(next_event(&mut watch).await, ("fix-it#1".to_owned(), None), "it leaves once retired");
 
-    let names: Vec<_> = convoys.list().await.expect("list").items.into_iter().map(|read| read.object.metadata.name).collect();
+    let names: Vec<_> = convoys.listed("flotilla").await.expect("list").into_iter().map(|read| read.object.metadata.name).collect();
     assert_eq!(names, ["open#1"]);
-    let read = backend.using::<Convoy>("flotilla").get("fix-it#1").await.expect("read by name");
+    let read = convoys.get("flotilla", "fix-it#1").await.expect("read by name");
     assert_eq!(read.status.expect("status").phase, ConvoyPhase::Abandoned);
 }

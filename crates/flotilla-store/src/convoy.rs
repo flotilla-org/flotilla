@@ -444,23 +444,38 @@ pub async fn note_convoy<P: flotilla_resources::StatusPatch<flotilla_resources::
 #[cfg(test)]
 mod live_query_tests {
     use super::*;
-    use flotilla_resources::{Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, InputMeta};
+    use flotilla_protocol::NodeId;
+    use flotilla_resources::{
+        Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, ObjectMeta, ReadResourceList, ReadResourceObject, ResourceObject, ResourceProvenance,
+    };
+
+    fn convoy(name: &str, phase: Option<ConvoyPhase>) -> ReadResourceObject<Convoy> {
+        let object = ResourceObject::<Convoy> {
+            metadata: ObjectMeta {
+                name: name.into(),
+                namespace: "ns".into(),
+                resource_version: "1".into(),
+                labels: BTreeMap::new(),
+                annotations: BTreeMap::new(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: chrono::DateTime::UNIX_EPOCH,
+                merge: None,
+            },
+            spec: ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("ns".into()).build(),
+            status: phase.map(|phase| ConvoyStatus { phase, ..Default::default() }),
+        };
+        ReadResourceObject { object, provenance: ResourceProvenance::Local }
+    }
 
     // Every serialized phase agrees with is_terminal; missing status is live.
     // The exhaustive name match makes a new variant a compile-time prompt to
     // extend this matrix, rather than silently leaving its query semantics untested.
     #[tokio::test]
     async fn live_query_matches_phase_terminality() {
-        let backend = crate::test_store::memory_backend();
-        let convoys = backend.using::<Convoy>("ns");
         let mut expected = std::collections::BTreeSet::from(["missing".to_string()]);
-        convoys
-            .create(
-                &InputMeta::builder().name("missing".into()).build(),
-                &ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("ns".into()).build(),
-            )
-            .await
-            .expect("missing status");
+        let mut items = vec![convoy("missing", None)];
         for phase in [
             ConvoyPhase::Pending,
             ConvoyPhase::Active,
@@ -481,23 +496,15 @@ mod live_query_tests {
                 ConvoyPhase::Abandoned => "abandoned",
                 ConvoyPhase::Ended => "ended",
             };
-            let created = convoys
-                .create(
-                    &InputMeta::builder().name(name.into()).build(),
-                    &ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("ns".into()).build(),
-                )
-                .await
-                .expect("phase record");
-            convoys
-                .update_status(name, &created.metadata.resource_version, &ConvoyStatus { phase, ..Default::default() })
-                .await
-                .expect("phase status");
+            items.push(convoy(name, Some(phase)));
             if !phase.is_terminal() {
                 expected.insert(name.into());
             }
         }
-        let selected = backend.query_declared::<Convoy>("ns", &live_convoys_query()).await.expect("live query");
-        let actual = selected.items.into_iter().map(|row| row.object.metadata.name).collect::<std::collections::BTreeSet<_>>();
+        let mut snapshot = crate::ViewSnapshot::new(Some(NodeId::new("home")));
+        snapshot.insert("ns", ReadResourceList { items }).expect("snapshot convoys");
+        let selected = snapshot.listed::<Convoy>().query("ns", &live_convoys_query()).await.expect("live query");
+        let actual = selected.into_iter().map(|row| row.object.metadata.name).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(actual, expected);
     }
 }
@@ -505,34 +512,25 @@ mod live_query_tests {
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
-    use flotilla_resources::{Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, InputMeta, PROJECT_LABEL, ROLE_LABEL};
 
-    /// Creates convoy `record` holding `role` in `project`, labelled as admission labels it.
-    async fn convoy(backend: &crate::ResourceBackend, record: &str, role: &str, project: &str, phase: Option<ConvoyPhase>) {
-        let convoys = backend.clone().using::<Convoy>("ns");
-        let labels = BTreeMap::from([(ROLE_LABEL.to_owned(), role.to_owned()), (PROJECT_LABEL.to_owned(), project.to_owned())]);
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.to_owned()).role(role.to_owned()).build();
-        let created = convoys.create(&InputMeta::builder().name(record.into()).labels(labels).build(), &spec).await.unwrap();
-        if let Some(phase) = phase {
-            let status = ConvoyStatus { phase, ..Default::default() };
-            convoys.update_status(record, &created.metadata.resource_version, &status).await.unwrap();
-        }
+    /// The record `address` names among `identities`, as `select_indices` chooses it.
+    fn lookup(identities: &[ConvoyIdentity<'_>], address: &str) -> Result<Option<String>, String> {
+        let address: flotilla_address::Address = address.parse().unwrap();
+        let selected = ConvoyName::of(&address).select_indices(identities)?;
+        Ok(selected.first().map(|index| identities[*index].record.to_owned()))
     }
 
-    async fn lookup(backend: &crate::ResourceBackend, address: &str) -> Result<Option<String>, String> {
-        let address: flotilla_address::Address = address.parse().unwrap();
-        subject_record_name(backend, "ns", &address).await
+    fn holder<'a>(record: &'a str, role: &'a str, project: &'a str, terminal: bool) -> ConvoyIdentity<'a> {
+        ConvoyIdentity { record, role: Some(role), project: Some(project), terminal }
     }
 
     // Behaviour (#4234, #4272): a convoy address names, exactly, the convoy holding its role in its
     // project, or the record of that name, as a convoy row's own address names it. Nothing is
     // completed: the role under another project, or under none, names nothing, and so does the
     // record under another project. A record name alone is the record's key, so it names it.
-    #[tokio::test]
-    async fn a_convoy_address_names_a_role_or_a_record_in_its_project() {
-        let backend = crate::test_store::memory_backend();
-        convoy(&backend, "convoy-0123", "reviewer", "flotilla", None).await;
-        convoy(&backend, "convoy-0456", "lander", "other", None).await;
+    #[test]
+    fn a_convoy_address_names_a_role_or_a_record_in_its_project() {
+        let identities = [holder("convoy-0123", "reviewer", "flotilla", false), holder("convoy-0456", "lander", "other", false)];
         for (address, record) in [
             ("project:flotilla/convoy:reviewer", Some("convoy-0123")),
             ("project:flotilla/convoy:convoy-0123", Some("convoy-0123")),
@@ -545,26 +543,27 @@ mod lookup_tests {
             ("project:other/convoy:convoy-0123", None),
             ("project:flotilla/convoy:lander", None),
         ] {
-            assert_eq!(lookup(&backend, address).await, Ok(record.map(str::to_owned)), "{address}");
+            assert_eq!(lookup(&identities, address), Ok(record.map(str::to_owned)), "{address}");
         }
     }
 
     // Behaviour (#4272): a record named like a role does not answer for that role while a convoy
     // holds it. A live holder answers ahead of ended ones; ended holders answer when none is live,
     // and several ended records of the role are listed rather than one guessed.
-    #[tokio::test]
-    async fn the_role_answers_ahead_of_a_record_named_like_it() {
-        let backend = crate::test_store::memory_backend();
-        convoy(&backend, "lander", "coder", "flotilla", None).await;
-        convoy(&backend, "convoy-1", "lander", "flotilla", Some(ConvoyPhase::Landed)).await;
-        convoy(&backend, "convoy-2", "lander", "flotilla", Some(ConvoyPhase::Active)).await;
-        assert_eq!(lookup(&backend, "project:flotilla/convoy:lander").await, Ok(Some("convoy-2".into())));
-        assert_eq!(lookup(&backend, "project:flotilla/convoy:coder").await, Ok(Some("lander".into())));
+    #[test]
+    fn the_role_answers_ahead_of_a_record_named_like_it() {
+        let mut identities = vec![
+            holder("lander", "coder", "flotilla", false),
+            holder("convoy-1", "lander", "flotilla", true),
+            holder("convoy-2", "lander", "flotilla", false),
+        ];
+        assert_eq!(lookup(&identities, "project:flotilla/convoy:lander"), Ok(Some("convoy-2".into())));
+        assert_eq!(lookup(&identities, "project:flotilla/convoy:coder"), Ok(Some("lander".into())));
 
-        convoy(&backend, "convoy-3", "reviewer", "flotilla", Some(ConvoyPhase::Landed)).await;
-        assert_eq!(lookup(&backend, "project:flotilla/convoy:reviewer").await, Ok(Some("convoy-3".into())));
-        convoy(&backend, "convoy-4", "reviewer", "flotilla", Some(ConvoyPhase::Abandoned)).await;
-        let ambiguous = lookup(&backend, "project:flotilla/convoy:reviewer").await.unwrap_err();
+        identities.push(holder("convoy-3", "reviewer", "flotilla", true));
+        assert_eq!(lookup(&identities, "project:flotilla/convoy:reviewer"), Ok(Some("convoy-3".into())));
+        identities.push(holder("convoy-4", "reviewer", "flotilla", true));
+        let ambiguous = lookup(&identities, "project:flotilla/convoy:reviewer").unwrap_err();
         assert_eq!(ambiguous, "convoy `reviewer@flotilla` is held by several records; name one by its record: convoy-3, convoy-4");
     }
 

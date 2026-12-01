@@ -1,17 +1,11 @@
 //! #3154: Host status is a latest-value observation (WORKLOAD.md
-//! `host_heartbeat`). Status patches commit only observation changes, and the
-//! Host stream keeps one resumable event so lagging watchers relist.
+//! `host_heartbeat`). Status patches commit only observation changes.
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
-use flotilla_resources::{
-    ConditionValue, FulfilmentFacts, Host, HostCondition, HostSpec, HostStatusPatch, InputMeta, ResourceError, WatchStart,
-};
-use flotilla_store::{apply_status_patch, ResourceBackend, TypedResolver};
+use flotilla_resources::{ConditionValue, FulfilmentFacts, HostCondition, HostStatus, HostStatusPatch, StatusPatch};
 use hegel::generators as gs;
-
-const HOST: &str = "host-a";
 
 fn start() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 13, 12, 0, 0).single().expect("valid timestamp")
@@ -60,16 +54,6 @@ fn sleep_health(failed: bool) -> SleepInhibitionHealth {
     }
 }
 
-async fn host(backend: &ResourceBackend) -> TypedResolver<Host> {
-    let hosts = backend.using::<Host>("flotilla");
-    hosts.create(&InputMeta::builder().name(HOST.to_string()).build(), &HostSpec::default()).await.expect("create host");
-    hosts
-}
-
-async fn version(hosts: &TypedResolver<Host>) -> String {
-    hosts.get(HOST).await.expect("get host").metadata.resource_version
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Step {
     /// A heartbeat whose only observation is whether free disk is below the floor.
@@ -102,17 +86,16 @@ struct Model {
     stored_heartbeat_at: Option<DateTime<Utc>>,
 }
 
-async fn run_steps(backend: ResourceBackend, steps: &[Step]) {
-    let hosts = host(&backend).await;
+/// Applies `steps` to a stored status as a status patch writes it: a patch whose result it does not
+/// require to be written leaves the stored status as it was.
+fn run_steps(steps: &[Step]) {
     let mut now = start();
     let mut model = Model::default();
     // A first status always commits: seed one so every drawn step is judged against stored state.
-    apply_status_patch(&hosts, HOST, &HostStatusPatch::SleepInhibition { health: sleep_health(false), observed_at: now })
-        .await
-        .expect("seed status");
+    let mut stored = HostStatus::default();
+    HostStatusPatch::SleepInhibition { health: sleep_health(false), observed_at: now }.apply(&mut stored);
     model.sleep_failed = Some(false);
     for (index, step) in steps.iter().enumerate() {
-        let before = version(&hosts).await;
         let (patch, expect_commit) = match *step {
             Step::Heartbeat { advance, below_floor } => {
                 now += Duration::seconds(advance);
@@ -140,10 +123,14 @@ async fn run_steps(backend: ResourceBackend, steps: &[Step]) {
                 (HostStatusPatch::SleepInhibition { health: sleep_health(failed), observed_at: now }, commit)
             }
         };
-        apply_status_patch(&hosts, HOST, &patch).await.expect("apply host status patch");
-        let after = hosts.get(HOST).await.expect("get host");
-        assert_eq!(after.metadata.resource_version != before, expect_commit, "step {index} {step:?}: commit iff the observation changed");
-        let status = after.status.expect("status");
+        let mut patched = stored.clone();
+        patch.apply(&mut patched);
+        let commit = patch.requires_write(&stored, &patched);
+        assert_eq!(commit, expect_commit, "step {index} {step:?}: commit iff the observation changed");
+        if commit {
+            stored = patched;
+        }
+        let status = &stored;
         // Elision never loses an observation change.
         assert_eq!(status.below_free_space_floor, model.below_floor, "step {index}");
         assert_eq!(
@@ -160,40 +147,12 @@ async fn run_steps(backend: ResourceBackend, steps: &[Step]) {
 
 // Behaviour (#3154): across any interleaving of heartbeat, fulfilment and
 // sleep-inhibition observations, a Host status patch commits exactly when an
-// observation changes, and the stored status always carries the latest observations. Run on both backends.
+// observation changes, and the stored status always carries the latest observations.
 #[hegel::test]
 fn host_status_commits_only_observation_changes(tc: hegel::TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(16));
     let steps = (0..count).map(|_| draw_step(&tc)).collect::<Vec<_>>();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    runtime.block_on(async {
-        run_steps(flotilla_store_testkit::memory_backend(), &steps).await;
-    });
-}
-
-async fn assert_host_stream_keeps_one_event(backend: ResourceBackend) {
-    let hosts = host(&backend).await;
-    let created = version(&hosts).await;
-    // Each beat flips the floor judgement, so each is an observation change that commits.
-    for beat in 0..4 {
-        apply_status_patch(&hosts, HOST, &heartbeat(start() + Duration::seconds(30 * beat), beat % 2 == 1)).await.expect("heartbeat");
-    }
-    let latest = version(&hosts).await;
-
-    let diagnostics = backend.diagnostics().await.expect("diagnostics").expect("embedded store diagnostics");
-    assert_eq!(diagnostics.event_count, 1, "Host keeps only the latest watch handoff event");
-
-    let expired = hosts.watch(WatchStart::FromVersion(created.clone())).await.expect_err("resume below the floor expires");
-    assert!(matches!(expired, ResourceError::WatchExpired { requested_version, .. } if requested_version == created));
-    // The lagging watcher relists and resumes from the listed version.
-    let listed = hosts.list().await.expect("relist");
-    assert_eq!(listed.resource_version, latest);
-    hosts.watch(WatchStart::FromVersion(listed.resource_version)).await.expect("resume from the relisted version");
-}
-
-#[tokio::test(start_paused = true)]
-async fn in_memory_host_stream_keeps_one_event() {
-    assert_host_stream_keeps_one_event(flotilla_store_testkit::memory_backend()).await;
+    run_steps(&steps);
 }
 
 // Behaviour: probe tasks compare fulfilment maps without observation times, so

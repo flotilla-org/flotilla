@@ -321,7 +321,12 @@ impl<R: Resource> KindKeyed<R> for Late<R> {
         self.kind()?.apply(namespace, meta, spec).await
     }
 
-    async fn create(&self, namespace: &str, meta: &flotilla_resources::InputMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+    async fn create(
+        &self,
+        namespace: &str,
+        meta: &flotilla_resources::InputMeta,
+        spec: R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
         self.kind()?.create(namespace, meta, spec).await
     }
 
@@ -393,6 +398,19 @@ impl<R: Resource> KindListed<R> for Late<R> {
         namespace: &str,
     ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>, ResourceError> {
         self.kind()?.watch(namespace).await
+    }
+
+    async fn watch_caught(
+        &self,
+        namespace: &str,
+    ) -> Result<
+        (
+            futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>,
+            flotilla_store::kind_ports::CatchUp,
+        ),
+        ResourceError,
+    > {
+        self.kind()?.watch_caught(namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {

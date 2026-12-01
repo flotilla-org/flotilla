@@ -1615,6 +1615,8 @@ mod tests {
 
     use super::*;
     use flotilla_charter::ops_entry::OperationalEntryFile;
+    use flotilla_resources::WorkflowTemplate;
+    use flotilla_store::kind_ports::ApplyMeta;
 
     // The inspector boundary supplies real charter snapshots without the core Git adapter.
     struct CharterSourceInspector {
@@ -1688,20 +1690,20 @@ mod tests {
             let runner: Arc<dyn flotilla_provider_runtime::CommandRunner> = Arc::new(ProcessCommandRunner);
             let inspector = Arc::new(CharterSourceInspector { runner, cache: cache.path().to_path_buf() });
             let operations = FakeProjectOperations::with_inspector(inspector.clone());
-            let backend = flotilla_provisioning_testkit::EngineBackend::open("local-host");
+            let engine = flotilla_provisioning_testkit::EngineReads::open("local-host");
+            let kinds = crate::test_support::kinds_of(&engine);
             let discovered = DiscoveredCheckouts::default();
             let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
             let namespace = std::sync::RwLock::new("flotilla".to_string());
             let service = ProjectService {
                 image_layer_refresh: Default::default(),
-                resource_backend: &backend,
-                manifest_roots: backend.ports.manifest_roots.as_ref(),
+                kinds: &kinds,
+                manifest_roots: engine.ports.manifest_roots.as_ref(),
                 discovered_checkouts: &discovered,
                 clock: &clock,
                 namespace: &namespace,
                 repository_index: RepositoryIndex {
                     lifecycle_reads: crate::test_support::no_held_checkouts().as_ref(),
-                    backend: &backend,
                     discovered: &discovered,
                     namespace: &namespace,
                     host: "local-host",
@@ -1709,9 +1711,9 @@ mod tests {
                 operations: &operations,
             };
             let repository = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
-            backend
-                .using::<Repository>("flotilla")
-                .create(&InputMeta::builder().name(repository.key().0.clone()).build(), &repository)
+            engine
+                .keyed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(repository.key().0.clone()).build(), repository.clone())
                 .await
                 .expect("repository record");
             let mut spec = whole_repository_project_spec(repository.key(), "app".into()).expect("project spec");
@@ -1719,19 +1721,19 @@ mod tests {
             spec.repositories[0].charter_store = Some(CharterStoreBinding { host: "local-host".into(), source });
             // The source home can receive its Project from the fleet store, which authors every
             // edit of it; the source home owns the source status, not that Project's status.
-            let fleet = local.then(|| backend.other_home("fleet-store"));
+            let fleet = local.then(|| engine.other_home("fleet-store"));
             let author = |spec: ProjectSpec| {
-                let (fleet, backend) = (fleet.clone(), &backend);
+                let (fleet, engine) = (fleet.clone(), &engine);
                 async move {
                     match fleet {
                         Some(fleet) => {
                             fleet.project("app", &BTreeMap::new(), &BTreeMap::new(), &spec).await;
-                            backend.receive(&fleet);
+                            engine.receive(&fleet);
                         }
                         None => {
-                            backend
-                                .definitions::<Project>("flotilla")
-                                .apply(&InputMeta::builder().name("app".into()).build(), &spec)
+                            engine
+                                .keyed::<Project>()
+                                .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("app".into()).build()), spec)
                                 .await
                                 .expect("project");
                         }
@@ -1741,22 +1743,28 @@ mod tests {
             author(spec.clone()).await;
             service.reconcile_bound_charters().await.expect("first pass");
             let root_name = flotilla_charter::charter_store::ops_root_name("app", &spec.repositories[0], "local-host");
-            let roots = backend.using::<ManifestRoot>("flotilla");
-            let first_status = roots.get(&root_name).await.expect("root").status.expect("status");
+            let roots = engine.keyed::<ManifestRoot>();
+            let first_status = roots.get("flotilla", &root_name).await.expect("root").status.expect("status");
             assert!(first_status.source_error.is_none(), "{first_status:?}");
             let first = first_status.applied_revision.expect("revision");
-            let workflows = backend.using::<WorkflowTemplate>("flotilla");
-            let workflow = workflows.get("app--review").await.expect("workflow");
+            let workflows = engine.keyed::<WorkflowTemplate>();
+            let workflow = workflows.get("flotilla", "app--review").await.expect("workflow");
             assert_eq!(workflow.spec.vessels[0].name, "first");
             assert_eq!(workflow.metadata.annotations[SOURCE_COMMIT_ANNOTATION], first);
             // Re-reading an identical revision must not publish another source
             // status or rewrite its authored definitions.
-            let settled_root = roots.get(&root_name).await.expect("settled source");
+            let settled_root = roots.get("flotilla", &root_name).await.expect("settled source");
             service.reconcile_bound_charters().await.expect("unchanged pass");
-            assert_eq!(roots.get(&root_name).await.expect("source").metadata.resource_version, settled_root.metadata.resource_version);
-            assert_eq!(workflows.get("app--review").await.expect("workflow").metadata.resource_version, workflow.metadata.resource_version);
+            assert_eq!(
+                roots.get("flotilla", &root_name).await.expect("source").metadata.resource_version,
+                settled_root.metadata.resource_version
+            );
+            assert_eq!(
+                workflows.get("flotilla", "app--review").await.expect("workflow").metadata.resource_version,
+                workflow.metadata.resource_version
+            );
             // Candidate inventory reads the same bound head, despite no checkout.
-            let projects = backend.definitions::<Project>("flotilla").list().await.expect("projects");
+            let projects = engine.listed::<Project>().definitions("flotilla").await.expect("projects");
             let inventory = crate::repository_inspection::inspect_project_ops_entries(&projects, &BTreeMap::new(), &*inspector)
                 .await
                 .expect("inventory");
@@ -1769,24 +1777,24 @@ mod tests {
                 git(&["commit", "-m", "bad revision"]);
             }
             service.reconcile_bound_charters().await.expect("refusal published");
-            let status = roots.get(&root_name).await.expect("root").status.expect("status");
+            let status = roots.get("flotilla", &root_name).await.expect("root").status.expect("status");
             assert_eq!(status.applied_revision.as_deref(), Some(first.as_str()));
             assert!(status.source_error.as_deref().expect("reason").contains("bad.md"));
             assert!(status.stalled.is_some());
-            assert_eq!(workflows.get("app--review").await.expect("last live").spec, workflow.spec);
+            assert_eq!(workflows.get("flotilla", "app--review").await.expect("last live").spec, workflow.spec);
             std::fs::remove_file(source_dir.path().join("bad.md")).expect("repair");
             if !local {
                 git(&["add", "."]);
                 git(&["commit", "-m", "repair"]);
             }
             service.reconcile_bound_charters().await.expect("recovery");
-            let status = roots.get(&root_name).await.expect("root").status.expect("status");
+            let status = roots.get("flotilla", &root_name).await.expect("root").status.expect("status");
             assert!(status.source_error.is_none());
             assert!(status.stalled.is_none());
             assert_ne!(status.applied_revision.as_deref(), Some(first.as_str()));
-            assert_eq!(workflows.get("app--review").await.expect("updated").spec.vessels[0].name, "second");
-            let projects = backend.definitions::<Project>("flotilla");
-            let project = projects.get("app").await.expect("project definition");
+            assert_eq!(workflows.get("flotilla", "app--review").await.expect("updated").spec.vessels[0].name, "second");
+            let projects = engine.keyed::<Project>();
+            let project = projects.get("flotilla", "app").await.expect("project definition");
             let mut spec = project.spec.clone();
             let mut unavailable = spec.repositories[0].clone();
             unavailable.repo = RepositoryKey("missing-ops".into());
@@ -1794,18 +1802,18 @@ mod tests {
             spec.repositories.push(unavailable);
             author(spec.clone()).await;
             service.reconcile_bound_charters().await.expect("partial-source refusal");
-            let refused = roots.get(&root_name).await.expect("root").status.expect("status");
+            let refused = roots.get("flotilla", &root_name).await.expect("root").status.expect("status");
             assert_eq!(refused.applied_revision, status.applied_revision);
             assert!(refused.source_error.expect("missing source reason").contains("no local checkout"));
-            assert_eq!(workflows.get("app--review").await.expect("retained workflow").spec.vessels[0].name, "second");
+            assert_eq!(workflows.get("flotilla", "app--review").await.expect("retained workflow").spec.vessels[0].name, "second");
             // #2721: declaring a registration pointer retires old-source health
             // and stops its reads/pruning while preserving materialized records.
             spec.repositories.pop();
             spec.charter = Some(flotilla_resources::CharterPointer::Inline { documents: Vec::new(), files: BTreeMap::new() });
             author(spec.clone()).await;
             service.reconcile_bound_charters().await.expect("registered charter supersedes legacy ops");
-            assert!(matches!(roots.get(&root_name).await, Err(ResourceError::NotFound { .. })));
-            let registered = projects.get("app").await.expect("registered Project");
+            assert!(matches!(roots.get("flotilla", &root_name).await, Err(ResourceError::NotFound { .. })));
+            let registered = projects.get("flotilla", "app").await.expect("registered Project");
             if local {
                 // The engine reads a Project with no status written as an empty one.
                 assert_eq!(
@@ -1818,13 +1826,16 @@ mod tests {
                 assert!(status.declaration_refused.is_none());
                 assert!(status.operational_entries.expect("operational health").ready);
             }
-            assert_eq!(workflows.get("app--review").await.expect("charter transition retains workflow").spec.vessels[0].name, "second");
+            assert_eq!(
+                workflows.get("flotilla", "app--review").await.expect("charter transition retains workflow").spec.vessels[0].name,
+                "second"
+            );
             spec.charter = None;
             spec.repositories[0].charter_store = None;
-            projects.apply(&InputMeta::from(&project.metadata), &spec).await.expect("remove binding");
+            author(spec.clone()).await;
             service.reconcile_bound_charters().await.expect("retire source");
-            assert!(matches!(roots.get(&root_name).await, Err(ResourceError::NotFound { .. })));
-            assert_eq!(workflows.get("app--review").await.expect("retained authored record").spec.vessels[0].name, "second");
+            assert!(matches!(roots.get("flotilla", &root_name).await, Err(ResourceError::NotFound { .. })));
+            assert_eq!(workflows.get("flotilla", "app--review").await.expect("retained authored record").spec.vessels[0].name, "second");
         }
     }
 
@@ -1869,24 +1880,24 @@ mod tests {
             ..Default::default()
         };
         let discovered = DiscoveredCheckouts::default();
-        let engine = flotilla_provisioning_testkit::EngineBackend::open_in("local-host", test_namespace);
-        let backend = engine.backend.clone();
+        let engine = flotilla_provisioning_testkit::EngineReads::open_in("local-host", test_namespace);
         // The Repository was first seen through a transport alias, so registering its declared
         // remote is a real spec edit: the declared remote goes first.
-        backend
-            .using::<Repository>(test_namespace)
+        engine
+            .keyed::<Repository>()
             .create(
+                test_namespace,
                 &InputMeta::builder().name(repository_spec.key().to_string()).build(),
-                &repository_spec.clone().update_remotes("https://github-alias.example/example/app").expect("alias remote"),
+                repository_spec.clone().update_remotes("https://github-alias.example/example/app").expect("alias remote"),
             )
             .await
             .expect("repository seen through its alias");
         // From here the startup Repository controller races registration.
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let repositories = engine.repository_port();
-        backend.install_engine_records(Arc::new(super::registration_race::RacingRepositories {
+        engine.install::<Repository>(Arc::new(super::registration_race::RacingRepositories {
             inner: Arc::new(repositories),
-            backend: backend.downgrade(),
+            repositories: engine.keyed::<Repository>(),
             namespace: test_namespace.to_owned(),
             armed: Arc::clone(&armed),
             discovered: discovered.clone(),
@@ -1895,16 +1906,16 @@ mod tests {
         }));
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new(test_namespace.to_string());
+        let kinds = crate::test_support::kinds_of(&engine);
         let service = ProjectService {
             image_layer_refresh: Default::default(),
-            resource_backend: &backend,
+            kinds: &kinds,
             manifest_roots: engine.ports.manifest_roots.as_ref(),
             discovered_checkouts: &discovered,
             clock: &clock,
             namespace: &namespace,
             repository_index: RepositoryIndex {
                 lifecycle_reads: crate::test_support::no_held_checkouts().as_ref(),
-                backend: &backend,
                 discovered: &discovered,
                 namespace: &namespace,
                 host: "local-host",
@@ -1942,23 +1953,23 @@ mod tests {
         .expect("bootstrap and fleet authoring must not deadlock");
         assert_eq!(registration.expect("register"), ("app".into(), 1));
         assert!(!armed.load(Ordering::SeqCst), "startup reconciler must have raced registration");
-        let repository = backend.using::<Repository>("flotilla").get(&repository_spec.key().to_string()).await.expect("repository");
+        let repository = engine.keyed::<Repository>().get("flotilla", &repository_spec.key().to_string()).await.expect("repository");
         assert_eq!(repository.status.expect("controller status must survive registration").default_branch.as_deref(), Some("main"));
         assert!(
             !repository.metadata.annotations.contains_key(BOOTSTRAP_COMMIT_ANNOTATION),
             "the declaration's provenance is the Project's, not its member Repository's"
         );
         assert_eq!(operations.identity_resolutions.load(Ordering::SeqCst), 1);
-        let project = backend.definitions::<Project>("flotilla").get("app").await.expect("registered project");
+        let project = engine.keyed::<Project>().get("flotilla", "app").await.expect("registered project");
         assert_eq!(project.spec.repositories[0].repo, repository_spec.key());
         assert_eq!(project.metadata.annotations[BOOTSTRAP_COMMIT_ANNOTATION], "abc123");
         service
             .patch_project_operational_entries("flotilla", "app", false, None, "source unavailable: no checkout")
             .await
             .expect("source-level refusal");
-        let refused = backend
-            .using::<Project>("flotilla")
-            .get("app")
+        let refused = engine
+            .keyed::<Project>()
+            .get("flotilla", "app")
             .await
             .expect("project")
             .status
@@ -2005,7 +2016,6 @@ mod tests {
         use flotilla_resources::ObservedCheckoutSpec;
         let temp = tempfile::tempdir().expect("checkout paths");
         let root = temp.path().canonicalize().expect("physical checkout paths");
-        let backend = flotilla_provisioning_testkit::EngineBackend::open("local-host");
         let discovered = DiscoveredCheckouts::default();
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let key = RepositorySpec::remote("https://github.com/example/ops").expect("repository").key();
@@ -2038,7 +2048,6 @@ mod tests {
         };
         let index = RepositoryIndex {
             lifecycle_reads: crate::test_support::no_held_checkouts().as_ref(),
-            backend: &backend,
             discovered: &discovered,
             namespace: &namespace,
             host: "local-host",

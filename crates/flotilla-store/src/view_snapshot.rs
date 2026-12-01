@@ -117,7 +117,12 @@ impl ViewSnapshot {
     }
 
     /// The copies `query` selects, its relations to other kinds resolved within the snapshot.
-    fn query(&self, kind: ResourceKind, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<SerializedResource>>, ResourceError> {
+    fn query(
+        &self,
+        kind: ResourceKind,
+        namespace: &str,
+        query: &StoreQuery,
+    ) -> Result<Vec<ReadResourceObject<SerializedResource>>, ResourceError> {
         query.validate(kind)?;
         if query.message.is_some() {
             return Err(ResourceError::invalid("snapshot queries support labels, declared fields and owners"));
@@ -137,7 +142,13 @@ impl ViewSnapshot {
     }
 
     /// The values of declared `field` among the copies `query` selects.
-    fn query_values(&self, kind: ResourceKind, namespace: &str, query: &StoreQuery, field: &str) -> Result<BTreeSet<String>, ResourceError> {
+    fn query_values(
+        &self,
+        kind: ResourceKind,
+        namespace: &str,
+        query: &StoreQuery,
+        field: &str,
+    ) -> Result<BTreeSet<String>, ResourceError> {
         query.validate(kind)?;
         if !kind.queryable_fields.contains(&field) {
             return Err(ResourceError::invalid("undeclared field projection"));
@@ -235,8 +246,10 @@ impl<T: Resource> KindKeyed<T> for SnapshotKind<T> {
     async fn get_read(&self, namespace: &str, name: &str) -> Result<ReadResourceObject<T>, ResourceError> {
         if T::RANKED_REPLICA_READS {
             let copies = self.get_all(namespace, name).await?;
-            return flotilla_resources::pick_replica_read(copies, |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)))
-                .ok_or_else(|| ResourceError::not_found(name));
+            return flotilla_resources::pick_replica_read(copies, |item| {
+                (&item.object, matches!(item.provenance, ResourceProvenance::Local))
+            })
+            .ok_or_else(|| ResourceError::not_found(name));
         }
         let found = self.snapshot.named(self.kind(), namespace, name, false)?;
         found.map(crate::typed_read).transpose()?.ok_or_else(|| ResourceError::not_found(name))
@@ -321,6 +334,13 @@ impl<T: Resource> KindListed<T> for SnapshotKind<T> {
         read_only(T::API_PATHS.kind)
     }
 
+    async fn watch_caught(
+        &self,
+        _namespace: &str,
+    ) -> Result<(BoxStream<'static, Result<ReadWatchEvent<T>, ResourceError>>, crate::kind_ports::CatchUp), ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
         self.reads(self.snapshot.query(self.kind(), namespace, query)?)
     }
@@ -386,14 +406,16 @@ mod tests {
             }
             let mut snapshot = ViewSnapshot::new(Some(NodeId::new("home")));
             snapshot.insert("test", ReadResourceList { items }).unwrap();
-            let backend = snapshot.into_backend();
-            let reads = backend.including_replicas::<Issue>("test");
-            let copies = reads.get_all("subject").await.unwrap();
-            assert_eq!(copies.items.len(), 2);
-            assert!(copies.items.iter().all(|copy| copy.object.metadata.name == "subject"));
-            assert_eq!(reads.get("subject").await.unwrap().object.status.unwrap().state.value, Some(ObservedIssueState::Closed));
-            assert!(reads.get_all("missing").await.unwrap().items.is_empty());
-            assert!(matches!(reads.get("missing").await, Err(ResourceError::NotFound { .. })));
+            let reads = snapshot.keyed::<Issue>();
+            let copies = reads.get_all("test", "subject").await.unwrap();
+            assert_eq!(copies.len(), 2);
+            assert!(copies.iter().all(|copy| copy.object.metadata.name == "subject"));
+            assert_eq!(
+                reads.get_read("test", "subject").await.unwrap().object.status.unwrap().state.value,
+                Some(ObservedIssueState::Closed)
+            );
+            assert!(reads.get_all("test", "missing").await.unwrap().is_empty());
+            assert!(matches!(reads.get_read("test", "missing").await, Err(ResourceError::NotFound { .. })));
         });
     }
 }

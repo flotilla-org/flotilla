@@ -39,8 +39,8 @@ pub(super) struct DaemonVesselReleaseGate {
 impl flotilla_admission::reconcilers::vessel_requests::VesselReleaseGate for DaemonVesselReleaseGate {
     async fn may_release(&self, convoy: &str, convoy_home: &str) -> Result<(), String> {
         // The old store's Convoy, until engine Convoy judges its own reclaim (#3108).
-        let convoys = self.daemon.resource_backend().including_replicas::<Convoy>(&self.namespace);
-        let read = convoys.get_all(convoy).await.map_err(|error| error.to_string())?.items.into_iter().find(|source| {
+        let convoys = self.daemon.resource_reads().keyed::<Convoy>();
+        let read = convoys.get_all(&self.namespace, convoy).await.map_err(|error| error.to_string())?.into_iter().find(|source| {
             source.object.metadata.name == convoy
                 && match &source.provenance {
                     flotilla_resources::ResourceProvenance::Local => true,
@@ -117,7 +117,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     return Err(format!("manifest root `{name}` does not match the declared source"));
                 }
                 let mut reconciler =
-                    ResourceManifestReconciler::new(self.state.daemon.resource_backend(), roots, namespace, manifests.dir.clone())
+                    ResourceManifestReconciler::new(self.state.daemon.resource_reads(), roots, namespace, manifests.dir.clone())
                         .with_declared_source(manifests.source.clone(), manifests.reconciler_root.clone())
                         .with_binding(manifests.binding.clone())
                         .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }
@@ -321,12 +321,11 @@ impl RoutingCloneRuntime {
         let forges = self
             .state
             .daemon
-            .resource_backend()
-            .including_replicas::<Forge>(&namespace)
-            .list()
+            .resource_reads()
+            .listed::<Forge>()
+            .listed(&namespace)
             .await
             .map_err(|error| format!("list Forge definitions: {error}"))?
-            .items
             .into_iter()
             .map(|forge| forge.object.spec)
             .collect();
@@ -613,11 +612,11 @@ mod chained_default_branch_tests {
         flotilla_resources::ResourceObject<flotilla_resources::Repository>,
     ) {
         let runner = Arc::new(DefaultBranchRunner { calls: Default::default(), failures: failures.into(), error: None });
-        let backend = flotilla_provisioning_testkit::EngineBackend::open_in("home", "ops");
+        let engine = flotilla_provisioning_testkit::EngineReads::open_in("home", "ops");
         let spec = flotilla_resources::RepositorySpec::remote("https://github.com/org/repo.git").expect("spec");
-        let repository = backend
-            .using::<flotilla_resources::Repository>("ops")
-            .create(&InputMeta::builder().name(spec.key().to_string()).build(), &spec)
+        let repository = engine
+            .keyed::<flotilla_resources::Repository>()
+            .create("ops", &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
             .await
             .expect("repository");
         // No clone holds a default branch, so the forge's answer decides.

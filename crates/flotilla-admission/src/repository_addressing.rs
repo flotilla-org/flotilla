@@ -244,20 +244,21 @@ mod tests {
         }
     }
 
-    fn backend() -> flotilla_provisioning_testkit::EngineBackend {
-        flotilla_provisioning_testkit::EngineBackend::open_in("local", "test")
+    fn engine() -> flotilla_provisioning_testkit::EngineReads {
+        flotilla_provisioning_testkit::EngineReads::open_in("local", "test")
     }
 
     /// Resolves `selector` with no checkout held on the engine.
     async fn resolve_repository(
-        durable: &ResourceBackend,
+        durable: &flotilla_provisioning_testkit::EngineReads,
         observed: &DiscoveredCheckouts,
         namespace: &str,
         local_host: &str,
         selector: &RepoSelector,
     ) -> Result<Option<RepositoryKey>, String> {
         resolve_repository_with_lifecycle_reads(
-            durable,
+            &*durable.listed(),
+            &*durable.listed(),
             observed,
             namespace,
             local_host,
@@ -287,14 +288,14 @@ mod tests {
     }
 
     /// Records the repository at `slug`, named by its identity's key as every Repository is.
-    async fn repository(backend: &ResourceBackend, slug: &str) -> RepositoryKey {
+    async fn repository(engine: &flotilla_provisioning_testkit::EngineReads, slug: &str) -> RepositoryKey {
         let spec = RepositorySpec::remote(format!("https://github.com/{slug}")).expect("repository spec");
         let key = spec.key();
-        backend.using::<Repository>("test").create(&InputMeta::builder().name(key.to_string()).build(), &spec).await.expect("repository");
+        engine.keyed::<Repository>().create("test", &InputMeta::builder().name(key.to_string()).build(), spec).await.expect("repository");
         key
     }
 
-    async fn project(backend: &ResourceBackend, name: &str, key: RepositoryKey, alias: &str) {
+    async fn project(engine: &flotilla_provisioning_testkit::EngineReads, name: &str, key: RepositoryKey, alias: &str) {
         let spec = ProjectSpec::builder()
             .display_name(name.to_string())
             .default_workflow_ref("single-agent".into())
@@ -304,7 +305,7 @@ mod tests {
                 .roles([ProjectRepositoryRole::Code].into())
                 .build()])
             .build();
-        backend.using::<Project>("test").create(&InputMeta::builder().name(name.to_string()).build(), &spec).await.expect("project");
+        engine.keyed::<Project>().create("test", &InputMeta::builder().name(name.to_string()).build(), spec).await.expect("project");
     }
 
     /// Discovers checkout `name` of `key` at `path` on `host`, beside the others discovered.
@@ -334,7 +335,7 @@ mod tests {
         let selector_kind = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let durable = backend();
+            let durable = engine();
             let observed = DiscoveredCheckouts::default();
             let key = repository(&durable, "acme/widgets").await;
             for i in 0..duplicates {
@@ -362,7 +363,7 @@ mod tests {
         let depth = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let durable = backend();
+            let durable = engine();
             let observed = DiscoveredCheckouts::default();
             let parent = repository(&durable, "acme/widgets").await;
             let child = repository(&durable, "acme/other").await;
@@ -409,7 +410,7 @@ mod tests {
         std::os::unix::fs::symlink(&physical, &alias).expect("symlink");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let durable = backend();
+            let durable = engine();
             let observed = DiscoveredCheckouts::default();
             let key = repository(&durable, "acme/widgets").await;
             let stored = if stored_alias { &alias } else { &physical };
@@ -431,7 +432,7 @@ mod tests {
     // Unknown, empty, ambiguous, and dangling selectors refuse without adopting or minting anything.
     #[tokio::test]
     async fn invalid_selectors_are_read_only_refusals() {
-        let durable = backend();
+        let durable = engine();
         let observed = DiscoveredCheckouts::default();
         let first = repository(&durable, "acme/widgets").await;
         let second = repository(&durable, "acme/other").await;
@@ -449,7 +450,7 @@ mod tests {
         assert!(resolve_repository(&durable, &observed, "test", "local", &RepoSelector::Repository(RepositoryKey("absent".into())))
             .await
             .is_err());
-        assert_eq!(durable.using::<Repository>("test").list().await.expect("repositories").items.len(), 2);
+        assert_eq!(durable.listed::<Repository>().local("test").await.expect("repositories").len(), 2);
         assert!(observed.all().is_empty());
     }
     // An engine checkout scopes the CLI only once it is ready on this host: a requested
@@ -459,7 +460,7 @@ mod tests {
     async fn cwd_uses_ready_local_engine_checkouts_over_observations() {
         use flotilla_resources::FreshCloneCheckoutSpec;
 
-        let durable = backend();
+        let durable = engine();
         let observed = DiscoveredCheckouts::default();
         let key = repository(&durable, "acme/widgets").await;
         let engine = engine_on("local");
@@ -474,10 +475,19 @@ mod tests {
         );
         let launch = engine.request("created", &spec, None);
         let resolve = |host: &'static str, path: &'static str| {
-            let (durable, observed, reads) = (durable.clone(), observed.clone(), engine.reads.clone());
+            let (repositories, projects, observed, reads) =
+                (durable.listed::<Repository>(), durable.listed::<Project>(), observed.clone(), engine.reads.clone());
             async move {
-                resolve_repository_with_lifecycle_reads(&durable, &observed, "test", host, &RepoSelector::Path(path.into()), reads.as_ref())
-                    .await
+                resolve_repository_with_lifecycle_reads(
+                    &*repositories,
+                    &*projects,
+                    &observed,
+                    "test",
+                    host,
+                    &RepoSelector::Path(path.into()),
+                    reads.as_ref(),
+                )
+                .await
             }
         };
         assert_eq!(resolve("local", "/actual/widgets").await, Ok(None), "a requested checkout's path does not scope");
@@ -496,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn repository_paths_follow_checkout_engine() {
         use flotilla_resources::CheckoutWorktreeSpec;
-        let durable = backend();
+        let durable = engine();
         let observed = DiscoveredCheckouts::default();
         let key = repository(&durable, "acme/widgets").await;
         let temp = tempfile::tempdir().expect("paths");
@@ -520,15 +530,31 @@ mod tests {
         assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads).await.expect("requested").is_empty());
         engine.finish(&launch, Ending::Ready(live.to_str().expect("path")));
         assert_eq!(
-            resolve_repository_with_lifecycle_reads(&durable, &observed, "test", "local", &RepoSelector::Path(live.clone()), reads)
-                .await
-                .expect("ready path"),
+            resolve_repository_with_lifecycle_reads(
+                &*durable.listed(),
+                &*durable.listed(),
+                &observed,
+                "test",
+                "local",
+                &RepoSelector::Path(live.clone()),
+                reads
+            )
+            .await
+            .expect("ready path"),
             Some(key)
         );
-        assert!(resolve_repository_with_lifecycle_reads(&durable, &observed, "test", "local", &RepoSelector::Path(stale), reads)
-            .await
-            .expect("stale path")
-            .is_none());
+        assert!(resolve_repository_with_lifecycle_reads(
+            &*durable.listed(),
+            &*durable.listed(),
+            &observed,
+            "test",
+            "local",
+            &RepoSelector::Path(stale),
+            reads
+        )
+        .await
+        .expect("stale path")
+        .is_none());
         engine.finish(&launch, Ending::Lost(live.to_str().expect("path")));
         assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads).await.expect("lost").is_empty());
         engine.poison();

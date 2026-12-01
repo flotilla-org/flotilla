@@ -338,12 +338,12 @@ mod tests {
         .await;
         // Path lookups read the engine's checkouts, as a composed daemon's do.
         flotilla_daemon_testkit::engine::engine(&daemon);
-        let backend = daemon.resource_backend();
+        let reads = daemon.resource_reads();
         let spec = RepositorySpec::remote("https://github.com/acme/widgets").expect("repository");
         let key = spec.key();
-        backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        reads
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec.clone())
             .await
             .expect("declare Repository");
         let project = ProjectSpec::builder()
@@ -355,9 +355,9 @@ mod tests {
                 .roles([ProjectRepositoryRole::Code].into())
                 .build()])
             .build();
-        backend
-            .using::<Project>("flotilla")
-            .create(&InputMeta::builder().name("widgets".into()).build(), &project)
+        reads
+            .keyed::<Project>()
+            .create("flotilla", &InputMeta::builder().name("widgets".into()).build(), project)
             .await
             .expect("declare Project");
         for query in ["primary", "acme/widgets"] {
@@ -469,8 +469,8 @@ mod tests {
         .expect("remove result");
         assert!(matches!(result, CommandValue::RepoUntracked { .. }));
         assert!(config.load_observation_roots().expect("roots").is_empty());
-        assert!(backend.using::<Repository>("flotilla").get(&key.to_string()).await.is_ok());
-        assert!(backend.using::<Project>("flotilla").get("widgets").await.is_ok());
+        assert!(reads.keyed::<Repository>().get("flotilla", &key.to_string()).await.is_ok());
+        assert!(reads.keyed::<Project>().get("flotilla", "widgets").await.is_ok());
         assert!(daemon.tracked_repo_paths().await.is_empty());
     }
 

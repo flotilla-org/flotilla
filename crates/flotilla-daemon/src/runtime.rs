@@ -36,18 +36,19 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
 use flotilla_crew::convoy::ConvoyReconciler;
-use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning};
+use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_provisioning::checkout_runtime::ChangeRequestObservations;
 use flotilla_provisioning::engine::ProvisioningLifecycles;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{host_direct_environment_name, Convoy, Repository, Resource, ResourceError, Vessel};
 use flotilla_store::{
+    kind_ports::KindKeyed,
     load_metrics::{attributed, caller, inherit_or, within, Attributed},
-    ResourceBackend,
 };
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::task::AbortOnDropHandle;
@@ -79,6 +80,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::environment_sockets::EnvironmentSocketService;
 use crate::{
     blob_store::TieredBlobStore,
+    kind_reads::{cascade_sources, credential_reads, ensure_reads, occupancy_reads, receiver_reads},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -182,6 +184,7 @@ impl DaemonRuntime {
         if let Some(path) = daemon_socket_path.as_ref() {
             phase("set_daemon_socket_path", daemon.set_daemon_socket_path(path.clone())).await;
         }
+        let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
         let daemon_config = config.load_daemon_config()?;
@@ -196,7 +199,7 @@ impl DaemonRuntime {
         phase(
             "set_brief_artifact_writer",
             daemon.set_brief_artifact_writer(Arc::new(crate::artifact::SystemBriefArtifactWriter {
-                backend: daemon.resource_backend(),
+                artifacts: daemon.resource_reads().listed(),
                 blobs: Arc::clone(&blob_store),
                 retention_days: daemon_config.artifact_retention_days.get("brief").copied().unwrap_or(30),
             })),
@@ -242,7 +245,7 @@ impl DaemonRuntime {
         let ssh_profiles = phase("discover_ssh_host_profiles", discover_ssh_host_profiles(&daemon, &config)).await;
         daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
         let credential_store = Arc::new(CredentialStore::new_with_http(
-            daemon.resource_backend(),
+            credential_reads(&daemon.resource_reads()),
             &options.namespace,
             Arc::clone(&daemon.discovery_runtime().env),
             daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?,
@@ -283,7 +286,7 @@ impl DaemonRuntime {
             .collect::<BTreeSet<_>>();
         result_phase("prune_unregistered_image_caches", async {
             flotilla_provisioning::image_inventory::prune_unregistered_caches(
-                &daemon.resource_backend(),
+                &*daemon.resource_reads().keyed(),
                 &options.namespace,
                 &profile.host_id,
                 &registered_image_caches,
@@ -304,7 +307,8 @@ impl DaemonRuntime {
         for ssh in ssh_profiles {
             if let Err(error) = result_phase("register_ssh_host_resources", async {
                 register_ssh_host_resources(
-                    &daemon.resource_backend(),
+                    &*daemon.resource_reads().keyed(),
+                    &*daemon.resource_reads().keyed(),
                     daemon.lifecycle_reads(),
                     &options.namespace,
                     &profile.host_id,
@@ -348,12 +352,12 @@ impl DaemonRuntime {
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
                 caller("artifact uploads"),
-                crate::artifact::run_upload_records(daemon.resource_backend(), options.namespace.clone(), Arc::clone(&blob_store)),
+                crate::artifact::run_upload_records(daemon.resource_reads().listed(), options.namespace.clone(), Arc::clone(&blob_store)),
             )),
             tokio::spawn(attributed(
                 caller("artifact gc"),
                 run_artifact_gc(
-                    daemon.resource_backend(),
+                    daemon.resource_reads(),
                     options.namespace.clone(),
                     Arc::clone(&blob_store),
                     tasks::BLOB_GRACE,
@@ -378,9 +382,9 @@ impl DaemonRuntime {
                 runtime_health.clone(),
                 options.heartbeat_interval,
             ),
-            spawn_host_description_projection_task(Arc::clone(&daemon), options.namespace.clone()),
+            spawn_host_description_projection_task(Arc::clone(&daemon)),
             spawn_sleep_inhibitor_task(
-                daemon.resource_backend(),
+                daemon.resource_reads(),
                 options.namespace.clone(),
                 profile.host_id.clone(),
                 options.controller_supervision.clone(),
@@ -428,8 +432,10 @@ impl DaemonRuntime {
                         // one removed while this daemon was down.
                         if let Some(vessels) = &ssh_host_vessels {
                             let retired = async {
+                                let reads = daemon.resource_reads();
+                                let (vessel_records, sessions) = (reads.listed(), reads.listed());
                                 let live =
-                                    ssh_host_vessels::live_vessels(&daemon.resource_backend(), &namespace, ssh.environment_id.as_str())
+                                    ssh_host_vessels::live_vessels(&*vessel_records, &*sessions, &namespace, ssh.environment_id.as_str())
                                         .await?;
                                 vessels.retire_absent(&ssh, &live).await
                             }
@@ -485,7 +491,9 @@ impl DaemonRuntime {
             .install_convoy_ensure_reconciler(Arc::new(
                 EnsureReconciler::builder()
                     .teardown(daemon.convoy_teardown())
-                    .resource_backend(daemon.resource_backend())
+                    .reads(ensure_reads(&daemon.resource_reads()))
+                    .attentions(daemon.attentions())
+                    .home(daemon.node_id().clone())
                     .clock(daemon.clock_for_scenarios())
                     .manifest_roots(daemon.manifest_roots())
                     .standing_roles(daemon.standing_roles())
@@ -511,7 +519,7 @@ impl DaemonRuntime {
                 Some((_, provider)) => Some(Arc::new(
                     flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
                         .io(Arc::new(ports::ProviderImageIo::builder().provider(Arc::clone(provider)).build()))
-                        .backend(daemon.resource_backend())
+                        .hosts(daemon.resource_reads().keyed())
                         .namespace(options.namespace.clone())
                         .host(profile.host_id.clone())
                         .provider_instance(
@@ -588,7 +596,7 @@ impl DaemonRuntime {
                 .build(),
         ));
 
-        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components: Vec::new() })
+        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components: vec![daemon_work] })
     }
 }
 
@@ -772,6 +780,18 @@ pub trait ProcessComponent: Send + Sync {
     async fn stop(&self);
 }
 
+/// The daemon's own work, which a stop ends before the supervisory tasks abort.
+struct DaemonWork(std::sync::Weak<InProcessDaemon>);
+
+#[async_trait::async_trait]
+impl ProcessComponent for DaemonWork {
+    async fn stop(&self) {
+        if let Some(daemon) = self.0.upgrade() {
+            daemon.stop().await;
+        }
+    }
+}
+
 impl Drop for DaemonRuntime {
     fn drop(&mut self) {
         // Dropping this value aborts every supervisory task — heartbeat, replica
@@ -813,7 +833,6 @@ fn spawn_controller_loops(
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> Vec<JoinHandle<()>> {
-    let backend = state.daemon.resource_backend();
     let forge_default_branch_resolver = Some(forge_default_branches(&state));
     let namespace_string = namespace.to_string();
 
@@ -836,7 +855,13 @@ fn spawn_controller_loops(
             runtime_health.clone(),
         ),
         spawn_repository_controller(&state, forge_default_branch_resolver.clone(), supervision.clone(), runtime_health.clone()),
-        spawn_convoy_controller(&state, backend.clone(), namespace_string.clone(), supervision.clone(), runtime_health.clone()),
+        spawn_convoy_controller(
+            &state,
+            state.daemon.resource_reads(),
+            namespace_string.clone(),
+            supervision.clone(),
+            runtime_health.clone(),
+        ),
         tokio::spawn(attributed(
             caller("branch discovery"),
             branch_discovery::discover_branches(Arc::clone(&state.daemon), namespace_string.clone()),
@@ -904,11 +929,10 @@ fn spawn_controller_loops(
         let state = Arc::clone(&state);
         spawn_named_controller(
             "AccountProvision",
-            backend.clone(),
             namespace_string.clone(),
             supervision.clone(),
             runtime_health.clone(),
-            move |_backend, namespace| account_access::run_provision_controller(Arc::clone(&state), namespace),
+            move |namespace| account_access::run_provision_controller(Arc::clone(&state), namespace),
         )
     });
     // #3964: each access's delivery status, removed with its place or convoy.
@@ -1042,7 +1066,11 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         StoreReads::new(service.store()),
         home,
         engine.environment_facts.clone(),
-        Arc::new(VesselLaunchEnvironment { backend: state.daemon.resource_backend(), namespace: state.namespace.clone() }),
+        Arc::new(VesselLaunchEnvironment {
+            vessels: state.daemon.resource_reads().keyed(),
+            convoys: state.daemon.resource_reads().keyed(),
+            namespace: state.namespace.clone(),
+        }),
     );
     match Controller::start(Arc::clone(&engine.environments), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run(backings))))),
@@ -1102,7 +1130,8 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
     let materials = Arc::new(crate::image_build::DaemonImageBuildMaterials {
         credentials,
         blobs,
-        backend: state.daemon.resource_backend(),
+        designations: state.daemon.resource_reads().keyed(),
+        artifacts: state.daemon.resource_reads().keyed(),
         namespace: state.namespace.clone(),
         host: state.local_host_ref.clone(),
         secrets: image_builder_directory(state.config.state_dir().as_path()).join("secrets"),
@@ -1229,7 +1258,8 @@ fn spawn_feeder_controller(
 /// The Checkout controller's work in this host's environments. A released checkout is judged
 /// landed against the replicated observation of its change request.
 fn checkout_routing(state: &Arc<ControllerRuntimeState>) -> RoutingCheckoutRuntime {
-    let change_requests = ChangeRequestObservations::new(state.daemon.resource_backend(), &state.namespace);
+    let reads = state.daemon.resource_reads();
+    let change_requests = ChangeRequestObservations::new(reads.listed(), reads.listed(), &state.namespace);
     RoutingCheckoutRuntime { state: Arc::clone(state), change_requests: Some(change_requests) }
 }
 
@@ -1251,7 +1281,9 @@ fn spawn_checkout_controller(
         Arc::new(checkouts::EngineCheckoutProvider { routing }),
         Arc::new(checkouts::ConvoyHolderInputs {
             daemon: Arc::clone(&state.daemon),
-            backend: state.daemon.resource_backend(),
+            vessels: state.daemon.resource_reads().keyed(),
+            convoys: state.daemon.resource_reads().keyed(),
+            forges: state.daemon.resource_reads().listed(),
             namespace: state.namespace.clone(),
             lifecycle_reads: state.daemon.lifecycle_reads(),
         }),
@@ -1289,10 +1321,19 @@ fn spawn_checkout_controller(
     }
 }
 
-/// This home's vessel planner over `backend` in `namespace`.
-fn vessel_planning(state: &Arc<ControllerRuntimeState>, backend: &ResourceBackend, namespace: &str) -> VesselPlanning {
+/// This home's vessel planner over `reads` in `namespace`.
+fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, namespace: &str) -> VesselPlanning {
+    let planning = VesselPlanningReads {
+        vessels: reads.keyed(),
+        convoys: reads.keyed(),
+        repositories: reads.keyed(),
+        kinds: reads.keyed(),
+        artifacts: reads.keyed(),
+        receivers: receiver_reads(reads),
+        cascade: cascade_sources(reads),
+    };
     VesselPlanning::new_with_config_dir(
-        backend.clone(),
+        planning,
         namespace,
         state.daemon.account_records(),
         state.daemon.repository_records(),
@@ -1300,7 +1341,7 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, backend: &ResourceBacken
     )
     .with_lifecycle_reads(state.daemon.lifecycle_reads())
     .with_worktree_metadata(Arc::new(RoutingCheckoutRuntime { state: Arc::clone(state), change_requests: None }))
-    .with_federated_dependencies(backend, CanonicalHostId::resolved(state.local_host_ref.clone()))
+    .with_federated_dependencies(CanonicalHostId::resolved(state.local_host_ref.clone()))
     .with_additional_host_refs(state.ssh_host_refs())
 }
 
@@ -1358,7 +1399,7 @@ fn spawn_repository_controller(
 
 fn spawn_convoy_controller(
     state: &Arc<ControllerRuntimeState>,
-    backend: ResourceBackend,
+    surface: ResourceReads,
     namespace_string: String,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
@@ -1376,16 +1417,17 @@ fn spawn_convoy_controller(
                 daemon.convoy_engine_path(),
                 daemon.crew_message_path(),
             )
-            .with_occupancy(backend.clone(), &namespace_string)
-            .with_vessels(backend.including_replicas::<Vessel>(&namespace_string))
+            .with_occupancy(occupancy_reads(&surface), &namespace_string)
             .with_forges(daemon.forge_records())
-            .with_change_requests(
-                backend.including_replicas::<flotilla_resources::ChangeRequest>(&namespace_string),
-                daemon.change_request_stale_after(),
-            )
-            .with_artifacts(backend.including_replicas::<flotilla_resources::Artifact>(&namespace_string))
+            .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
+            .with_artifacts(surface.keyed())
             .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
-            .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(backend.clone(), &namespace_string));
+            .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
+                surface.listed(),
+                surface.listed(),
+                surface.listed(),
+                &namespace_string,
+            ));
             let home = Arc::clone(daemon.engine_convoys());
             // The records a convoy's promises are observed from, by the kind its home notes them as.
             let evidence = vec![
@@ -1438,8 +1480,7 @@ fn spawn_vessel_controller(
     use flotilla_provisioning::engine::{controller::Controller, vessel_actuator::VesselActuator};
     let rechecks = state.vessel_recheck_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
     let service = state.daemon.decided_store();
-    let backend = state.daemon.resource_backend();
-    let planning = Arc::new(vessel_planning(state, &backend, &state.namespace));
+    let planning = Arc::new(vessel_planning(state, &state.daemon.resource_reads(), &state.namespace));
     tasks.push(tokio::spawn(attributed(
         caller("ConvoyVesselWake"),
         ConvoyVesselWake::new(
@@ -1487,14 +1528,15 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
 /// The env each vessel's environment is launched with beyond its stored recipe: its crews' skills
 /// and credential grants, from its convoy's frozen requirement.
 struct VesselLaunchEnvironment {
-    backend: ResourceBackend,
+    vessels: Arc<dyn KindKeyed<Vessel>>,
+    convoys: Arc<dyn KindKeyed<Convoy>>,
     namespace: String,
 }
 
 #[async_trait::async_trait]
 impl flotilla_provisioning::engine::environment_actuator::LaunchEnvironment for VesselLaunchEnvironment {
     async fn launch_env(&self, vessel: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
-        flotilla_crew::reconcilers::vessel::vessel_launch_env(&self.backend, &self.namespace, vessel).await
+        flotilla_crew::reconcilers::vessel::vessel_launch_env(&*self.vessels, &*self.convoys, &self.namespace, vessel).await
     }
 }
 

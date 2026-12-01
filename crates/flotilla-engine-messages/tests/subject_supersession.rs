@@ -5,16 +5,21 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages::MessagePrimitives;
-use flotilla_engine_messages_testkit::{designate_fleet, party, EngineMessagesHome};
+use flotilla_engine_messages_testkit::{designate_fleet, party};
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference};
 use flotilla_resources::MessageRelation;
 use flotilla_state_machines::machines::message::{DropReason, MessageState};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 const RECEIVER: &str = "flotilla/convoy/work/coder";
+
+async fn home() -> EngineHome {
+    let home = EngineHome::open_in("home", NAMESPACE);
+    designate_fleet(home.reads(), NAMESPACE).await;
+    home
+}
 
 /// A change request at `revision`, as the subject of a message.
 fn change_request(revision: &str) -> IntentReference {
@@ -59,15 +64,13 @@ async fn subject_supersession_follows_identity_and_expectation() {
         let same_sender = case & 8 != 0;
         let same_receiver = case & 16 != 0;
         let has_subject = case & 32 != 0;
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        designate_fleet(&backend, NAMESPACE).await;
-        let home = EngineMessagesHome::open("home", NAMESPACE, &backend);
-        let primitives = home.primitives();
+        let home = home().await;
+        let primitives = home.messages.primitives();
         let first =
             spec(has_subject.then(|| change_request("head")), if open { IntentExpectation::Reply } else { IntentExpectation::Nothing });
         primitives.admit("first", &first).await.expect("first");
         if delivered {
-            home.deliver_turn(RECEIVER, "first", "session").await;
+            home.messages.deliver_turn(RECEIVER, "first", "session").await;
         }
         let mut second = first.clone();
         second.body = "replacement".into();
@@ -98,10 +101,8 @@ async fn subject_supersession_follows_identity_and_expectation() {
 // Real threads: the admissions race one another across the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_subject_admissions_leave_one_pending_message() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let home = EngineMessagesHome::open("home", NAMESPACE, &backend);
-    let primitives: Arc<MessagePrimitives> = Arc::clone(home.primitives());
+    let home = home().await;
+    let primitives: Arc<MessagePrimitives> = Arc::clone(home.messages.primitives());
     let original = spec(Some(change_request("head")), IntentExpectation::Reply);
     let mut tasks = Vec::new();
     for index in 0..8 {

@@ -14,6 +14,7 @@ use flotilla_engine_messages::{
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{EngineMessages, Intent};
 pub use flotilla_quint_testkit::agent_session::agent_session_request;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions, lifecycle_reads::LifecycleReads, Clock, FleetDesignation, FleetDesignationSpec, Message as OldMessage,
     MessageRelation, Project, ProjectSpec, ReadResourceObject, ResourceError, FLEET_DESIGNATION_NAME,
@@ -21,7 +22,6 @@ use flotilla_resources::{
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_read_surface::ResourceReads;
 use flotilla_store::kind_ports::ApplyMeta;
 
 /// One home's engine Message path; the decided store lives as long as this value.

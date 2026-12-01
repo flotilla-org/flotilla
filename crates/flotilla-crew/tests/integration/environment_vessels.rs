@@ -1,26 +1,31 @@
 //! The vessels credential delivery reads in an environment, from the engine's records.
 
-use flotilla_store_testkit::PausedClock;
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     host_direct_environment_name,
     vessel_records::{environment_vessels, VesselWithoutConvoy},
     ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 const NAMESPACE: &str = "flotilla";
 
-/// A home's engine, with its convoys served on a backend.
+/// A home's engine, with its convoys served through a read surface.
 fn home() -> (OtherHome, EngineFixture, EngineConvoysHome) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
+    let surface = ResourceReads::new();
+    surface.serve_in(NAMESPACE);
+    let convoys = EngineConvoysHome::over(
+        store.service(),
+        NAMESPACE,
+        &surface,
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
+        engine.reads(),
+    );
     (store, engine, convoys)
 }
 

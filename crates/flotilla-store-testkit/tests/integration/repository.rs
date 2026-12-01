@@ -1,5 +1,6 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeMap;
+
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 
 use flotilla_resources::{
     normalize_project_spec, repository_display_labels, DefaultBranchObservation, DefaultBranchProvenance, InputMeta, IssueFieldValue,
@@ -8,7 +9,6 @@ use flotilla_resources::{
     RepositoryRelation, RepositorySpec, RepositoryVcsSpec,
 };
 use flotilla_store::resolve_project_issue_sources;
-use flotilla_store::ResourceBackend;
 
 #[test]
 fn prior_generation_alias_first_repository_decodes_and_canonicalizes_additively() {
@@ -55,8 +55,8 @@ fn repository_provider_configuration_roundtrips_in_the_spec() {
 
 #[tokio::test(start_paused = true)]
 async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repositories = backend.including_replicas::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let override_source = IssueSource { service: "linear".into(), scope: "WIDGET".into() };
     let project = ProjectSpec {
         image: None,
@@ -83,18 +83,17 @@ async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() 
     };
 
     assert!(matches!(
-        resolve_project_issue_sources(&repositories, &project).await,
+        resolve_project_issue_sources(&*repositories, NS, &project).await,
         IssueSourceResolution::Unavailable(IssueSourceUnavailable::RepositoryUnavailable { .. })
     ));
 }
 
 #[tokio::test(start_paused = true)]
 async fn project_issue_bindings_add_exclude_and_filter_derived_sources() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repository_writer = backend.using::<Repository>("flotilla");
-    let repositories = backend.including_replicas::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let github = RepositorySpec::remote("https://github.com/acme/app").expect("repository");
-    repository_writer.create(&InputMeta::builder().name(github.key().to_string()).build(), &github).await.expect("create repository");
+    repositories.create(NS, &InputMeta::builder().name(github.key().to_string()).build(), github.clone()).await.expect("create repository");
     let github_source = IssueSource { service: "https://github.com".into(), scope: "acme/app".into() };
     let forgejo_source = IssueSource { service: "https://forgejo.lab.flotilla.work".into(), scope: "fork-issues/zellij".into() };
     let project = ProjectSpec {
@@ -125,7 +124,7 @@ async fn project_issue_bindings_add_exclude_and_filter_derived_sources() {
             .build()],
     };
 
-    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&repositories, &project).await else {
+    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*repositories, NS, &project).await else {
         panic!("bindings should resolve");
     };
     assert_eq!(bindings.len(), 1);
@@ -195,14 +194,16 @@ fn issue_bindings_reject_state_as_band_semantics() {
 
 #[tokio::test(start_paused = true)]
 async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repository_writer = backend.using::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let first = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("first repository");
     let second = RepositorySpec::remote("https://gitlab.com/widgets/api.git").expect("second repository");
     for spec in [&first, &second] {
-        repository_writer.create(&InputMeta::builder().name(spec.key().to_string()).build(), spec).await.expect("repository should create");
+        repositories
+            .create(NS, &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
+            .await
+            .expect("repository should create");
     }
-    let repositories = backend.including_replicas::<Repository>("flotilla");
     let project = ProjectSpec {
         image: None,
         charter: None,
@@ -248,7 +249,7 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
         ],
     };
 
-    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&repositories, &project).await else {
+    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*repositories, NS, &project).await else {
         panic!("derived sources should resolve");
     };
     assert_eq!(
@@ -264,16 +265,18 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
 
 #[tokio::test(start_paused = true)]
 async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repository_writer = backend.using::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let canonical = "https://forgejo.lab.flotilla.work/fork-issues/ghostty";
     let repository = RepositorySpec::remote(canonical)
         .expect("canonical repository")
         .update_remotes("https://manchego.lab.flotilla.work/fork-issues/ghostty")
         .expect("live alias remote");
     let key = repository.key();
-    repository_writer.create(&InputMeta::builder().name(key.to_string()).build(), &repository).await.expect("repository should create");
-    let repositories = backend.including_replicas::<Repository>("flotilla");
+    repositories
+        .create(NS, &InputMeta::builder().name(key.to_string()).build(), repository.clone())
+        .await
+        .expect("repository should create");
     let project = ProjectSpec {
         image: None,
         charter: None,
@@ -291,7 +294,7 @@ async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
         dispatch_policy: None,
     };
 
-    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&repositories, &project).await else {
+    let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*repositories, NS, &project).await else {
         panic!("repository forge should derive an issue source");
     };
 
@@ -301,11 +304,13 @@ async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
 
 #[tokio::test(start_paused = true)]
 async fn project_issue_source_resolution_reports_typed_unavailability() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repository_writer = backend.using::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let local = RepositorySpec::local("host-01", "/srv/widgets/.git").expect("local repository");
-    repository_writer.create(&InputMeta::builder().name(local.key().to_string()).build(), &local).await.expect("repository should create");
-    let repositories = backend.including_replicas::<Repository>("flotilla");
+    repositories
+        .create(NS, &InputMeta::builder().name(local.key().to_string()).build(), local.clone())
+        .await
+        .expect("repository should create");
     let local_only = ProjectSpec {
         image: None,
         charter: None,
@@ -330,7 +335,7 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
         }],
     };
     assert_eq!(
-        resolve_project_issue_sources(&repositories, &local_only).await,
+        resolve_project_issue_sources(&*repositories, NS, &local_only).await,
         IssueSourceResolution::Unavailable(IssueSourceUnavailable::NoIssueSource)
     );
 
@@ -352,45 +357,43 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
         ..local_only
     };
     assert!(matches!(
-        resolve_project_issue_sources(&repositories, &unresolved).await,
+        resolve_project_issue_sources(&*repositories, NS, &unresolved).await,
         IssueSourceResolution::Unavailable(IssueSourceUnavailable::RepositoryUnavailable { repository, .. }) if repository == missing
     ));
 }
 
-#[tokio::test(start_paused = true)]
-async fn repository_roundtrips_and_is_immutable_in_local_backends() {
-    let backends = [ResourceBackend::new(InMemoryBackend::default())];
-    for backend in backends {
-        let repositories = backend.using::<Repository>("flotilla");
-        let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("remote should normalize");
-        let key = spec.key();
+// A Repository reads back as written, keyed by its identity, and that identity is immutable.
+#[tokio::test]
+async fn repository_roundtrips_and_is_immutable() {
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
+    let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("remote should normalize");
+    let key = spec.key();
 
-        repositories.create(&InputMeta::builder().name(key.to_string()).build(), &spec).await.expect("repository should create");
-        let fetched = repositories.get(&key.to_string()).await.expect("repository should fetch");
+    repositories.create(NS, &InputMeta::builder().name(key.to_string()).build(), spec.clone()).await.expect("repository should create");
+    let fetched = repositories.get(NS, &key.to_string()).await.expect("repository should fetch");
 
-        assert_eq!(fetched.spec, spec);
-        fetched.spec.verify_key(&key).expect("fetched identity should match key");
-        assert!(fetched.spec.verify_key(&RepositoryKey("wrong".to_string())).is_err());
+    assert_eq!(fetched.spec, spec);
+    fetched.spec.verify_key(&key).expect("fetched identity should match key");
+    assert!(fetched.spec.verify_key(&RepositoryKey("wrong".to_string())).is_err());
 
-        let replacement = RepositorySpec::remote("https://github.com/flotilla-org/other").expect("replacement spec");
-        let update = repositories
-            .update(&InputMeta::builder().name(key.to_string()).build(), &fetched.metadata.resource_version, &replacement)
-            .await;
-        assert!(update.expect_err("repository identity must be immutable").to_string().contains("immutable"));
-    }
+    let replacement = RepositorySpec::remote("https://github.com/flotilla-org/other").expect("replacement spec");
+    let update =
+        repositories.update(NS, &InputMeta::builder().name(key.to_string()).build(), &fetched.metadata.resource_version, replacement).await;
+    assert!(update.expect_err("repository identity must be immutable").to_string().contains("immutable"));
 }
 
 #[tokio::test(start_paused = true)]
 async fn repository_fork_provenance_roundtrips_and_can_enrich_identity() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let repositories = backend.using::<Repository>("flotilla");
+    let engine = EngineReads::open("home-a");
+    let repositories = engine.keyed::<Repository>();
     let identity = RepositorySpec::remote("https://forgejo.lab/fork-issues/zellij").expect("fork identity");
     let key = identity.key();
-    repositories.create(&InputMeta::builder().name(key.to_string()).build(), &identity).await.expect("repository should create");
+    repositories.create(NS, &InputMeta::builder().name(key.to_string()).build(), identity.clone()).await.expect("repository should create");
     let fork =
         identity.with_upstream("https://github.com/zellij-org/zellij.git", RepositoryRelation::Fork).expect("upstream should normalize");
 
-    let enriched = flotilla_store::ensure_repository(&repositories, &key, &fork).await.expect("provenance should enrich");
+    let enriched = flotilla_store::ensure_repository(&*repositories, NS, &key, &fork).await.expect("provenance should enrich");
 
     assert_eq!(enriched.spec, fork);
     assert!(enriched.spec.is_fork());

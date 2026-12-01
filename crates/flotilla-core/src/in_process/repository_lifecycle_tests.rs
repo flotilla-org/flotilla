@@ -97,9 +97,9 @@ fn observed_checkout_provider_lifetimes(tc: hegel::TestCase) {
         let repository = RepositorySpec::remote("https://github.com/example/lifetime").expect("repository");
         let key = repository.key();
         daemon
-            .resource_backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(key.to_string()).build(), &repository)
+            .resource_reads()
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository)
             .await
             .expect("create repository");
         assert_eq!(probes.load(Ordering::SeqCst), 0);
@@ -171,10 +171,9 @@ async fn generic_checkout_executes_without_presentation_roots() {
     let spec = RepositorySpec::remote("https://github.com/acme/commands").expect("repository");
     let key = spec.key();
     daemon
-        .resource_backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
         .await
         .expect("declare Repository");
     observe(&daemon, "commands", path, &key);
@@ -276,20 +275,19 @@ async fn project_issue_binding_keeps_conditional_lease_after_checkout_removal() 
     let spec = RepositorySpec::remote("https://github.com/acme/issues").expect("repository");
     let key = spec.key();
     daemon
-        .resource_backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec.clone())
         .await
         .expect("Repository");
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "acme/issues".into() };
     daemon
-        .resource_backend
-        .clone()
-        .using::<Project>("flotilla")
+        .resource_reads()
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("issues".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Issues".into())
                 .default_workflow_ref("single-agent".into())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(key.clone()).build()])
@@ -351,9 +349,9 @@ async fn checkout_provider_watch_follows_namespace_changes() {
     let key = spec.key();
     // The decided store has no namespaces: one Repository record reads in both.
     daemon
-        .resource_backend
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
         .await
         .expect("repository");
     observe(&daemon, "namespace", path, &key);
@@ -424,17 +422,18 @@ async fn project_issue_binding_uses_source_forge_instead_of_mirror_transport() {
         .git_ssh_host("forge.example".into())
         .build();
     daemon
-        .resource_backend
-        .definitions::<Forge>("flotilla")
-        .create(&InputMeta::builder().name("source-forge".into()).build(), &forge)
+        .resource_reads()
+        .keyed::<Forge>()
+        .create("flotilla", &InputMeta::builder().name("source-forge".into()).build(), forge)
         .await
         .expect("Forge");
     daemon
-        .resource_backend
-        .definitions::<CredentialSpec>("flotilla")
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("source-daemon".into()).build(),
-            &CredentialSpecSpec::builder()
+            CredentialSpecSpec::builder()
                 .consumer(CredentialConsumer::Forgejo { forge_ref: "source-forge".into(), username: "daemon".into() })
                 .source(CredentialSource::File { path: temp.path().join("lab-forgejo-source-token").to_string_lossy().into_owned() })
                 .lifecycle(CredentialLifecycle::Static)
@@ -450,17 +449,18 @@ async fn project_issue_binding_uses_source_forge_instead_of_mirror_transport() {
     assert_eq!(spec.forge().expect("live forge").service_url, "https://github.com");
     assert_eq!(spec.issue_source_forge().expect("issue source").service_url, source.service);
     daemon
-        .resource_backend
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(spec.key().to_string()).build(), &spec)
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
         .await
         .expect("Repository");
     daemon
-        .resource_backend
-        .definitions::<Project>("flotilla")
+        .resource_reads()
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("issues".into()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Issues".into())
                 .default_workflow_ref("single-agent".into())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(spec.key()).build()])
@@ -474,7 +474,7 @@ async fn project_issue_binding_uses_source_forge_instead_of_mirror_transport() {
     let second = daemon.issue_provider_for_source(&source).await.expect("retained source capability");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(
-        daemon.resource_backend.using::<Repository>("flotilla").get(&spec.key().to_string()).await.expect("stored Repository").spec,
+        daemon.resource_reads().keyed::<Repository>().get("flotilla", &spec.key().to_string()).await.expect("stored Repository").spec,
         spec,
         "source selection must not rewrite checkout transport intent"
     );
@@ -507,8 +507,8 @@ async fn github_observation_credential_failure_is_visible_and_recovers() {
     .await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
-    let backend = daemon.resource_backend();
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+    let resources = daemon.resource_reads();
+    flotilla_engine_messages_testkit::designate_fleet(&resources, "flotilla").await;
     let forge = flotilla_resources::ForgeSpec::builder()
         .forge_id("github".into())
         .kind(flotilla_resources::ForgeKind::Github)
@@ -516,7 +516,7 @@ async fn github_observation_credential_failure_is_visible_and_recovers() {
         .hosts(BTreeSet::from(["github.com".into()]))
         .git_ssh_host("github.com".into())
         .build();
-    backend.definitions::<Forge>("flotilla").create(&InputMeta::builder().name("github".into()).build(), &forge).await.expect("forge");
+    resources.keyed::<Forge>().create("flotilla", &InputMeta::builder().name("github".into()).build(), forge.clone()).await.expect("forge");
     let repository = RepositorySpec::remote("https://github.com/example/public")
         .expect("repository")
         .on_forge(&forge)
@@ -524,9 +524,9 @@ async fn github_observation_credential_failure_is_visible_and_recovers() {
         .with_declared_remotes(["https://mirror.example/example/public"])
         .expect("mirror transport");
     let key = repository.key();
-    backend
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &repository)
+    resources
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository)
         .await
         .expect("repository");
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "example/public".into() };

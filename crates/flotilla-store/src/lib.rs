@@ -21,8 +21,8 @@ mod port_reads;
 pub use definition::*;
 pub use engine_port::EnginePort;
 mod convoy_views;
-pub mod kind_ports;
 mod held_listing;
+pub mod kind_ports;
 pub use held_listing::ViewIndex;
 mod lifecycle_views;
 mod listed;
@@ -67,13 +67,6 @@ pub use object_index::object_index_keys;
 mod store;
 pub use store::*;
 mod uncomposed_records;
-
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "../../flotilla-store-memory/src/in_memory.rs"]
-mod in_memory;
-#[cfg(test)]
-mod test_store;
 
 mod serialized_watch;
 pub use serialized_watch::*;

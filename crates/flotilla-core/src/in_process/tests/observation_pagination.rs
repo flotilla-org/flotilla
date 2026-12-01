@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,20 +79,19 @@ impl CommandRunner for BusyObservationRunner {
 async fn source_pagination_fairness_survives_provider_rediscovery() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), r#"machine_id = "fair-pagination-test""#).expect("daemon config");
-    let backend = engine_home_backend();
     let runner = Arc::new(BusyObservationRunner::default());
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let repository = RepositorySpec::remote("https://github.com/team/one").expect("repository");
-    backend.using::<Repository>("flotilla").create(&test_meta(&repository.key().to_string()), &repository).await.expect("repository");
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&repository.key().to_string()), repository).await.expect("repository");
     daemon
         .replace_local_environment_bag_for_test(EnvironmentBag::new().with(EnvironmentAssertion::binary("gh", "/usr/bin/gh")))
         .expect("capability");

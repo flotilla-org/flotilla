@@ -4,14 +4,14 @@ use flotilla_resources::attentions::{OpenAttention, Sender, Subject};
 /// A launch whose coder works in session `coder-session`, with no supervisor declared, at a home
 /// whose fleet is designated so a person can be told. Its coder's actor row is armed.
 async fn unsupervised_launch() -> Case {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
     let work = home.admit("unsupervised-work", convoy_spec(), single_agent("coder")).await;
     let vessel = home.vessel(&work, "work", "env");
-    home.seat(&backend, &work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
-    let case = Case { backend, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
+    home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
+    let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
     arm_coder(&case.wake, &case.work).await;
     case
 }
@@ -39,7 +39,7 @@ async fn arm_coder(wake: &ReconcilerWake, work: &str) {
 /// with the coder's row armed judges it.
 async fn restart(case: Case) -> Case {
     case.home.engine().memory().forget(&case.work);
-    let wake = supervision_wake(&case.backend, &case.home);
+    let wake = supervision_wake(&case.home);
     wake.subscriptions.set_turn_delivery_actuator(case.delivery.clone()).await;
     arm_coder(&wake, &case.work).await;
     Case { wake, ..case }
@@ -54,21 +54,21 @@ async fn coder_reads(case: &Case, state: TerminalAttentionState, now: DateTime<U
 
 /// The stall judge's open attentions.
 async fn stall_attentions(case: &Case) -> Vec<OpenAttention> {
-    case.backend.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions")
+    case.home.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions")
 }
 
 // #3108: a crew's own stall reaches the operator with no supervisor declared and no row to carry
 // it (nothing actionable): its record holds at the Operator rung and the operator is told.
 #[tokio::test(start_paused = true)]
 async fn a_declared_stall_with_no_row_reaches_the_operator() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
     let work = home.admit("unsupervised-work", convoy_spec(), single_agent("coder")).await;
     let vessel = home.vessel(&work, "work", "env");
-    home.seat(&backend, &work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
-    let case = Case { backend, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
+    home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
+    let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
     let work = case.work.clone();
     case.note(|status| {
         external_patches::mark_crew_stalled(
@@ -189,7 +189,7 @@ async fn told_stall_is_noted_again_after_a_restart() {
     let start = flotilla_resources::clock::now();
     let at = |tick: i64| start + chrono::Duration::seconds(tick);
     case.home
-        .note(&case.backend, &case.work, |status| {
+        .note(&case.work, |status| {
             flotilla_resources::ConvoyStatusPatch::MarkCrewStalled {
                 convoy: case.work.clone(),
                 vessel: "work".into(),
@@ -219,7 +219,7 @@ async fn told_stall_is_noted_again_after_a_restart() {
     assert_eq!(stall_attentions(&case).await, told, "the restarted home tells no one again");
 
     case.home
-        .note(&case.backend, &case.work, |status| {
+        .note(&case.work, |status| {
             flotilla_resources::ConvoyStatusPatch::ResumeCrewWork {
                 intent: flotilla_resources::ResumeIntent::Reopen,
                 vessel: "work".into(),

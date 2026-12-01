@@ -179,7 +179,6 @@ flotilla-environment = { path = "crates/flotilla-environment" }
 flotilla-vcs = { path = "crates/flotilla-vcs" }
 flotilla-charter = { path = "crates/flotilla-charter" }
 flotilla-provider-runtime = { path = "crates/flotilla-provider-runtime" }
-flotilla-store-memory = { path = "crates/flotilla-store-memory" }
 rigging-tls = { workspace = true }
 flotilla-store = { path = "crates/flotilla-store" }
 flotilla-paths = { path = "crates/flotilla-paths" }

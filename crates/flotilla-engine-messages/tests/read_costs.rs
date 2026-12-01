@@ -7,17 +7,14 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use std::future::Future;
 
 use flotilla_address::Address;
-use flotilla_engine_messages_testkit::{designate_fleet, party, EngineMessagesHome};
+use flotilla_engine_convoys_testkit::EngineHome;
+use flotilla_engine_messages_testkit::{designate_fleet, party};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
 use flotilla_resources::{Clock, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_store::{
-    load_metrics::{measure, measure_now, ReadCounts},
-    ResourceBackend,
-};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
 use std::sync::Arc;
 
@@ -51,11 +48,10 @@ fn measured_now<T>(work: impl FnOnce() -> T) -> (T, (u64, u64)) {
 
 #[tokio::test(start_paused = true)]
 async fn reads_by_receiver_and_by_name_load_only_their_messages() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
     let clock = Arc::new(PausedClock::start());
-    let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
-    let primitives = home.primitives();
+    let home = EngineHome::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+    designate_fleet(home.reads(), NAMESPACE).await;
+    let primitives = home.messages.primitives();
     let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
     let session =
         primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&clock.now())).await.expect("register");
@@ -144,7 +140,7 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     assert_eq!(cost, (1, 1), "a person's message by name loads and converts one");
 
     // The generic verb's listing is the one Message read proportional to the table.
-    let (listed, cost) = measured(backend.using::<flotilla_resources::Message>(NAMESPACE).list()).await;
-    assert_eq!(listed.expect("verb listing").items.len(), total);
+    let (listed, cost) = measured(home.listed::<flotilla_resources::Message>().local(NAMESPACE)).await;
+    assert_eq!(listed.expect("verb listing").len(), total);
     assert_eq!(cost.0, total as u64, "the verb's listing loads every message once");
 }

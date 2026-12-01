@@ -4,19 +4,17 @@
 //! FLOTILLA_CONVOY_BENCH_N=1000 cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
 //! ```
 //!
-//! `FLOTILLA_CONVOY_BENCH_N` old convoys (default 10,000) in an in-memory old store, one in ten
-//! freshly bootstrapped and admitted on the engine at this home over a temp-file decided store
-//! (WAL, as the daemon opens it); the rest stay old-only, as the replicas and pre-engine convoys a
-//! home holds. Each engine convoy has two crews, a deliverer `coder` with `template/pr` and a
-//! `reviewer` with nothing.
+//! `FLOTILLA_CONVOY_BENCH_N` freshly bootstrapped convoys (default 1,000), admitted on the engine
+//! at this home over a temp-file decided store (WAL, as the daemon opens it). Each has two crews,
+//! a deliverer `coder` with `template/pr` and a `reviewer` with nothing.
 //!
 //! Per-event cost, each through [`ConvoyEngine`] and so including the old-shape mapping and the
 //! engine edges under one writer lock: admission, the crew's `Submit`, the observed `Keep` and
 //! `Deliver`. Per-query cost: a reader's view of one convoy's promises, one keyed engine read
 //! mapped into the old shape (#3587 layer 8).
 //!
-//! The write path never lists: each step is a keyed engine read and a keyed old read, so the
-//! old-only convoys cost it nothing; peak memory is the process's `VmHWM`.
+//! The write path never lists: each step is a keyed engine read; peak memory is the process's
+//! `VmHWM`.
 
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
@@ -24,16 +22,14 @@ use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoys::Convoys};
 use flotilla_resources::{
     convoy::engine::{Actor, EngineConvoys},
     promises::{self, PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
-    Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, ResourceObject,
-    VesselRequirement, WorkflowSnapshot,
+    Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, Forge, ObjectMeta, ReadResourceList,
+    ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::ViewSnapshot;
 use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const NAMESPACE: &str = "flotilla";
-const LOCAL_ONE_IN: usize = 10;
 
 fn status() -> ConvoyStatus {
     let crew = |role: &str, deliverer| {
@@ -77,50 +73,44 @@ fn peak_kib() -> u64 {
         .unwrap_or(0)
 }
 
-// A benchmark measures real throughput, so it reads the real clock.
 fn report(label: &str, started: Instant, events: usize) {
     let micros = started.elapsed().as_secs_f64() * 1e6 / events.max(1) as f64;
     println!("{label:>36}: {micros:>9.1} µs/event over {events} events");
 }
 
-// Real threads: the benchmark measures the store under real contention.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "load benchmark; run explicitly with --ignored --nocapture"]
 async fn convoy_write_path_at_the_ceiling() {
-    let total: usize = std::env::var("FLOTILLA_CONVOY_BENCH_N").ok().and_then(|value| value.parse().ok()).unwrap_or(10_000);
+    let total: usize = std::env::var("FLOTILLA_CONVOY_BENCH_N").ok().and_then(|value| value.parse().ok()).unwrap_or(1_000);
     let dir = tempfile::tempdir().expect("tempdir");
     let service = Arc::new(
         Service::open(&dir.path().join("decided.sqlite"), "home-a", flotilla_engine_store::registry().expect("registry")).expect("store"),
     );
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoys = Arc::new(Convoys::open("home-a", &service).expect("convoys"));
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), Arc::new(VirtualClock::new(fixed_now())));
-    let old = backend.clone().using::<Convoy>(NAMESPACE);
+    // The built-in forges alone.
+    let mut forges = ViewSnapshot::new(None);
+    forges.insert::<Forge>(NAMESPACE, ReadResourceList { items: Vec::new() }).expect("forges");
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), Arc::new(VirtualClock::new(fixed_now())));
 
-    let seeded = Instant::now();
     let template = status();
-    let mut local: Vec<ResourceObject<Convoy>> = Vec::new();
-    for index in 0..total {
-        let name = format!("convoy-{index:05}");
-        let created = old
-            .create(
-                &InputMeta::builder().name(name.clone()).build(),
-                &ConvoySpec::builder().workflow_ref("w".to_string()).project_ref(format!("project-{}", index % 100)).build(),
-            )
-            .await
-            .expect("create");
-        let stored = old.update_status(&name, &created.metadata.resource_version, &template).await.expect("status");
-        if index % LOCAL_ONE_IN == 0 {
-            local.push(stored);
-        }
-    }
-    println!(
-        "{:>36}: {total} old convoys, {} to admit, in {:.1}s; peak {} KiB",
-        "seeded",
-        local.len(),
-        seeded.elapsed().as_secs_f64(),
-        peak_kib()
-    );
+    let mut local: Vec<ResourceObject<Convoy>> = (0..total)
+        .map(|index| ResourceObject {
+            metadata: ObjectMeta {
+                name: format!("convoy-{index:05}"),
+                namespace: NAMESPACE.to_owned(),
+                resource_version: "1".to_owned(),
+                labels: Default::default(),
+                annotations: Default::default(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: fixed_now(),
+                merge: None,
+            },
+            spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref(format!("project-{}", index % 100)).build(),
+            status: Some(template.clone()),
+        })
+        .collect();
 
     let started = Instant::now();
     for convoy in &mut local {

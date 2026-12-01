@@ -287,14 +287,14 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_charter::charter_store::LayerDirectorySnapshot;
-    use flotilla_provisioning_testkit::EngineBackend;
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{
-        discovered_checkouts::DiscoveredCheckouts, CharterPointer, Clock, ImageLayerTier, ProjectRepositoryRole, ProjectRepositorySpec,
-        ProjectSpec, RepositorySpec, RepositoryStatus,
+        discovered_checkouts::DiscoveredCheckouts, CharterPointer, Clock, ImageLayer, ImageLayerTier, ProjectRepositoryRole,
+        ProjectRepositorySpec, ProjectSpec, RepositorySpec, RepositoryStatus,
     };
-    use flotilla_store::ResourceBackend;
 
     use super::*;
+    use crate::kinds::AdmissionKinds;
     use crate::{
         project_ops::RepositoryIndex,
         repository_inspection::{RepositoryInspection, RepositoryInspector},
@@ -344,16 +344,16 @@ mod tests {
         parse_layer_directory(&layer_files(version), ImageLayerSource::Project, Some("app")).expect("layer").resource_name()
     }
 
-    async fn seed(backend: &ResourceBackend, charter: Option<CharterPointer>) {
+    async fn seed(engine: &EngineReads, charter: Option<CharterPointer>) {
         let repository = RepositorySpec::remote("https://github.com/example/app").expect("repository");
-        let created = backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(repository.key().0.clone()).build(), &repository)
+        let repositories = engine.keyed::<Repository>();
+        let created = repositories
+            .create("flotilla", &InputMeta::builder().name(repository.key().0.clone()).build(), repository.clone())
             .await
             .expect("repository");
-        backend
-            .using::<Repository>("flotilla")
-            .update_status(
+        repositories
+            .set_status(
+                "flotilla",
                 &created.metadata.name,
                 &created.metadata.resource_version,
                 &RepositoryStatus { default_branch: Some("main".into()), ..Default::default() },
@@ -376,22 +376,23 @@ mod tests {
                 (flotilla_resources::definition_provenance::BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "commit".to_string()),
             ]))
             .build();
-        backend.using::<Project>("flotilla").create(&meta, &spec).await.expect("project");
+        engine.keyed::<Project>().create("flotilla", &meta, spec).await.expect("project");
     }
 
     // Repeated failures retain the previous layer, back off reads, and expose
     // exactly one current project diagnosis, cleared by a successful retry.
     #[tokio::test(start_paused = true)]
     async fn image_layer_refusal_backs_off_and_recovers() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
+        seed(&engine, None).await;
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         *source.error.lock().unwrap() = Some("Unable to create /cache/shallow.lock: File exists".into());
         service.reconcile_project_image_layers().await.unwrap();
         for _ in 0..10 {
@@ -416,33 +417,34 @@ mod tests {
         service.reconcile_project_image_layers().await.unwrap();
         assert_eq!(source.reads.lock().unwrap().len(), 3);
         assert!(service.image_layer_refresh.lock().await.conditions().is_empty());
-        assert!(backend.using::<ImageLayer>("flotilla").get(&layer_name("1.0.0")).await.is_ok());
+        assert!(engine.keyed::<ImageLayer>().get("flotilla", &layer_name("1.0.0")).await.is_ok());
 
         // Deleting projects must lose their diagnosis.
         *source.error.lock().unwrap() = Some("again".into());
         service.reconcile_project_image_layers().await.unwrap();
         assert_eq!(service.image_layer_refresh.lock().await.conditions().len(), 1);
-        backend.using::<Project>("flotilla").delete("app").await.unwrap();
+        engine.keyed::<Project>().delete("flotilla", "app").await.unwrap();
         service.reconcile_project_image_layers().await.unwrap();
         assert!(service.image_layer_refresh.lock().await.conditions().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn image_layer_refusal_clears_when_its_home_disappears() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
+        seed(&engine, None).await;
         let source = Arc::new(LayerSource::default());
         *source.error.lock().unwrap() = Some("old /cache/shallow.lock refusal".into());
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         service.reconcile_project_image_layers().await.unwrap();
         assert_eq!(service.image_layer_refresh.lock().await.conditions().len(), 1);
-        let repository_name = backend.using::<Project>("flotilla").get("app").await.unwrap().spec.repositories[1].repo.to_string();
-        backend.using::<Repository>("flotilla").delete(&repository_name).await.unwrap();
+        let repository_name = engine.keyed::<Project>().get("flotilla", "app").await.unwrap().spec.repositories[1].repo.to_string();
+        engine.keyed::<Repository>().delete("flotilla", &repository_name).await.unwrap();
         service.reconcile_project_image_layers().await.unwrap();
         assert!(service.image_layer_refresh.lock().await.conditions().is_empty());
         assert_eq!(source.reads.lock().unwrap().len(), 1);
@@ -450,19 +452,23 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn declaring_repository_without_default_branch_is_refused_by_name() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
+        seed(&engine, None).await;
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
-        let repository_name = backend.using::<Project>("flotilla").get("app").await.unwrap().spec.repositories[1].repo.to_string();
-        let repositories = backend.using::<Repository>("flotilla");
-        let repository = repositories.get(&repository_name).await.unwrap();
-        repositories.update_status(&repository_name, &repository.metadata.resource_version, &RepositoryStatus::default()).await.unwrap();
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
+        let repository_name = engine.keyed::<Project>().get("flotilla", "app").await.unwrap().spec.repositories[1].repo.to_string();
+        let repositories = engine.keyed::<Repository>();
+        let repository = repositories.get("flotilla", &repository_name).await.unwrap();
+        repositories
+            .set_status("flotilla", &repository_name, &repository.metadata.resource_version, &RepositoryStatus::default())
+            .await
+            .unwrap();
         service.reconcile_project_image_layers().await.unwrap();
         let conditions = service.image_layer_refresh.lock().await.conditions();
         assert_eq!(conditions.len(), 1);
@@ -471,9 +477,10 @@ mod tests {
         assert!(source.reads.lock().unwrap().is_empty());
 
         *source.files.lock().unwrap() = Some(layer_files("1.0.0"));
-        let repository = repositories.get(&repository_name).await.unwrap();
+        let repository = repositories.get("flotilla", &repository_name).await.unwrap();
         repositories
-            .update_status(
+            .set_status(
+                "flotilla",
                 &repository_name,
                 &repository.metadata.resource_version,
                 &RepositoryStatus { default_branch: Some("main".into()), ..Default::default() },
@@ -482,22 +489,27 @@ mod tests {
             .unwrap();
         service.reconcile_project_image_layers().await.unwrap();
         assert!(service.image_layer_refresh.lock().await.conditions().is_empty());
-        assert!(backend.using::<ImageLayer>("flotilla").get(&layer_name("1.0.0")).await.is_ok());
+        assert!(engine.keyed::<ImageLayer>().get("flotilla", &layer_name("1.0.0")).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn project_without_recorded_declaration_is_refused() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
-        let project = backend.using::<Project>("flotilla").get("app").await.unwrap();
-        backend.definitions::<Project>("flotilla").apply(&InputMeta::builder().name("app".into()).build(), &project.spec).await.unwrap();
+        seed(&engine, None).await;
+        let project = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
+        engine
+            .keyed::<Project>()
+            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("app".into()).build()), project.spec.clone())
+            .await
+            .unwrap();
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         service.reconcile_project_image_layers().await.unwrap();
         let conditions = service.image_layer_refresh.lock().await.conditions();
         assert_eq!(conditions.len(), 1);
@@ -508,19 +520,24 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn layer_is_read_from_the_declaring_repository_not_the_first_code_member() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
-        let mut project = backend.using::<Project>("flotilla").get("app").await.unwrap();
+        seed(&engine, None).await;
+        let mut project = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
         project.spec.repositories[0].roles = [ProjectRepositoryRole::Code].into();
-        backend.definitions::<Project>("flotilla").apply(&InputMeta::from(&project.metadata), &project.spec).await.unwrap();
+        engine
+            .keyed::<Project>()
+            .apply("flotilla", ApplyMeta::of(&InputMeta::from(&project.metadata)), project.spec.clone())
+            .await
+            .unwrap();
         let source = Arc::new(LayerSource::default());
         *source.files.lock().unwrap() = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         service.reconcile_project_image_layers().await.unwrap();
         assert_eq!(
             *source.reads.lock().unwrap(),
@@ -530,62 +547,67 @@ mod tests {
                 path: PROJECT_IMAGE_LAYER_PATH.into()
             }]
         );
-        assert!(backend.using::<ImageLayer>("flotilla").get(&layer_name("1.0.0")).await.is_ok());
+        assert!(engine.keyed::<ImageLayer>().get("flotilla", &layer_name("1.0.0")).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn refusal_clears_once_the_declaration_is_recorded() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
-        let declared = backend.using::<Project>("flotilla").get("app").await.unwrap();
-        let definitions = backend.definitions::<Project>("flotilla");
-        definitions.apply(&InputMeta::builder().name("app".into()).build(), &declared.spec).await.unwrap();
+        seed(&engine, None).await;
+        let declared = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
+        let definitions = engine.keyed::<Project>();
+        definitions
+            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("app".into()).build()), declared.spec.clone())
+            .await
+            .unwrap();
         let source = Arc::new(LayerSource::default());
         *source.files.lock().unwrap() = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         service.reconcile_project_image_layers().await.unwrap();
         assert_eq!(service.image_layer_refresh.lock().await.conditions().len(), 1);
-        definitions.apply(&InputMeta::from(&declared.metadata), &declared.spec).await.unwrap();
+        definitions.apply("flotilla", ApplyMeta::of(&InputMeta::from(&declared.metadata)), declared.spec.clone()).await.unwrap();
         service.reconcile_project_image_layers().await.unwrap();
         assert!(service.image_layer_refresh.lock().await.conditions().is_empty());
-        assert!(backend.using::<ImageLayer>("flotilla").get(&layer_name("1.0.0")).await.is_ok());
+        assert!(engine.keyed::<ImageLayer>().get("flotilla", &layer_name("1.0.0")).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn whole_repository_project_is_declared_by_its_one_repository() {
-        let backend = EngineBackend::open("home");
-        seed(&backend, None).await;
-        let declared = backend.using::<Project>("flotilla").get("app").await.unwrap();
+        let engine = EngineReads::open("home");
+        seed(&engine, None).await;
+        let declared = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
         let mut spec = declared.spec.clone();
         spec.repositories.remove(0);
         let meta = InputMeta::builder()
             .name("app".into())
             .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), WHOLE_REPOSITORY_PROJECT_MANAGER.to_string())]))
             .build();
-        backend.definitions::<Project>("flotilla").apply(&meta, &spec).await.unwrap();
-        let project = backend.using::<Project>("flotilla").get("app").await.unwrap();
+        engine.keyed::<Project>().apply("flotilla", ApplyMeta::of(&meta), spec).await.unwrap();
+        let project = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
         assert!(!project.metadata.annotations.contains_key(BOOTSTRAP_REPOSITORY_ANNOTATION));
-        let home = primary_layer_home(&backend, "flotilla", &project, None).await.unwrap();
+        let home = primary_layer_home(&*engine.keyed::<Repository>(), &*engine.keyed::<Forge>(), "flotilla", &project, None).await.unwrap();
         assert!(matches!(home, LayerHome::Source(CharterSource::Repository { ref repo, .. }) if repo == "https://github.com/example/app"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn explicit_branch_beats_member_default_branch_beats_repository_default() {
-        let backend = EngineBackend::open("home");
-        seed(&backend, None).await;
-        let mut project = backend.using::<Project>("flotilla").get("app").await.unwrap();
+        let engine = EngineReads::open("home");
+        seed(&engine, None).await;
+        let mut project = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
         let branch = |home: LayerHome| match home {
             LayerHome::Source(CharterSource::Repository { branch, .. }) => branch,
             other => panic!("{other:?}"),
         };
+        let (repositories, forges) = (engine.keyed::<Repository>(), engine.keyed::<Forge>());
         let read = |project: ResourceObject<Project>, explicit: Option<&'static str>| {
-            let backend = backend.clone();
-            async move { branch(primary_layer_home(&backend, "flotilla", &project, explicit).await.unwrap()) }
+            let (repositories, forges) = (Arc::clone(&repositories), Arc::clone(&forges));
+            async move { branch(primary_layer_home(&*repositories, &*forges, "flotilla", &project, explicit).await.unwrap()) }
         };
         assert_eq!(read(project.clone(), None).await, "main");
         project.spec.repositories[1].default_branch = Some("develop".into());
@@ -595,11 +617,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn charter_project_without_declaration_is_not_refused() {
-        let backend = EngineBackend::open("home");
-        seed(&backend, Some(CharterPointer::Inline { documents: Vec::new(), files: BTreeMap::new() })).await;
-        let mut project = backend.using::<Project>("flotilla").get("app").await.unwrap();
+        let engine = EngineReads::open("home");
+        seed(&engine, Some(CharterPointer::Inline { documents: Vec::new(), files: BTreeMap::new() })).await;
+        let mut project = engine.keyed::<Project>().get("flotilla", "app").await.unwrap();
         project.metadata.annotations.clear();
-        let home = primary_layer_home(&backend, "flotilla", &project, None).await.unwrap();
+        let home = primary_layer_home(&*engine.keyed::<Repository>(), &*engine.keyed::<Forge>(), "flotilla", &project, None).await.unwrap();
         assert_eq!(home, LayerHome::Absent);
     }
 
@@ -662,38 +684,24 @@ mod tests {
     // keeps the previous one, and removing the directory removes the layer.
     #[tokio::test(start_paused = true)]
     async fn primary_repository_layer_follows_the_default_branch() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, None).await;
+        seed(&engine, None).await;
         let source = Arc::new(LayerSource::default());
         *source.files.lock().expect("files") = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = ProjectService {
-            image_layer_refresh: Default::default(),
-            resource_backend: &backend,
-            manifest_roots: roots.as_ref(),
-            discovered_checkouts: &discovered,
-            clock: &clock,
-            namespace: &namespace,
-            repository_index: RepositoryIndex {
-                lifecycle_reads: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
-                backend: &backend,
-                discovered: &discovered,
-                namespace: &namespace,
-                host: "local-host",
-            },
-            operations: &operations,
-        };
-        let layers = backend.using::<ImageLayer>("flotilla");
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
+        let layers = engine.keyed::<ImageLayer>();
         // The shipped stdlib layers are always visible beside the stored ones; only the stored
         // (project) layers are under test here.
         let names = || async {
-            backend
-                .definitions::<ImageLayer>("flotilla")
-                .list()
+            engine
+                .listed::<ImageLayer>()
+                .definitions("flotilla")
                 .await
                 .expect("layers")
                 .into_iter()
@@ -711,12 +719,15 @@ mod tests {
                 path: PROJECT_IMAGE_LAYER_PATH.into()
             })
         );
-        let layer = layers.get(&layer_name("1.0.0")).await.expect("project layer");
+        let layer = layers.get("flotilla", &layer_name("1.0.0")).await.expect("project layer");
         let spec = layer.spec.current().expect("current");
         assert_eq!((spec.source, spec.project.as_deref(), spec.tier), (ImageLayerSource::Project, Some("app"), ImageLayerTier::Project));
         assert_eq!(spec.context_files["apt.txt"].content, "libx11-dev\n");
         service.reconcile_project_image_layers().await.expect("unchanged");
-        assert_eq!(layers.get(&layer_name("1.0.0")).await.expect("layer").metadata.resource_version, layer.metadata.resource_version);
+        assert_eq!(
+            layers.get("flotilla", &layer_name("1.0.0")).await.expect("layer").metadata.resource_version,
+            layer.metadata.resource_version
+        );
 
         *source.files.lock().expect("files") = Some(layer_files("1.1.0"));
         service.reconcile_project_image_layers().await.expect("bump");
@@ -735,7 +746,7 @@ mod tests {
     }
 
     fn service<'a>(
-        backend: &'a ResourceBackend,
+        kinds: &'a AdmissionKinds,
         discovered: &'a DiscoveredCheckouts,
         clock: &'a Arc<dyn Clock>,
         namespace: &'a std::sync::RwLock<String>,
@@ -744,14 +755,13 @@ mod tests {
     ) -> ProjectService<'a> {
         ProjectService {
             image_layer_refresh: Default::default(),
-            resource_backend: backend,
+            kinds,
             manifest_roots: roots.as_ref(),
             discovered_checkouts: discovered,
             clock,
             namespace,
             repository_index: RepositoryIndex {
                 lifecycle_reads: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
-                backend,
                 discovered,
                 namespace,
                 host: "local-host",
@@ -765,19 +775,20 @@ mod tests {
     // within-source clash, refused naming both locations.
     #[tokio::test(start_paused = true)]
     async fn charter_projects_read_their_primary_repository_and_refuse_a_second_layer() {
-        let backend = EngineBackend::open("home");
+        let engine = EngineReads::open("home");
+        let kinds = crate::test_support::kinds_of(&engine);
         let discovered = DiscoveredCheckouts::default();
-        seed(&backend, Some(CharterPointer::Inline { documents: Vec::new(), files: BTreeMap::new() })).await;
+        seed(&engine, Some(CharterPointer::Inline { documents: Vec::new(), files: BTreeMap::new() })).await;
         let source = Arc::new(LayerSource::default());
         *source.files.lock().expect("files") = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
-        let roots = Arc::clone(&backend.ports.manifest_roots);
-        let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
+        let roots = Arc::clone(&engine.ports.manifest_roots);
+        let service = service(&kinds, &discovered, &clock, &namespace, &operations, &roots);
         service.reconcile_project_image_layers().await.expect("sync");
-        let layers = backend.definitions::<ImageLayer>("flotilla");
-        assert!(layers.get(&layer_name("1.0.0")).await.is_ok(), "charter projects read their primary repository");
+        let layers = engine.keyed::<ImageLayer>();
+        assert!(layers.get("flotilla", &layer_name("1.0.0")).await.is_ok(), "charter projects read their primary repository");
 
         let mut charter = parse_layer_directory(&layer_files("2.0.0"), ImageLayerSource::Project, Some("app")).expect("charter layer");
         charter.name = "app-charter".into();
@@ -792,18 +803,21 @@ mod tests {
         roots.declare("flotilla", "app", declaration).await.expect("charter root");
         layers
             .apply(
-                &InputMeta::builder()
-                    .name(charter.resource_name())
-                    .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), "manifest".to_string())]))
-                    // Where the charter's manifest declared it.
-                    .annotations(BTreeMap::from([
-                        (flotilla_resources::definition_provenance::MANIFEST_RECONCILER_ROOT_ANNOTATION.to_string(), "app".to_string()),
-                        (flotilla_resources::definition_provenance::MANIFEST_SOURCE_ANNOTATION.to_string(), "charter".to_string()),
-                        (flotilla_resources::definition_provenance::MANIFEST_PATH_ANNOTATION.to_string(), "layer.yaml".to_string()),
-                        (flotilla_resources::definition_provenance::MANIFEST_REVISION_ANNOTATION.to_string(), "commit".to_string()),
-                    ]))
-                    .build(),
-                &charter.clone().into(),
+                "flotilla",
+                ApplyMeta::of(
+                    &InputMeta::builder()
+                        .name(charter.resource_name())
+                        .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), "manifest".to_string())]))
+                        // Where the charter's manifest declared it.
+                        .annotations(BTreeMap::from([
+                            (flotilla_resources::definition_provenance::MANIFEST_RECONCILER_ROOT_ANNOTATION.to_string(), "app".to_string()),
+                            (flotilla_resources::definition_provenance::MANIFEST_SOURCE_ANNOTATION.to_string(), "charter".to_string()),
+                            (flotilla_resources::definition_provenance::MANIFEST_PATH_ANNOTATION.to_string(), "layer.yaml".to_string()),
+                            (flotilla_resources::definition_provenance::MANIFEST_REVISION_ANNOTATION.to_string(), "commit".to_string()),
+                        ]))
+                        .build(),
+                ),
+                charter.clone().into(),
             )
             .await
             .expect("charter-authored layer");
@@ -815,6 +829,6 @@ mod tests {
         };
         let error = service.sync_project_image_layer("flotilla", "app", &primary).await.expect_err("clash");
         assert!(error.contains("defines its image layer twice") && error.contains(&charter.resource_name()), "{error}");
-        assert!(layers.get(&layer_name("1.1.0")).await.is_err(), "the clashing layer is not applied");
+        assert!(layers.get("flotilla", &layer_name("1.1.0")).await.is_err(), "the clashing layer is not applied");
     }
 }

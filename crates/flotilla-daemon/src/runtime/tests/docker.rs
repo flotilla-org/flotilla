@@ -233,11 +233,12 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
         )
         .await;
         daemon
-            .resource_backend()
-            .definitions::<CredentialSpec>(NAMESPACE)
+            .resource_reads()
+            .keyed::<CredentialSpec>()
             .create(
+                NAMESPACE,
                 &InputMeta::builder().name("private-registry".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".to_string(), username: "crew".to_string() },
                     source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".to_string() },
                     lifecycle: CredentialLifecycle::Static,
@@ -256,7 +257,7 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
         );
         let registry_runner = Arc::new(RegistryPreflightRunner { outcome, calls: AtomicUsize::new(0), directory: Mutex::new(None) });
         let credential_store = Arc::new(CredentialStore::new(
-            daemon.resource_backend(),
+            crate::kind_reads::credential_reads(&daemon.resource_reads()),
             NAMESPACE,
             Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_REGISTRY_TOKEN", "registry-secret".to_string())])),
             EnvironmentBag::new(),
@@ -356,17 +357,22 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
-        let backend = daemon.resource_backend();
-        backend
-            .definitions::<Project>(NAMESPACE)
-            .create(&InputMeta::builder().name("fleet".into()).build(), &ProjectSpec::builder().display_name("Fleet".into()).build())
+        let surface = daemon.resource_reads();
+        surface
+            .keyed::<Project>()
+            .create(
+                NAMESPACE,
+                &InputMeta::builder().name("fleet".into()).build(),
+                ProjectSpec::builder().display_name("Fleet".into()).build(),
+            )
             .await
             .expect("project");
-        backend
-            .definitions::<FleetDesignation>(NAMESPACE)
+        surface
+            .keyed::<FleetDesignation>()
             .create(
+                NAMESPACE,
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                &FleetDesignationSpec {
+                FleetDesignationSpec {
                     fleet: None,
                     project: "fleet".into(),
                     image_cache: Some(ImageCacheBinding {
@@ -378,11 +384,12 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             )
             .await
             .expect("fleet designation");
-        backend
-            .definitions::<CredentialSpec>(NAMESPACE)
+        surface
+            .keyed::<CredentialSpec>()
             .create(
+                NAMESPACE,
                 &InputMeta::builder().name("crew-image-registry-pull".to_string()).build(),
-                &CredentialSpecSpec {
+                CredentialSpecSpec {
                     consumer: CredentialConsumer::DockerRegistry {
                         registry: "registry.example".to_string(),
                         username: "puller".to_string(),
@@ -396,11 +403,12 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             .await
             .expect("pull credential");
         if case != "ungranted" {
-            backend
-                .definitions::<CredentialGrant>(NAMESPACE)
+            surface
+                .keyed::<CredentialGrant>()
                 .create(
+                    NAMESPACE,
                     &InputMeta::builder().name("image-pull".into()).build(),
-                    &CredentialGrantSpec::builder()
+                    CredentialGrantSpec::builder()
                         .selector(
                             CredentialGrantSelector::builder()
                                 .host_action(HostActionSelector::builder().action(HostImageAction::ImagePull).build())
@@ -425,7 +433,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             directory: Mutex::new(None),
         });
         let credential_store = Arc::new(CredentialStore::new(
-            daemon.resource_backend(),
+            crate::kind_reads::credential_reads(&daemon.resource_reads()),
             NAMESPACE,
             Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_PULL_TOKEN", "pull-secret".to_string())])),
             EnvironmentBag::new(),

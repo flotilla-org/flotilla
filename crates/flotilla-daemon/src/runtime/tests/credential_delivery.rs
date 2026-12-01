@@ -11,7 +11,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-refresh-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     designate_fleet(&daemon).await;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let engine = engine(&daemon);
     let status = ConvoyStatus {
         phase: ConvoyPhase::Active,
@@ -61,9 +61,15 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
             primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge attention");
         }
     };
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[transient])
-        .await
-        .expect("ignore transient failure");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[transient],
+    )
+    .await
+    .expect("ignore transient failure");
     assert!(open().await.is_empty());
 
     // When the vessel's current run of failures began, as the store reports it; a full fix ends it.
@@ -77,7 +83,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &backend,
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 120 seconds", true)],
     )
@@ -90,20 +97,30 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &backend,
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 60 seconds", true)],
     )
     .await
     .expect("the same credential keeps failing");
     assert!(open().await.is_empty(), "an acknowledged attention is not raised again while the same credentials fail");
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[]).await.expect("recovery");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("recovery");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &backend,
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 90 seconds", true)],
     )
@@ -112,14 +129,23 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1, "a failure after recovery is told again");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &backend,
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expired 5 seconds ago", false)],
     )
     .await
     .expect("retain alert during retry");
     assert_eq!(open().await.len(), 1);
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[]).await.expect("clear on recovery");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("clear on recovery");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
@@ -130,47 +156,103 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     for (failing, told) in
         [(vec![failure("outage", true)], 1), (vec![failure("outage", true), forgejo], 2), (vec![failure("outage", true)], 1)]
     {
-        reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &failing).await.expect("raise attention");
+        reconcile_credential_refresh_attention_in(
+            &*daemon.attentions(),
+            &*surface.listed::<Vessel>(),
+            &*surface.keyed::<Convoy>(),
+            NAMESPACE,
+            &failing,
+        )
+        .await
+        .expect("raise attention");
         let open = open().await;
         assert_eq!(open.len(), 1, "one attention per vessel");
         assert_eq!(open[0].reason.lines().count(), told, "{}", open[0].reason);
     }
     // A partial fix keeps an acknowledged attention; a full fix clears it; the next failure is told.
     let forgejo = CredentialRefreshError { credential_name: Some("forgejo".to_string()), ..failure("token refused", true) };
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[failure("outage", true), forgejo])
-        .await
-        .expect("two fail");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure("outage", true), forgejo],
+    )
+    .await
+    .expect("two fail");
     acknowledge_all().await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[failure("outage", true)])
-        .await
-        .expect("partial fix");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure("outage", true)],
+    )
+    .await
+    .expect("partial fix");
     assert!(open().await.is_empty(), "a partial fix leaves the acknowledgement standing");
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[]).await.expect("full fix");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("full fix");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[failure("outage", true)])
-        .await
-        .expect("fails again");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure("outage", true)],
+    )
+    .await
+    .expect("fails again");
     assert_eq!(open().await.len(), 1, "after a full fix, a new failure is told");
 
     // Owner decision of 2026-11-02: a credential that starts failing while the attention is
     // acknowledged begins a new episode, and the person is told again.
     acknowledge_all().await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &[failure("outage", true)])
-        .await
-        .expect("still failing");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure("outage", true)],
+    )
+    .await
+    .expect("still failing");
     assert!(open().await.is_empty(), "acknowledged while the same credential fails");
     let forgejo = CredentialRefreshError { credential_name: Some("forgejo".to_string()), ..failure("token refused", true) };
     let both = [failure("outage", true), forgejo];
     // It starts failing after the acknowledgement.
     tokio::time::advance(Duration::from_secs(1)).await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &both).await.expect("another starts failing");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &both,
+    )
+    .await
+    .expect("another starts failing");
     let told = open().await;
     assert_eq!(told.len(), 1, "a newly failing credential is told again");
     assert_eq!(told[0].reason.lines().count(), 2, "{}", told[0].reason);
     acknowledge_all().await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), &backend, NAMESPACE, &both).await.expect("both still failing");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.listed::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &both,
+    )
+    .await
+    .expect("both still failing");
     assert!(open().await.is_empty(), "the new episode's acknowledgement stands while both fail");
 }
 
@@ -203,12 +285,12 @@ async fn daemon_forgejo_credential_mapping_heartbeat_lifecycle() {
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     // Checkouts are the engine's; the test reads that none was made.
     engine(&daemon);
-    let backend = daemon.resource_backend();
-    declare_mapping_forge(&backend, NAMESPACE).await;
+    let surface = daemon.resource_reads();
+    declare_mapping_forge(&surface, NAMESPACE).await;
     let host_id = daemon.local_host_id().expect("host id").to_string();
     let profile = manual_profile(&host_id, false);
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("heartbeat");
-    let status = backend.using::<Host>(NAMESPACE).get(&host_id).await.expect("host").status.expect("status");
+    let status = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     assert!(status.ready, "an unresolved mapping must not block unrelated placement");
     let condition = daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("misspelled mapping diagnosis");
     assert_eq!(condition.condition_type, "DaemonForgejoCredentials");
@@ -220,12 +302,12 @@ async fn daemon_forgejo_credential_mapping_heartbeat_lifecycle() {
     credential_mapping_config(temp.path(), Some("lab"));
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("corrected heartbeat");
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_none());
-    assert!(backend.using::<Checkout>(NAMESPACE).list().await.expect("checkouts").items.is_empty());
+    assert!(surface.listed::<Checkout>().local(NAMESPACE).await.expect("checkouts").is_empty());
 
-    backend.using::<Forge>(NAMESPACE).delete("lab").await.expect("delete Forge");
+    surface.keyed::<Forge>().delete(NAMESPACE, "lab").await.expect("delete Forge");
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("unresolved heartbeat");
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_some());
-    declare_mapping_forge(&backend, NAMESPACE).await;
+    declare_mapping_forge(&surface, NAMESPACE).await;
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("late declaration heartbeat");
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_none());
 
@@ -262,7 +344,7 @@ async fn daemon_forgejo_credential_mapping_resolves_replica_in_another_namespace
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_some());
     declare_mapping_forge_at_home(&daemon, "forge-authority").await;
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_none());
-    assert!(daemon.resource_backend().using::<Checkout>("other").list().await.expect("checkouts").items.is_empty());
+    assert!(daemon.resource_reads().listed::<Checkout>().local("other").await.expect("checkouts").is_empty());
 }
 
 // #2577: startup manifests must finish a pass before absence is diagnosed;
@@ -275,7 +357,7 @@ async fn daemon_forgejo_credential_mapping_waits_for_manifest_pass() {
     config.push_str("[manifests]\ndir = \"/test/manifests\"\nsource = \"test-source\"\nreconciler_root = \"credential-mapping-test\"\n");
     fs::write(temp.path().join("daemon.toml"), config).expect("manifest config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("pending source").is_none());
     let roots = daemon.manifest_roots();
     let root = materialize_manifest_root(&*roots, NAMESPACE, Path::new("/test/manifests"), "test-source", "credential-mapping-test", None)
@@ -290,7 +372,7 @@ async fn daemon_forgejo_credential_mapping_waits_for_manifest_pass() {
     };
     roots.record_pass(NAMESPACE, &root.name, pass).await.expect("completed empty pass");
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("settled source").is_some());
-    declare_mapping_forge(&backend, NAMESPACE).await;
+    declare_mapping_forge(&surface, NAMESPACE).await;
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("late declaration").is_none());
 }
 
@@ -343,7 +425,7 @@ fn daemon_forgejo_credential_mapping_sequences(tc: hegel::TestCase) {
         let temp = TempDir::new().expect("tempdir");
         credential_mapping_config(temp.path(), None);
         let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
-        let backend = daemon.resource_backend();
+        let surface = daemon.resource_reads();
         let mut key = None;
         let mut declared = false;
         let mut other_declared = false;
@@ -355,11 +437,11 @@ fn daemon_forgejo_credential_mapping_sequences(tc: hegel::TestCase) {
                 // One Forge owns an issue service across homes: a declaration here and one at
                 // another home are never both present.
                 3 if !declared && !other_declared => {
-                    declare_mapping_forge(&backend, NAMESPACE).await;
+                    declare_mapping_forge(&surface, NAMESPACE).await;
                     declared = true;
                 }
                 4 if declared => {
-                    backend.using::<Forge>(NAMESPACE).delete("lab").await.expect("delete Forge");
+                    surface.keyed::<Forge>().delete(NAMESPACE, "lab").await.expect("delete Forge");
                     declared = false;
                 }
                 5 if !other_declared && !declared => {
@@ -403,13 +485,13 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
     fs::write(config_base.join("daemon.toml"), "machine_id = \"claude-skills-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
                 source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -458,7 +540,7 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag.clone(), Some(Arc::new(contained_registry)))
         .expect("register");
     let credential_store = Arc::new(CredentialStore::new(
-        backend.clone(),
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_CLAUDE_TOKEN", "oauth-secret-material")])),
         bag,
@@ -526,7 +608,7 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
     );
     // Contract 4: the access's status shows the same home and each need's mechanism.
     let deliveries = flotilla_projections::read_projections::access_delivery_evidence(
-        &backend,
+        &*surface.listed::<flotilla_resources::AccessDelivery>(),
         state.daemon.lifecycle_reads().as_ref(),
         NAMESPACE,
         &convoy,
@@ -574,7 +656,7 @@ async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home(
         Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
     );
     let credential_store = Arc::new(CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("HOME", home.display().to_string())])),
         EnvironmentBag::new(),
@@ -704,11 +786,12 @@ async fn codex_credential_and_agent_material_conflict_before_container_creation(
     )
     .await;
     daemon
-        .resource_backend()
-        .definitions::<CredentialSpec>(NAMESPACE)
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name("openai".to_string()).build(),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Codex,
                 source: CredentialSource::Env { name: "TEST_CODEX_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -727,7 +810,7 @@ async fn codex_credential_and_agent_material_conflict_before_container_creation(
     );
     let env = Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_CODEX_TOKEN", "secret".to_string())]));
     let credential_store = Arc::new(CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         env.clone(),
         EnvironmentBag::new(),
@@ -794,11 +877,12 @@ async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflig
     )
     .await;
     daemon
-        .resource_backend()
-        .definitions::<CredentialSpec>(NAMESPACE)
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name("private-registry".to_string()).build(),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".to_string(), username: "crew".to_string() },
                 source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -817,7 +901,7 @@ async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflig
     );
     let registry_runner = Arc::new(RejectingRegistryRunner::default());
     let credential_store = Arc::new(CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_REGISTRY_TOKEN", "registry-secret".to_string())])),
         EnvironmentBag::new(),
@@ -919,12 +1003,13 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
     // #2220: runtime installs the ensure controller even when background
     // loops are disabled, so explicit daemon entry points still delegate.
     assert!(daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("installed ensure controller").is_empty());
-    let backend = daemon.resource_backend();
-    backend
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("work-token"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Claude,
                 source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Issued,
@@ -936,7 +1021,7 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
         .expect("credential declaration");
     let runner = Arc::new(GatedCredentialPreflight::new());
     let store = Arc::new(CredentialStore::new(
-        backend.clone(),
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_WORK_TOKEN", "fake-test-token")])),
         EnvironmentBag::new(),
@@ -1009,7 +1094,7 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
 async fn credential_attention_reads_only_the_convoys_it_may_tell() {
     use flotilla_engine_convoys_testkit::{land, single_agent, EngineHome};
     let home = EngineHome::open_in("home", "flotilla");
-    let backend = home.backend().clone();
+    let surface = home.reads().clone();
     // 300 landed launches and 10 live ones.
     for index in 0..310 {
         let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".into()).build();
@@ -1027,13 +1112,14 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         first_failure_at: None,
     };
     // The engine's attentions read no convoy either.
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+    flotilla_engine_messages_testkit::designate_fleet(&surface, "flotilla").await;
     let reads = Arc::new(flotilla_store::load_metrics::CallerReads::default());
     attributed(
         Arc::clone(&reads),
         super::super::credentials::reconcile_credential_refresh_attention_in(
             home.messages.primitives().as_ref(),
-            &backend,
+            &*surface.listed::<Vessel>(),
+            &*surface.keyed::<Convoy>(),
             "flotilla",
             &[failure],
         ),
@@ -1123,7 +1209,7 @@ async fn admit_card_crew(daemon: &Arc<InProcessDaemon>, n: usize, kind: &str, bu
     let name = format!("cards-{n}");
     let snapshot = format!("placement-snapshot-cards-{n}");
     flotilla_admission::support::ensure_prepared_placement_snapshot(
-        &daemon.resource_backend(),
+        &*daemon.resource_reads().keyed::<FulfilmentKind>(),
         NAMESPACE,
         &snapshot,
         &name,
@@ -1183,9 +1269,9 @@ impl RunningCards {
         let host = daemon.local_host_id().expect("local host").to_string();
         for kind in [CARDS_KIND, OTHER_CARDS_KIND] {
             daemon
-                .resource_backend()
-                .using::<FulfilmentKind>(NAMESPACE)
-                .create(&empty_meta(kind), &cards_kind(&host))
+                .resource_reads()
+                .keyed::<FulfilmentKind>()
+                .create(NAMESPACE, &empty_meta(kind), cards_kind(&host))
                 .await
                 .expect("fulfilment kind");
         }
@@ -1200,7 +1286,7 @@ impl RunningCards {
         daemon.set_session_capability_source(Arc::clone(&source) as Arc<dyn flotilla_capability_contract::SessionCapabilitySource>).await;
         daemon.refresh_capability_cards(NAMESPACE, &CardScope::every()).await.expect("the cards' first reading");
         let store = Arc::new(CredentialStore::new(
-            daemon.resource_backend(),
+            crate::kind_reads::credential_reads(&daemon.resource_reads()),
             NAMESPACE,
             Arc::new(TestEnvVars::default()),
             EnvironmentBag::new(),
@@ -1270,11 +1356,11 @@ async fn a_fulfilment_kinds_grants_reach_a_running_sessions_card_with_no_other_e
     let cards = RunningCards::start().await;
     cards.source.settled("cards-session-0", 1).await;
     let other = cards.source.settled("cards-session-1", 1).await;
-    let kinds = cards.daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    let kind = kinds.get(CARDS_KIND).await.expect("fulfilment kind");
+    let kinds = cards.daemon.resource_reads().listed::<FulfilmentKind>();
+    let kind = kinds.get(NAMESPACE, CARDS_KIND).await.expect("fulfilment kind");
     let mut spec = kind.spec.clone();
     spec.grants.insert(flotilla_resources::FulfilmentGrant("network:host".to_string()));
-    kinds.update(&InputMeta::from(&kind.metadata), &kind.metadata.resource_version, &spec).await.expect("grant host networking");
+    kinds.update(NAMESPACE, &InputMeta::from(&kind.metadata), &kind.metadata.resource_version, spec).await.expect("grant host networking");
 
     cards.card_naming(0, "You can use host networking and its available egress.").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1293,7 +1379,7 @@ async fn admitting_and_tearing_down_a_convoy_reads_only_its_cards() {
     let (_, snapshot) = admit_card_crew(&cards.daemon, 2, CARDS_KIND, &cards.build).await;
     let admitted = cards.source.settled("cards-session-2", 0).await;
     // Its release, at teardown, deletes its placement snapshot.
-    cards.daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE).delete(&snapshot).await.expect("release the placement snapshot");
+    cards.daemon.resource_reads().keyed::<FulfilmentKind>().delete(NAMESPACE, &snapshot).await.expect("release the placement snapshot");
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     assert!(admitted >= 1, "the admitted convoy's card is read");
@@ -1377,7 +1463,7 @@ async fn a_convoy_change_refreshes_no_card() {
         .expect("the launch observes its card");
     let read = cards.source.settled("cards-session-0", 0).await;
 
-    let convoy = cards.daemon.resource_backend().using::<Convoy>(NAMESPACE).get(&cards.convoys[0]).await.expect("convoy");
+    let convoy = cards.daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &cards.convoys[0]).await.expect("convoy");
     let subject = flotilla_protocol::Subject {
         kind: flotilla_protocol::SubjectKind::ChangeRequest,
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
@@ -1385,7 +1471,7 @@ async fn a_convoy_change_refreshes_no_card() {
     };
     let path = cards.daemon.convoy_engine_path();
     path.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator").await.expect("link a subject");
-    let linked = cards.daemon.resource_backend().using::<Convoy>(NAMESPACE).get(&cards.convoys[0]).await.expect("convoy");
+    let linked = cards.daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &cards.convoys[0]).await.expect("convoy");
     assert_ne!(linked.metadata.resource_version, convoy.metadata.resource_version, "the convoy changed");
 
     tokio::time::sleep(Duration::from_secs(2)).await;

@@ -1218,7 +1218,6 @@ mod tests {
     // storage, status patches, the clock and the reconcile loop are real.
     #[derive(bon::Builder, Clone)]
     struct Admission {
-        backend: ResourceBackend,
         #[builder(skip)]
         refused: Arc<AtomicBool>,
         #[builder(skip)]
@@ -1230,7 +1229,7 @@ mod tests {
         #[builder(skip)]
         reaps: Arc<AtomicU32>,
         /// The engine its generations are admitted on and its attentions raised on.
-        home: Option<Arc<EngineHome>>,
+        home: Arc<EngineHome>,
         /// The launches admitted, oldest first.
         #[builder(skip)]
         launches: Arc<std::sync::Mutex<Vec<String>>>,
@@ -1253,7 +1252,7 @@ mod tests {
             Ok((
                 ensure.clone(),
                 PreparedConvoyAdmission::builder()
-                    .evidence(self.backend.clone())
+                    .evidence(crate::test_support::kinds_of(&self.home.engine))
                     .name("unused".into())
                     .spec(ConvoySpec::builder().workflow_ref("standing".into()).project_ref(ensure.spec.project_ref.clone()).build())
                     .workflow(WorkflowTemplateSpec::builder().build())
@@ -1292,7 +1291,12 @@ mod tests {
 
     impl Admission {
         fn home(&self) -> &EngineHome {
-            self.home.as_deref().expect("the engine home")
+            &self.home
+        }
+
+        /// The role's declarations at the home.
+        fn ensures(&self) -> Arc<dyn KindListed<ConvoyEnsure>> {
+            self.home.reads().listed()
         }
     }
 
@@ -1304,7 +1308,7 @@ mod tests {
         async fn reap(&self, namespace: &str, name: &str, _: bool) -> Result<(), String> {
             self.reaps.fetch_add(1, Ordering::SeqCst);
             // The engine ends the launch; it stays readable, ended.
-            let convoy = self.backend.using::<ResourceConvoy>(namespace).get(name).await.map_err(|e| e.to_string())?;
+            let convoy = self.home.reads().keyed::<ResourceConvoy>().get(namespace, name).await.map_err(|e| e.to_string())?;
             let path = self.home().convoys.path();
             path.abandon(&convoy, "operator", "reaped").await
         }
@@ -1330,7 +1334,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ensured_convoys_read_only_matching_rows() {
         use flotilla_store::load_metrics::{measure, ReadCounts};
-        /// The Convoys the backend's reads returned, as the engine's port counts them.
+        /// The Convoys the port reads returned, as the engine's port counts them.
         fn convoys_read(reads: &ReadCounts) -> u64 {
             reads.get("Convoy port").map_or(0, |counts| counts.rows)
         }
@@ -1355,11 +1359,12 @@ mod tests {
         }
         let home = Arc::new(EngineHome::open_in("home", "test"));
         for ensure in ["wanted", "other"] {
-            home.backend()
-                .using::<ConvoyEnsure>("test")
+            home.reads()
+                .keyed::<ConvoyEnsure>()
                 .create(
+                    "test",
                     &InputMeta::builder().name(ensure.into()).build(),
-                    &ConvoyEnsureSpec::builder()
+                    ConvoyEnsureSpec::builder()
                         .project_ref("test".into())
                         .role(ensure.into())
                         .workflow_ref("workflow".into())
@@ -1374,16 +1379,9 @@ mod tests {
         let remote = EngineHome::open_in("remote", "test");
         admit_generations(&remote).await;
         remote.replicate_to(&home);
-        let backend = home.backend().clone();
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
-        let admission = Admission::builder().backend(backend.clone()).home(Arc::clone(&home)).build();
-        let controller = EnsureReconciler::builder()
-            .teardown(Arc::new(admission.clone()))
-            .resource_backend(backend.clone())
-            .clock(clock)
-            .manifest_roots(Arc::clone(&home.engine.ports.manifest_roots))
-            .standing_roles(Arc::clone(&home.engine.ports.standing_roles))
-            .build();
+        let admission = Admission::builder().home(Arc::clone(&home)).build();
+        let controller = new_controller(&admission, &clock);
         for scope in [EnsureConvoyScope::Local, EnsureConvoyScope::IncludingReplicas] {
             let (rows, reads) = measure(controller.pass(&admission).active_ensured_convoys("test", "wanted", scope)).await;
             // The role's three generations at each home are read; the two live of them at each answer.
@@ -1395,8 +1393,9 @@ mod tests {
             measure(controller.pass(&admission).active_ensured_convoys("test", "absent", EnsureConvoyScope::IncludingReplicas)).await;
         assert!(rows.expect("empty query").is_empty());
         assert_eq!(convoys_read(&reads), 0);
-        let wanted = backend.definitions::<ConvoyEnsure>("test").get("wanted").await.expect("the role's declaration");
-        let (newest, reads) = measure(newest_generation(&backend, "test", &wanted, false)).await;
+        let wanted = admission.ensures().get("test", "wanted").await.expect("the role's declaration");
+        let convoys = home.reads().listed::<ResourceConvoy>();
+        let (newest, reads) = measure(newest_generation(&*convoys, "test", &wanted, false)).await;
         assert!(newest.expect("local generations").is_some());
         assert_eq!(convoys_read(&reads), 3);
     }
@@ -1404,18 +1403,20 @@ mod tests {
     async fn fixture() -> (EnsureReconciler, Admission, Arc<VirtualClock>) {
         let clock = Arc::new(VirtualClock::new(Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("fixture timestamp")));
         let home = Arc::new(EngineHome::open_with("home", "test", clock.clone()));
-        let backend = home.backend().clone();
-        backend
-            .using::<Project>("test")
+        let reads = home.reads();
+        reads
+            .keyed::<Project>()
             .create(
+                "test",
                 &InputMeta::builder().name("project".into()).build(),
-                &ProjectSpec::builder().display_name("project".into()).default_workflow_ref("standing".into()).build(),
+                ProjectSpec::builder().display_name("project".into()).default_workflow_ref("standing".into()).build(),
             )
             .await
             .expect("fixture operation succeeds");
-        backend
-            .using::<ConvoyEnsure>("test")
+        reads
+            .keyed::<ConvoyEnsure>()
             .create(
+                "test",
                 &InputMeta::builder()
                     .name("standing".into())
                     // As project operations materialise it: the engine keeps provenance whole.
@@ -1426,7 +1427,7 @@ mod tests {
                         (SOURCE_ENTRY_PATH_ANNOTATION.into(), "ops/standing.md".into()),
                     ]))
                     .build(),
-                &ConvoyEnsureSpec::builder()
+                ConvoyEnsureSpec::builder()
                     .project_ref("project".into())
                     .role("standing".into())
                     .workflow_ref("standing".into())
@@ -1435,8 +1436,8 @@ mod tests {
             )
             .await
             .expect("fixture operation succeeds");
-        designate_fleet(&backend, "test").await;
-        let admission = Admission::builder().backend(backend.clone()).home(home).build();
+        designate_fleet(reads, "test").await;
+        let admission = Admission::builder().home(Arc::clone(&home)).build();
         let controller = new_controller(&admission, &clock);
         (controller, admission, clock)
     }
@@ -1444,9 +1445,21 @@ mod tests {
     /// A controller over `admission`'s engine, as the daemon composes one: a restarted one keeps
     /// nothing but what the store holds.
     fn new_controller(admission: &Admission, clock: &Arc<VirtualClock>) -> EnsureReconciler {
+        let reads = admission.home().reads();
         EnsureReconciler::builder()
             .teardown(Arc::new(admission.clone()))
-            .resource_backend(admission.backend.clone())
+            .reads(EnsureReads {
+                ensures: reads.listed(),
+                projects: reads.keyed(),
+                repositories: reads.keyed(),
+                workflows: reads.keyed(),
+                fulfilment_kinds: reads.keyed(),
+                hosts: reads.listed(),
+                convoys: reads.listed(),
+                cascade: CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+            })
+            .attentions(admission.home().messages.attentions())
+            .home(NodeId::new("home"))
             .clock(clock.clone())
             .manifest_roots(Arc::clone(&admission.home().engine.ports.manifest_roots))
             .standing_roles(Arc::clone(&admission.home().engine.ports.standing_roles))
@@ -1455,7 +1468,7 @@ mod tests {
 
     /// Whether the standing role's hold on its convoy is open.
     async fn hold_open(admission: &Admission) -> bool {
-        let open = admission.backend.attentions().open("test", Some(Sender::Standing), None).await.expect("attentions");
+        let open = admission.home().messages.attentions().open("test", Some(Sender::Standing), None).await.expect("attentions");
         open.iter().any(OpenAttention::is_hold)
     }
     /// The role's newest generation.
@@ -1503,19 +1516,19 @@ mod tests {
     async fn driver_readmission_backs_off_from_failure_time() {
         let (controller, admission, clock) = fixture().await;
         controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admit");
-        let ensures = admission.backend.using::<ConvoyEnsure>("test");
+        let ensures = admission.ensures();
         // The generation fails a day after it was admitted.
         let admitted = admission.home().convoy(&current(&admission)).await;
         clock.advance(admitted.metadata.creation_timestamp + ChronoDuration::hours(24) - clock.now());
         fail_current(&admission).await;
         for _ in 0..3 {
             let controller = new_controller(&admission, &clock);
-            let ensure = ensures.get("standing").await.expect("ensure");
+            let ensure = ensures.get("test", "standing").await.expect("ensure");
             controller.pass(&admission).reconcile_driver_convoy_ensure("test", &ensure, &Backing::Dead, false).await.expect("backoff");
             assert_eq!(admission.commits.load(Ordering::SeqCst), 1);
             clock.advance(ChronoDuration::seconds(10));
         }
-        let ensure = ensures.get("standing").await.expect("ensure");
+        let ensure = ensures.get("test", "standing").await.expect("ensure");
         controller
             .pass(&admission)
             .reconcile_driver_convoy_ensure("test", &ensure, &Backing::Dead, false)
@@ -1625,13 +1638,16 @@ mod tests {
         assert_eq!(refusal_messages().await, 2);
 
         // A changed declaration withdraws the attention and tries again with a fresh count.
-        let ensures = admission.backend.using::<ConvoyEnsure>("test");
-        let ensure = ensures.get("standing").await.expect("ensure");
+        let ensures = admission.ensures();
+        let ensure = ensures.get("test", "standing").await.expect("ensure");
         let changed = ConvoyEnsureSpec { workflow_ref: "standing-two".into(), ..ensure.spec.clone() };
-        ensures.update(&InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, &changed).await.expect("declaration changed");
+        ensures
+            .update("test", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, changed.clone())
+            .await
+            .expect("declaration changed");
         assert!(pass().await.is_err());
         assert_eq!(admission.prepares.load(Ordering::SeqCst), LOCAL_RETRY_LIMIT + 3);
-        let open = admission.backend.attentions().open("test", Some(Sender::Standing), None).await.expect("attentions");
+        let open = admission.home().messages.attentions().open("test", Some(Sender::Standing), None).await.expect("attentions");
         assert!(open.is_empty(), "a changed declaration ends the refusal attention: {open:?}");
         assert!(standing(&controller).await.next_attempt.is_some(), "a fresh count retries on time");
 
@@ -1707,7 +1723,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn reap_checks_ownership_and_delegates_once() {
         let (controller, admission, _) = fixture().await;
-        let ensure = admission.backend.using::<ConvoyEnsure>("test").get("standing").await.expect("ensure fixture");
+        let ensure = admission.ensures().get("test", "standing").await.expect("ensure fixture");
         controller.start_ensured_convoy(&admission, "test", &ensure).await.expect("fixture operation succeeds");
         let generation = first(&admission);
         assert!(controller.reap_ensured_convoy(&admission, "test", "foreign", &generation, false).await.is_err());
@@ -1728,15 +1744,17 @@ mod tests {
             FulfilmentFacts, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host, HostSpec, HostStatus, PlacementImageSource,
         };
         let (controller, admission, _clock) = fixture().await;
-        let hosts = admission.backend.using::<Host>("test");
-        let host = hosts.create(&InputMeta::builder().name("home".into()).build(), &HostSpec::default()).await.expect("host");
-        hosts.update_status("home", &host.metadata.resource_version, &HostStatus::default()).await.expect("host observed");
+        let hosts = admission.home().reads().keyed::<Host>();
+        let host = hosts.create("test", &InputMeta::builder().name("home".into()).build(), HostSpec::default()).await.expect("host");
+        hosts.set_status("test", "home", &host.metadata.resource_version, &HostStatus::default()).await.expect("host observed");
         admission
-            .backend
-            .using::<FulfilmentKind>("test")
+            .home()
+            .reads()
+            .keyed::<FulfilmentKind>()
             .create(
+                "test",
                 &InputMeta::builder().name("crews".into()).build(),
-                &FulfilmentKindSpec::builder()
+                FulfilmentKindSpec::builder()
                     .host_ref("home".into())
                     .pool("pool".into())
                     .realisation(FulfilmentRealisation::DockerPerVessel {
@@ -1746,24 +1764,27 @@ mod tests {
             )
             .await
             .expect("placement");
-        let ensures = admission.backend.using::<ConvoyEnsure>("test");
-        let ensure = ensures.get("standing").await.expect("ensure fixture");
+        let ensures = admission.ensures();
+        let ensure = ensures.get("test", "standing").await.expect("ensure fixture");
         let pinned = ConvoyEnsureSpec { placement_policy: Some("crews".into()), ..ensure.spec.clone() };
-        ensures.update(&InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, &pinned).await.expect("pinned");
+        ensures
+            .update("test", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, pinned.clone())
+            .await
+            .expect("pinned");
 
         admission.refused.store(true, Ordering::SeqCst);
         assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
         admission.refused.store(false, Ordering::SeqCst);
 
         // An observation of something else: the refusal still waits for its deadline.
-        let observed = hosts.get("home").await.expect("host");
+        let observed = hosts.get("test", "home").await.expect("host");
         let mut status = HostStatus { daemon_generation: Some("other".into()), ..HostStatus::default() };
-        hosts.update_status("home", &observed.metadata.resource_version, &status).await.expect("host observed");
+        hosts.set_status("test", "home", &observed.metadata.resource_version, &status).await.expect("host observed");
         assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_ok());
         assert_eq!(admission.commits.load(Ordering::SeqCst), 0, "waits while the placement's harnesses are unchanged");
 
         // The host publishes the placement's harness: the next pass admits, the clock unmoved.
-        let observed = hosts.get("home").await.expect("host");
+        let observed = hosts.get("test", "home").await.expect("host");
         status.fulfilment_facts.insert(
             "crews".into(),
             FulfilmentFacts {
@@ -1771,7 +1792,7 @@ mod tests {
                 ..FulfilmentFacts::default()
             },
         );
-        hosts.update_status("home", &observed.metadata.resource_version, &status).await.expect("harness published");
+        hosts.set_status("test", "home", &observed.metadata.resource_version, &status).await.expect("harness published");
         controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admitted");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 1);
     }
@@ -1781,14 +1802,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dependency_arrival_invalidates_admission_backoff() {
         let (controller, admission, _) = fixture().await;
-        let ensure = admission.backend.using::<ConvoyEnsure>("test").get("standing").await.expect("ensure fixture");
+        let ensure = admission.ensures().get("test", "standing").await.expect("ensure fixture");
         let absent = controller.ensure_admission_dependency_hash(&admission, "test", &ensure).await.expect("fixture operation succeeds");
         admission.refused.store(true, Ordering::SeqCst);
         assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
         admission
-            .backend
-            .using::<WorkflowTemplate>("test")
-            .create(&InputMeta::builder().name("standing".into()).build(), &WorkflowTemplateSpec::builder().build())
+            .home()
+            .reads()
+            .keyed::<WorkflowTemplate>()
+            .create("test", &InputMeta::builder().name("standing".into()).build(), WorkflowTemplateSpec::builder().build())
             .await
             .expect("fixture operation succeeds");
         assert_ne!(

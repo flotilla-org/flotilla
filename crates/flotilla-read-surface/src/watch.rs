@@ -11,7 +11,12 @@ use flotilla_resources::{
 };
 use futures::{stream::BoxStream, StreamExt};
 
+use flotilla_store::kind_ports::CatchUp;
+
 use crate::kind::KindReads;
+
+/// The caller a watch reads as where its watcher names none.
+const WATCH: &str = "resource watch";
 
 /// What a watch hands on: a change, or the position every change before it was read through.
 #[allow(clippy::large_enum_variant)] // A watch hands on mostly events.
@@ -31,6 +36,10 @@ struct Follower<R: Resource> {
     /// What it last read of each name, by name and home.
     seen: BTreeMap<String, BTreeMap<String, ReadResourceObject<R>>>,
     pending: VecDeque<Result<Fed<R>, ResourceError>>,
+    /// Requests to read what changed now, each answered once its changes are queued.
+    catch_ups: Option<tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>>>,
+    /// The catch-ups read for, answered once what they read is handed on.
+    answering: Vec<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// Each name's copies by home.
@@ -57,7 +66,16 @@ impl<R: Resource> Follower<R> {
             false => (Vec::new(), kind.records.position().await.map_err(ResourceError::other)?),
         };
         let seen = by_name(&kind, namespace, records);
-        Ok(Self { kind, namespace: namespace.to_owned(), ticks, position, seen, pending: VecDeque::new() })
+        Ok(Self {
+            kind,
+            namespace: namespace.to_owned(),
+            ticks,
+            position,
+            seen,
+            pending: VecDeque::new(),
+            catch_ups: None,
+            answering: Vec::new(),
+        })
     }
 
     /// The events that take `name` from what was read to `copies`.
@@ -114,16 +132,45 @@ impl<R: Resource> Follower<R> {
         Ok(())
     }
 
+    /// The follower's stream, read on a task of its own: a watcher that holds the stream while it
+    /// reads the kind itself never waits on a read the stream left half done.
     fn stream(self) -> FedStream<R> {
+        detached(self.inner_stream())
+    }
+
+    fn inner_stream(self) -> FedStream<R> {
         futures::stream::unfold(self, |mut follower| async move {
             loop {
                 if let Some(item) = follower.pending.pop_front() {
                     return Some((item, follower));
                 }
-                follower.ticks.next().await?;
-                if let Err(error) = follower.advance().await {
+                for answer in follower.answering.drain(..) {
+                    let _ = answer.send(());
+                }
+                let caught_up = match follower.catch_ups.as_mut() {
+                    Some(catch_ups) => tokio::select! {
+                        tick = follower.ticks.next() => {
+                            tick?;
+                            None
+                        }
+                        request = catch_ups.recv() => match request {
+                            Some(request) => Some(request),
+                            None => {
+                                follower.catch_ups = None;
+                                continue;
+                            }
+                        },
+                    },
+                    None => {
+                        follower.ticks.next().await?;
+                        None
+                    }
+                };
+                // Read for the watcher's caller, or as a watch where it names none.
+                if let Err(error) = flotilla_schema::reads::inherit_or(WATCH, follower.advance()).await {
                     follower.pending.push_back(Err(error));
                 }
+                follower.answering.extend(caught_up);
             }
         })
         .boxed()
@@ -196,14 +243,62 @@ impl<R: Resource> KindReads<R> {
     /// The kind's changes from now, as read events.
     pub async fn watch(&self, namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, ResourceError> {
         let (_, stream) = self.follow(namespace).await?;
-        Ok(stream
-            .filter_map(|fed| {
-                std::future::ready(match fed {
-                    Ok(Fed::Event(event)) => Some(Ok(event)),
-                    Ok(Fed::Bookmark(_)) => None,
-                    Err(error) => Some(Err(error)),
-                })
-            })
-            .boxed())
+        Ok(events(stream))
     }
+
+    /// [`Self::watch`], with a catch-up that has it read every change committed before the call.
+    pub async fn watch_caught(
+        &self,
+        namespace: &str,
+    ) -> Result<(BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, CatchUp), ResourceError> {
+        let mut follower = Follower::open(self.clone(), namespace).await?;
+        let (requests, catch_ups) = tokio::sync::mpsc::unbounded_channel();
+        follower.catch_ups = Some(catch_ups);
+        let catch_up: CatchUp = std::sync::Arc::new(move || {
+            let (caught_up, answered) = tokio::sync::oneshot::channel();
+            let sent = requests.send(caught_up).is_ok();
+            Box::pin(async move {
+                if sent {
+                    let _ = answered.await;
+                }
+            })
+        });
+        Ok((events(follower.stream()), catch_up))
+    }
+}
+
+/// `stream`, read on a task of its own as its reader asks for each item: a read the reader stops
+/// waiting on still runs to its end there, and its item is the reader's next. The task ends with
+/// the stream, or once nothing reads it.
+fn detached<R: Resource>(mut stream: FedStream<R>) -> FedStream<R> {
+    type Asked<R> = tokio::sync::oneshot::Sender<Option<Result<Fed<R>, ResourceError>>>;
+    let (ask, mut asked) = tokio::sync::mpsc::channel::<Asked<R>>(1);
+    tokio::spawn(flotilla_schema::reads::inherit(async move {
+        while let Some(answer) = asked.recv().await {
+            let item = stream.next().await;
+            let ended = item.is_none();
+            if answer.send(item).is_err() || ended {
+                return;
+            }
+        }
+    }));
+    futures::stream::unfold(ask, |ask| async move {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        ask.send(answer).await.ok()?;
+        answered.await.ok().flatten().map(|item| (item, ask))
+    })
+    .boxed()
+}
+
+/// A fed stream's events, its bookmarks left out.
+fn events<R: Resource>(stream: FedStream<R>) -> BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>> {
+    stream
+        .filter_map(|fed| {
+            std::future::ready(match fed {
+                Ok(Fed::Event(event)) => Some(Ok(event)),
+                Ok(Fed::Bookmark(_)) => None,
+                Err(error) => Some(Err(error)),
+            })
+        })
+        .boxed()
 }

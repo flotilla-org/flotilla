@@ -26,14 +26,14 @@ async fn reconcile_now_queues_the_launch_at_the_convoy_controller() {
         ),
     )
     .await;
-    let convoys = daemon.resource_backend().using::<Convoy>(NAMESPACE);
-    let admitted = convoys.get(&launch).await.expect("admitted convoy");
+    let convoys = daemon.resource_reads().listed::<Convoy>();
+    let admitted = convoys.get(NAMESPACE, &launch).await.expect("admitted convoy");
     let mut queue = daemon.convoy_wakes();
 
     assert_eq!(daemon.reconcile_now(NAMESPACE, "Convoy", &launch).await.expect("wake convoy"), format!("Convoy/{launch} woken"));
     let queued = tokio::time::timeout(Duration::from_secs(5), queue.recv()).await.expect("queued in time").expect("queue open");
     assert_eq!(queued, launch.to_string());
-    assert_eq!(convoys.get(&launch).await.expect("convoy").metadata.resource_version, admitted.metadata.resource_version);
+    assert_eq!(convoys.get(NAMESPACE, &launch).await.expect("convoy").metadata.resource_version, admitted.metadata.resource_version);
 
     let missing = daemon.reconcile_now(NAMESPACE, "Convoy", "never-admitted").await.expect_err("an unknown launch");
     assert!(missing.contains("not found"), "{missing}");
@@ -93,10 +93,10 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
         &clone_path,
         Default::default(),
     );
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    flotilla_store::ensure_repository(&backend.using::<Repository>(NAMESPACE), &repository_key, &repository_spec)
+    flotilla_store::ensure_repository(&*surface.keyed::<Repository>(), NAMESPACE, &repository_key, &repository_spec)
         .await
         .expect("repository");
     // The convoy, admitted with its adopted checkout.
@@ -129,7 +129,7 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
         &engine.service,
         NAMESPACE,
-        &backend,
+        &surface,
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         Arc::clone(&reads),
     );
@@ -212,7 +212,7 @@ async fn fleet_health_surfaces_an_expired_ambient_claude_login_without_any_crew_
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
     engine(&daemon);
     let credential_store = CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("HOME", home.display().to_string())])),
         EnvironmentBag::new(),
@@ -281,7 +281,6 @@ async fn resource_controller_restart_budget_exhaustion_recovers() {
     let signal = Arc::new(StdMutex::new(Some(recovered)));
     let task = spawn_named_controller(
         Checkout::API_PATHS.kind,
-        flotilla_store_memory::engine_home_backend(),
         NAMESPACE.to_string(),
         ControllerSupervision {
             max_consecutive_failures: 1,
@@ -293,7 +292,7 @@ async fn resource_controller_restart_budget_exhaustion_recovers() {
         runtime_health.clone(),
         {
             let attempts = Arc::clone(&attempts);
-            move |_, _| {
+            move |_| {
                 let attempt = attempts.fetch_add(1, Ordering::SeqCst);
                 let signal = Arc::clone(&signal);
                 async move {
@@ -427,7 +426,7 @@ async fn daemon_reports_recent_abnormal_restart_frequency_in_fleet_health() {
     // (`host_import.rs`), so fleet health no longer carries it; placement is what it must
     // leave alone.
     let host_id = daemon.local_host_id().expect("local Host identity");
-    let host = daemon.resource_backend().using::<Host>(NAMESPACE).get(host_id.as_str()).await.expect("local Host");
+    let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, host_id.as_str()).await.expect("local Host");
     assert!(host.status.expect("local Host status").ready, "historical abnormal exits must not block placement after recovery");
 
     runtime.shutdown().await;
@@ -449,14 +448,21 @@ async fn capability_regression_keeps_live_forge_observer() {
     apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &manual_profile(&host_id, false), None, &test_health_identity(), &health)
         .await
         .expect("heartbeat");
-    let backend = daemon.resource_backend();
-    let status = backend.using::<Host>(NAMESPACE).get(&host_id).await.expect("host").status.expect("status");
+    let surface = daemon.resource_reads();
+    let status = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
+    let ownership = flotilla_observation::forge_observation::SourceOwnership {
+        home: daemon.node_id().clone(),
+        forges: surface.listed(),
+        projects: surface.listed(),
+        repositories: surface.keyed(),
+        hosts: surface.listed(),
+    };
     assert!(!status.ready);
     assert!(status.heartbeat_is_fresh(flotilla_resources::clock::now()));
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "test/repo".into() };
     assert_eq!(
-        flotilla_observation::forge_observation::source_owner(&backend, NAMESPACE, &source).await.expect("live forge observer"),
-        Some(backend.local_root().expect("root"))
+        flotilla_observation::forge_observation::source_owner(&ownership, NAMESPACE, &source).await.expect("live forge observer"),
+        Some(daemon.node_id().clone())
     );
     // Exhausted forge-refresh scheduling explicitly withdraws an otherwise
     // live daemon; unrelated adapter faults alone do not do so.
@@ -469,7 +475,7 @@ async fn capability_regression_keeps_live_forge_observer() {
         .await
         .expect("heartbeat with observation fault");
     assert_eq!(
-        flotilla_observation::forge_observation::source_owner(&backend, NAMESPACE, &source).await.unwrap_err(),
+        flotilla_observation::forge_observation::source_owner(&ownership, NAMESPACE, &source).await.unwrap_err(),
         flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER
     );
 }

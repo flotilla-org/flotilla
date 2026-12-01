@@ -463,38 +463,46 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use flotilla_resources::{HostSpec, HostStatus, InputMeta, IssueSourceBindingSpec, ProjectSpec, Resource};
-    use flotilla_store_memory::InMemoryBackend;
+    use flotilla_provisioning_testkit::{replicate_home, EngineReads};
+    use flotilla_resources::{InputMeta, IssueSourceBindingSpec, ProjectSpec};
     use flotilla_store_testkit::VirtualClock;
 
     use super::*;
+    use crate::test_support::{own_host, ownership};
 
     fn fixed_time() -> chrono::DateTime<Utc> {
         chrono::DateTime::from_timestamp(1_780_000_000, 0).expect("timestamp")
     }
-    fn backend(root: &str) -> ResourceBackend {
-        ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new(root))
-    }
+
+    const NS: &str = flotilla_provisioning_testkit::ENGINE_NAMESPACE;
+
     fn source() -> IssueSource {
         IssueSource { service: "https://github.com".into(), scope: "org/shared".into() }
     }
     fn meta(name: &str) -> InputMeta {
         InputMeta::builder().name(name.into()).build()
     }
-    async fn replicate<T: Resource>(from: &ResourceBackend, to: &ResourceBackend) {
-        let list = from.using::<T>("flotilla").list().await.unwrap();
-        to.replica_writer::<T>(from.local_root().unwrap(), "flotilla").replace(&list, flotilla_resources::clock::now()).await.unwrap();
+    /// `home`'s forge reads; the engine keeps its store open.
+    fn reads_at(home: &str) -> (ForgeReads, EngineReads) {
+        let engine = EngineReads::open(home);
+        (ForgeReads::new(ownership(&engine, home), NS.into()), engine)
     }
-    async fn declare_at(owner: &ResourceBackend) {
-        let spec = ProjectSpec::builder()
-            .display_name("Shared".into())
-            .issue_source_bindings(vec![IssueSourceBindingSpec::builder().source(source()).alias("shared".into()).build()])
-            .build();
-        owner.using::<Project>("flotilla").create(&meta("shared"), &spec).await.expect("owner declaration");
-    }
-    fn clocked_reads(root: &str) -> (ForgeReads, Arc<VirtualClock>) {
+    fn clocked_reads(home: &str) -> (ForgeReads, Arc<VirtualClock>, EngineReads) {
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
-        (ForgeReads::new(backend(root), "flotilla".into()).with_clock(clock.clone()), clock)
+        let (reads, engine) = reads_at(home);
+        (reads.with_clock(clock.clone()), clock, engine)
+    }
+    /// What `from` holds received at `to`, as its log arrives.
+    fn replicate(from: &EngineReads, to: &EngineReads) {
+        replicate_home(&from.service, from.home(), &to.service);
+    }
+    /// Project `shared`, bound to `source`, declared at `home`.
+    async fn declare_at(home: &EngineReads, source: &IssueSource) {
+        home.keyed::<Project>().create(NS, &meta("shared"), shared_project(source)).await.expect("declaration");
+    }
+    /// The forge source's owner as `home` judges it.
+    async fn owner_at(home: &EngineReads, source: &IssueSource) -> Option<NodeId> {
+        source_owner(&ownership(home, home.home()), NS, source).await.unwrap()
     }
 
     /// A forge that answers each call with its current response and counts the calls.
@@ -525,7 +533,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn concurrent_reads_of_one_request_make_one_forge_call() {
-        let (reads, _) = clocked_reads("host");
+        let (reads, _, _engine) = clocked_reads("host");
         let forge = CountingForge::new(Ok(7));
         let (first, second) = tokio::join!(forge.board(&reads), forge.board(&reads));
         assert_eq!((first.unwrap(), second.unwrap()), (7, 7));
@@ -536,7 +544,7 @@ mod tests {
     fn a_read_calls_the_forge_only_once_its_last_result_is_stale(tc: hegel::TestCase) {
         let elapsed = tc.draw(hegel::generators::integers::<i64>().min_value(0).max_value(3 * READ_FRESHNESS.num_seconds()));
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let (reads, clock) = clocked_reads("host");
+            let (reads, clock, _engine) = clocked_reads("host");
             let forge = CountingForge::new(Ok(1));
             assert_eq!(forge.board(&reads).await.unwrap(), 1);
             forge.respond(Ok(2));
@@ -549,7 +557,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_source_change_makes_the_next_read_call_the_forge() {
-        let (reads, clock) = clocked_reads("host");
+        let (reads, clock, _engine) = clocked_reads("host");
         let forge = CountingForge::new(Ok(1));
         assert_eq!(forge.board(&reads).await.unwrap(), 1);
         forge.respond(Ok(2));
@@ -565,7 +573,7 @@ mod tests {
     fn a_failed_read_returns_the_last_good_value_only_when_stale_is_allowed(tc: hegel::TestCase) {
         let allow_stale = tc.draw(hegel::generators::booleans());
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let (mut reads, clock) = clocked_reads("host");
+            let (mut reads, clock, _engine) = clocked_reads("host");
             reads.allow_stale = allow_stale;
             let forge = CountingForge::new(Ok(1));
             forge.board(&reads).await.unwrap();
@@ -587,7 +595,7 @@ mod tests {
         let wait = tc.draw(hegel::generators::integers::<i64>().min_value(READ_FRESHNESS.num_seconds()).max_value(3600));
         let elapsed = tc.draw(hegel::generators::integers::<i64>().min_value(0).max_value(wait + 60));
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let (reads, clock) = clocked_reads("host");
+            let (reads, clock, _engine) = clocked_reads("host");
             let retry_at = clock.now() + Duration::seconds(wait);
             let limited = ObservationError::RateLimited { budget: "forge".into(), retry_at: Some(retry_at), detail: "quota".into() };
             let forge = CountingForge::new(Err(limited.clone()));
@@ -607,15 +615,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_host_that_does_not_own_the_source_reads_from_its_own_call() {
-        let owner = backend("owner");
-        let peer = backend("peer");
-        declare_at(&owner).await;
+        let owner = EngineReads::open("owner");
+        let peer = EngineReads::open("peer");
+        declare_at(&owner, &source()).await;
         // Only a host that has sent a heartbeat is a candidate (Q3): the owner has.
-        host_at(&owner, "owner-host", true).await;
-        replicate::<Project>(&owner, &peer).await;
-        replicate::<Host>(&owner, &peer).await;
-        assert_eq!(source_owner(&peer, "flotilla", &source()).await.unwrap(), Some(NodeId::new("owner")));
-        let reads = ForgeReads::new(peer, "flotilla".into());
+        own_host(&owner, NS, "owner", true).await;
+        replicate(&owner, &peer);
+        assert_eq!(owner_at(&peer, &source()).await, Some(NodeId::new("owner")));
+        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
         let forge = CountingForge::new(Ok(42));
         assert_eq!(forge.board(&reads).await.unwrap(), 42);
         assert_eq!(forge.calls(), 1);
@@ -623,7 +630,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn cancelled_read_does_not_delay_next_read() {
-        let reads = ForgeReads::new(backend("host"), "flotilla".into());
+        let (reads, _engine) = reads_at("host");
         let source = source();
         let (entered, mut started) = tokio::sync::oneshot::channel();
         let mut first = Box::pin(reads.read(&source, ForgeReadRequest::Board, || async {
@@ -642,7 +649,7 @@ mod tests {
     fn owner_incremental_reads_call_the_forge_every_time(tc: hegel::TestCase) {
         let polls = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(6));
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let reads = ForgeReads::new(backend("owner"), "flotilla".into());
+            let (reads, _engine) = reads_at("owner");
             let calls = AtomicUsize::new(0);
             for _ in 0..polls {
                 reads
@@ -658,14 +665,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nonowner_incremental_read_is_refused() {
-        let owner = backend("owner");
-        let peer = backend("peer");
-        declare_at(&owner).await;
+        let owner = EngineReads::open("owner");
+        let peer = EngineReads::open("peer");
+        declare_at(&owner, &source()).await;
         // Only a host that has sent a heartbeat is a candidate (Q3): the owner has.
-        host_at(&owner, "owner-host", true).await;
-        replicate::<Project>(&owner, &peer).await;
-        replicate::<Host>(&owner, &peer).await;
-        let reads = ForgeReads::new(peer, "flotilla".into());
+        own_host(&owner, NS, "owner", true).await;
+        replicate(&owner, &peer);
+        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
         assert_eq!(
             reads
                 .read::<u32, _, _>(&source(), ForgeReadRequest::Changes { since: "cursor".into(), count: 50 }, || async {
@@ -675,16 +681,6 @@ mod tests {
                 .expect_err("nonowner refusal"),
             OWNER_LOCAL_INCREMENTAL_READ_ERROR
         );
-    }
-
-    /// Writes Host `name` on `home`, with a heartbeat now when `heartbeat` says so.
-    async fn host_at(home: &ResourceBackend, name: &str, heartbeat: bool) {
-        let hosts = home.using::<Host>("flotilla");
-        let host = hosts.create(&meta(name), &HostSpec::default()).await.unwrap();
-        if heartbeat {
-            let status = HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
-            hosts.update_status(name, &host.metadata.resource_version, &status).await.unwrap();
-        }
     }
 
     fn shared_project(source: &IssueSource) -> ProjectSpec {
@@ -699,47 +695,45 @@ mod tests {
     // grace window, the source is observed at once by a host that is running.
     #[tokio::test(start_paused = true)]
     async fn a_home_that_dies_before_its_first_heartbeat_leaves_its_source_observed() {
-        let dead = backend("dead");
-        let running = backend("running");
+        let dead = EngineReads::open("dead");
+        let running = EngineReads::open("running");
         let source = source();
-        dead.using::<Project>("flotilla").create(&meta("shared"), &shared_project(&source)).await.unwrap();
-        host_at(&dead, "dead-host", false).await;
-        replicate::<Project>(&dead, &running).await;
-        replicate::<Host>(&dead, &running).await;
-        host_at(&running, "running-host", true).await;
-        assert_eq!(source_owner(&running, "flotilla", &source).await.unwrap(), Some(running.local_root().unwrap()));
+        declare_at(&dead, &source).await;
+        own_host(&dead, NS, "dead", false).await;
+        replicate(&dead, &running);
+        own_host(&running, NS, "running", true).await;
+        assert_eq!(owner_at(&running, &source).await, Some(NodeId::new("running")));
         // The declaring home, had it lived, never judges itself unready for want of a heartbeat:
         // both observe briefly, which idempotent per-item records absorb.
-        assert_eq!(source_owner(&dead, "flotilla", &source).await.unwrap(), Some(dead.local_root().unwrap()));
+        assert_eq!(owner_at(&dead, &source).await, Some(NodeId::new("dead")));
     }
 
     // Behaviour (owner ruling, Q3): the preferred home keeps its source once it has a heartbeat.
     #[tokio::test(start_paused = true)]
     async fn a_preferred_home_with_a_heartbeat_keeps_its_source() {
-        let preferred = backend("preferred");
-        let other = backend("other");
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
         let source = source();
-        preferred.using::<Project>("flotilla").create(&meta("shared"), &shared_project(&source)).await.unwrap();
-        host_at(&preferred, "preferred-host", true).await;
-        replicate::<Project>(&preferred, &other).await;
-        replicate::<Host>(&preferred, &other).await;
-        host_at(&other, "other-host", true).await;
-        assert_eq!(source_owner(&other, "flotilla", &source).await.unwrap(), Some(preferred.local_root().unwrap()));
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("preferred")));
     }
 
     // Behaviour (owner ruling, Q3): two ready candidates with no preference between them go to the
     // lowest home, whichever of them asks.
     #[tokio::test(start_paused = true)]
     async fn tied_candidates_go_to_the_lowest_home() {
-        let alpha = backend("alpha");
-        let beta = backend("beta");
+        let alpha = EngineReads::open("alpha");
+        let beta = EngineReads::open("beta");
         let source = source();
-        host_at(&alpha, "alpha-host", true).await;
-        host_at(&beta, "beta-host", true).await;
-        replicate::<Host>(&alpha, &beta).await;
-        replicate::<Host>(&beta, &alpha).await;
+        own_host(&alpha, NS, "alpha", true).await;
+        own_host(&beta, NS, "beta", true).await;
+        replicate(&alpha, &beta);
+        replicate(&beta, &alpha);
         for asker in [&alpha, &beta] {
-            assert_eq!(source_owner(asker, "flotilla", &source).await.unwrap(), Some(alpha.local_root().unwrap()));
+            assert_eq!(owner_at(asker, &source).await, Some(NodeId::new("alpha")));
         }
     }
 
@@ -803,7 +797,6 @@ mod forgejo_tests {
     use flotilla_forgejo_providers::change_request::ForgejoChangeRequestProvider;
     use flotilla_provider_runtime::{ChannelLabel, HttpClient};
     use flotilla_replay_testkit::testing::MockRunner;
-    use flotilla_store_memory::InMemoryBackend;
 
     // HTTP boundary: the strict Forgejo fake validates the request before a quota response is injected.
     struct ThrottledForge(InProcessClient);
@@ -839,8 +832,9 @@ mod forgejo_tests {
             ),
             source.scope.clone(),
         );
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("owner"));
-        let reads = ForgeReads::new(backend, "flotilla".into());
+        let engine = flotilla_provisioning_testkit::EngineReads::open("owner");
+        let reads =
+            ForgeReads::new(crate::test_support::ownership(&engine, "owner"), flotilla_provisioning_testkit::ENGINE_NAMESPACE.into());
         let request = ForgeReadRequest::Branch { branch: "work".into() };
         let error = reads.read_typed(&source, request.clone(), || provider.find_change_request_by_branch("work")).await.expect_err("quota");
         let expected = DateTime::from_timestamp(1893456000, 0).expect("deadline");

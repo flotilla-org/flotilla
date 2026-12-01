@@ -1,5 +1,5 @@
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
-use flotilla_observation::change_request_observer::{ChangeRequestRefreshCadence, ChangeRequestRefresher};
+use flotilla_observation::change_request_observer::{ChangeRequestObserverReads, ChangeRequestRefreshCadence, ChangeRequestRefresher};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
     promises::{PromiseKind, PromiseOperation, PromiseSource, PromiseState, Submission},
@@ -70,10 +70,9 @@ fn generated_remote_change_request_observation(tc: hegel::TestCase) {
 
 /// The homes holding a copy of ChangeRequest `name`, as `daemon` reads them.
 async fn change_request_homes(daemon: &InProcessDaemon, name: &str) -> Vec<String> {
-    let local = daemon.resource_backend().local_root().expect("local root").to_string();
-    let sources = daemon.resource_backend().including_replicas::<ChangeRequest>("flotilla").list_replica_sources().await.expect("sources");
+    let local = daemon.node_id().to_string();
+    let sources = daemon.resource_reads().listed::<ChangeRequest>().sources("flotilla").await.expect("sources");
     sources
-        .items
         .into_iter()
         .filter(|source| source.object.metadata.name == name)
         .map(|source| match source.provenance {
@@ -95,7 +94,7 @@ async fn produce(requester: &InProcessDaemon, name: &str) -> String {
         ),
     )
     .await;
-    let convoy = requester.resource_backend().using::<Convoy>("flotilla").get(&launch).await.expect("admitted convoy");
+    let convoy = requester.resource_reads().keyed::<Convoy>().get("flotilla", &launch).await.expect("admitted convoy");
     let submit = PromiseOperation::Submit {
         id: "produced-pr".into(),
         kind: PromiseKind::Pr,
@@ -132,11 +131,12 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     let requester = empty_daemon_named("cr-requester").await;
     let source = IssueSource { service: "github.com".into(), scope: "org/shared".into() };
     owner
-        .resource_backend()
-        .using::<Project>("flotilla")
+        .resource_reads()
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("shared".into()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Shared".into())
                 .issue_source_bindings(vec![IssueSourceBindingSpec::builder().source(source.clone()).alias("shared".into()).build()])
                 .build(),
@@ -145,10 +145,12 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         .unwrap();
     // Only a host that has sent a heartbeat is a candidate observer: the owner has.
     let owner_host = owner.local_host_id().expect("owner host identity").to_string();
-    let hosts = owner.resource_backend().using::<Host>("flotilla");
-    let host = hosts.create(&InputMeta::builder().name(owner_host.clone()).build(), &HostSpec::default()).await.expect("owner host");
+    let hosts = owner.resource_reads().keyed::<Host>();
+    let host =
+        hosts.create("flotilla", &InputMeta::builder().name(owner_host.clone()).build(), HostSpec::default()).await.expect("owner host");
     hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &owner_host,
             &host.metadata.resource_version,
             &HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..HostStatus::default() },
@@ -157,7 +159,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         .expect("owner heartbeat");
     let mesh = spawn_in_memory_request_mesh(vec![owner.clone(), requester.clone()]).await.unwrap();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "source owner replicated", || async {
-        flotilla_observation::forge_observation::source_owner(&requester.resource_backend(), "flotilla", &source).await
+        flotilla_observation::forge_observation::source_owner(&source_ownership(&requester), "flotilla", &source).await
             == Ok(Some(owner.node_id().clone()))
     })
     .await;
@@ -175,8 +177,14 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     let forge = Arc::new(ForgeObservation(tokio::sync::Mutex::new(ObservedChangeRequestState::Open)));
     // Each observer writes to its daemon's engine records, as composition installs them.
     let refresher = |daemon: &Arc<InProcessDaemon>, source: Arc<dyn ChangeRequestObservationSource>| {
+        let reads = daemon.resource_reads();
         let refresher = ChangeRequestRefresher::new(
-            daemon.resource_backend(),
+            ChangeRequestObserverReads {
+                namespace: "flotilla".into(),
+                change_requests: reads.listed(),
+                convoys: reads.listed(),
+                ownership: source_ownership(daemon),
+            },
             daemon.node_id().to_string(),
             source,
             ChangeRequestRefreshCadence::default(),
@@ -199,7 +207,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     };
     let mut owner_demand_task = (!late_watcher).then(start_watcher);
     tokio::task::yield_now().await;
-    let convoys = requester.resource_backend().using::<Convoy>("flotilla");
+    let convoys = requester.resource_reads().keyed::<Convoy>();
     let producer = produce(&requester, "producer").await;
     requester_observer.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.unwrap();
     assert!(
@@ -208,24 +216,22 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     );
     if late_watcher {
         eventually(Duration::from_secs(5), Duration::from_millis(10), "convoy replicated before observer startup", || async {
-            owner.resource_backend().including_replicas::<Convoy>("flotilla").get(&producer).await.is_ok()
+            owner.resource_reads().keyed::<Convoy>().get_read("flotilla", &producer).await.is_ok()
         })
         .await;
         owner_demand_task = Some(start_watcher());
     }
     eventually(Duration::from_secs(5), Duration::from_millis(10), "owner observation reaches producer", || async {
-        requester.resource_backend().including_replicas::<ChangeRequest>("flotilla").get_all(&name).await.unwrap().items.iter().any(
-            |copy| {
-                copy.object.spec.observing_authority == owner.node_id().to_string()
-                    && copy.object.status.as_ref().is_some_and(|s| {
-                        s.state.value == Some(ObservedChangeRequestState::Open) && s.checks.value == Some(ObservedChecks::Pass)
-                    })
-            },
-        )
+        requester.resource_reads().keyed::<ChangeRequest>().get_all("flotilla", &name).await.unwrap().iter().any(|copy| {
+            copy.object.spec.observing_authority == owner.node_id().to_string()
+                && copy.object.status.as_ref().is_some_and(|s| {
+                    s.state.value == Some(ObservedChangeRequestState::Open) && s.checks.value == Some(ObservedChecks::Pass)
+                })
+        })
     })
     .await;
-    let copies = requester.resource_backend().including_replicas::<ChangeRequest>("flotilla").list().await.unwrap();
-    let record = flotilla_resources::select_change_requests(copies.items.iter().map(|copy| &copy.object))
+    let copies = requester.resource_reads().listed::<ChangeRequest>().listed("flotilla").await.unwrap();
+    let record = flotilla_resources::select_change_requests(copies.iter().map(|copy| &copy.object))
         .into_values()
         .next()
         .expect("selected owner observation");
@@ -234,27 +240,24 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         vec![owner.node_id().to_string()],
         "the requester reads the observer's record, replicated from its home"
     );
-    // The observer is the record's single writer (#3108): the requester's writes through the
-    // old interface are refused, and every home still reads the observer's facts.
-    let requester_records = requester.resource_backend().using::<ChangeRequest>("flotilla");
-    let refused = requester_records.create(&InputMeta::builder().name(name.clone()).build(), &record.spec).await;
+    // The observer is the record's single writer (#3108): the requester's writes are refused, and
+    // every home still reads the observer's facts.
+    let requester_records = requester.resource_reads().keyed::<ChangeRequest>();
+    let refused = requester_records.create("flotilla", &InputMeta::builder().name(name.clone()).build(), record.spec.clone()).await;
     assert!(
         refused.as_ref().is_err_and(|error| error.to_string().contains("written only by the observer of github.com org/shared")),
         "a requester's create is refused: {refused:?}"
     );
     // The requester holds no record of its own to write a status to.
-    let held =
-        requester.resource_backend().including_replicas::<ChangeRequest>("flotilla").get(&name).await.expect("the observer's record");
+    let held = requester_records.get_read("flotilla", &name).await.expect("the observer's record");
     let mut forged = held.object.status.clone().expect("the observer's status");
     forged.state = Observation::known(ObservedChangeRequestState::Closed, flotilla_resources::clock::now());
-    let refused = requester_records.update_status(&name, &held.object.metadata.resource_version, &forged).await;
+    let refused = requester_records.set_status("flotilla", &name, &held.object.metadata.resource_version, &forged).await;
     assert!(refused.is_err(), "a requester's status write is refused: {refused:?}");
     assert_eq!(change_request_homes(&requester, &name).await, vec![owner.node_id().to_string()]);
     assert_eq!(
-        requester
-            .resource_backend()
-            .including_replicas::<ChangeRequest>("flotilla")
-            .get(&name)
+        requester_records
+            .get_read("flotilla", &name)
             .await
             .expect("the observer's record")
             .object
@@ -280,11 +283,11 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         requester.convoy_engine_path(),
         requester.crew_message_path(),
     )
-    .with_change_requests(requester.resource_backend().including_replicas::<ChangeRequest>("flotilla"), Duration::from_secs(180));
+    .with_change_requests(requester.resource_reads().keyed::<ChangeRequest>(), Duration::from_secs(180));
     eventually(Duration::from_secs(5), Duration::from_millis(10), "merged observation keeps promise", || async {
-        let current = convoys.get(&producer).await.expect("producer");
+        let current = convoys.get("flotilla", &producer).await.expect("producer");
         reconciler.pass(&current).await.expect("observe the producer's promise");
-        let kept = convoys.get(&producer).await.expect("producer");
+        let kept = convoys.get("flotilla", &producer).await.expect("producer");
         kept.status.expect("producer status").promises["work"]["coder"].iter().any(|promise| promise.state == PromiseState::Kept)
     })
     .await;
@@ -292,13 +295,13 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     // ending the last releases the standing demand. A convoy ends on the engine, never deleted (#3108).
     let second = produce(&requester, "second-producer").await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "second consumer replicated", || async {
-        owner.resource_backend().including_replicas::<Convoy>("flotilla").get(&second).await.is_ok_and(|copy| copy.object.status.is_some())
+        owner.resource_reads().keyed::<Convoy>().get_read("flotilla", &second).await.is_ok_and(|copy| copy.object.status.is_some())
     })
     .await;
     let end = |launch: String| {
         let (convoys, path) = (convoys.clone(), requester.convoy_engine_path());
         async move {
-            let convoy = convoys.get(&launch).await.expect("consumer");
+            let convoy = convoys.get("flotilla", &launch).await.expect("consumer");
             path.abandon(&convoy, "operator", "consumer removed").await.expect("end the consumer");
         }
     };
@@ -307,9 +310,9 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         let owner = Arc::clone(&owner);
         async move {
             owner
-                .resource_backend()
-                .including_replicas::<Convoy>("flotilla")
-                .get(&launch)
+                .resource_reads()
+                .keyed::<Convoy>()
+                .get_read("flotilla", &launch)
                 .await
                 .is_ok_and(|copy| copy.object.status.is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Abandoned))
         }
@@ -321,7 +324,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     // the last demand.
     end(second.clone()).await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "last consumer releases demand", || async {
-        let current = convoys.get(&second).await.expect("second producer");
+        let current = convoys.get("flotilla", &second).await.expect("second producer");
         reconciler.pass(&current).await.expect("the ended pass observes the second producer's promise");
         owner_observer.demanded_owned().await.is_ok_and(|subjects| subjects.is_empty())
     })

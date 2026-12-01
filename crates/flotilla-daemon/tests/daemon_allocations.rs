@@ -6,7 +6,6 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_protocol::{HostName, NodeId, QueryCursor, QueryId};
 use flotilla_resources::{Convoy, ConvoySpec, ConvoyStatus};
 use flotilla_store::{ViewSnapshot, WatchView};
-use flotilla_store_memory::engine_home_backend;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     sync::{
@@ -71,20 +70,17 @@ fn daemon_memory_scaling() {
 
 async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
     let mut churn_violations = Vec::new();
-    let scenario_start = counters();
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"memory-scenario\"\n").unwrap();
-    let backend = engine_home_backend().with_local_root(NodeId::new("memory-scenario"));
-    eprintln!("N={n} owner=store live_delta={}", counters().0.saturating_sub(scenario_start.0));
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("memory-scenario"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let convoys = daemon.resource_reads().listed::<Convoy>();
     // Composed with its Message path and engine, as the runtime composes a daemon.
     flotilla_daemon_testkit::engine::engine(&daemon);
     // The inventory is the engine's launches: every other one landed, which retires and leaves the
@@ -92,7 +88,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
     let path = daemon.convoy_engine_path();
     let landed = n.div_ceil(2);
     let live = n - landed;
-    let mut retiring = backend.including_replicas::<Convoy>("flotilla").watch().await.unwrap();
+    let mut retiring = convoys.watch("flotilla").await.unwrap();
     for i in 0..n {
         let status: ConvoyStatus = serde_json::from_value(serde_json::json!({"phase": "Active", "message":"diagnostic ".repeat(1500), "workflow_snapshot": {"vessels": flotilla_resources::single_agent_workflow_spec().vessels}})).unwrap();
         let mut convoy = flotilla_engine_convoys_testkit::convoy(
@@ -110,10 +106,9 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
     // the views hold when it is read, so a launch that came and went before its first read shows no
     // event in it: the listing is read again at each event, and at least every 50 ms, until it holds
     // only the live launches.
-    let convoys = backend.including_replicas::<Convoy>("flotilla");
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let listed = convoys.list().await.expect("listing").items.len();
+        let listed = convoys.listed("flotilla").await.expect("listing").len();
         if listed == live {
             break;
         }
@@ -130,7 +125,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
     let aggregator = tokio::spawn(async move {
         flotilla_projections::run(
             flotilla_projections::AggregatorContext {
-                durable: aggregate_daemon.resource_backend(),
+                attentions: aggregate_daemon.attentions(),
                 reads: aggregate_daemon.resource_reads(),
                 discovered: aggregate_daemon.discovered_checkouts(),
                 host_name: aggregate_daemon.host_name().clone(),
@@ -212,7 +207,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
     // Measure the retaining owner directly: many readers of a watched
     // generation keep one inventory and one maintained serialized partition.
     let start = counters();
-    let view = WatchView::<Convoy>::start(backend, "flotilla").await.unwrap();
+    let view = WatchView::<Convoy>::start(convoys, "flotilla", NodeId::new("memory-scenario")).await.unwrap();
     eprintln!("N={n} owner=watch_indexed_state live_delta={}", counters().0.saturating_sub(start.0));
     let mut warm = ViewSnapshot::new(Some(NodeId::new("memory-scenario")));
     let start = counters();

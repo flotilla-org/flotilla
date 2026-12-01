@@ -119,7 +119,10 @@ impl MessageReceiverSnapshot {
     }
 
     /// Reuse receiver observations already taken by a larger projection.
-    pub fn from_observations(convoys: Vec<crate::ReadResourceObject<Convoy>>, terminals: Vec<crate::ReadResourceObject<TerminalSession>>) -> Self {
+    pub fn from_observations(
+        convoys: Vec<crate::ReadResourceObject<Convoy>>,
+        terminals: Vec<crate::ReadResourceObject<TerminalSession>>,
+    ) -> Self {
         Self::from_shared_observations(
             Arc::new(crate::ReadResourceList { items: convoys }),
             Arc::new(crate::ReadResourceList { items: terminals }),

@@ -1,145 +1,110 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Barrier,
 };
 
-use flotilla_resources::{ApiPaths, InputMeta, Resource, ResourceError, StatusPatch};
-use flotilla_store::ResourceBackend;
-use serde::{Deserialize, Serialize};
+use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
+use flotilla_resources::{
+    DefaultBranchObservation, DefaultBranchProvenance, InputMeta, Repository, RepositorySpec, RepositoryStatus, ResourceError,
+    ResourceObject, StatusPatch,
+};
+use flotilla_store::kind_ports::KindKeyed;
 use tokio::sync::Notify;
 
-#[derive(Debug, Clone, Copy)]
-struct CounterResource;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CounterSpec {
-    name: String,
+/// Observes a default branch, as a repository reconciler does.
+enum ObservePatch {
+    Observe(&'static str),
+    ObserveAfterConcurrentUpdate { update_started: Arc<Notify>, update_finished: Arc<Barrier>, update_triggered: Arc<AtomicBool> },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct CounterStatus {
-    value: u32,
-    note: Option<String>,
+fn observation(branch: &str) -> DefaultBranchObservation {
+    DefaultBranchObservation { branch: branch.to_owned(), provenance: DefaultBranchProvenance::LocalTrunk }
 }
 
-enum CounterPatch {
-    Increment,
-    IncrementAfterConcurrentUpdate { update_started: Arc<Notify>, update_finished: Arc<Barrier>, update_triggered: Arc<AtomicBool> },
-    SetNote(&'static str),
-}
-
-impl Resource for CounterResource {
-    type Spec = CounterSpec;
-    type Status = CounterStatus;
-    type StatusPatch = CounterPatch;
-
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "counters", kind: "Counter" };
-}
-
-impl StatusPatch<CounterStatus> for CounterPatch {
-    fn apply(&self, status: &mut CounterStatus) {
+impl StatusPatch<RepositoryStatus> for ObservePatch {
+    fn apply(&self, status: &mut RepositoryStatus) {
         match self {
-            Self::Increment => status.value += 1,
-            Self::IncrementAfterConcurrentUpdate { update_started, update_finished, update_triggered } => {
+            Self::Observe(branch) => status.default_branch_observations.push(observation(branch)),
+            Self::ObserveAfterConcurrentUpdate { update_started, update_finished, update_triggered } => {
                 if !update_triggered.swap(true, Ordering::SeqCst) {
                     update_started.notify_one();
                     update_finished.wait();
                 }
-                status.value += 1;
+                status.default_branch_observations.push(observation("patched"));
             }
-            Self::SetNote(note) => status.note = Some((*note).to_string()),
         }
     }
 }
 
-fn counter_meta(name: &str) -> InputMeta {
-    InputMeta {
-        name: name.to_string(),
-        labels: Default::default(),
-        annotations: Default::default(),
-        owner_references: Vec::new(),
-        finalizers: Vec::new(),
-        deletion_timestamp: None,
+fn observed(repository: &ResourceObject<Repository>) -> Vec<&str> {
+    repository.status.iter().flat_map(|status| status.default_branch_observations.iter().map(|observed| observed.branch.as_str())).collect()
+}
+
+fn retired(repository: &ResourceObject<Repository>) -> Result<(), ResourceError> {
+    match observed(repository).contains(&"retired") {
+        true => Err(ResourceError::other("repository is retired")),
+        false => Ok(()),
     }
 }
 
-fn counter_spec(name: &str) -> CounterSpec {
-    CounterSpec { name: name.to_string() }
+/// A Repository written through the engine's port.
+async fn repository(engine: &EngineReads) -> (Arc<dyn KindKeyed<Repository>>, String) {
+    let repositories = engine.keyed::<Repository>();
+    let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("remote");
+    let name = spec.key().to_string();
+    repositories.create(NS, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("create repository");
+    (repositories, name)
 }
 
-#[tokio::test(start_paused = true)]
-async fn apply_status_patch_updates_existing_status() {
-    let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<CounterResource>("flotilla");
-    let created = resolver.create(&counter_meta("alpha"), &counter_spec("alpha")).await.expect("create should succeed");
-    let current = resolver
-        .update_status("alpha", &created.metadata.resource_version, &CounterStatus { value: 1, note: None })
+// A patch applies to the stored status as it stands, each write moving the record's version.
+#[tokio::test]
+async fn a_patch_applies_to_the_stored_status() {
+    let engine = EngineReads::open("home-a");
+    let (repositories, name) = repository(&engine).await;
+    let created = repositories.get(NS, &name).await.expect("read");
+    let first = flotilla_store::apply_status_patch_checked(&*repositories, NS, &name, &ObservePatch::Observe("main"), |_| Ok(()))
         .await
-        .expect("seed status should succeed");
-
-    let updated =
-        flotilla_store::apply_status_patch(&resolver, "alpha", &CounterPatch::Increment).await.expect("status patch should succeed");
-
-    assert_eq!(updated.status.expect("status"), CounterStatus { value: 2, note: None });
-    assert_eq!(updated.metadata.resource_version, "3");
-    assert_eq!(current.metadata.resource_version, "2");
-}
-
-#[tokio::test(start_paused = true)]
-async fn apply_status_patch_initializes_missing_status_from_default() {
-    let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<CounterResource>("flotilla");
-    let created = resolver.create(&counter_meta("beta"), &counter_spec("beta")).await.expect("create should succeed");
-
-    let updated =
-        flotilla_store::apply_status_patch(&resolver, "beta", &CounterPatch::SetNote("ready")).await.expect("status patch should succeed");
-
-    assert_eq!(created.status, None);
-    assert_eq!(updated.status.expect("status"), CounterStatus { value: 0, note: Some("ready".to_string()) });
-    assert_eq!(updated.metadata.resource_version, "2");
+        .expect("first patch");
+    assert_eq!(observed(&first), ["main"]);
+    let second = flotilla_store::apply_status_patch_checked(&*repositories, NS, &name, &ObservePatch::Observe("trunk"), |_| Ok(()))
+        .await
+        .expect("second patch");
+    assert_eq!(observed(&second), ["main", "trunk"]);
+    assert_ne!(first.metadata.resource_version, created.metadata.resource_version);
+    assert_ne!(second.metadata.resource_version, first.metadata.resource_version);
 }
 
 // The patch blocks one runtime worker at a synchronous barrier while the second worker lands the
-// concurrent update that makes its resourceVersion stale.
+// concurrent update that makes its resourceVersion stale; the retry checks the fresh record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checked_status_patch_revalidates_after_conflict_before_retrying() {
-    let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<CounterResource>("flotilla");
-    let created = resolver.create(&counter_meta("gamma"), &counter_spec("gamma")).await.expect("create should succeed");
-    resolver
-        .update_status("gamma", &created.metadata.resource_version, &CounterStatus { value: 1, note: None })
-        .await
-        .expect("seed status should succeed");
+    let engine = EngineReads::open("home-a");
+    let (repositories, name) = repository(&engine).await;
+    flotilla_store::apply_status_patch_checked(&*repositories, NS, &name, &ObservePatch::Observe("main"), |_| Ok(())).await.expect("seed");
 
     let update_started = Arc::new(Notify::new());
     let update_finished = Arc::new(Barrier::new(2));
     let update_triggered = Arc::new(AtomicBool::new(false));
     let concurrent_update = {
-        let resolver = resolver.clone();
+        let repositories = Arc::clone(&repositories);
+        let name = name.clone();
         let update_started = Arc::clone(&update_started);
         let update_finished = Arc::clone(&update_finished);
         tokio::spawn(async move {
             update_started.notified().await;
-            let current = resolver.get("gamma").await.expect("concurrent get should succeed");
-            resolver
-                .update_status("gamma", &current.metadata.resource_version, &CounterStatus { value: 1, note: Some("terminal".to_string()) })
-                .await
-                .expect("concurrent status update should succeed");
+            let current = repositories.get(NS, &name).await.expect("concurrent get");
+            let mut status = current.status.clone().unwrap_or_default();
+            status.default_branch_observations.push(observation("retired"));
+            repositories.set_status(NS, &name, &current.metadata.resource_version, &status).await.expect("concurrent status update");
             update_finished.wait();
         })
     };
 
-    let result = flotilla_store::apply_status_patch_checked(
-        &resolver,
-        "gamma",
-        &CounterPatch::IncrementAfterConcurrentUpdate { update_started, update_finished, update_triggered },
-        |current| match current.status.as_ref() {
-            Some(status) if status.note.as_deref() == Some("terminal") => Err(ResourceError::other("counter is terminal")),
-            _ => Ok(()),
-        },
-    )
-    .await;
+    let patch = ObservePatch::ObserveAfterConcurrentUpdate { update_started, update_finished, update_triggered };
+    let result = flotilla_store::apply_status_patch_checked(&*repositories, NS, &name, &patch, retired).await;
     concurrent_update.await.expect("concurrent task should finish");
 
-    assert_eq!(result.expect_err("retry should reject the concurrent terminal state"), ResourceError::other("counter is terminal"));
-    let current = resolver.get("gamma").await.expect("final get should succeed");
-    assert_eq!(current.status.expect("status"), CounterStatus { value: 1, note: Some("terminal".to_string()) });
+    assert_eq!(result.expect_err("retry should reject the concurrent retired state"), ResourceError::other("repository is retired"));
+    let current = repositories.get(NS, &name).await.expect("final get");
+    assert_eq!(observed(&current), ["main", "retired"]);
 }

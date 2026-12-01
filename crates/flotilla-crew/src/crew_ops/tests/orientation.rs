@@ -1,21 +1,51 @@
-use flotilla_store_memory::InMemoryBackend;
-use flotilla_store_testkit::ReadCountsBackendExt;
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_protocol::CrewCommandContext;
+use flotilla_provisioning_testkit::OtherHome;
 use flotilla_resources::{
-    ConvoySpec, CrewWorkPhase, InputMeta, Project, Repository, RepositoryKey, TerminalSession as ResourceTerminalSession,
+    engine_records::KindRecords, ConvoySpec, CrewWorkPhase, InputMeta, Project, ProjectSpec, Repository, RepositoryKey,
+    TerminalSession as ResourceTerminalSession,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::ApplyMeta;
 
-use super::{fixture, spec_fixture};
+use super::{fixture, spec_fixture, Held};
+
+/// Declares Project `island` as `spec` at the fixture's home, or at `origin` whose log the home
+/// then receives.
+async fn declare_island(held: &Held, origin: Option<&OtherHome>, spec: &ProjectSpec) {
+    match origin {
+        None => {
+            held.engine.keyed::<Project>().apply("flotilla", ApplyMeta::named("island"), spec.clone()).await.expect("live Project");
+        }
+        Some(origin) => {
+            origin.project("island", &BTreeMap::new(), &BTreeMap::new(), spec).await;
+            held.engine.home.engine.receive(origin);
+        }
+    }
+}
+
+/// Removes Project `island` where [`declare_island`] declared it.
+async fn remove_island(held: &Held, origin: Option<&OtherHome>) {
+    match origin {
+        None => drop(held.engine.keyed::<Project>().delete("flotilla", "island").await.expect("remove Project")),
+        Some(origin) => {
+            let projects = flotilla_provisioning::engine::projects::EngineProjects::open(
+                Arc::clone(origin.service()),
+                Arc::new(flotilla_store_testkit::PausedClock::start()),
+            )
+            .expect("origin projects");
+            KindRecords::<Project>::delete(&projects, "island").await.expect("remove Project at its home");
+            held.engine.home.engine.receive(origin);
+        }
+    }
+}
 
 #[hegel::test]
 fn orientation_follows_live_project(tc: hegel::TestCase) {
-    use flotilla_resources::{ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec};
+    use flotilla_resources::{ProjectRepositoryRole, ProjectRepositorySpec};
     use hegel::generators as gs;
-    // Sequences cover empty membership, additions/removals, duplicate repo keys
-    // with distinct subpaths, and every role (including multiple roles).
+    // Sequences cover empty membership, additions/removals, members with and without a live
+    // Repository, and every role (including multiple roles). A Project names a repository once.
     let replicated = tc.draw(gs::booleans());
     let steps = tc.draw(gs::integers::<usize>().min_value(2).max_value(5));
     let operations: Vec<_> = (0..steps)
@@ -24,23 +54,17 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("crew".into()).project_ref("island".into()).build();
-        let (crew, backend, _probe, held) = spec_fixture(CrewWorkPhase::Working, spec).await;
-        let admission = held.convoy(&backend).await;
+        let (crew, surface, _probe, held) = spec_fixture(CrewWorkPhase::Working, spec).await;
+        let admission = held.convoy().await;
         let repository_spec = flotilla_resources::RepositorySpec::remote("https://github.com/example/live").expect("repository spec");
         let repository_key = repository_spec.key();
-        backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(repository_key.0.clone()).build(), &repository_spec)
+        surface
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_key.0.clone()).build(), repository_spec.clone())
             .await
             .expect("live Repository");
-        let origin_root = flotilla_protocol::NodeId::new("project-home");
-        let origin = if replicated {
-            ResourceBackend::new(InMemoryBackend::default()).with_local_root(origin_root.clone())
-        } else {
-            backend.clone()
-        };
-        let projects = origin.using::<Project>("flotilla");
-        let writer = backend.replica_writer::<Project>(origin_root, "flotilla");
+        let origin = replicated.then(|| held.engine.home.engine.other_home("project-home"));
+        let origin = origin.as_deref();
         let context =
             CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
         let unavailable = crew.crew_list_internal(&context).await.expect("crew state with missing Project");
@@ -48,12 +72,12 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
         assert!(unavailable.project_error.as_deref().expect("explicit charter error").contains("live Project"));
         assert_eq!(unavailable.members[0].role, "coder");
         let mut spec = ProjectSpec::builder().display_name("Island".into()).default_workflow_ref("workflow".into()).build();
-        let mut project = projects.create(&InputMeta::builder().name("island".into()).build(), &spec).await.expect("project");
+        declare_island(&held, origin, &spec).await;
         for (count, role_bits) in operations {
             spec.repositories = (0..count)
                 .map(|index| {
                     ProjectRepositorySpec::builder()
-                        .repo(if index % 2 == 0 { repository_key.clone() } else { RepositoryKey("missing-repo".into()) })
+                        .repo(if index == 0 { repository_key.clone() } else { RepositoryKey(format!("missing-repo-{index}")) })
                         .alias(format!("member-{index}"))
                         .subpath(format!("part-{index}"))
                         .default_branch("main".into())
@@ -67,16 +91,7 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
                         .build()
                 })
                 .collect();
-            project = projects
-                .update(&InputMeta::from(&project.metadata), &project.metadata.resource_version, &spec)
-                .await
-                .expect("live membership edit");
-            if replicated {
-                writer
-                    .replace(&projects.list().await.expect("source projects"), flotilla_resources::clock::now())
-                    .await
-                    .expect("replicate live Project");
-            }
+            declare_island(&held, origin, &spec).await;
             let ambient = CrewCommandContext::builder().crew_id(held.session.clone()).build();
             let result = crew.crew_list_internal(&ambient).await.expect("orientation through crew identity");
             assert_eq!(result, crew.crew_list_internal(&context).await.expect("explicit orientation"));
@@ -96,18 +111,12 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
                     assert!(actual.remotes.is_empty(), "missing Repository retains declared membership");
                 }
             }
-            let current = held.convoy(&backend).await;
+            let current = held.convoy().await;
             assert_eq!(current.metadata.resource_version, admission.metadata.resource_version);
             assert_eq!(current.spec, admission.spec);
             assert_eq!(current.status, admission.status);
         }
-        projects.delete("island").await.expect("remove Project");
-        if replicated {
-            writer
-                .replace(&projects.list().await.expect("source projects"), flotilla_resources::clock::now())
-                .await
-                .expect("replicate removal");
-        }
+        remove_island(&held, origin).await;
         let removed = crew.crew_list_internal(&context).await.expect("crew state after Project removal");
         assert!(removed.project.is_none(), "a removed charter must not fall back to admission");
         assert!(removed.project_error.is_some());
@@ -118,15 +127,13 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
 // A delivered-open subject suppresses the next intent. Admission returns the
 // predecessor's durable reference so producers cannot latch an absent Message.
 
-// #2952: orientation reports crew state without reading Message bodies or
-// resolving inbox roles. Empty, local and replicated histories give identical
-// output and read cost, even with thousands of unrelated messages and expired
-// messages for this crew. No transport concurrency affects this read scenario.
-#[tokio::test(start_paused = true)]
-async fn crew_list_never_reads_message_history() {
+// #2952: orientation reports crew state without Message bodies: an empty history and one with
+// many unrelated messages and messages for this crew give identical output.
+#[tokio::test]
+async fn crew_list_is_independent_of_message_history() {
     use flotilla_resources::MessageRelation;
 
-    let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, _reads, _, held) = fixture(CrewWorkPhase::Working).await;
     let context = CrewCommandContext {
         crew_id: None,
         namespace: Some("flotilla".into()),
@@ -134,12 +141,8 @@ async fn crew_list_never_reads_message_history() {
         vessel_ref: Some(held.vessel.clone()),
         role: Some("coder".into()),
     };
-    let before = backend.read_snapshot();
     let expected = crew.crew_list_internal(&context).await.unwrap();
     assert_eq!(expected.members[0].role, "coder");
-    let expected_reads = backend.read_snapshot().since(&before);
-    assert_eq!(expected_reads.calls_by_kind().get("Message"), None);
-    expected_reads.assert_no_lists("crew list");
     // History on the engine, past several pages of its scans and index reads: messages to other
     // convoys' seats and to this crew's own.
     let primitives = held.messages().primitives();
@@ -152,11 +155,7 @@ async fn crew_list_never_reads_message_history() {
             .await
             .unwrap();
     }
-    let before = backend.read_snapshot();
     let response = crew.crew_list_internal(&context).await.unwrap();
-    // Identical reads per kind and operation: no Message read and no
-    // receiver resolution, however large the history.
-    assert_eq!(backend.read_snapshot().since(&before), expected_reads, "orientation reads");
     assert_eq!(response, expected, "history must not affect crew state");
     assert!(serde_json::to_value(response).unwrap()["members"][0].get("messages").is_none(), "orientation has no inbox wire field");
 }
@@ -178,11 +177,11 @@ impl flotilla_resources::vessel_seats::VesselSeats for FixedSeats {
 // Behaviour (#3629 layer 8): `crew list` asks which seats the vessel serves through one read port.
 #[tokio::test(start_paused = true)]
 async fn crew_list_reads_a_vessels_seats_through_one_port() {
-    let (mut crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    let (mut crew, surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
 
     // The port's answer: another session serving the seat, stopped.
-    let mut session = backend.using::<ResourceTerminalSession>("flotilla").get("session").await.expect("session");
+    let mut session = surface.keyed::<ResourceTerminalSession>().get("flotilla", "session").await.expect("session");
     session.metadata.name = "session-launch-2".into();
     session.status =
         Some(flotilla_resources::TerminalSessionStatus { phase: flotilla_resources::TerminalSessionPhase::Stopped, ..Default::default() });

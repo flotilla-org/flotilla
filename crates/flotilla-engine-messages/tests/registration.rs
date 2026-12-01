@@ -8,10 +8,9 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::Clock;
 use flotilla_schema::Timestamp;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::PausedClock;
 
 const NAMESPACE: &str = "flotilla";
@@ -40,10 +39,11 @@ fn a_registered_session_registers_again_without_the_blocking_pool() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        designate_fleet(&backend, NAMESPACE).await;
         let clock = Arc::new(PausedClock::start());
-        let home = EngineMessagesHome::open_with_clock("home-a", NAMESPACE, &backend, Arc::clone(&clock) as Arc<dyn Clock>);
+        let engine = EngineReads::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+        designate_fleet(&engine, NAMESPACE).await;
+        let home =
+            EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), NAMESPACE, &engine, Arc::clone(&clock) as Arc<dyn Clock>);
         let primitives = home.primitives();
         let now = || Timestamp::from_datetime(&clock.now());
         let first = primitives.register("session-a", agent_session_request(), now()).await.expect("register");

@@ -28,7 +28,6 @@ sha2 = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-flotilla-store-memory = { path = "../flotilla-store-memory" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 tokio = { workspace = true, features = ["test-util"] }

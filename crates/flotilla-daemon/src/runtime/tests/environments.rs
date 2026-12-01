@@ -14,7 +14,7 @@ async fn launch_standing(
     engine(daemon);
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("standing".to_string()).build();
     let launch = admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, name, spec, status)).await;
-    daemon.resource_backend().using::<Convoy>(NAMESPACE).get(&launch).await.expect("launched convoy")
+    daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &launch).await.expect("launched convoy")
 }
 
 #[tokio::test(start_paused = true)]
@@ -230,13 +230,11 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
         fs::create_dir_all(&config_base).expect("config directory");
         fs::write(config_base.join("daemon.toml"), "machine_id = \"environment-readoption-test\"\n").expect("daemon config");
         let config = Arc::new(ConfigStore::with_base(config_base));
-        let backend = flotilla_store_memory::engine_home_backend();
         let first = InProcessDaemon::new_with_resource_backend(
             Vec::new(),
             Arc::clone(&config),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             flotilla_protocol::HostName::new("udder"),
-            backend.clone(),
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
@@ -267,7 +265,6 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
             Arc::clone(&config),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             flotilla_protocol::HostName::new("udder"),
-            backend,
             std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
@@ -655,7 +652,7 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
 
 // #3765 S1/S6: cloud Unknown must not abort a sibling's loss detection.
 // The in-memory provider represents the remote API boundary; durable status
-// transitions run through the real runtime and resource backend.
+// transitions run through the real runtime and the engine's records.
 #[tokio::test(start_paused = true)]
 async fn cloud_unknown_does_not_abort_gone_sibling() {
     use flotilla_environment::environment::{GoneCause, ObservationState, ProviderObservation, UnknownReason};

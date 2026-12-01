@@ -1,24 +1,25 @@
 use super::*;
 
-pub(super) async fn publish_merged_change_request(backend: &ResourceBackend, number: u64, authority: &str) {
-    publish_change_request(backend, number, authority, flotilla_resources::ObservedChangeRequestState::Merged, "abc").await;
+pub(super) async fn publish_merged_change_request(reads: &ResourceReads, number: u64, authority: &str) {
+    publish_change_request(reads, number, authority, flotilla_resources::ObservedChangeRequestState::Merged, "abc").await;
 }
 
 /// Change request `number` as the forge observer at `authority` records it: in `state`, its head
 /// at `head`.
 pub(super) async fn publish_change_request(
-    backend: &ResourceBackend,
+    reads: &ResourceReads,
     number: u64,
     authority: &str,
     state: flotilla_resources::ObservedChangeRequestState,
     head: &str,
 ) {
-    let records = backend.clone().using::<flotilla_resources::ChangeRequest>(NAMESPACE);
+    let records = reads.keyed::<flotilla_resources::ChangeRequest>();
     let name = cr_name("github.com", "flotilla-org/flotilla", number);
     let record = match records
         .create(
+            NAMESPACE,
             &InputMeta::builder().name(name).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".to_string())
                 .scope("flotilla-org/flotilla".to_string())
                 .number(number)
@@ -29,14 +30,15 @@ pub(super) async fn publish_change_request(
     {
         Ok(record) => record,
         Err(ResourceError::Conflict { .. }) => records
-            .get(&cr_name("github.com", "flotilla-org/flotilla", number))
+            .get(NAMESPACE, &cr_name("github.com", "flotilla-org/flotilla", number))
             .await
             .expect("read concurrently materialized CR observation"),
         Err(error) => panic!("create merged CR observation: {error}"),
     };
     let observed_at = flotilla_resources::clock::now();
     records
-        .update_status(
+        .set_status(
+            NAMESPACE,
             &record.metadata.name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
@@ -75,8 +77,8 @@ fn mapping_forge_spec() -> ForgeSpec {
         .build()
 }
 
-pub(super) async fn declare_mapping_forge(backend: &ResourceBackend, namespace: &str) {
-    backend.using::<Forge>(namespace).create(&empty_meta("lab"), &mapping_forge_spec()).await.expect("declare Forge");
+pub(super) async fn declare_mapping_forge(reads: &ResourceReads, namespace: &str) {
+    reads.keyed::<Forge>().create(namespace, &empty_meta("lab"), mapping_forge_spec()).await.expect("declare Forge");
 }
 
 /// The mapping's Forge declared at another home, `home`, under a record name of its own (a
@@ -149,27 +151,17 @@ pub(super) fn own_host_profile(daemon: &InProcessDaemon, docker_available: bool)
     LocalProvisioningProfile { display_name: daemon.host_name().to_string(), ..manual_profile(&host_id, docker_available) }
 }
 
-pub(super) async fn daemon_with_backend(
+pub(super) async fn daemon_with_runner(
     tracked_repos: Vec<PathBuf>,
     config: Arc<ConfigStore>,
-    backend: ResourceBackend,
-) -> Arc<InProcessDaemon> {
-    daemon_with_backend_and_runner(tracked_repos, config, backend, Arc::new(NoPrProcessRunner)).await
-}
-
-pub(super) async fn daemon_with_backend_and_runner(
-    tracked_repos: Vec<PathBuf>,
-    config: Arc<ConfigStore>,
-    backend: ResourceBackend,
     runner: Arc<dyn CommandRunner>,
 ) -> Arc<InProcessDaemon> {
-    daemon_with_backend_runner_and_change_requests(tracked_repos, config, backend, runner, None).await
+    daemon_with_runner_and_change_requests(tracked_repos, config, runner, None).await
 }
 
-pub(super) async fn daemon_with_backend_runner_and_change_requests(
+pub(super) async fn daemon_with_runner_and_change_requests(
     tracked_repos: Vec<PathBuf>,
     config: Arc<ConfigStore>,
-    backend: ResourceBackend,
     runner: Arc<dyn CommandRunner>,
     requests: Option<Arc<dyn ChangeRequestTracker>>,
 ) -> Arc<InProcessDaemon> {
@@ -183,7 +175,6 @@ pub(super) async fn daemon_with_backend_runner_and_change_requests(
         config,
         discovery,
         flotilla_protocol::HostName::new("test-host"),
-        backend,
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
@@ -199,7 +190,7 @@ pub(super) async fn daemon_with_backend_runner_and_change_requests(
 
 /// A daemon whose every kind the engine serves, its decided store in `config`'s state directory.
 pub(super) async fn in_memory_daemon(tracked_repos: Vec<PathBuf>, config: Arc<ConfigStore>) -> Arc<InProcessDaemon> {
-    daemon_with_backend(tracked_repos, config, flotilla_store_memory::engine_home_backend()).await
+    daemon_with_runner(tracked_repos, config, Arc::new(NoPrProcessRunner)).await
 }
 
 /// [`in_memory_daemon`] over a state directory made first, so a test may lay files in it.
@@ -209,13 +200,6 @@ pub(super) async fn sqlite_daemon(tracked_repos: Vec<PathBuf>, config: Arc<Confi
 }
 
 pub(super) async fn crew_daemon(config: Arc<ConfigStore>) -> (Arc<InProcessDaemon>, Arc<FakeTerminalPool>) {
-    crew_daemon_with_backend(config, flotilla_store_memory::engine_home_backend()).await
-}
-
-pub(super) async fn crew_daemon_with_backend(
-    config: Arc<ConfigStore>,
-    backend: ResourceBackend,
-) -> (Arc<InProcessDaemon>, Arc<FakeTerminalPool>) {
     let pool = Arc::new(FakeTerminalPool::new());
     let mut discovery = fake_discovery_with_provider_set(
         FakeDiscoveryProviders::new().with_terminal_pool(Arc::clone(&pool) as Arc<dyn flotilla_terminal::TerminalPool>),
@@ -226,7 +210,6 @@ pub(super) async fn crew_daemon_with_backend(
         config,
         discovery,
         flotilla_protocol::HostName::new("dinghy"),
-        backend,
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
@@ -282,14 +265,14 @@ where
 /// Waits until convoy `name`'s status satisfies `reached`, naming `what` and the last status read
 /// when it never does.
 pub(super) async fn wait_for_convoy(
-    convoys: &flotilla_store::TypedResolver<Convoy>,
+    convoys: &dyn KindKeyed<Convoy>,
     name: &str,
     what: &str,
     reached: impl Fn(&flotilla_resources::ConvoyStatus) -> bool,
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let status = convoys.get(name).await.ok().and_then(|convoy| convoy.status);
+        let status = convoys.get(NAMESPACE, name).await.ok().and_then(|convoy| convoy.status);
         if status.as_ref().is_some_and(&reached) {
             return;
         }

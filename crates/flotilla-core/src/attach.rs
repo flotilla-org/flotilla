@@ -1449,6 +1449,7 @@ mod tests {
     use crate::testkits::discovery::fake_discovery;
     use flotilla_config::ConfigStore;
     use flotilla_daemon_api::daemon::DaemonHandle;
+    use flotilla_read_surface::ResourceReads;
 
     // An engine session id carries its launch's `#`, and cleat lists the session under that id as it
     // is. The recorded endpoint, the session id and cleat's inventory must agree, through the real
@@ -1576,27 +1577,26 @@ mod tests {
     }
 
     // Attach scenarios need a daemon and providers, independent of standing-convoy admission.
-    async fn attach_fixture() -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir) {
+    async fn attach_fixture() -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
         attach_fixture_with(fake_discovery(false)).await
     }
 
     async fn attach_fixture_with(
         discovery: flotilla_discovery::DiscoveryRuntime,
-    ) -> (Arc<InProcessDaemon>, ResourceBackend, tempfile::TempDir) {
+    ) -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"attach-test\"\n").expect("daemon config");
-        let backend = flotilla_store_memory::engine_home_backend();
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             discovery,
             HostName::new("local"),
-            backend.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
-        flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
-        (daemon, backend, temp)
+        let reads = daemon.resource_reads();
+        flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
+        (daemon, reads, temp)
     }
 
     // A pre-agent backing is adopted from inventory, never newly provisioned.
@@ -1881,9 +1881,9 @@ mod tests {
                 false
             }
         }
-        let (mut daemon, backend, temp) = attach_fixture().await;
+        let (mut daemon, resources, temp) = attach_fixture().await;
         let host = daemon.local_host_id().unwrap().to_string();
-        backend.using::<ResourceHost>("flotilla").create(&test_meta(&host), &HostSpec::default()).await.unwrap();
+        resources.keyed::<ResourceHost>().create("flotilla", &test_meta(&host), HostSpec::default()).await.unwrap();
         let spec = match provider_kind {
             ContractProvider::Docker => serde_json::from_value(serde_json::json!({"docker": {"host_ref": host, "image": "base"}})).unwrap(),
             ContractProvider::Independent => flotilla_resources::EnvironmentSpec {
@@ -1943,12 +1943,11 @@ mod tests {
 
         for round in 0..2 {
             if round > 0 {
-                daemon = InProcessDaemon::new_with_resource_backend(
+                daemon = InProcessDaemon::new(
                     Vec::new(),
                     Arc::new(ConfigStore::with_base(temp.path())),
                     fake_discovery(false),
                     HostName::new("local"),
-                    backend.clone(),
                     Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
                 )
                 .await;
@@ -2217,18 +2216,19 @@ mod tests {
     // it so the next request sees new Hosts.
     #[tokio::test]
     async fn host_snapshot_is_request_scoped() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
+        let hosts = resources.listed::<ResourceHost>();
         let reads = AttachReadContext::default();
         let (first, second) =
-            tokio::join!(reads.canonical_host(&backend, "flotilla", "new-host"), reads.canonical_host(&backend, "flotilla", "new-host"),);
+            tokio::join!(reads.canonical_host(&*hosts, "flotilla", "new-host"), reads.canonical_host(&*hosts, "flotilla", "new-host"),);
         assert!(first.expect("first lookup").is_none());
         assert!(second.expect("second lookup").is_none());
         // Another daemon's Host arrives from its own home.
         let spec = HostSpec { display_name: "new".into(), ..Default::default() };
         flotilla_provisioning_testkit::put_host_at_its_home(&daemon.decided_store(), "new-host", &spec, None).await;
-        assert!(reads.canonical_host(&backend, "flotilla", "new-host").await.expect("cached absence").is_none());
+        assert!(reads.canonical_host(&*hosts, "flotilla", "new-host").await.expect("cached absence").is_none());
         let fresh = AttachReadContext::default();
-        let host = fresh.canonical_host(&backend, "flotilla", "new-host").await.expect("fresh lookup").expect("new host visible");
+        let host = fresh.canonical_host(&*hosts, "flotilla", "new-host").await.expect("fresh lookup").expect("new host visible");
         assert_eq!(host.reference.as_str(), "new-host");
     }
 
@@ -2265,15 +2265,16 @@ mod tests {
     }
     #[tokio::test]
     async fn attach_resolves_role_addresses_to_the_live_record_before_planning_the_hop() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let andamento = create_identity_convoy(&daemon, "convoy-andamento", "governor", "andamento").await;
         let flotilla = create_identity_convoy(&daemon, "convoy-flotilla", "governor", "flotilla").await;
         let local_host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&local_host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2346,17 +2347,18 @@ mod tests {
             screen_activity: None,
         }])
         .await;
-        let (daemon, backend, _temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
+        let (daemon, resources, _temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
             flotilla_discovery_testkit::FakeDiscoveryProviders::new().with_terminal_pool(pool),
         ))
         .await;
         let convoy = create_identity_convoy(&daemon, "convoy-restarted", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2397,14 +2399,15 @@ mod tests {
 
     #[tokio::test]
     async fn failed_convoy_with_live_session_remains_attachable_and_listed() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let failed = create_identity_convoy(&daemon, "convoy-failed", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2412,7 +2415,7 @@ mod tests {
         let engine = test_engine(&daemon);
         let environment = create_test_environment(&engine.environments, "coder-env", &host);
         create_running_session(&engine, &environment, "coder-session", &failed, "coder").await;
-        let convoy = backend.using::<ResourceConvoy>("flotilla").get(&failed).await.expect("convoy");
+        let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &failed).await.expect("convoy");
         convoy_engine(&daemon).fail(&convoy, "operator", "failed").await.expect("failed convoy");
 
         let resolver = daemon.attach_resolver();
@@ -2435,7 +2438,7 @@ mod tests {
 
     #[tokio::test]
     async fn bare_role_prefers_newest_generation() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let convoy_old = create_identity_convoy(&daemon, "convoy-old", "coder", "flotilla").await;
         let successor = ConvoySpec::builder()
             .workflow_ref("review".to_string())
@@ -2445,11 +2448,12 @@ mod tests {
             .build();
         let convoy_new = identity_launch(&daemon, "convoy-new", successor.clone()).await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");
@@ -2500,16 +2504,20 @@ mod tests {
     async fn attach_reads_ignore_unrelated_convoys_and_messages() {
         use flotilla_store::load_metrics::{measure, ReadCounts};
         async fn attach_reads(reference: &str, unrelated: usize) -> ReadCounts {
-            let (daemon, backend, _temp) = attach_fixture().await;
+            let (daemon, resources, _temp) = attach_fixture().await;
             let main = create_identity_convoy(&daemon, "convoy-main", "coder", "flotilla").await;
             // The record is a launch of `convoy-main`; it is attached by the launch's name.
             let reference = if reference == "convoy-main" { main.as_str() } else { reference };
-            let convoy = backend.using::<ResourceConvoy>("flotilla").get(&main).await.expect("convoy");
+            let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &main).await.expect("convoy");
             convoy_engine(&daemon).fail(&convoy, "operator", "failed").await.expect("convoy phase");
             let host = daemon.local_host_id().expect("host").to_string();
-            backend
-                .using::<ResourceHost>("flotilla")
-                .create(&test_meta(&host), &HostSpec { display_name: "host".into(), connection: Default::default(), ..Default::default() })
+            resources
+                .keyed::<ResourceHost>()
+                .create(
+                    "flotilla",
+                    &test_meta(&host),
+                    HostSpec { display_name: "host".into(), connection: Default::default(), ..Default::default() },
+                )
                 .await
                 .expect("host");
             let engine = test_engine(&daemon);
@@ -2568,14 +2576,15 @@ mod tests {
 
     #[tokio::test]
     async fn deleted_terminal_session_is_named_in_attach_error() {
-        let (daemon, backend, _temp) = attach_fixture().await;
+        let (daemon, resources, _temp) = attach_fixture().await;
         let convoy_gone = create_identity_convoy(&daemon, "convoy-gone", "coder", "flotilla").await;
         let host = daemon.local_host_id().expect("local host identity").to_string();
-        backend
-            .using::<ResourceHost>("flotilla")
+        resources
+            .keyed::<ResourceHost>()
             .create(
+                "flotilla",
                 &test_meta(&host),
-                &HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "standing-test".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("local host resource");

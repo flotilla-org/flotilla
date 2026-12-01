@@ -24,14 +24,13 @@ use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::{command_provider_registry, ProviderRegistry};
 use flotilla_environment::environment::EnvironmentInput;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    Artifact, Convoy, CredentialSpec, FulfilmentFacts, Host, HostStatusPatch, ModelProbeState, Resource, ResourceError, RetryBackoff,
-    TerminalSession, Vessel, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    attentions::Attentions, Artifact, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host,
+    HostStatusPatch, ModelProbeState, Project, Repository, Resource, ResourceError, RetryBackoff, TerminalSession, Vessel,
+    WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
-use flotilla_store::{
-    load_metrics::{attributed, caller, inherit},
-    watch_resource_kind_including_replicas, ResourceBackend,
-};
+use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
 use futures::stream::{BoxStream, SelectAll};
 use futures::FutureExt;
@@ -44,7 +43,7 @@ use tokio::{
 use tracing::{debug, error, info, warn, Instrument};
 
 use super::discovery::{
-    observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, LocalProvisioningProfile, ProbeListings, SshHostProfile,
+    observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, LocalProvisioningProfile, ProbeListings, SshHostProfile,
 };
 use super::docker::DockerControllerRuntime;
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
@@ -54,7 +53,7 @@ use super::StartupRestoration;
 use crate::{
     artifact::ArtifactService,
     blob_store::TieredBlobStore,
-    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReconciler},
+    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReads, DispatchReconciler},
     resource_manifest::{materialize_bound_manifest_root, ResourceManifestReconciler},
     sleep_inhibitor,
     supervisor::{supervise, ControllerSupervision},
@@ -85,10 +84,10 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
             if lost > 0 {
                 tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
             }
-            let backend = daemon.resource_backend();
+            let reads = daemon.resource_reads();
             let watches = async {
-                let projects = backend.including_replicas::<flotilla_resources::Project>(&namespace).watch().await?;
-                let repositories = backend.including_replicas::<flotilla_resources::Repository>(&namespace).watch().await?;
+                let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
+                let repositories = reads.keyed::<flotilla_resources::Repository>().changes().await?;
                 Ok::<_, ResourceError>((projects, repositories))
             };
             let (mut projects, mut repositories) = match watches.await {
@@ -121,11 +120,7 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                             None => break false,
                         },
                         event = repositories.next() => match event {
-                            Some(Ok(_)) => break true,
-                            Some(Err(error)) => {
-                                warn!(%error, "repository watch failed; resubscribing");
-                                break false;
-                            }
+                            Some(()) => break true,
                             None => break false,
                         },
                     }
@@ -246,7 +241,7 @@ impl RetentionFailures {
 /// failing pass waits for the next change or expiry, and a failing listing stops retention until
 /// the daemon restarts.
 pub(super) async fn run_artifact_gc(
-    backend: ResourceBackend,
+    surface: ResourceReads,
     namespace: String,
     blobs: Arc<TieredBlobStore>,
     grace: Duration,
@@ -254,7 +249,7 @@ pub(super) async fn run_artifact_gc(
 ) {
     let mut failures = RetentionFailures::new(health);
     loop {
-        let stopped = retain(&backend, &namespace, &blobs, grace, &mut failures).await;
+        let stopped = retain(&surface, &namespace, &blobs, grace, &mut failures).await;
         match failures.failed(&format!("{stopped}; reading the artifacts again"), "it stops until the daemon restarts") {
             Some(wait) => tokio::time::sleep(wait).await,
             None => return,
@@ -265,7 +260,7 @@ pub(super) async fn run_artifact_gc(
 /// Retention over one listing and the changes after it, until the artifact watch ends: why it
 /// stopped.
 async fn retain(
-    backend: &ResourceBackend,
+    surface: &ResourceReads,
     namespace: &str,
     blobs: &Arc<TieredBlobStore>,
     grace: Duration,
@@ -273,11 +268,12 @@ async fn retain(
 ) -> String {
     let mut unwritten = blobs.follow_unwritten();
     // Watched before the listing, so no change between the two is missed.
-    let mut changes = match backend.including_replicas::<Artifact>(namespace).watch().await {
+    let (artifacts, terminals) = (surface.listed::<Artifact>(), surface.listed::<TerminalSession>());
+    let mut changes = match artifacts.watch(namespace).await {
         Ok(changes) => changes.ready_chunks(64),
         Err(error) => return format!("watch artifacts: {error}"),
     };
-    let service = ArtifactService { backend, blobs: blobs.as_ref(), namespace };
+    let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace };
     let mut retention = match service.retention(grace).await {
         Ok(retention) => retention,
         Err(error) => return format!("list artifacts: {error}"),
@@ -453,7 +449,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     daemon.local_vcs_for_checkout(&manifests.dir).await
                 }
                 .map_err(ResourceError::other)?;
-                ResourceManifestReconciler::new(daemon.resource_backend(), roots, namespace, manifests.dir)
+                ResourceManifestReconciler::new(daemon.resource_reads(), roots, namespace, manifests.dir)
                     .with_declared_source(manifests.source, manifests.reconciler_root)
                     .with_binding(manifests.binding)
                     .with_vcs(vcs)
@@ -510,18 +506,17 @@ pub(super) async fn supervise_controller<F, Fut>(
 /// A controller supervised under `name`, which keeps its own supervision and health.
 pub(super) fn spawn_named_controller<F, Fut>(
     name: &'static str,
-    backend: ResourceBackend,
     namespace: String,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
     mut make_run: F,
 ) -> JoinHandle<()>
 where
-    F: FnMut(ResourceBackend, String) -> Fut + Send + 'static,
+    F: FnMut(String) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), ResourceError>> + Send + 'static,
 {
     tokio::spawn(async move {
-        supervise_controller(name, supervision, runtime_health, move || make_run(backend.clone(), namespace.clone())).await;
+        supervise_controller(name, supervision, runtime_health, move || make_run(namespace.clone())).await;
     })
 }
 
@@ -551,7 +546,7 @@ pub(super) fn spawn_vessel_requests(
 }
 
 pub(super) fn spawn_sleep_inhibitor_task(
-    backend: ResourceBackend,
+    surface: ResourceReads,
     namespace: String,
     host_id: String,
     supervision: ControllerSupervision,
@@ -559,11 +554,14 @@ pub(super) fn spawn_sleep_inhibitor_task(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         supervise_controller("sleep_inhibitor", supervision, runtime_health, move || {
-            let convoys = backend.clone().including_replicas::<Convoy>(&namespace);
-            let vessels = backend.clone().using::<Vessel>(&namespace);
-            let hosts = backend.clone().using::<Host>(&namespace);
+            let reads = sleep_inhibitor::SleepInhibitorReads {
+                convoys: surface.listed(),
+                vessels: surface.listed(),
+                hosts: surface.keyed(),
+                namespace: namespace.clone(),
+            };
             let host_id = host_id.clone();
-            async move { sleep_inhibitor::run(convoys, vessels, hosts, host_id).await }
+            async move { sleep_inhibitor::run(reads, host_id).await }
         })
         .await;
     })
@@ -630,7 +628,7 @@ impl LocalFulfilmentProbe {
             warn!(%error, scratch = %scratch.display(), "cannot create the fulfilment probe directory");
         }
         let discovery = daemon.discovery_runtime();
-        let hosts = daemon.resource_backend().using::<Host>(namespace);
+        let hosts = daemon.resource_reads().keyed::<Host>();
         // Probe ages come from this process's latest observation: the store keeps no
         // observation time, so a fact this process has not observed is probed afresh.
         let published = observations.fulfilment_facts().await;
@@ -646,7 +644,7 @@ impl LocalFulfilmentProbe {
             }
         };
         match observe_fulfilment_facts(
-            &daemon.resource_backend(),
+            &FulfilmentReads::of(&daemon.resource_reads()),
             namespace,
             &profile.host_id,
             &profile.available_pools,
@@ -673,7 +671,8 @@ impl LocalFulfilmentProbe {
                     true
                 } else {
                     match flotilla_store::observe_status(
-                        &hosts,
+                        &*hosts,
+                        namespace,
                         &profile.host_id,
                         &HostStatusPatch::FulfilmentFacts { facts: facts.clone(), model_probes },
                     )
@@ -707,7 +706,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
         let providers = Arc::clone(&providers);
         let listings = Arc::clone(&listings);
         async move {
-            let hosts = daemon.resource_backend().using::<Host>(&namespace);
+            let hosts = daemon.resource_reads().keyed::<Host>();
             // As for the local host, probe ages come from this process's latest observation.
             let previous = ssh.fulfilment_facts.read().await.clone();
             let mut model_probes = ModelProbeState::default();
@@ -738,7 +737,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                 }
             };
             match observe_fulfilment_facts(
-                &daemon.resource_backend(),
+                &FulfilmentReads::of(&daemon.resource_reads()),
                 &namespace,
                 &ssh.provisioning.host_id,
                 &ssh.provisioning.available_pools,
@@ -764,7 +763,8 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                         true
                     } else {
                         match flotilla_store::observe_status(
-                            &hosts,
+                            &*hosts,
+                            &namespace,
                             &ssh.provisioning.host_id,
                             &HostStatusPatch::FulfilmentFacts { facts: facts.clone(), model_probes },
                         )
@@ -802,7 +802,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
     tokio::spawn(attributed(caller("host heartbeat"), async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut declarations: Option<BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<CredentialSpec>, ResourceError>>> = None;
+        let mut declarations: Option<BoxStream<'static, ()>> = None;
         loop {
             let declaration = async {
                 match declarations.as_mut() {
@@ -813,7 +813,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
             let (ticked, watching) = tokio::select! {
                 _ = ticker.tick() => (true, true),
                 () = runtime_health.heartbeat_now.notified() => (false, true),
-                event = declaration => (false, matches!(event, Some(Ok(_)))),
+                event = declaration => (false, event.is_some()),
             };
             if !watching {
                 declarations = None;
@@ -821,8 +821,10 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
             // Made at a tick, before the publish, so a declaration applied after the publish wakes
             // the next; one that fails or closes is made again an interval later.
             if ticked && declarations.is_none() && credential_store.is_some() {
-                match daemon.resource_backend().including_replicas::<CredentialSpec>(&namespace).watch().await {
-                    Ok(watch) => declarations = Some(watch),
+                // The declarations' own changes: the port's ticks also follow every other
+                // definition kind's writes.
+                match daemon.resource_reads().listed::<CredentialSpec>().watch(&namespace).await {
+                    Ok(watch) => declarations = Some(watch.map(|_| ()).boxed()),
                     Err(error) => warn!(%error, "credential declarations cannot be watched; held credentials are judged each heartbeat"),
                 }
             }
@@ -852,14 +854,14 @@ pub(super) async fn apply_host_heartbeat(
 /// Projects the host descriptions on each change of a Host record. A failed pass is retried on
 /// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change; a
 /// watch that fails or ends is made again on that backoff, and the pass runs again then.
-pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
+pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("host description projection"), async move {
         let mut lost = 0;
         loop {
             if lost > 0 {
                 tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
             }
-            let mut watch = match daemon.resource_backend().including_replicas::<Host>(&namespace).watch().await {
+            let mut watch = match daemon.resource_reads().keyed::<Host>().changes().await {
                 // Drain ready bursts together so replicated heartbeat fan-in
                 // causes one projection pass per batch, not one scan per event.
                 Ok(watch) => watch.ready_chunks(64),
@@ -886,13 +888,7 @@ pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon
                 tokio::select! {
                     event = watch.next() => {
                         match event {
-                            Some(events) => {
-                                if let Some(error) = events.into_iter().find_map(Result::err) {
-                                    warn!(%error, "host description watch failed; resubscribing");
-                                    break;
-                                }
-                                lost = 0;
-                            }
+                            Some(_) => lost = 0,
                             None => break,
                         }
                     }
@@ -909,13 +905,11 @@ pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon
 /// Readiness resolves after both watches subscribe and the startup scan completes.
 #[doc(hidden)]
 pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespace: String) -> (JoinHandle<()>, oneshot::Receiver<()>) {
-    let backend = daemon.resource_backend();
-    let watch_namespace = namespace.clone();
+    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let message_path = daemon.crew_message_path();
     let reads = daemon.lifecycle_reads();
     spawn_pending_supervisor_turn_task_with_watches(daemon, namespace, move || {
-        let backend = backend.clone();
-        let namespace = watch_namespace.clone();
+        let sessions = Arc::clone(&sessions);
         let message_path = Arc::clone(&message_path);
         let reads = Arc::clone(&reads);
         async move {
@@ -927,13 +921,10 @@ pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespac
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
-            let sessions = backend.including_replicas::<TerminalSession>(&namespace).watch().await?;
+            let sessions = sessions.changes().await?;
             // The Message path's commits, which list no message to hear one.
             let messages = message_path.changes()?.map(Ok);
-            Ok((
-                futures::stream::select(notes, messages.map(|event| event.map(|_| ()))).boxed(),
-                sessions.map(|event| event.map(|_| ())).boxed(),
-            ))
+            Ok((futures::stream::select(notes, messages.map(|event| event.map(|_| ()))).boxed(), sessions.map(Ok).boxed()))
         }
     })
 }
@@ -1104,9 +1095,10 @@ const DISPATCH_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs
 /// boards, which enrols their sources in the probe and retires removed ones.
 pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     let issues = Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let reads = daemon.lifecycle_reads();
-    let reconciler = DispatchReconciler::new(backend.clone(), namespace.clone(), issues, Arc::clone(&reads));
+    let kinds = DispatchReads { projects: surface.listed(), convoys: surface.listed() };
+    let reconciler = DispatchReconciler::new(kinds, daemon.node_id().clone(), namespace.clone(), issues, Arc::clone(&reads));
     tokio::spawn(attributed(caller("DispatchReconciler"), async move {
         let mut boards = daemon.dispatch_board_changes();
         let mut enrol = true;
@@ -1141,17 +1133,15 @@ pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, names
                     continue;
                 }
             }
-            for (kind, sources) in [("Project", true), ("Repository", true), ("WorkflowTemplate", false)] {
-                match watch_resource_kind_including_replicas(&backend, &namespace, kind).await {
-                    Ok(watch) => watches.push(
-                        watch
-                            .stream
-                            .map(move |event| event.map(|_| sources))
-                            .chain(futures::stream::once(async move { Err(ResourceError::other(format!("the {kind} watch ended"))) }))
-                            .boxed(),
-                    ),
+            for input in [
+                wakes::<Project, _>(&surface, true).await,
+                wakes::<Repository, _>(&surface, true).await,
+                wakes::<WorkflowTemplate, _>(&surface, false).await,
+            ] {
+                match input {
+                    Ok(wakes) => watches.push(wakes),
                     Err(error) => {
-                        warn!(%kind, %error, %namespace, "could not watch a dispatch input; resubscribing");
+                        warn!(%error, %namespace, "could not watch a dispatch input; resubscribing");
                         subscribed = false;
                         break;
                     }
@@ -1220,9 +1210,22 @@ pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, names
     }))
 }
 
+/// `R`'s changes as wakes each carrying `value`; their end is told as a failure, so the task
+/// subscribes again rather than silently losing the kind's changes.
+async fn wakes<R: Resource, T: Clone + Send + 'static>(
+    surface: &ResourceReads,
+    value: T,
+) -> Result<BoxStream<'static, Result<T, ResourceError>>, ResourceError> {
+    let changes = surface.keyed::<R>().changes().await?;
+    Ok(changes
+        .map(move |()| Ok(value.clone()))
+        .chain(futures::stream::once(async { Err(ResourceError::other(format!("the {} changes ended", R::API_PATHS.kind))) }))
+        .boxed())
+}
+
 pub(super) async fn convoy_ensure_dependency_watches(
-    backend: &ResourceBackend,
-    namespace: &str,
+    surface: &ResourceReads,
+    attentions: &dyn Attentions,
     reads: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
 ) -> SelectAll<BoxStream<'static, Result<Value, ResourceError>>> {
     let mut watches = Vec::new();
@@ -1254,32 +1257,25 @@ pub(super) async fn convoy_ensure_dependency_watches(
     // Clone and ConvoyEnsure lifecycle changes are trigger dependencies:
     // renewed clone demand and ensure readmission can unblock work even
     // though their payloads are not part of the admission hash.
-    for kind in [
-        "Convoy",
-        "ConvoyEnsure",
-        "Project",
-        "Repository",
-        "WorkflowTemplate",
-        "FulfilmentKind",
-        "CredentialGrant",
-        "CredentialSpec",
-        "Host",
+    for dependency in [
+        wakes::<Convoy, _>(surface, Value::Null).await,
+        wakes::<ConvoyEnsure, _>(surface, Value::Null).await,
+        wakes::<Project, _>(surface, Value::Null).await,
+        wakes::<Repository, _>(surface, Value::Null).await,
+        wakes::<WorkflowTemplate, _>(surface, Value::Null).await,
+        wakes::<FulfilmentKind, _>(surface, Value::Null).await,
+        wakes::<CredentialGrant, _>(surface, Value::Null).await,
+        wakes::<CredentialSpec, _>(surface, Value::Null).await,
+        wakes::<Host, _>(surface, Value::Null).await,
     ] {
-        match watch_resource_kind_including_replicas(backend, namespace, kind).await {
-            // A watch that ends is told as a failure, so the task subscribes again rather than
-            // silently losing the kind's changes.
-            Ok(watch) => watches.push(
-                watch
-                    .stream
-                    .chain(futures::stream::once(async move { Err(ResourceError::other(format!("the {kind} watch ended"))) }))
-                    .boxed(),
-            ),
-            Err(error) => warn!(%kind, %error, "could not watch standing convoy admission dependency"),
+        match dependency {
+            Ok(wakes) => watches.push(wakes),
+            Err(error) => warn!(%error, "could not watch standing convoy admission dependency"),
         }
     }
     // A person acknowledging a hold releases it on the next pass; holds are acknowledged at
     // their own home, the reconciler's.
-    if let Some(changes) = backend.attentions().acknowledgements() {
+    if let Some(changes) = attentions.acknowledgements() {
         let acknowledged = futures::stream::unfold(changes, |mut changes| async move {
             loop {
                 match changes.recv().await {
@@ -1308,9 +1304,9 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("ConvoyEnsure"), async move {
-        let backend = state.daemon.resource_backend();
+        let (surface, attentions) = (state.daemon.resource_reads(), state.daemon.attentions());
         let dependencies = || async {
-            let mut events = convoy_ensure_dependency_watches(&backend, &namespace, &state.daemon.lifecycle_reads()).await;
+            let mut events = convoy_ensure_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
             // The local backing inventory latching is backing evidence too.
             let observed = futures::stream::unfold(state.local_backing_observed.subscribe(), |mut observed| async move {
                 observed.changed().await.ok().map(|()| (Ok(Value::Null), observed))
@@ -1471,7 +1467,7 @@ pub(super) fn spawn_aggregator_task(
             async move {
                 flotilla_projections::run(
                     flotilla_projections::AggregatorContext {
-                        durable: daemon.resource_backend(),
+                        attentions: daemon.attentions(),
                         reads: daemon.resource_reads(),
                         discovered: daemon.discovered_checkouts(),
                         host_name: daemon.host_name().clone(),

@@ -23,7 +23,9 @@ pub async fn ensure_repository(
         if spec.upstream().is_none() && !spec.allows_reviewless_workflows() && spec.verification_commands().is_empty() {
             return Ok(repository);
         }
-        return repositories.update(namespace, &InputMeta::from(&repository.metadata), &repository.metadata.resource_version, spec.clone()).await;
+        return repositories
+            .update(namespace, &InputMeta::from(&repository.metadata), &repository.metadata.resource_version, spec.clone())
+            .await;
     }
     Ok(repository)
 }

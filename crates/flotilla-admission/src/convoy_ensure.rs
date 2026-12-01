@@ -144,14 +144,14 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flotilla_provisioning_testkit::{Ending, EngineBackend};
+    use flotilla_provisioning_testkit::{Ending, EngineReads};
     use flotilla_resources::{ConvoySpec, ConvoyStatus, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement, WorkflowSnapshot};
 
     // Teardown accepts any ended environment: a release, a give-up, or one observed gone.
     #[tokio::test]
     async fn backing_inspection_reads_the_engine_without_a_status_copy() {
         for ending in [Ending::Lost("/work"), Ending::Failed("container is not running"), Ending::Released, Ending::GaveUp("失敗")] {
-            let home = EngineBackend::open("home");
+            let home = EngineReads::open("home");
             let snapshot = WorkflowSnapshot {
                 cascade: None,
                 exit: None,
@@ -170,7 +170,7 @@ mod tests {
             );
             let engine = &home.engine;
             let fixture = &engine.environments;
-            let inspector = ResourceStandingConvoyBackingInspector::new(home.backend.clone(), engine.reads());
+            let inspector = ResourceStandingConvoyBackingInspector::new(engine.reads());
             assert!(inspector.verify_backing_dead(&convoy).await.is_ok(), "a convoy that launched no vessel never provisioned");
             let spec = EnvironmentSpec {
                 host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/work".into() }),

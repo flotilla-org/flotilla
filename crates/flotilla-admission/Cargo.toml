@@ -50,7 +50,6 @@ indexmap = { workspace = true }
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
-flotilla-store-memory = { path = "../flotilla-store-memory" }
 flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
 tempfile = { workspace = true }
 hegeltest = { workspace = true }

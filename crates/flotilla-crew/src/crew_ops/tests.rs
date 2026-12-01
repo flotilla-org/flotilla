@@ -16,9 +16,8 @@ use flotilla_resources::{
 };
 
 use crate::engine_home::EngineHome;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
-use flotilla_store_testkit::ReadCountsBackendExt;
+use flotilla_read_surface::ResourceReads;
+use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::{CheckoutVcsResolver, Vcs};
 use tokio::sync::RwLock;
 
@@ -56,7 +55,7 @@ impl CheckoutVcsResolver for NoCheckoutVcs {
 
 // Stand-in for credential controller I/O. Assert staging precedes terminal delivery.
 struct StagingProbe {
-    backend: ResourceBackend,
+    convoys: Arc<dyn KindKeyed<ResourceConvoy>>,
     /// The fixture's convoy launch.
     launch: std::sync::OnceLock<String>,
     fail: AtomicBool,
@@ -68,7 +67,7 @@ impl WorkCredentialReconciler for StagingProbe {
     async fn reconcile(&self, namespace: &str, environment: &str) -> Result<(), String> {
         assert_eq!(environment, "resume-env");
         let launch = self.launch.get().expect("the fixture's launch");
-        let convoy = self.backend.using::<ResourceConvoy>(namespace).get(launch).await.expect("convoy");
+        let convoy = self.convoys.get(namespace, launch).await.expect("convoy");
         // The coder's work is reopened first: its home notes the resume it is staging for. A
         // stalled coder's seat reads as its stall, which a turn that is not guidance leaves, and
         // staging for another seat in the environment finds it so.
@@ -126,12 +125,19 @@ impl flotilla_resources::Clock for AheadClock {
 impl Held {
     /// The engine's Message path at the fixture's home.
     fn messages(&self) -> &EngineMessagesHome {
-        &self.engine.messages
+        self.engine.messages()
     }
 
     /// The fixture convoy's view.
-    async fn convoy(&self, backend: &ResourceBackend) -> flotilla_resources::ResourceObject<ResourceConvoy> {
-        self.engine.view(backend, &self.launch).await
+    async fn convoy(&self) -> flotilla_resources::ResourceObject<ResourceConvoy> {
+        self.engine.view(&self.launch).await
+    }
+
+    /// `crew`'s stall pass, once its views have heard the fixture convoy as it reads: a pass
+    /// skips a launch whose view lags.
+    async fn reconcile_stalls(&self, crew: &CrewService) -> Result<(), String> {
+        crew.leaf_subscriptions.heard("flotilla", &self.convoy().await).await;
+        crew.reconcile_crew_stalls_once("flotilla").await
     }
 
     /// The address of the fixture convoy's `role` in `work`.
@@ -154,9 +160,9 @@ impl Held {
     }
 
     /// `member` of `work` has its task, as a delivered turn notes it: it is wanted running.
-    async fn assign(&self, backend: &ResourceBackend, work: &str, member: &str) {
+    async fn assign(&self, work: &str, member: &str) {
         self.engine
-            .note(backend, &self.launch, |status| {
+            .note(&self.launch, |status| {
                 status.crew_work.get_mut(work).and_then(|crew| crew.get_mut(member)).expect("a declared member").task_assigned = true;
             })
             .await;
@@ -166,12 +172,11 @@ impl Held {
     /// changes the noted stall.
     async fn stall(
         &self,
-        backend: &ResourceBackend,
         change: impl FnOnce(&mut flotilla_resources::StalledCondition),
     ) -> flotilla_resources::ResourceObject<ResourceConvoy> {
         let launch = self.launch.clone();
         self.engine
-            .note(backend, &self.launch, |status| {
+            .note(&self.launch, |status| {
                 flotilla_resources::StatusPatch::apply(
                     &flotilla_resources::external_patches::mark_crew_stalled(
                         launch,
@@ -213,7 +218,7 @@ async fn admit_crewed(engine: &EngineHome, crewed: &Crewed<'_>) -> (String, Stri
     (launch, session)
 }
 
-async fn fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
+async fn fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
     fixture_with_message_path(phase, None).await
 }
 
@@ -222,19 +227,13 @@ async fn fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceBackend, Ar
 async fn fixture_with_message_path(
     phase: CrewWorkPhase,
     message_path: Option<crate::ports::MessagePath>,
-) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
-    build_fixture(phase, message_path, None, crew_spec(), &[], |_, _| {}).await
+) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
+    build_fixture(phase, message_path, crew_spec(), &[], |_, _| {}).await
 }
 
 /// [`fixture`], its convoy admitted with `spec`.
-async fn spec_fixture(phase: CrewWorkPhase, spec: ConvoySpec) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
-    build_fixture(phase, None, None, spec, &[], |_, _| {}).await
-}
-
-/// [`fixture`], its convoy in Project `work`, declared at the home before anything watches it.
-async fn project_fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
-    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("crew".into()).project_ref("work".into()).build();
-    build_fixture(phase, None, Some("work"), spec, &[], |_, _| {}).await
+async fn spec_fixture(phase: CrewWorkPhase, spec: ConvoySpec) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
+    build_fixture(phase, None, spec, &[], |_, _| {}).await
 }
 
 /// The fixture convoy's spec: workflow `workflow`, for role `crew` in project `flotilla`.
@@ -258,7 +257,7 @@ fn convoy_subject(launch: &str, revision: &str) -> flotilla_messaging::IntentRef
 async fn shaped_fixture(
     phase: CrewWorkPhase,
     shape: impl FnOnce(&mut WorkflowSnapshot),
-) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
+) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
     prelude_fixture(phase, &[], |snapshot, _| shape(snapshot)).await
 }
 
@@ -268,53 +267,43 @@ async fn prelude_fixture(
     phase: CrewWorkPhase,
     prelude: &[Crewed<'_>],
     shape: impl FnOnce(&mut WorkflowSnapshot, &[(String, String)]),
-) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
-    build_fixture(phase, None, None, crew_spec(), prelude, shape).await
+) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
+    build_fixture(phase, None, crew_spec(), prelude, shape).await
 }
 
-/// The fixture at a home whose fleet is designated and which declares `project`, its crew
+/// The fixture at a home whose fleet is designated, its crew
 /// service on `message_path`, or on the home's Message path when that is not set.
 async fn build_fixture(
     phase: CrewWorkPhase,
     message_path: Option<crate::ports::MessagePath>,
-    project: Option<&str>,
     spec: ConvoySpec,
     prelude: &[Crewed<'_>],
     shape: impl FnOnce(&mut WorkflowSnapshot, &[(String, String)]),
-) -> (Arc<CrewService>, ResourceBackend, Arc<StagingProbe>, Held) {
-    let backend = ResourceBackend::new(InMemoryBackend::default().with_read_counts());
+) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
     let config_dir = tempfile::tempdir().expect("config directory");
     let config = Arc::new(ConfigStore::with_base(config_dir.path()));
     let environment = EnvironmentId::new("local");
     let namespace = Arc::new(std::sync::RwLock::new("flotilla".into()));
-    let engine = EngineHome::install(&backend, "flotilla", "host");
-    designate_fleet(&backend, "flotilla").await;
-    if let Some(project) = project {
-        backend
-            .definitions::<flotilla_resources::Project>("flotilla")
-            .apply(
-                &InputMeta::builder().name(project.into()).build(),
-                &flotilla_resources::ProjectSpec::builder()
-                    .display_name(project.into())
-                    .default_workflow_ref("workflow".into())
-                    .repositories(Vec::new())
-                    .build(),
-            )
-            .await
-            .expect("the convoy's project");
-    }
-    let message_path = message_path.unwrap_or_else(|| engine.messages.messages());
-    let refresher =
-        ChangeRequestRefresher::new(backend.clone(), "host".into(), Arc::new(UnusedForge), ChangeRequestRefreshCadence::default());
+    let engine = EngineHome::open("flotilla", "host");
+    let reads = engine.surface().clone();
+    designate_fleet(&reads, "flotilla").await;
+    let message_path = message_path.unwrap_or_else(|| engine.message_path());
+    let refresher = ChangeRequestRefresher::new(
+        engine.change_request_reads(),
+        "host".into(),
+        Arc::new(UnusedForge),
+        ChangeRequestRefreshCadence::default(),
+    );
     let subscriptions = LeafSubscriptionTable::new(
-        backend.clone(),
+        engine.leaf_reads(),
+        engine.issue_reads(),
         Arc::new(RecordingEventSink::default()),
         refresher,
         engine.reads(),
         crate::leaf_engine::Engines { messages: message_path.clone(), convoys: engine.path() },
     );
     let probe = Arc::new(StagingProbe {
-        backend: backend.clone(),
+        convoys: reads.keyed(),
         launch: std::sync::OnceLock::new(),
         fail: AtomicBool::new(true),
         calls: AtomicUsize::new(0),
@@ -323,11 +312,11 @@ async fn build_fixture(
     let clock = Arc::new(AheadClock::default());
     let crew = Arc::new(
         CrewService::builder()
-            .resource_backend(backend.clone())
-            .accounts(Arc::new(flotilla_store_testkit::OldStoreAccounts::new(backend.clone())))
+            .reads(engine.crew_reads())
+            .accounts(Arc::clone(&engine.home.engine.ports.accounts))
             .leaf_subscriptions(subscriptions)
             // As the composition root wires it: the lifecycle reads serve this home's convoys.
-            .lifecycle_reads(Arc::clone(engine.convoys.reads()))
+            .lifecycle_reads(Arc::clone(engine.convoys().reads()))
             .vessel_seats(Arc::new(flotilla_store::EngineVesselSeats::new(engine.reads())))
             .work_credential_reconciler(RwLock::new(Some(reconciler)))
             .clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>)
@@ -392,14 +381,14 @@ async fn build_fixture(
     });
     match phase {
         CrewWorkPhase::Working => {}
-        CrewWorkPhase::Done => engine.keep(&backend, &launch, "work", "coder").await,
+        CrewWorkPhase::Done => engine.keep(&launch, "work", "coder").await,
         // The session the coder works in was lost.
-        CrewWorkPhase::Interrupted => engine.engine.terminals.lost(&session, "pool lost the session"),
+        CrewWorkPhase::Interrupted => engine.fixture().terminals.lost(&session, "pool lost the session"),
         other => panic!("no fixture for a {other:?} coder"),
     }
     let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, clock };
-    assert_eq!(held.convoy(&backend).await.status.expect("status").crew_work["work"]["coder"].phase, phase);
-    (crew, backend, probe, held)
+    assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["coder"].phase, phase);
+    (crew, reads, probe, held)
 }
 
 mod awaiting;
@@ -419,12 +408,12 @@ mod read_queries;
 async fn resume_reads_environment_lifecycle_without_a_copy() {
     use flotilla_provisioning_testkit::Ending;
     use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec};
-    let (crew, _backend, _, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, _reads, _, held) = fixture(CrewWorkPhase::Working).await;
     let env = EnvironmentSpec {
         host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/work".into() }),
         ..Default::default()
     };
-    let lifecycle = &held.engine.engine.environments;
+    let lifecycle = &held.engine.fixture().environments;
     let launch = held.launch.as_str();
     lifecycle.request("resume-env", &env, None);
     crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect("requested may resume");
@@ -445,9 +434,9 @@ async fn teardown_reads_checkout_endings_from_the_engine() {
     use flotilla_resources::{CheckoutSpec, CheckoutWorktreeSpec, RepositoryKey};
 
     for ending in [Ending::Released, Ending::Lost("/work"), Ending::GaveUp("failure")] {
-        let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
+        let (crew, _reads, _, held) = fixture(CrewWorkPhase::Working).await;
         let engine = CheckoutFixture::default();
-        let mut convoy = held.convoy(&backend).await;
+        let mut convoy = held.convoy().await;
         convoy.spec.adopted_checkout_refs.insert(RepositoryKey("github.com/org/repo".into()), "checkout".into());
         engine.open_convoy("crew");
         let launch = engine.request(
@@ -475,7 +464,7 @@ async fn teardown_reads_checkout_endings_from_the_engine() {
 #[tokio::test(start_paused = true)]
 async fn crew_restart_starts_the_next_launch_once() {
     use flotilla_provisioning_testkit::TerminalsFixture;
-    let (mut crew, _backend, _, _config) = fixture(CrewWorkPhase::Working).await;
+    let (mut crew, _reads, _, _config) = fixture(CrewWorkPhase::Working).await;
     let terminals = TerminalsFixture::default();
     Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = terminals.reads.clone();
     let request = TerminalsFixture::agent("v1", "coder", "env");

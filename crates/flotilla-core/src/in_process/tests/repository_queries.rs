@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
@@ -21,21 +20,20 @@ use flotilla_discovery::registry::ProviderRegistry;
 async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     // The engine's readings, which a running daemon always has.
     super::test_engine(&daemon);
     let repository = RepositorySpec::remote("https://github.com/team/repo.git").expect("repository");
     let key = repository.key();
-    backend.using::<Repository>("flotilla").create(&test_meta(&key.to_string()), &repository).await.expect("repository record");
+    resources.keyed::<Repository>().create("flotilla", &test_meta(&key.to_string()), repository).await.expect("repository record");
     super::discover_checkout(
         &daemon,
         "observed-checkout",
@@ -47,7 +45,7 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
             is_main: false,
         },
     );
-    let change_requests = backend.using::<ResourceChangeRequest>("flotilla");
+    let change_requests = resources.listed::<ResourceChangeRequest>();
     for (number, state) in [(42, ObservedChangeRequestState::Open), (43, ObservedChangeRequestState::Closed)] {
         // A change request is written under its subject's record name, the one readers get it by.
         let address = flotilla_resources::address::stored_change_request_address("https://github.com", "team/repo", number, &[])
@@ -55,8 +53,9 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
         let name = &flotilla_resources::address::record_name(&address).expect("change request record name");
         let created = change_requests
             .create(
+                "flotilla",
                 &test_meta(name),
-                &flotilla_resources::ChangeRequestSpec::builder()
+                flotilla_resources::ChangeRequestSpec::builder()
                     .service("https://github.com".to_string())
                     .scope("team/repo".to_string())
                     .number(number)
@@ -67,7 +66,8 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
             .expect("change request");
         let observed_at = flotilla_resources::clock::now();
         change_requests
-            .update_status(
+            .set_status(
+                "flotilla",
                 name,
                 &created.metadata.resource_version,
                 &flotilla_resources::ChangeRequestStatus {
@@ -160,12 +160,11 @@ async fn cli_lists_include_active_provider_sessions() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -205,23 +204,22 @@ async fn cli_checkout_rows_follow_engine_checkouts() {
 
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"checkout-rows\"\n").expect("config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let fixture = super::test_engine(&daemon);
     let engine = &fixture.checkouts;
     let repository = RepositorySpec::remote("https://github.com/org/repo").expect("repository spec");
     let key = repository.key();
-    backend
-        .using::<flotilla_resources::Repository>("flotilla")
-        .create(&test_meta(&key.to_string()), &repository)
+    resources
+        .keyed::<flotilla_resources::Repository>()
+        .create("flotilla", &test_meta(&key.to_string()), repository)
         .await
         .expect("repository");
     let mut last_convoy = None;

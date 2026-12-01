@@ -1,21 +1,11 @@
-use flotilla_resources::{
-    DocumentKey, DocumentPhase, DocumentState, InputMeta, ManifestRoot, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction,
-    ResourceError,
-};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_resources::{DocumentKey, DocumentPhase, DocumentState, ManifestRootStatus};
 
-async fn contract(backend: ResourceBackend) {
-    let roots = backend.using::<ManifestRoot>("flotilla");
+// A document's state is keyed by its whole document key, which survives the stored JSON round trip
+// as a map key.
+#[test]
+fn document_states_round_trip_by_document_key() {
     let key =
         DocumentKey { path: "sub/policy.yaml".into(), kind: "FulfilmentKind".into(), namespace: "flotilla".into(), name: "demo".into() };
-    let spec = ManifestRootSpec::builder().host("host-a".into()).path("/tmp/manifests".into()).source("source".into()).build();
-    let root = roots.create(&InputMeta::builder().name("host-a".into()).build(), &spec).await.expect("create root");
-    let mut requested = root.spec.clone();
-    requested
-        .resolutions
-        .insert(key.clone(), Resolution { action: ResolutionAction::Sync, token: "token-1".into(), requested_by: "operator".into() });
-    let updated = roots.update(&InputMeta::from(&root.metadata), &root.metadata.resource_version, &requested).await.expect("request sync");
     let mut status = ManifestRootStatus::default();
     status.documents.insert(
         key.clone(),
@@ -31,19 +21,7 @@ async fn contract(backend: ResourceBackend) {
             removed_in: None,
         },
     );
-    let status_updated = roots.update_status("host-a", &updated.metadata.resource_version, &status).await.expect("publish status");
-    assert_eq!(status_updated.spec, requested);
-    assert_eq!(status_updated.status.as_ref().expect("status").documents[&key].reason.as_deref(), Some("spec.pool: invalid"));
-    assert!(matches!(
-        roots.update_status("host-a", &updated.metadata.resource_version, &status).await,
-        Err(ResourceError::Conflict { .. })
-    ));
-    let encoded = serde_json::to_value(status_updated.to_k8s_object()).expect("encode");
-    let decoded: flotilla_resources::K8sResourceObject<ManifestRoot> = serde_json::from_value(encoded).expect("decode map key");
-    assert!(decoded.status.expect("status").documents.contains_key(&key));
-}
-
-#[tokio::test(start_paused = true)]
-async fn in_memory_contract() {
-    contract(ResourceBackend::new(InMemoryBackend::default())).await;
+    let encoded = serde_json::to_value(&status).expect("encode");
+    let decoded: ManifestRootStatus = serde_json::from_value(encoded).expect("decode map key");
+    assert_eq!(decoded.documents[&key].reason.as_deref(), Some("spec.pool: invalid"));
 }

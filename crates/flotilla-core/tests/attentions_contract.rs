@@ -3,21 +3,18 @@
 //! acknowledgement settles it and answers its episode, and open for a subject sees only the open
 //! ones about it or under it.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use chrono::{DateTime, Utc};
 
-use flotilla_engine_messages::{view::record_name, MessagePrimitives};
-use flotilla_engine_messages_testkit::Served;
-use flotilla_provisioning_testkit::EngineFixture;
+use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+use flotilla_engine_messages::view::record_name;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
-    Convoy, ConvoyEnsure, FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, TerminalSession, CONVOY_LABEL,
-    FLEET_DESIGNATION_NAME, ROLE_LABEL,
+    ConvoyEnsure, ConvoySpec,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::kind_ports::ApplyMeta;
 use futures::{stream::BoxStream, StreamExt};
 use hegel::{generators as gs, TestCase};
 use serde_json::json;
@@ -28,83 +25,58 @@ fn spec<R: flotilla_resources::Resource>(spec: serde_json::Value) -> R::Spec {
     serde_json::from_value(spec).expect("spec")
 }
 
-async fn records() -> ResourceBackend {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let meta = |name: &str| InputMeta::builder().name(name.to_owned()).build();
-    backend
-        .using::<Project>(NAMESPACE)
-        .create(
-            &meta("fleet"),
-            &ProjectSpec::builder().display_name("Fleet".into()).default_workflow_ref("w".into()).repositories(Vec::new()).build(),
+/// A home whose fleet is designated, with the standing role `gui` declared and, when `admit`, the
+/// launch of `demo` every fact is about admitted, its work launched here, where a credential
+/// refresh reads its vessel. Returns the home and that launch.
+async fn home(name: &str, admit: bool) -> (EngineHome, Option<String>) {
+    let home = EngineHome::open_in(name, NAMESPACE);
+    flotilla_engine_messages_testkit::designate_fleet(home.reads(), NAMESPACE).await;
+    home.keyed::<ConvoyEnsure>()
+        .apply(
+            NAMESPACE,
+            ApplyMeta::named("standing-gui"),
+            spec::<ConvoyEnsure>(json!({"project_ref": NAMESPACE, "role": "gui", "repositories": []})),
         )
-        .await
-        .expect("fleet project");
-    backend
-        .definitions::<FleetDesignation>(NAMESPACE)
-        .create(
-            &meta(FLEET_DESIGNATION_NAME),
-            &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
-        )
-        .await
-        .expect("designation");
-    backend
-        .using::<Convoy>(NAMESPACE)
-        .create(&meta("demo"), &spec::<Convoy>(json!({"workflow_ref": "w", "project_ref": NAMESPACE})))
-        .await
-        .expect("convoy");
-    backend
-        .definitions::<ConvoyEnsure>(NAMESPACE)
-        .create(&meta("standing-gui"), &spec::<ConvoyEnsure>(json!({"project_ref": NAMESPACE, "role": "gui", "repositories": []})))
         .await
         .expect("ensure");
-    let mut session = meta("session-1");
-    session.labels = BTreeMap::from([(CONVOY_LABEL.to_owned(), "demo".to_owned()), (ROLE_LABEL.to_owned(), "coder".to_owned())]);
-    backend
-        .using::<TerminalSession>(NAMESPACE)
-        .create(
-            &session,
-            &spec::<TerminalSession>(
-                json!({"env_ref": "env", "role": "coder", "source": {"kind": "tool", "command": "true"}, "cwd": "/repo", "pool": "cleat"}),
-            ),
-        )
-        .await
-        .expect("session");
-    backend
+    if !admit {
+        return (home, None);
+    }
+    let launch = home
+        .admit("demo", ConvoySpec::builder().workflow_ref("w".into()).project_ref(NAMESPACE.into()).build(), single_agent("coder"))
+        .await;
+    home.engine.engine.vessels.request(&launch, "work", name);
+    (home, Some(launch))
 }
 
 /// One implementation under the contract, and how a person acknowledges an attention there.
 enum Implementation {
-    Engine { primitives: Served<Arc<MessagePrimitives>>, _engine: EngineFixture, _dir: tempfile::TempDir },
+    Engine { home: EngineHome, demo: String },
 }
 
 impl Implementation {
     async fn engine() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service = Arc::new(
-            Service::open(
-                &dir.path().join("decided.sqlite"),
-                "home-a",
-                flotilla_provisioning::stored::decided_registry().expect("registry"),
-            )
-            .expect("store"),
-        );
-        // The convoy's work is launched here, where a credential refresh reads its vessel.
-        let engine = EngineFixture::over_service(&service);
-        engine.vessels.request("demo", "work", "home-a");
-        let (_, primitives) = engine_at_store("home-a", service, records().await);
-        primitives.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
-        Implementation::Engine { primitives, _engine: engine, _dir: dir }
+        let (home, demo) = home("home-a", true).await;
+        Implementation::Engine { home, demo: demo.expect("the launch") }
+    }
+
+    /// The launch every fact is about.
+    fn demo(&self) -> String {
+        match self {
+            Implementation::Engine { demo, .. } => demo.clone(),
+        }
     }
 
     fn attentions(&self) -> &dyn Attentions {
         match self {
-            Implementation::Engine { primitives, .. } => primitives.as_ref(),
+            Implementation::Engine { home, .. } => home.messages.primitives().as_ref(),
         }
     }
 
     async fn acknowledge(&self, fact: &Fact) {
         match self {
-            Implementation::Engine { primitives, .. } => {
+            Implementation::Engine { home, .. } => {
+                let primitives = home.messages.primitives();
                 let sender = format!("fleet:lab/role:{}", fact.sender().role());
                 let pending: Vec<_> = primitives
                     .person_messages(NAMESPACE)
@@ -115,7 +87,7 @@ impl Implementation {
                     .collect();
                 for (_, message) in pending {
                     let about = message.spec().subject().expect("subject").address.clone();
-                    if about.as_str().ends_with(subject_suffix(&fact.subject()).as_str()) {
+                    if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
                         primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge");
                     }
                 }
@@ -135,8 +107,8 @@ fn subject_suffix(subject: &Subject) -> String {
 }
 
 /// Every fact one writer raises, each from its sender about its subject; two share the convoy.
-fn attention(fact: usize, reason: &str, began_at: DateTime<Utc>) -> Attention {
-    let convoy = || "demo".to_owned();
+fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> Attention {
+    let convoy = || demo.to_owned();
     match fact {
         0 => Attention::new(Fact::Hold { ensure: "standing-gui".into(), convoy: convoy() }, reason, began_at),
         1 => Attention::new(Fact::ReclaimRefused { convoy: convoy() }, reason, began_at),
@@ -145,11 +117,11 @@ fn attention(fact: usize, reason: &str, began_at: DateTime<Utc>) -> Attention {
             reason,
             began_at,
         ),
-        // The second reason adds a credential, so the first drops one: the old store deletes its demand.
+        // The second reason adds a credential, so the first drops one.
         3 => {
             let credentials: &[&str] = if reason == "still held" { &["github", "gitlab"] } else { &["github"] };
             Attention::credential_refresh(
-                "demo",
+                demo,
                 "work",
                 credentials.iter().map(|credential| (credential.to_string(), reason.to_owned())).collect(),
                 began_at,
@@ -161,8 +133,8 @@ fn attention(fact: usize, reason: &str, began_at: DateTime<Utc>) -> Attention {
     }
 }
 
-fn key(fact: usize) -> (Sender, Subject) {
-    let fact = attention(fact, "", DateTime::UNIX_EPOCH).fact;
+fn key(demo: &str, fact: usize) -> (Sender, Subject) {
+    let fact = attention(demo, fact, "", DateTime::UNIX_EPOCH).fact;
     (fact.sender(), fact.subject())
 }
 
@@ -231,6 +203,7 @@ impl Model {
 }
 
 async fn check(implementation: &Implementation, model: &mut Model, after: &[Step]) {
+    let demo = implementation.demo();
     let attentions = implementation.attentions();
     let seen = |open: Vec<flotilla_resources::attentions::OpenAttention>| {
         open.into_iter().map(|open| ((open.sender, open.subject), open.reason)).collect::<BTreeMap<_, _>>()
@@ -243,12 +216,12 @@ async fn check(implementation: &Implementation, model: &mut Model, after: &[Step
     }
     let all = seen(open);
     assert_eq!(all, model.open, "every open attention after {after:?}");
-    let convoy = Subject::convoy("demo");
+    let convoy = Subject::convoy(&demo);
     let under = seen(attentions.open(NAMESPACE, None, Some(&convoy)).await.expect("open"));
     let expected: BTreeMap<_, _> =
         model.open.iter().filter(|((_, subject), _)| subject.within(&convoy)).map(|(k, v)| (k.clone(), v.clone())).collect();
     assert_eq!(under, expected, "open about the convoy after {after:?}");
-    let vessel = Subject::Vessel { convoy: "demo".into(), vessel: "work".into() };
+    let vessel = Subject::Vessel { convoy: demo.clone(), vessel: "work".into() };
     let about_vessel = seen(attentions.open(NAMESPACE, None, Some(&vessel)).await.expect("open"));
     let expected: BTreeMap<_, _> =
         model.open.iter().filter(|((_, subject), _)| *subject == vessel).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -282,13 +255,14 @@ fn contract(tc: TestCase) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let implementation = Implementation::engine().await;
+        let demo = implementation.demo();
         let mut model = Model::default();
         for (index, step) in steps.iter().enumerate() {
             match *step {
                 Step::Raise { fact, reason } => {
-                    let key = key(fact);
+                    let key = key(&demo, fact);
                     let began_at = model.episode(&key).await;
-                    let attention = attention(fact, ["held", "still held"][reason], began_at);
+                    let attention = attention(&demo, fact, ["held", "still held"][reason], began_at);
                     implementation.attentions().raise(NAMESPACE, &attention).await.expect("raise");
                     // An acknowledgement answers every raise of its episode.
                     if model.answered.get(&key).is_none_or(|(answered, _)| *answered != began_at)
@@ -298,23 +272,23 @@ fn contract(tc: TestCase) {
                     }
                 }
                 Step::Clear { fact } => {
-                    let key = key(fact);
+                    let key = key(&demo, fact);
                     implementation.attentions().clear(NAMESPACE, key.0, &key.1).await.expect("clear");
                     model.end(&key);
                 }
                 Step::Acknowledge { fact } => {
-                    let key = key(fact);
-                    implementation.acknowledge(&attention(fact, "", DateTime::UNIX_EPOCH).fact).await;
+                    let key = key(&demo, fact);
+                    implementation.acknowledge(&attention(&demo, fact, "", DateTime::UNIX_EPOCH).fact).await;
                     if let Some(reason) = model.open.remove(&key) {
                         model.raised_at.remove(&key);
                         model.answered.insert(key.clone(), (model.episodes[&key].began_at, reason));
                     }
                 }
                 Step::ClearWithin => {
-                    let convoy = Subject::convoy("demo");
+                    let convoy = Subject::convoy(&demo);
                     implementation.attentions().clear_within(NAMESPACE, &convoy).await.expect("clear within");
                     for fact in 0..FACTS {
-                        let key = key(fact);
+                        let key = key(&demo, fact);
                         if key.1.within(&convoy) {
                             model.end(&key);
                         }
@@ -335,7 +309,8 @@ impl Implementation {
     /// How many records this implementation stores, open or not.
     async fn stored(&self) -> usize {
         match self {
-            Implementation::Engine { primitives, .. } => {
+            Implementation::Engine { home, .. } => {
+                let primitives = home.messages.primitives();
                 let mut stored = 0;
                 for inbox in primitives.person_inboxes(NAMESPACE).await.expect("person inboxes") {
                     stored += primitives.inbox_messages(&inbox).expect("messages").len();
@@ -347,15 +322,16 @@ impl Implementation {
 }
 
 async fn an_acknowledgement_answers_its_episode(implementation: Implementation) {
+    let demo = implementation.demo();
     let attentions = implementation.attentions();
     let first = episode_start().await;
-    let hold = attention(0, "held", first);
+    let hold = attention(&demo, 0, "held", first);
     let (sender, subject) = (hold.fact.sender(), hold.fact.subject());
     let open = || async { attentions.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open") };
     attentions.raise(NAMESPACE, &hold).await.expect("raise");
     implementation.acknowledge(&hold.fact).await;
     attentions.raise(NAMESPACE, &hold).await.expect("raise again");
-    attentions.raise(NAMESPACE, &attention(0, "still held", first)).await.expect("raise for another reason");
+    attentions.raise(NAMESPACE, &attention(&demo, 0, "still held", first)).await.expect("raise for another reason");
     assert!(open().await.is_empty(), "the acknowledgement answers every raise of its episode");
     assert_eq!(attentions.acknowledged(NAMESPACE, sender, &subject, first).await.expect("acknowledged").as_deref(), Some("held"));
     let stored = implementation.stored().await;
@@ -363,7 +339,7 @@ async fn an_acknowledgement_answers_its_episode(implementation: Implementation) 
     assert_eq!(implementation.stored().await, stored, "clearing an acknowledged attention writes nothing");
     let second = episode_start().await;
     assert_eq!(attentions.acknowledged(NAMESPACE, sender, &subject, second).await.expect("acknowledged"), None);
-    attentions.raise(NAMESPACE, &attention(0, "held", second)).await.expect("raise a new episode");
+    attentions.raise(NAMESPACE, &attention(&demo, 0, "held", second)).await.expect("raise a new episode");
     assert_eq!(open().await.len(), 1, "a new episode is told again");
     attentions.clear(NAMESPACE, sender, &subject).await.expect("clear");
     assert!(open().await.is_empty(), "clearing withdraws the open one");
@@ -377,16 +353,21 @@ async fn the_engine_answers_an_episode_once() {
 }
 
 async fn nothing_open_is_left_within(implementation: Implementation) {
+    let demo = implementation.demo();
     let attentions = implementation.attentions();
     let began_at = episode_start().await;
     for fact in 0..FACTS {
-        attentions.raise(NAMESPACE, &attention(fact, "held", began_at)).await.expect("raise");
+        attentions.raise(NAMESPACE, &attention(&demo, fact, "held", began_at)).await.expect("raise");
     }
-    implementation.acknowledge(&attention(0, "", began_at).fact).await;
-    attentions.clear_within(NAMESPACE, &Subject::convoy("demo")).await.expect("clear within");
+    implementation.acknowledge(&attention(&demo, 0, "", began_at).fact).await;
+    attentions.clear_within(NAMESPACE, &Subject::convoy(&demo)).await.expect("clear within");
     let left: std::collections::BTreeSet<_> =
         attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
-    assert_eq!(left, [key(2).1, key(5).1].into(), "only the standing role's drift and the checkout's hold are not under the convoy");
+    assert_eq!(
+        left,
+        [key(&demo, 2).1, key(&demo, 5).1].into(),
+        "only the standing role's drift and the checkout's hold are not under the convoy"
+    );
 }
 
 // Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged
@@ -394,23 +375,6 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
 #[tokio::test(start_paused = true)]
 async fn the_engine_clears_every_attention_within_a_convoy() {
     nothing_open_is_left_within(Implementation::engine().await).await;
-}
-
-/// A home's engine over its own decided store.
-fn engine_at(home: &str, backend: ResourceBackend, dir: &tempfile::TempDir) -> (Arc<Service>, Served<Arc<MessagePrimitives>>) {
-    let service = Arc::new(
-        Service::open(&dir.path().join(format!("{home}.sqlite")), home, flotilla_engine_store::registry().expect("registry"))
-            .expect("store"),
-    );
-    engine_at_store(home, service, backend)
-}
-
-/// A home's engine over decided store `service`, held with the backend it reads.
-fn engine_at_store(home: &str, service: Arc<Service>, backend: ResourceBackend) -> (Arc<Service>, Served<Arc<MessagePrimitives>>) {
-    let primitives =
-        MessagePrimitives::open(home, Arc::clone(&service), backend.clone(), Arc::new(flotilla_store_testkit::PausedClock::start()))
-            .expect("primitives");
-    (service, Served::new(Arc::new(primitives), backend))
 }
 
 /// One round of `from`'s stream applied at `to`, as a follower does.
@@ -448,25 +412,26 @@ async fn next_signal(signal: &mut BoxStream<'static, ()>, what: &str) {
 // a_pass_over_another_kinds_entries_does_not_tick, which drives the pass by hand.
 #[tokio::test(start_paused = true)]
 async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (a_store, a) = engine_at("home-a", records().await, &dir);
-    let (b_store, b) = engine_at("home-b", records().await, &dir);
+    let ((home_a, demo), (home_b, _)) = (home("home-a", true).await, home("home-b", false).await);
+    let demo = demo.expect("the launch");
+    let (a_store, a) = (home_a.service(), home_a.messages.primitives());
+    let (b_store, b) = (home_b.service(), home_b.messages.primitives());
     let mut cursor = None;
-    follow(&a_store, "home-a", &b_store, &mut cursor);
+    follow(a_store, "home-a", b_store, &mut cursor);
     let mut signal = b.changes().expect("the engine signals its readers");
     a.register_person(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await.expect("a person at home a");
-    follow(&a_store, "home-a", &b_store, &mut cursor);
-    let hold = attention(0, "held", episode_start().await);
+    follow(a_store, "home-a", b_store, &mut cursor);
+    let hold = attention(&demo, 0, "held", episode_start().await);
     let (sender, subject) = (hold.fact.sender(), hold.fact.subject());
     a.raise(NAMESPACE, &hold).await.expect("raise at home a");
-    follow(&a_store, "home-a", &b_store, &mut cursor);
+    follow(a_store, "home-a", b_store, &mut cursor);
     next_signal(&mut signal, "applying home a's entries signals home b's readers").await;
     let seen = b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b");
     assert_eq!(seen.len(), 1, "home b reads home a's hold");
 
     let (_, message) = a.person_messages(NAMESPACE).await.expect("messages").into_iter().next().expect("the hold");
     a.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge at home a");
-    follow(&a_store, "home-a", &b_store, &mut cursor);
+    follow(a_store, "home-a", b_store, &mut cursor);
     next_signal(&mut signal, "the acknowledgement's entries signal home b's readers").await;
     assert!(b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b").is_empty());
     assert!(b.acknowledged(NAMESPACE, sender, &subject, hold.began_at).await.expect("acknowledged at home b").is_some());

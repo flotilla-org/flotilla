@@ -2,12 +2,9 @@ use chrono::{TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
     CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutPhase, CheckoutStatus, CheckoutStatusPatch, ClonePhase, CloneStatus,
-    CloneStatusPatch, ConditionValue, EnvironmentPhase, EnvironmentStatus, EnvironmentStatusPatch, Host, HostCondition, HostSpec,
-    HostStatus, HostStatusPatch, InputMeta, IntegrationCondition, LandedEvidence, ResourceError, StatusPatch, TerminalSessionStatus,
-    VesselStatus,
+    CloneStatusPatch, ConditionValue, EnvironmentPhase, EnvironmentStatus, EnvironmentStatusPatch, HostCondition, HostStatus,
+    HostStatusPatch, IntegrationCondition, LandedEvidence, StatusPatch, TerminalSessionStatus, VesselStatus,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
 
 #[test]
 fn host_status_patch_updates_heartbeat_snapshot() {
@@ -61,23 +58,18 @@ fn host_status_patch_updates_heartbeat_snapshot() {
     assert!(status.conditions.is_empty(), "successful acquisition should clear the condition");
 }
 
-#[tokio::test(start_paused = true)]
-async fn heartbeat_patch_preserves_independent_status_after_another_writer_updates_it() {
+// A heartbeat applies to the status as another writer left it: that writer's sleep-inhibition
+// failure keeps its condition and still blocks readiness.
+#[test]
+fn heartbeat_patch_preserves_independent_status_written_by_another_writer() {
     let observed_at = Utc.with_ymd_and_hms(2026, 9, 30, 12, 40, 0).single().expect("valid timestamp");
-    let hosts = ResourceBackend::new(InMemoryBackend::default()).using::<Host>("flotilla");
-    let meta = InputMeta::builder().name("host-a".to_string()).build();
-    let stale = hosts.create(&meta, &HostSpec::default()).await.expect("create host");
-    let sleep_patch = HostStatusPatch::SleepInhibition {
+    let mut status = HostStatus::default();
+    HostStatusPatch::SleepInhibition {
         health: SleepInhibitionHealth::Failed { consecutive_failures: 1, message: "inhibitor unavailable".to_string() },
         observed_at,
-    };
-    let status =
-        flotilla_store::apply_status_patch(&hosts, "host-a", &sleep_patch).await.expect("concurrent sleep writer").status.expect("status");
+    }
+    .apply(&mut status);
     let sleep_condition = status.conditions[0].clone();
-    assert!(matches!(
-        hosts.update_status("host-a", &stale.metadata.resource_version, &HostStatus::default()).await,
-        Err(ResourceError::Conflict { .. })
-    ));
     let heartbeat_condition = HostCondition::builder()
         .condition_type("ResourceStore/DecodeQuarantine")
         .value(ConditionValue::False)
@@ -87,7 +79,7 @@ async fn heartbeat_patch_preserves_independent_status_after_another_writer_updat
         // This test admission condition does not disable forge reads.
         .blocks_forge_observation(false)
         .build();
-    let patch = HostStatusPatch::Heartbeat {
+    HostStatusPatch::Heartbeat {
         description: None,
         capabilities: Default::default(),
         heartbeat_at: observed_at,
@@ -97,15 +89,11 @@ async fn heartbeat_patch_preserves_independent_status_after_another_writer_updat
         below_free_space_floor: None,
         agent_adapter_baseline: Some(["codex".to_string()].into()),
         conditions: vec![heartbeat_condition.clone()],
-    };
-    let status = flotilla_store::apply_status_patch(&hosts, "host-a", &patch)
-        .await
-        .expect("heartbeat applies to current status")
-        .status
-        .expect("status");
+    }
+    .apply(&mut status);
 
     assert_eq!(status.conditions, vec![heartbeat_condition, sleep_condition]);
-    assert!(!status.ready, "concurrent sleep-inhibition failure still blocks readiness");
+    assert!(!status.ready, "the other writer's sleep-inhibition failure still blocks readiness");
     assert_eq!(status.agent_adapter_baseline, Some(["codex".to_string()].into()));
     assert!(matches!(status.sleep_inhibition, SleepInhibitionHealth::Failed { .. }));
 }

@@ -1,8 +1,7 @@
-//! ChangeRequest's and Issue's reads and writes through the store's typed paths, served by the
-//! engine's records, the daemon's only path for those kinds. One contract, which also runs against
-//! the plain in-memory store that tests stand in with, and the engine's own rules: a write that
-//! changes no value writes nothing, a failed read ages the values from when it started, and another
-//! home's values are confirmed when that home was last heard.
+//! ChangeRequest's and Issue's reads and writes through the read surface, served by the engine's
+//! records, the daemon's only path for those kinds, and the engine's own rules: a write that changes
+//! no value writes nothing, a failed read ages the values from when it started, and another home's
+//! values are confirmed when that home was last heard.
 
 use std::{
     collections::BTreeMap,
@@ -12,6 +11,8 @@ use std::{
 
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_provisioning::engine::observations::EngineObservations;
+use flotilla_provisioning_testkit::serve;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     address::record_name,
     engine_records::{KindRecords, ObservationFailures, Record},
@@ -20,8 +21,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend, StoreQuery};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::StoreQuery;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -93,60 +93,6 @@ fn values(status: &ChangeRequestStatus) -> (Option<ObservedChangeRequestState>, 
     (status.state.value, status.checks.value, status.title.value.clone())
 }
 
-/// The contract. Each step states the behaviour it checks.
-async fn contract(backend: &ResourceBackend, observer: &str) {
-    let change_requests = backend.using::<ChangeRequest>(NS);
-    let mut watch = watch_resource_kind_including_replicas(backend, NS, "ChangeRequest").await.expect("watch");
-
-    // The observer creates its record of a change request and publishes what it observed; every read finds it.
-    let created = change_requests.create(&InputMeta::builder().name(cr_1()).build(), &cr_spec(1, observer)).await.expect("create");
-    let open = cr_status(ObservedChangeRequestState::Open, ObservedChecks::Pending, flotilla_resources::clock::now());
-    let published = change_requests.update_status(&cr_1(), &created.metadata.resource_version, &open).await.expect("publish");
-    tokio::time::timeout(Duration::from_secs(10), watch.stream.next()).await.expect("a watch event").expect("open").expect("event");
-    let read = backend.including_replicas::<ChangeRequest>(NS).get(&cr_1()).await.expect("read").object;
-    assert_eq!(read.spec.observing_authority, observer);
-    assert_eq!((read.spec.service.as_str(), read.spec.number), ("github.com", 1));
-    assert_eq!(values(read.status.as_ref().expect("status")), values(&open));
-
-    // A change request is found by its number, and a merged one by its state.
-    let by_number =
-        StoreQuery { fields: BTreeMap::from([("spec.number".into(), "1".into())]), include_replicas: true, ..Default::default() };
-    assert_eq!(backend.query_declared::<ChangeRequest>(NS, &by_number).await.expect("query").items.len(), 1);
-    let merged_query = StoreQuery {
-        fields: BTreeMap::from([("status.state.value".into(), "merged".into())]),
-        include_replicas: true,
-        ..Default::default()
-    };
-    assert!(backend.query_declared::<ChangeRequest>(NS, &merged_query).await.expect("query").items.is_empty());
-    let merged = cr_status(ObservedChangeRequestState::Merged, ObservedChecks::Pass, flotilla_resources::clock::now());
-    change_requests.update_status(&cr_1(), &published.metadata.resource_version, &merged).await.expect("publish merged");
-    assert_eq!(backend.query_declared::<ChangeRequest>(NS, &merged_query).await.expect("query").items.len(), 1);
-
-    // An issue's record likewise.
-    let issues = backend.using::<Issue>(NS);
-    let spec =
-        IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: observer.into() };
-    let created = issues.create(&InputMeta::builder().name("issue-7".into()).build(), &spec).await.expect("create issue");
-    let status = issue_status(ObservedIssueState::Open, flotilla_resources::clock::now());
-    issues.update_status("issue-7", &created.metadata.resource_version, &status).await.expect("publish issue");
-    let read = backend.including_replicas::<Issue>(NS).get("issue-7").await.expect("read issue").object;
-    let read = read.status.expect("status");
-    assert_eq!(
-        (read.state.value, read.labels.value, read.updated_at.value),
-        (status.state.value, status.labels.value, status.updated_at.value)
-    );
-
-    // When nothing demands it any more, the observer deletes it; it is gone from every read.
-    change_requests.delete(&cr_1()).await.expect("delete");
-    assert!(backend.including_replicas::<ChangeRequest>(NS).get(&cr_1()).await.is_err());
-    assert!(change_requests.list().await.expect("list").items.is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_old_store_keeps_the_observation_contract() {
-    contract(&ResourceBackend::new(InMemoryBackend::default()), "alpha").await;
-}
-
 fn open(directory: &tempfile::TempDir, home: &str, clock: Arc<ManualClock>) -> (Arc<Service>, Arc<EngineObservations>) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::forge_observation::register(&mut kinds).expect("register");
@@ -155,16 +101,62 @@ fn open(directory: &tempfile::TempDir, home: &str, clock: Arc<ManualClock>) -> (
     (service, Arc::new(records))
 }
 
+/// `records` served through a read surface, as the composition root serves them.
+fn surface(records: Arc<EngineObservations>) -> ResourceReads {
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    serve(&reads, records);
+    reads
+}
+
+// Behaviour: the observer creates its record of a change request and publishes what it observed;
+// every read and the watch find it, by number and by state; an issue's record likewise; when
+// nothing demands it any more, the observer deletes it, and it is gone from every read.
 #[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_observation_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, records) = open(&directory, "alpha", ManualClock::at(1_800_000_000));
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(records);
-    contract(&backend, "alpha").await;
-    for kind in [flotilla_store::ResourceKind::of::<ChangeRequest>(), flotilla_store::ResourceKind::of::<Issue>()] {
-        assert!(backend.store().list_raw(kind, NS).await.expect("old rows").items.is_empty());
-    }
+    let reads = surface(records);
+    let change_requests = reads.listed::<ChangeRequest>();
+    let mut watch = change_requests.watch(NS).await.expect("watch");
+
+    let created = change_requests.create(NS, &InputMeta::builder().name(cr_1()).build(), cr_spec(1, "alpha")).await.expect("create");
+    let open = cr_status(ObservedChangeRequestState::Open, ObservedChecks::Pending, flotilla_resources::clock::now());
+    let published = change_requests.set_status(NS, &cr_1(), &created.metadata.resource_version, &open).await.expect("publish");
+    tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("a watch event").expect("open").expect("event");
+    let read = change_requests.get_read(NS, &cr_1()).await.expect("read").object;
+    assert_eq!(read.spec.observing_authority, "alpha");
+    assert_eq!((read.spec.service.as_str(), read.spec.number), ("github.com", 1));
+    assert_eq!(values(read.status.as_ref().expect("status")), values(&open));
+
+    let by_number =
+        StoreQuery { fields: BTreeMap::from([("spec.number".into(), "1".into())]), include_replicas: true, ..Default::default() };
+    assert_eq!(change_requests.query(NS, &by_number).await.expect("query").len(), 1);
+    let merged_query = StoreQuery {
+        fields: BTreeMap::from([("status.state.value".into(), "merged".into())]),
+        include_replicas: true,
+        ..Default::default()
+    };
+    assert!(change_requests.query(NS, &merged_query).await.expect("query").is_empty());
+    let merged = cr_status(ObservedChangeRequestState::Merged, ObservedChecks::Pass, flotilla_resources::clock::now());
+    change_requests.set_status(NS, &cr_1(), &published.metadata.resource_version, &merged).await.expect("publish merged");
+    assert_eq!(change_requests.query(NS, &merged_query).await.expect("query").len(), 1);
+
+    let issues = reads.keyed::<Issue>();
+    let spec =
+        IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: "alpha".into() };
+    let created = issues.create(NS, &InputMeta::builder().name("issue-7".into()).build(), spec).await.expect("create issue");
+    let status = issue_status(ObservedIssueState::Open, flotilla_resources::clock::now());
+    issues.set_status(NS, "issue-7", &created.metadata.resource_version, &status).await.expect("publish issue");
+    let read = issues.get_read(NS, "issue-7").await.expect("read issue").object.status.expect("status");
+    assert_eq!(
+        (read.state.value, read.labels.value, read.updated_at.value),
+        (status.state.value, status.labels.value, status.updated_at.value)
+    );
+
+    change_requests.delete(NS, &cr_1()).await.expect("delete");
+    assert!(change_requests.get_read(NS, &cr_1()).await.is_err());
+    assert!(change_requests.local(NS).await.expect("list").is_empty());
 }
 
 // Behaviour (#3108 keyed reads): readers get a change request by its subject's record name, so a
@@ -327,7 +319,7 @@ impl flotilla_resources::engine_records::SourceObservers for Observes {
 }
 
 // Behaviour (single writer, #3108): a home that does not observe a change request's source is
-// refused every write of it through the store's typed paths, its record and its failures alike,
+// refused every write of it through the read surface, its record and its failures alike,
 // so no copy of its own, however recently written, stands beside the observer's; every read here
 // is the observer's facts, replicated from its home.
 #[tokio::test(start_paused = true)]
@@ -341,8 +333,7 @@ async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_ob
     let alpha_records = Arc::new(
         EngineObservations::open(Arc::clone(&alpha), clock.clone() as Arc<dyn Clock>).expect("open").observed_by(Arc::new(Observes(false))),
     );
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(alpha_records.clone());
+    let reads = surface(alpha_records.clone());
 
     let beta_port = cr_port(&beta_records);
     let created =
@@ -351,8 +342,10 @@ async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_ob
     beta_port.set_status(&cr_1(), created.version, &merged).await.expect("publish");
     pump(&beta, "beta", &alpha, None, epoch(1_800_000_050));
 
-    let change_requests = backend.using::<ChangeRequest>(NS);
-    let refused = change_requests.create(&InputMeta::builder().name(cr_1()).build(), &cr_spec(1, "alpha")).await;
+    let change_requests = reads.listed::<ChangeRequest>();
+    // A change request of that source beta holds no record of yet, so only the source's observer refuses it.
+    let cr_2 = record_name(&cr_spec(2, "alpha").address(&[]).expect("address")).expect("record name");
+    let refused = change_requests.create(NS, &InputMeta::builder().name(cr_2).build(), cr_spec(2, "alpha")).await;
     let error = refused.expect_err("a home that does not observe the source writes no record of it").to_string();
     assert!(error.contains("written only by the observer of github.com flotilla-org/flotilla"), "{error}");
     let branch = flotilla_resources::engine_records::BranchChangeRequest {
@@ -367,12 +360,11 @@ async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_ob
     use flotilla_resources::engine_records::ChangeRequestBranches;
     assert!(alpha_records.found_on_branch(&branch).await.is_err(), "nor what a branch read found");
 
-    let read = backend.including_replicas::<ChangeRequest>(NS).get(&cr_1()).await.expect("read").object;
+    let read = change_requests.get_read(NS, &cr_1()).await.expect("read").object;
     assert_eq!(read.spec.observing_authority, "beta");
     assert_eq!(values(read.status.as_ref().expect("status")), values(&merged));
-    let selected = flotilla_resources::select_change_requests(
-        backend.including_replicas::<ChangeRequest>(NS).list().await.expect("list").items.iter().map(|copy| &copy.object),
-    );
+    let selected =
+        flotilla_resources::select_change_requests(change_requests.listed(NS).await.expect("list").iter().map(|copy| &copy.object));
     assert_eq!(selected.values().map(|record| record.spec.observing_authority.as_str()).collect::<Vec<_>>(), vec!["beta"]);
     assert_eq!(
         cr_port(&alpha_records).sources().await.expect("sources").iter().map(|copy| copy.home.as_str()).collect::<Vec<_>>(),

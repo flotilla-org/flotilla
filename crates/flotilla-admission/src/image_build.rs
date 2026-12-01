@@ -383,7 +383,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn layer_stored_by_two_homes_reads_once() {
         use flotilla_resources::{ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier, InputMeta};
-        let backend = flotilla_provisioning_testkit::EngineBackend::open("kiwi");
+        let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi");
         let layer = ImageLayerSpec::builder()
             .name("wheelhouse".into())
             .version("1.1.0".into())
@@ -396,18 +396,18 @@ mod tests {
             .build();
         let name = layer.resource_name();
         let spec = ImageLayerResourceSpec::from(layer);
-        backend
-            .definitions::<ImageLayer>("flotilla")
-            .apply(&InputMeta::builder().name(name.clone()).build(), &spec)
+        engine
+            .keyed::<ImageLayer>()
+            .create("flotilla", &InputMeta::builder().name(name.clone()).build(), spec.clone())
             .await
             .expect("kiwi's copy");
-        let feta = backend.other_home("feta");
+        let feta = engine.other_home("feta");
         feta.definition::<ImageLayer>(&name, &spec).await;
-        backend.receive(&feta);
+        engine.receive(&feta);
 
-        let layers = declared_image_layers(&backend, "flotilla").await.expect("layers");
+        let layers = declared_image_layers(&*engine.listed(), "flotilla").await.expect("layers");
         assert_eq!(layers.iter().filter(|layer| layer.metadata.name == name).count(), 1, "one definition per name");
-        let catalogue = read_image_catalogue(&backend, "flotilla").await.expect("catalogue");
+        let catalogue = read_image_catalogue(&*engine.listed(), "flotilla").await.expect("catalogue");
         assert_eq!(catalogue.layers().iter().filter(|layer| layer.name == "wheelhouse").count(), 1);
         let clashes = catalogue.effective("wheelhouse").check().err().unwrap_or_default();
         assert!(

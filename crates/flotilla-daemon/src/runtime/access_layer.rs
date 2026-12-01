@@ -290,15 +290,15 @@ struct FrozenCrew {
 }
 
 async fn frozen_crew(state: &ControllerRuntimeState, launch: &AccountLaunch<'_>, vessel_ref: &str) -> Result<FrozenCrew, String> {
-    let backend = state.daemon.resource_backend();
-    let vessel = backend
-        .including_replicas::<Vessel>(launch.namespace)
-        .get(vessel_ref)
+    let reads = state.daemon.resource_reads();
+    let vessel = reads
+        .keyed::<Vessel>()
+        .get_read(launch.namespace, vessel_ref)
         .await
         .map_err(|error| format!("read vessel `{vessel_ref}` for crew `{}`: {error}", launch.role))?;
-    let convoy = backend
-        .including_replicas::<Convoy>(launch.namespace)
-        .get(launch.convoy)
+    let convoy = reads
+        .keyed::<Convoy>()
+        .get_read(launch.namespace, launch.convoy)
         .await
         .map_err(|error| format!("read convoy `{}` for crew `{}`: {error}", launch.convoy, launch.role))?;
     let crew = convoy
@@ -445,7 +445,7 @@ pub(super) async fn redeliver_central_logins(
     rotated: bool,
 ) -> Result<Option<Timestamp>, String> {
     let Some(material) = state.agent_material.as_ref() else { return Ok(None) };
-    let backend = state.daemon.resource_backend();
+    let vessel_records = state.daemon.resource_reads().listed::<Vessel>();
     let now = Timestamp::from_datetime(&state.daemon.clock().now());
     let records = state.access_deliveries().here()?;
     let mut login = None;
@@ -475,14 +475,7 @@ pub(super) async fn redeliver_central_logins(
             continue;
         }
         let vessels = vessels
-            .get_or_try_init(|| async {
-                backend
-                    .using::<Vessel>(namespace)
-                    .list()
-                    .await
-                    .map(|vessels| vessels.items)
-                    .map_err(|error| format!("list vessels: {error}"))
-            })
+            .get_or_try_init(|| async { vessel_records.local(namespace).await.map_err(|error| format!("list vessels: {error}")) })
             .await?;
         // A record whose vessel is gone goes with its place or convoy.
         let Some(vessel) = record_vessel(vessels, &record) else {

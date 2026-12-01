@@ -53,7 +53,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use flotilla_protocol::{AgentHarness, AgentHookTerminalRef, EnvironmentId};
 use flotilla_resources::{ResourceError, TerminalSession, TerminalSessionPhase};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -256,9 +256,14 @@ impl HookEndpoint {
 
     /// The Claude Code hook URL and token for a host-direct terminal session, when
     /// flotillad listens on loopback TCP.
-    pub async fn claude_code_launch(&self, backend: &ResourceBackend, namespace: &str, session_name: &str) -> Option<HookLaunch> {
+    pub async fn claude_code_launch(
+        &self,
+        sessions: &dyn KindKeyed<TerminalSession>,
+        namespace: &str,
+        session_name: &str,
+    ) -> Option<HookLaunch> {
         let origin = self.0.origin.get()?;
-        self.launch_at(origin, backend, namespace, session_name).await
+        self.launch_at(origin, sessions, namespace, session_name).await
     }
 
     /// The Claude Code hook URL and token for a terminal session in a vessel, whose
@@ -266,17 +271,23 @@ impl HookEndpoint {
     pub async fn vessel_claude_code_launch(
         &self,
         origin: &str,
-        backend: &ResourceBackend,
+        sessions: &dyn KindKeyed<TerminalSession>,
         namespace: &str,
         session_name: &str,
     ) -> Option<HookLaunch> {
-        self.launch_at(origin.trim_end_matches('/'), backend, namespace, session_name).await
+        self.launch_at(origin.trim_end_matches('/'), sessions, namespace, session_name).await
     }
 
-    async fn launch_at(&self, origin: &str, backend: &ResourceBackend, namespace: &str, session_name: &str) -> Option<HookLaunch> {
+    async fn launch_at(
+        &self,
+        origin: &str,
+        sessions: &dyn KindKeyed<TerminalSession>,
+        namespace: &str,
+        session_name: &str,
+    ) -> Option<HookLaunch> {
         let key = self.0.key.get()?;
         let terminal = AgentHookTerminalRef { namespace: namespace.to_owned(), session_name: session_name.to_owned() };
-        let session = match backend.clone().using::<TerminalSession>(namespace).get(session_name).await {
+        let session = match sessions.get(namespace, session_name).await {
             Ok(session) => session,
             Err(error) => {
                 tracing::warn!(%namespace, %session_name, %error, "cannot mint HTTP hook token; launch keeps command hooks");
@@ -397,7 +408,7 @@ async fn live_terminal(
     generation: &str,
     environment: Option<&EnvironmentId>,
 ) -> bool {
-    match state.backend.clone().using::<TerminalSession>(&terminal.namespace).get(&terminal.session_name).await {
+    match state.reads.keyed::<TerminalSession>().get(&terminal.namespace, &terminal.session_name).await {
         Ok(session) => {
             launch_generation(&session) == generation
                 && session.metadata.deletion_timestamp.is_none()

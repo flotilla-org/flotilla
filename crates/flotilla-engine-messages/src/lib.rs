@@ -39,8 +39,7 @@ use flotilla_inbox::{sqlite::SqliteInbox, ConsumerLog, ConsumerPort, InboxBacken
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
-    vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject,
-    ResourceProvenance,
+    vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::{
     reads::{self, carry},
@@ -946,13 +945,8 @@ impl MessagePrimitives {
         if let Ok(roles) = self.roles_or_wait(namespace).await? {
             return Ok(roles);
         }
-        let mut changes = self
-            .keyed
-            .kinds()
-            .designations
-            .changes()
-            .await
-            .map_err(|error| format!("follow the FleetDesignation: {error}"))?;
+        let mut changes =
+            self.keyed.kinds().designations.changes().await.map_err(|error| format!("follow the FleetDesignation: {error}"))?;
         loop {
             // Read after following, so a designation made in between is not missed.
             if let Ok(roles) = self.roles_or_wait(namespace).await? {

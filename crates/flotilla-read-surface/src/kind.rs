@@ -415,7 +415,13 @@ impl<R: Resource> KindReads<R> {
         }
     }
 
-    async fn admit(&self, namespace: &str, meta: &InputMeta, version: Option<u64>, spec: &R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+    async fn admit(
+        &self,
+        namespace: &str,
+        meta: &InputMeta,
+        version: Option<u64>,
+        spec: &R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
         if is_builtin::<R>(&meta.name) {
             return Err(ResourceError::invalid(format!(
                 "{} `{}` is built in and read-only; declare a variant under a new name",
@@ -445,7 +451,7 @@ impl<R: Resource> KindReads<R> {
         self.write(namespace, meta, version, spec).await
     }
 
-    /// Writes record `meta.name` at this home, admitted as [`Self::apply`] admits it; a conflict
+    /// Writes this home's record `meta.name`, admitted as [`Self::apply`] admits it; a conflict
     /// when this home already holds one.
     pub async fn create(&self, namespace: &str, meta: &InputMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
         self.refuse_write_elsewhere(namespace)?;
@@ -455,13 +461,9 @@ impl<R: Resource> KindReads<R> {
         if R::REPLICATION_CLASS == ReplicationClass::Definitions {
             return self.admit(namespace, meta, None, &spec).await;
         }
-        match self.not_held_here(namespace, &meta.name, "write").await? {
-            ResourceError::NotFound { .. } => {
-                R::validate_spec(meta, &spec)?;
-                self.write(namespace, meta, None, &spec).await
-            }
-            held_elsewhere => Err(held_elsewhere),
-        }
+        // Another home's copy of the name does not stop this home writing its own.
+        R::validate_spec(meta, &spec)?;
+        self.write(namespace, meta, None, &spec).await
     }
 
     /// Writes `spec` over this home's record `meta.name` while it is still at `resource_version`:
@@ -764,6 +766,19 @@ impl<R: Resource> KindListed<R> for KindReads<R> {
         namespace: &str,
     ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>, ResourceError> {
         KindReads::watch(self, namespace).await
+    }
+
+    async fn watch_caught(
+        &self,
+        namespace: &str,
+    ) -> Result<
+        (
+            futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>,
+            flotilla_store::kind_ports::CatchUp,
+        ),
+        ResourceError,
+    > {
+        KindReads::watch_caught(self, namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {

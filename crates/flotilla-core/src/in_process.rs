@@ -781,6 +781,8 @@ pub struct InProcessDaemon {
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
+    /// The crew commands running, which a stop waits for: each writes this daemon's store.
+    crew_commands: tokio_util::task::TaskTracker,
     repos: Arc<RwLock<HashMap<flotilla_protocol::RepoIdentity, RepoState>>>,
     repo_order: RwLock<Vec<flotilla_protocol::RepoIdentity>>,
     event_source: Arc<BroadcastEventSink>,
@@ -1627,6 +1629,7 @@ impl InProcessDaemon {
             hosts,
             change_request_observer,
             issue_observer,
+            crew_commands: tokio_util::task::TaskTracker::new(),
             resource_reads,
             attentions,
             discovered_checkouts: discovered_checkouts.clone(),
@@ -2386,6 +2389,15 @@ impl InProcessDaemon {
 
     pub fn agent_state_store(&self) -> &flotilla_agent::SharedAgentStateStore {
         &self.agent_state_store
+    }
+
+    /// Stops this daemon's own work as its process stops: the forge observers' refreshes end and
+    /// the crew commands running finish, for each writes this daemon's store.
+    pub async fn stop(&self) {
+        self.change_request_observer.stop().await;
+        self.issue_observer.stop().await;
+        self.crew_commands.close();
+        self.crew_commands.wait().await;
     }
 
     pub async fn set_daemon_socket_path(&self, path: PathBuf) {
@@ -5765,7 +5777,7 @@ impl InProcessDaemon {
         dispatching_principal_ref: Option<PrincipalRef>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
-        tokio::spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, async move {
+        self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, async move {
             let description = command.description().to_string();
             if let Err(message) = Box::pin(daemon.execute_crew_action(id, &command, &caller, &dispatching_principal_ref)).await {
                 let identity = daemon.start_context_free_command(id, description);

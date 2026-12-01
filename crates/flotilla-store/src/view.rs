@@ -19,9 +19,14 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{kind_ports::KindListed, QueryIndex, ResourceKind, StoreQuery};
+use crate::{
+    kind_ports::{CatchUp, KindListed},
+    QueryIndex, ResourceKind, StoreQuery,
+};
 
 type Events<T> = BoxStream<'static, Result<ReadWatchEvent<T>, ResourceError>>;
+/// The caller a view's worker reads its source as.
+const VIEW_WORKER: &str = "watch view";
 const VIEW_RESTART_BACKOFF: Duration = Duration::from_millis(100);
 
 /// A snapshot and its race-free watch handoff. Replica collections have no
@@ -39,19 +44,28 @@ pub trait ViewSource<T: Resource>: Send + Sync {
 pub struct ListedViewSource<T: Resource> {
     records: Arc<dyn KindListed<T>>,
     namespace: String,
+    /// The catch-up of the watch last handed out.
+    catch_up: std::sync::Mutex<Option<CatchUp>>,
 }
 impl<T: Resource> ListedViewSource<T> {
     pub fn new(records: Arc<dyn KindListed<T>>, namespace: &str) -> Self {
-        Self { records, namespace: namespace.into() }
+        Self { records, namespace: namespace.into(), catch_up: std::sync::Mutex::new(None) }
     }
 }
 #[async_trait]
 impl<T: Resource> ViewSource<T> for ListedViewSource<T> {
     async fn list_and_watch(&self) -> Result<(ReadResourceList<T>, Events<T>), ResourceError> {
         // Followed before the records are read: a change between the two is in both.
-        let events = self.records.watch(&self.namespace).await?;
+        let (events, catch_up) = self.records.watch_caught(&self.namespace).await?;
         let items = self.records.listed(&self.namespace).await?;
+        *self.catch_up.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(catch_up);
         Ok((ReadResourceList { items }, events))
+    }
+    async fn catch_up(&self) {
+        let catch_up = self.catch_up.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(catch_up) = catch_up {
+            catch_up().await;
+        }
     }
 }
 
@@ -488,7 +502,7 @@ impl<T: Resource> WatchView<T> {
         let worker_keys = keys.clone();
         let (local_keys, _) = tokio::sync::broadcast::channel(1024);
         let worker_local_keys = local_keys.clone();
-        let task = tokio::spawn(async move {
+        let task = tokio::spawn(crate::load_metrics::attributed(crate::load_metrics::caller(VIEW_WORKER), async move {
             let mut warnings = RecoveryWarnings::default();
             loop {
                 tokio::select! {
@@ -501,9 +515,31 @@ impl<T: Resource> WatchView<T> {
                     }
                     request = flush_rx.recv() => {
                         let Some(request) = request else { break };
-                        source.catch_up().await;
                         let mut changed = false;
-                        while let Some(event) = events.next().now_or_never() {
+                        let mut recovered_early = false;
+                        // A source may queue its changes only as its watch is read: read it while
+                        // the source catches up.
+                        let caught_up = source.catch_up();
+                        tokio::pin!(caught_up);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = &mut caught_up => break,
+                                event = events.next() => {
+                                    let local = event.as_ref().and_then(|event| event.as_ref().ok()).is_some_and(event_is_local);
+                                    let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
+                                    let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
+                                    if recovered || local { let _ = worker_local_keys.send(if recovered { None } else { key.clone() }); }
+                                    let _ = worker_keys.send(if recovered { None } else { key });
+                                    changed = true;
+                                    if recovered {
+                                        recovered_early = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        while let Some(event) = (!recovered_early).then(|| events.next().now_or_never()).flatten() {
                             let local = event.as_ref().and_then(|event| event.as_ref().ok()).is_some_and(event_is_local);
                             let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                             let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
@@ -522,7 +558,7 @@ impl<T: Resource> WatchView<T> {
                 }
                 tx.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
-        });
+        }));
         Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys, local_keys })
     }
     /// Drain queued events before reading, stopping at a fresh resync snapshot,

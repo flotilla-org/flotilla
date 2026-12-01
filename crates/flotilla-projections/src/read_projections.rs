@@ -2482,12 +2482,8 @@ mod message_health_tests {
     // and clears the warning when that host's durable condition clears.
     #[tokio::test]
     async fn explanation_names_message_controller_exhaustion_and_recovery() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let hosts = backend.using::<ResourceHost>("flotilla");
-        let host = hosts
-            .create(&flotilla_resources::InputMeta::builder().name("feta".into()).build(), &flotilla_resources::HostSpec::default())
-            .await
-            .unwrap();
+        let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi-root");
+        let hosts = engine.listed::<ResourceHost>();
         let status = ResourceHostStatus {
             conditions: vec![flotilla_resources::HostCondition::builder()
                 .condition_type("Controller/Message")
@@ -2499,33 +2495,31 @@ mod message_health_tests {
                 .build()],
             ..Default::default()
         };
-        let host = hosts.update_status("feta", &host.metadata.resource_version, &status).await.unwrap();
-        assert!(message_controller_warnings(&backend, "flotilla", ["other-host".into()].into()).await.unwrap().is_empty());
-        let warnings = message_controller_warnings(&backend, "flotilla", ["feta".into()].into()).await.unwrap();
+        engine.put_host_at_its_home("feta", &flotilla_resources::HostSpec::default(), Some(&status)).await;
+        assert!(message_controller_warnings(&*hosts, "flotilla", ["other-host".into()].into()).await.unwrap().is_empty());
+        let warnings = message_controller_warnings(&*hosts, "flotilla", ["feta".into()].into()).await.unwrap();
         assert_eq!(warnings, ["host feta: Controller/Message (RestartBudgetExhausted): Message controller stopped after 10 failures"]);
-        hosts.update_status("feta", &host.metadata.resource_version, &ResourceHostStatus::default()).await.unwrap();
-        assert!(message_controller_warnings(&backend, "flotilla", ["feta".into()].into()).await.unwrap().is_empty());
+        engine.put_host_at_its_home("feta", &flotilla_resources::HostSpec::default(), Some(&ResourceHostStatus::default())).await;
+        assert!(message_controller_warnings(&*hosts, "flotilla", ["feta".into()].into()).await.unwrap().is_empty());
     }
 }
 
 #[cfg(test)]
 mod access_delivery_tests {
     use super::*;
-    use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta, CONVOY_LABEL};
+    use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta};
 
     // Behaviour: a delivery whose place's Environment does not read shows the read's error, not
     // "no connection".
     #[tokio::test]
     async fn an_unreadable_environment_shows_why_its_connection_is_unknown() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        backend
-            .using::<AccessDelivery>("flotilla")
+        let engine = flotilla_provisioning_testkit::EngineReads::open("home");
+        let deliveries = engine.listed::<AccessDelivery>();
+        deliveries
             .create(
-                &InputMeta::builder()
-                    .name("access-1".into())
-                    .labels(BTreeMap::from([(CONVOY_LABEL.to_owned(), "convoy-a".to_owned())]))
-                    .build(),
-                &AccessDeliverySpec {
+                "flotilla",
+                &InputMeta::builder().name("access-1".into()).build(),
+                AccessDeliverySpec {
                     access: "flotilla/convoy-a/work/coder".into(),
                     place: "env-work".into(),
                     harness: "claude-code".into(),
@@ -2536,15 +2530,15 @@ mod access_delivery_tests {
             )
             .await
             .expect("delivered");
-        let engine = flotilla_provisioning_testkit::EngineFixture::at("home");
+        let lifecycles = engine.lifecycle();
 
-        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
-        assert_eq!((&deliveries[0].agent_connection, &deliveries[0].agent_connection_error), (&None, &None), "{deliveries:?}");
+        let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        assert_eq!((&found[0].agent_connection, &found[0].agent_connection_error), (&None, &None), "{found:?}");
 
-        engine.environments.poison();
-        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
-        let error = deliveries[0].agent_connection_error.as_deref().expect("the read's error");
+        engine.engine.environments.poison();
+        let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        let error = found[0].agent_connection_error.as_deref().expect("the read's error");
         assert!(error.starts_with("read environment env-work: "), "{error}");
-        assert_eq!(deliveries[0].agent_connection, None);
+        assert_eq!(found[0].agent_connection, None);
     }
 }

@@ -9,9 +9,8 @@ use flotilla_engine_messages::{
     sweep::OpenMessages,
     MessagePrimitives, RequestAnswer,
 };
-use flotilla_engine_messages_testkit::Served;
 use flotilla_inbox::InboxBackend;
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
 use flotilla_schema::{Frozen, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -24,6 +23,11 @@ use flotilla_state_machines::{
     Transport,
 };
 
+#[path = "common/served.rs"]
+mod served;
+
+use served::Served;
+
 const NAMESPACE: &str = "flotilla";
 const HOME: &str = "home-a";
 
@@ -32,33 +36,33 @@ async fn primitives(dir: &tempfile::TempDir) -> Served<MessagePrimitives> {
 }
 
 async fn primitives_on(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resources::Clock>) -> Served<MessagePrimitives> {
-    let home = EngineBackend::open(HOME);
-    let backend = home.backend.clone();
-    backend
-        .clone()
-        .using::<Project>(NAMESPACE)
+    let home = EngineReads::open(HOME);
+    let resources = home.reads.clone();
+    resources
+        .keyed::<Project>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name("fleet".to_string()).build(),
-            &ProjectSpec::builder()
-                .display_name("Fleet".to_string())
-                .default_workflow_ref("w".to_string())
-                .repositories(Vec::new())
-                .build(),
+            ProjectSpec::builder().display_name("Fleet".to_string()).default_workflow_ref("w".to_string()).repositories(Vec::new()).build(),
         )
         .await
         .expect("fleet project");
-    backend
-        .definitions::<FleetDesignation>(NAMESPACE)
+    resources
+        .keyed::<FleetDesignation>()
         .create(
+            NAMESPACE,
             &InputMeta::builder().name(FLEET_DESIGNATION_NAME.to_string()).build(),
-            &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("designation");
     let service = Arc::new(
         Service::open(&dir.path().join("decided.sqlite"), HOME, flotilla_engine_store::registry().expect("registry")).expect("store"),
     );
-    Served::holding(MessagePrimitives::open(HOME, service, backend, clock).expect("primitives"), home)
+    Served::holding(
+        MessagePrimitives::open(HOME, service, flotilla_engine_messages_testkit::message_kinds(&resources), clock).expect("primitives"),
+        home,
+    )
 }
 
 /// A request for an inspection, from the teardown role to `host`'s inspector.
@@ -108,8 +112,7 @@ async fn a_request_to_an_unbound_inspector_fails() {
     let primitives = primitives(&dir).await;
     let message = primitives.inbox().enqueue(inspection(&primitives, "home-b").await).await.expect("enqueued");
     let mut open = OpenMessages::default();
-    tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    let later = now();
+    let later = Timestamp(now().0 + 1_000_000);
     let report = primitives.sweep(NAMESPACE, later, &mut open).await.expect("sweep");
     assert_eq!(report.undeliverable, 1);
     assert!(matches!(primitives.request_answer(&message).await.expect("answer"), RequestAnswer::Dropped { .. }));

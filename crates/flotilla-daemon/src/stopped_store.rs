@@ -76,7 +76,6 @@ impl StoppedStore {
             copied,
             discovery,
             host_name,
-            flotilla_store_memory::engine_home_backend(),
             Arc::new(flotilla_resources::SystemClock),
             Arc::new(HostPeerOverlay::default()),
             decided::opener(&copied_state),

@@ -11,6 +11,9 @@ use flotilla_resources::{InputMeta, ObjectMeta, ReadResourceObject, ReadWatchEve
 
 use crate::StoreQuery;
 
+/// Has a watch read every change committed so far; resolves once it has, or once the watch ends.
+pub type CatchUp = std::sync::Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
 /// One kind's records read and written by name.
 #[async_trait::async_trait]
 pub trait KindKeyed<R: Resource>: Send + Sync {
@@ -57,7 +60,12 @@ pub trait KindKeyed<R: Resource>: Send + Sync {
     /// `patch` applied to this home's record `name`'s status by its port, in the port's own order
     /// of writes; whether it wrote. `None` when the port keeps no such order, and the status is
     /// read and written back instead.
-    async fn port_patch_status(&self, namespace: &str, name: &str, patch: &PatchStatus<'_, R::Status>) -> Option<Result<bool, ResourceError>>;
+    async fn port_patch_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        patch: &PatchStatus<'_, R::Status>,
+    ) -> Option<Result<bool, ResourceError>>;
 
     /// Deletes this home's record `name`, returning it as it read.
     async fn delete(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError>;
@@ -84,6 +92,13 @@ pub trait KindListed<R: Resource>: KindKeyed<R> {
 
     /// Each change to the records [`Self::listed`] reads, from now.
     async fn watch(&self, namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, ResourceError>;
+
+    /// [`Self::watch`], with a [`CatchUp`] that has it read every change committed before the call
+    /// into its queued events. The catch-up resolves only while the watch is being read.
+    async fn watch_caught(
+        &self,
+        namespace: &str,
+    ) -> Result<(BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, CatchUp), ResourceError>;
 
     /// The reads `query` selects, through the port's index where its keys cover the query.
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
@@ -126,12 +141,7 @@ impl ApplyMeta {
 
     /// `meta`'s name, labels and annotations.
     pub fn of(meta: &InputMeta) -> Self {
-        Self {
-            name: meta.name.clone(),
-            namespace: None,
-            labels: Some(meta.labels.clone()),
-            annotations: Some(meta.annotations.clone()),
-        }
+        Self { name: meta.name.clone(), namespace: None, labels: Some(meta.labels.clone()), annotations: Some(meta.annotations.clone()) }
     }
 
     pub fn for_create(&self) -> InputMeta {

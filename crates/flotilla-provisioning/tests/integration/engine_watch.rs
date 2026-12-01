@@ -7,11 +7,12 @@ use flotilla_provisioning::{
     engine::{kinds::EngineKinds, repositories::EngineRepositories, watch::EngineWatch},
     stored::placement::FulfilmentKindDefinition,
 };
+use flotilla_provisioning_testkit::serve;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, Repository, RepositorySpec};
 use flotilla_schema::Kind;
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{ensure_repository, ResourceBackend};
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::ensure_repository;
 use flotilla_store_testkit::PausedClock;
 use futures::FutureExt;
 
@@ -26,14 +27,15 @@ async fn a_watch_wakes_only_for_writes_of_its_kinds() {
     flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
     let clock = Arc::new(PausedClock::start()) as Arc<dyn Clock>;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend.install_engine_records(Arc::new(EngineKinds::open(Arc::clone(&service), Arc::clone(&clock)).expect("kinds")));
-    backend.install_engine_records(Arc::new(EngineRepositories::open(Arc::clone(&service), clock).expect("repositories")));
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    serve(&reads, Arc::new(EngineKinds::open(Arc::clone(&service), Arc::clone(&clock)).expect("kinds")));
+    serve(&reads, Arc::new(EngineRepositories::open(Arc::clone(&service), clock).expect("repositories")));
     let mut watch = EngineWatch::start(Arc::clone(&service), [<FulfilmentKindDefinition as Kind>::CODE]).expect("watch");
 
     // A repository is no kind the watch follows: its commit wakes nothing.
     let spec = RepositorySpec::remote("https://github.com/example/app").expect("spec");
-    ensure_repository(&backend.using::<Repository>(NS), &spec.key(), &spec).await.expect("ensure");
+    ensure_repository(&*reads.keyed::<Repository>(), NS, &spec.key(), &spec).await.expect("ensure");
     assert!(watch.woken().now_or_never().is_none(), "a commit of another kind woke the watch");
 
     // A fulfilment kind is: its commit wakes the watch, and the pass names it.
@@ -42,9 +44,9 @@ async fn a_watch_wakes_only_for_writes_of_its_kinds() {
         .pool("passthrough".into())
         .realisation(FulfilmentRealisation::HostDirect)
         .build();
-    backend
-        .using::<FulfilmentKind>(NS)
-        .create(&InputMeta::builder().name("host-direct-kiwi".to_owned()).build(), &host_direct)
+    reads
+        .keyed::<FulfilmentKind>()
+        .create(NS, &InputMeta::builder().name("host-direct-kiwi".to_owned()).build(), host_direct)
         .await
         .expect("create");
     tokio::time::timeout(Duration::from_secs(10), watch.woken()).await.expect("the watch woke");

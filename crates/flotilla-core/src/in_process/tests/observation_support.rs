@@ -10,7 +10,6 @@ use flotilla_protocol::HostName;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::{Repository, RepositoryKey, RepositorySpec};
-use flotilla_store_memory::engine_home_backend;
 
 use super::support::test_meta;
 use crate::in_process::InProcessDaemon;
@@ -136,7 +135,6 @@ pub(super) async fn rest_admission_fixture(outcomes: [RestAdmissionReply; 2], lo
     use flotilla_github_providers::change_request::GitHubChangeRequest;
     let config = tempfile::tempdir().expect("tempdir");
     std::fs::write(config.path().join("daemon.toml"), "machine_id = \"rest-admission-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
     let responses = outcomes
         .into_iter()
         .enumerate()
@@ -144,15 +142,15 @@ pub(super) async fn rest_admission_fixture(outcomes: [RestAdmissionReply; 2], lo
         .collect();
     let calls = Arc::new(AtomicUsize::new(0));
     let runner = Arc::new(AdmissionRestRunner { responses, calls: Arc::clone(&calls) });
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(config.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let engine = super::test_engine(&daemon);
     daemon.set_provisioning_namespace("flotilla".into()).await;
     let mut keys = Vec::new();
@@ -160,7 +158,7 @@ pub(super) async fn rest_admission_fixture(outcomes: [RestAdmissionReply; 2], lo
         let scope = format!("team/repo{index}");
         let repository = RepositorySpec::remote(format!("https://github.com/{scope}")).expect("repository");
         let key = repository.key();
-        backend.using::<Repository>("flotilla").create(&test_meta(&key.to_string()), &repository).await.expect("repository");
+        resources.keyed::<Repository>().create("flotilla", &test_meta(&key.to_string()), repository.clone()).await.expect("repository");
         daemon.admission.repository_change_requests().write().await.insert(
             key.clone(),
             RepositoryChangeRequestProvider {

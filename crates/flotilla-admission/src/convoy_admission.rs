@@ -4851,18 +4851,18 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     });
     // Every kind is the engine's, its Convoy path over the same decided store.
     let engine = flotilla_engine_convoys_testkit::EngineHome::open("host");
-    let resource_backend = engine.backend().clone();
     let provisioning_namespace = Arc::new(std::sync::RwLock::new("flotilla".into()));
     let query_port: Arc<dyn ChangeRequestQueryPort> = Arc::new(FixtureQueries);
     let issue_query_port: Arc<dyn IssueQueryPort> = Arc::new(FixtureQueries);
-    let observation_source = Arc::new(ProviderChangeRequestObservationSource::new(resource_backend.clone(), query_port.clone()));
+    let observation_source = Arc::new(ProviderChangeRequestObservationSource::new(source_reads(&engine.engine), query_port.clone()));
     let repository_change_requests = Arc::new(RwLock::new(HashMap::new()));
     let brief_artifact_writer = Arc::new(RwLock::new(None));
     let admission_free_space_path = Arc::new(std::sync::RwLock::new(temp.path().to_path_buf()));
     let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
     let host_name = HostName::new("host");
     let admission = ConvoyAdmission::builder()
-        .backend(resource_backend.clone())
+        .kinds(crate::test_support::kinds_of(&engine.engine))
+        .home(NodeId::new(engine.engine.home()))
         .convoys(engine.convoys.path())
         .accounts(Arc::clone(&engine.engine.ports.accounts))
         .discovered_checkouts(DiscoveredCheckouts::default())
@@ -4883,21 +4883,34 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
         // The engine's readings, as composition installs them; none is held here.
         .lifecycle_reads(Arc::clone(crate::test_support::no_held_checkouts()))
         .build();
-    HandlerContractFixture { owner: admission, backend: resource_backend, namespace: provisioning_namespace, temp, engine }
+    HandlerContractFixture { owner: admission, namespace: provisioning_namespace, temp, engine }
+}
+
+/// What the change-request observation source reads, from `engine`'s surface.
+#[cfg(test)]
+fn source_reads(engine: &flotilla_provisioning_testkit::EngineReads) -> flotilla_observation::sources::ChangeRequestSourceReads {
+    flotilla_observation::sources::ChangeRequestSourceReads {
+        change_requests: engine.reads.listed(),
+        repositories: engine.reads.listed(),
+        convoys: engine.reads.listed(),
+        forges: engine.reads.listed(),
+        credentials: engine.reads.listed(),
+    }
 }
 
 /// Registers a ready host advertising one host-direct provider and the
 /// host-direct kind admission places onto it.
 #[cfg(test)]
-pub async fn register_host_direct_kind(backend: &ResourceBackend, host: &str) {
+pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::EngineReads, host: &str) {
     use flotilla_protocol::provider::{
         CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
     };
-    let hosts = backend.using::<ResourceHost>("flotilla");
+    let hosts = engine.keyed::<ResourceHost>();
     let created = hosts
         .create(
+            "flotilla",
             &InputMeta::builder().name(host.into()).build(),
-            &flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
+            flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
         )
         .await
         .expect("host");
@@ -4919,12 +4932,13 @@ pub async fn register_host_direct_kind(backend: &ResourceBackend, host: &str) {
         admission_free_space_floor_bytes: Some(0),
         ..Default::default()
     };
-    hosts.update_status(host, &created.metadata.resource_version, &status).await.expect("host status");
-    backend
-        .using::<FulfilmentKind>("flotilla")
+    hosts.set_status("flotilla", host, &created.metadata.resource_version, &status).await.expect("host status");
+    engine
+        .keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &InputMeta::builder().name(format!("host-direct-{host}")).build(),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host.into())
                 .pool("passthrough".into())
                 .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
@@ -4937,10 +4951,9 @@ pub async fn register_host_direct_kind(backend: &ResourceBackend, host: &str) {
 #[cfg(test)]
 pub struct HandlerContractFixture {
     pub owner: ConvoyAdmission,
-    pub backend: ResourceBackend,
     pub namespace: Arc<std::sync::RwLock<String>>,
     pub temp: tempfile::TempDir,
-    /// The engine serving `backend`, which keeps its decided store open.
+    /// The engine every kind is served from, which keeps its decided store open.
     pub engine: flotilla_engine_convoys_testkit::EngineHome,
 }
 
@@ -5069,7 +5082,7 @@ mod tests {
         }
     }
 
-    /// `work`'s output, its reads through the backend per kind (keyed, index and whole-kind reads
+    /// `work`'s output, its reads through the engine's ports per kind (keyed, index and whole-kind reads
     /// together) and the records those reads returned per kind, as the engine's ports count them.
     async fn engine_reads<T>(work: impl std::future::Future<Output = T>) -> (T, BTreeMap<String, u64>, BTreeMap<String, u64>) {
         let (output, counts) = flotilla_store::load_metrics::measure(work).await;
@@ -5077,7 +5090,7 @@ mod tests {
         (output, reads, returned)
     }
 
-    /// The reads through the backend per kind and the records they returned, from the engine's
+    /// The reads through the engine's ports per kind and the records they returned, from the engine's
     /// counts: a port's counts are under its kind's name with " port" after it.
     fn port_reads(counts: &flotilla_store::load_metrics::ReadCounts) -> (BTreeMap<String, u64>, BTreeMap<String, u64>) {
         let ports = || counts.iter().filter_map(|(kind, c)| kind.strip_suffix(" port").map(|kind| (kind.to_owned(), c)));
@@ -5105,15 +5118,16 @@ mod tests {
         let mut outcomes = Vec::new();
         for n in [0, 200] {
             let fixture = handler_contract_fixture().await;
-            flotilla_engine_messages_testkit::designate_fleet(&fixture.backend, "flotilla").await;
+            flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
             let mut keys = Vec::new();
             for name in ["first", "second"] {
                 let spec = RepositorySpec::remote(format!("https://github.com/acme/{name}")).unwrap();
                 keys.push(spec.key());
                 fixture
-                    .backend
-                    .using::<Repository>("flotilla")
-                    .create(&InputMeta::builder().name(spec.key().to_string()).build(), &spec)
+                    .engine
+                    .reads()
+                    .listed::<Repository>()
+                    .create("flotilla", &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
                     .await
                     .unwrap();
             }
@@ -5124,9 +5138,14 @@ mod tests {
                 .observing_authority("root".into())
                 .build();
             fixture
-                .backend
-                .using::<ResourceChangeRequest>("flotilla")
-                .create(&InputMeta::builder().name(cr_name(&record.service, &record.scope, record.number)).build(), &record)
+                .engine
+                .reads()
+                .listed::<ResourceChangeRequest>()
+                .create(
+                    "flotilla",
+                    &InputMeta::builder().name(cr_name(&record.service, &record.scope, record.number)).build(),
+                    record.clone(),
+                )
                 .await
                 .unwrap();
             for index in 0..n {
@@ -5162,15 +5181,17 @@ mod tests {
         let mut outcomes = Vec::new();
         for (reuse, n) in [(false, 2), (false, 200), (true, 2), (true, 200)] {
             let fixture = handler_contract_fixture().await;
-            flotilla_engine_messages_testkit::designate_fleet(&fixture.backend, "flotilla").await;
+            flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
             let writer = Arc::new(CapturedBriefs::default());
             *fixture.owner.brief_artifact_writer.write().await = Some(writer.clone());
             fixture
-                .backend
-                .definitions::<Project>("flotilla")
+                .engine
+                .reads()
+                .listed::<Project>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("project".into()).build(),
-                    &ProjectSpec::builder().display_name("Project".into()).build(),
+                    ProjectSpec::builder().display_name("Project".into()).build(),
                 )
                 .await
                 .unwrap();
@@ -5213,9 +5234,9 @@ mod tests {
                 if reuse {
                     let snapshot = fixture.owner.load_brief_definitions("flotilla", &spec, &workflow).await.unwrap();
                     let query = fixture.owner.brief_query("flotilla", "target", &spec, &workflow, &snapshot).await.unwrap().unwrap();
-                    let inventory = fixture.backend.query_declared::<ResourceConvoy>("flotilla", &query).await.unwrap().items;
+                    let inventory = fixture.engine.reads().listed::<ResourceConvoy>().query("flotilla", &query).await.unwrap();
                     // Incomplete prepared evidence must refuse, never fall back to native reads.
-                    let missing = flotilla_store::ViewSnapshot::default().into_backend();
+                    let missing = AdmissionKinds::of_snapshot(&flotilla_store::ViewSnapshot::default());
                     let error = fixture
                         .owner
                         .write_admission_briefs_from_inventory(
@@ -5271,17 +5292,19 @@ mod tests {
         use flotilla_resources::{HostSpec, HostStatus};
         for (captured, current) in [(100, 0), (0, 100)] {
             let fixture = handler_contract_fixture().await;
-            let counted = &fixture.backend;
+            let counted = fixture.engine.reads();
             let capacity =
                 |bytes| HostStatus { disk_free_bytes: Some(bytes), admission_free_space_floor_bytes: Some(20), ..Default::default() };
             // The host is written at its own home, as its daemon publishes it.
             fixture.engine.put_host_at_its_home("remote", &HostSpec::default(), Some(&capacity(captured))).await;
             fixture
-                .backend
-                .using::<FulfilmentKind>("flotilla")
+                .engine
+                .reads()
+                .listed::<FulfilmentKind>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("remote-policy".into()).build(),
-                    &FulfilmentKindSpec::builder()
+                    FulfilmentKindSpec::builder()
                         .host_ref("remote".into())
                         .pool("passthrough".into())
                         .realisation(FulfilmentRealisation::HostDirect)
@@ -5289,11 +5312,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let mut evidence = flotilla_store::RequestSnapshot::new(counted, "flotilla").unwrap();
-            evidence.copy::<ResourceHost>(counted).await.unwrap();
-            evidence.copy::<FulfilmentKind>(counted).await.unwrap();
+            let mut evidence = flotilla_store::RequestSnapshot::new(NodeId::new("host"), "flotilla");
+            evidence.copy::<ResourceHost>(&*counted.listed()).await.unwrap();
+            evidence.copy::<FulfilmentKind>(&*counted.listed()).await.unwrap();
             let admission = PreparedConvoyAdmission::builder()
-                .evidence(evidence.finish())
+                .evidence(AdmissionKinds::of_snapshot(&evidence.finish()))
                 .name("prepared".into())
                 .spec(ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build())
                 .workflow(WorkflowTemplateSpec::builder().build())
@@ -5321,18 +5344,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn placement_snapshot_kinds_are_never_candidates() {
         let fixture = handler_contract_fixture().await;
-        register_host_direct_kind(&fixture.backend, "host").await;
-        let kinds = fixture.backend.using::<FulfilmentKind>("flotilla");
-        let mut live = kinds.get("host-direct-host").await.unwrap();
+        register_host_direct_kind(&fixture.engine.engine, "host").await;
+        let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
+        let mut live = kinds.get("flotilla", "host-direct-host").await.unwrap();
         live.spec.grants = BTreeSet::from([flotilla_resources::FulfilmentGrant::network("host".into())]);
-        kinds.update(&InputMeta::from(&live.metadata), &live.metadata.resource_version, &live.spec).await.unwrap();
+        kinds.update("flotilla", &InputMeta::from(&live.metadata), &live.metadata.resource_version, live.spec.clone()).await.unwrap();
         let minimal = FulfilmentKindSpec::builder()
             .host_ref("host".into())
             .pool("passthrough".into())
             .realisation(FulfilmentRealisation::HostDirect)
             .build();
         let labelled = BTreeMap::from([(flotilla_resources::PREPARED_SNAPSHOT_LABEL.to_string(), "placement".to_string())]);
-        kinds.create(&InputMeta::builder().name("frozen-by-label".into()).labels(labelled).build(), &minimal).await.unwrap();
+        kinds
+            .create("flotilla", &InputMeta::builder().name("frozen-by-label".into()).labels(labelled).build(), minimal.clone())
+            .await
+            .unwrap();
         let workflow = WorkflowTemplateSpec::builder()
             .vessels(vec![VesselRequirement::builder()
                 .name("work".into())
@@ -5362,9 +5388,9 @@ mod tests {
             CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
         };
         let fixture = handler_contract_fixture().await;
-        register_host_direct_kind(&fixture.backend, "host").await;
-        let kinds = fixture.backend.using::<FulfilmentKind>("flotilla");
-        kinds.delete("host-direct-host").await.unwrap();
+        register_host_direct_kind(&fixture.engine.engine, "host").await;
+        let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
+        kinds.delete("flotilla", "host-direct-host").await.unwrap();
         let docker = FulfilmentKindSpec::builder()
             .host_ref("host".into())
             .pool("cleat".into())
@@ -5373,17 +5399,17 @@ mod tests {
                 image: Some(flotilla_resources::PlacementImageSource::Literal("ubuntu:24.04".into())),
             })
             .build();
-        kinds.create(&InputMeta::builder().name("docker-on-host".into()).build(), &docker).await.unwrap();
+        kinds.create("flotilla", &InputMeta::builder().name("docker-on-host".into()).build(), docker.clone()).await.unwrap();
         let workflow = WorkflowTemplateSpec::builder()
             .vessels(vec![VesselRequirement::builder()
                 .name("work".into())
                 .crew(vec![CrewSpec::builder().role("tool".into()).source(CrewSource::Tool { command: "true".into() }).build()])
                 .build()])
             .build();
-        let hosts = fixture.backend.using::<ResourceHost>("flotilla");
+        let hosts = fixture.engine.reads().listed::<ResourceHost>();
         let reason = "[docker_vessels] is not set in daemon.toml, so nothing bounds a Docker vessel's memory";
         for readiness in [ProviderReadiness::MissingTool { reason: reason.into() }, ProviderReadiness::Ready] {
-            let host = hosts.get("host").await.unwrap();
+            let host = hosts.get("flotilla", "host").await.unwrap();
             let mut status = host.status.clone().unwrap();
             let providers = vec![ProviderAdvertisement {
                 instance: "docker".into(),
@@ -5396,7 +5422,7 @@ mod tests {
                 },
             }];
             status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers));
-            hosts.update_status("host", &host.metadata.resource_version, &status).await.unwrap();
+            hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.unwrap();
             let placement = fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None).await;
             match readiness {
                 ProviderReadiness::Ready => {
@@ -5422,13 +5448,14 @@ mod tests {
             .build();
         Arc::get_mut(&mut fixture.owner.discovery).expect("fixture discovery").runner = Arc::new(runner);
         Arc::get_mut(&mut fixture.owner.discovery).expect("fixture discovery").observation_credentials = Default::default();
-        register_host_direct_kind(&fixture.backend, "host").await;
+        register_host_direct_kind(&fixture.engine.engine, "host").await;
         let repository = flotilla_resources::RepositorySpec::remote("https://github.com/example/public").expect("repository");
         let key = repository.key();
         fixture
-            .backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(key.to_string()).build(), &repository)
+            .engine
+            .reads()
+            .listed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository.clone())
             .await
             .expect("repository");
         let workflow = WorkflowTemplateSpec::builder()
@@ -5438,17 +5465,20 @@ mod tests {
                 .build()])
             .build();
         fixture
-            .backend
-            .definitions::<WorkflowTemplate>("flotilla")
-            .create(&InputMeta::builder().name("work".into()).build(), &workflow)
+            .engine
+            .reads()
+            .listed::<WorkflowTemplate>()
+            .create("flotilla", &InputMeta::builder().name("work".into()).build(), workflow.clone())
             .await
             .expect("workflow");
         fixture
-            .backend
-            .definitions::<Project>("flotilla")
+            .engine
+            .reads()
+            .listed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("public".into()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Public".into())
                     .default_workflow_ref("work".into())
                     .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder()
@@ -5469,7 +5499,7 @@ mod tests {
         assert!(error.contains("GitHub observation credential"), "{error}");
         assert!(error.contains("https://github.com"), "{error}");
         assert!(!error.contains("secret diagnostic"), "subprocess diagnostics must not leak");
-        assert!(fixture.backend.using::<ResourceConvoy>("flotilla").list().await.expect("convoys").items.is_empty());
+        assert!(fixture.engine.reads().listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty());
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
         assert!(fixture
             .owner
@@ -5487,14 +5517,15 @@ mod tests {
         let mut outcomes = Vec::new();
         for n in [0, 200] {
             let fixture = handler_contract_fixture().await;
-            flotilla_engine_messages_testkit::designate_fleet(&fixture.backend, "flotilla").await;
-            register_host_direct_kind(&fixture.backend, "host").await;
+            flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
+            register_host_direct_kind(&fixture.engine.engine, "host").await;
             let repository = RepositorySpec::remote("https://example.com/owner/repo").expect("remote identity");
             let key = repository.key();
             fixture
-                .backend
-                .using::<Repository>("flotilla")
-                .create(&InputMeta::builder().name(key.to_string()).build(), &repository)
+                .engine
+                .reads()
+                .listed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository.clone())
                 .await
                 .unwrap();
             let workflow = WorkflowTemplateSpec::builder()
@@ -5513,17 +5544,20 @@ mod tests {
                 )
                 .build();
             fixture
-                .backend
-                .definitions::<WorkflowTemplate>("flotilla")
-                .create(&InputMeta::builder().name("bounded".into()).build(), &workflow)
+                .engine
+                .reads()
+                .listed::<WorkflowTemplate>()
+                .create("flotilla", &InputMeta::builder().name("bounded".into()).build(), workflow.clone())
                 .await
                 .unwrap();
             fixture
-                .backend
-                .definitions::<Project>("flotilla")
+                .engine
+                .reads()
+                .listed::<Project>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("project".into()).build(),
-                    &ProjectSpec::builder()
+                    ProjectSpec::builder()
                         .display_name("Project".into())
                         .default_workflow_ref("bounded".into())
                         .repositories(vec![ProjectRepositorySpec::builder()
@@ -5597,7 +5631,6 @@ mod tests {
     }
 
     struct FakeQueryPort {
-        backend: ResourceBackend,
         tracker: Arc<dyn ChangeRequestTracker>,
         discoveries: AtomicUsize,
     }
@@ -5620,12 +5653,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn observed_change_request_uses_injected_repository_query() {
         let engine = flotilla_engine_convoys_testkit::EngineHome::open("host");
-        let backend = engine.backend().clone();
         let repository = RepositorySpec::remote("https://github.com/acme/repo").expect("repository");
         let key = repository.key();
-        backend
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(key.to_string()).build(), &repository)
+        engine
+            .reads()
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository.clone())
             .await
             .expect("repository declaration");
         let tracker = Arc::new(FakeChangeRequest::new());
@@ -5642,8 +5675,8 @@ mod tests {
                 },
             )])
             .await;
-        let port = Arc::new(FakeQueryPort { backend, tracker, discoveries: AtomicUsize::new(0) });
-        let source = ProviderChangeRequestObservationSource::new(port.backend.clone(), port.clone());
+        let port = Arc::new(FakeQueryPort { tracker, discoveries: AtomicUsize::new(0) });
+        let source = ProviderChangeRequestObservationSource::new(source_reads(&engine.engine), port.clone());
         let subject = ChangeRequestKey::new(
             "flotilla",
             flotilla_resources::address::stored_change_request_address("github.com", "acme/repo", 7, &[]).expect("address"),
@@ -5663,25 +5696,25 @@ mod tests {
         let legacy = tc.draw(hegel::generators::booleans());
         let other_instance = tc.draw(hegel::generators::booleans());
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
-            let backend = flotilla_provisioning_testkit::EngineBackend::open_in("host", "test");
-            let hosts = backend.using::<ResourceHost>("test");
+            let engine = flotilla_provisioning_testkit::EngineReads::open("host");
+            let hosts = engine.keyed::<ResourceHost>();
             let host = hosts
-                .create(&InputMeta::builder().name("host".into()).build(), &flotilla_resources::HostSpec::default())
+                .create("flotilla", &InputMeta::builder().name("host".into()).build(), flotilla_resources::HostSpec::default())
                 .await
                 .expect("host");
             let digest = format!("sha256:{}", "1".repeat(64));
             let inventory = if legacy { serde_json::json!([digest]) } else { serde_json::json!({"cache-a": [digest]}) };
             let mut status = flotilla_resources::HostStatus::default();
             status.capabilities.insert(flotilla_resources::IMAGE_DIGESTS_CAPABILITY.into(), inventory);
-            hosts.update_status("host", &host.metadata.resource_version, &status).await.expect("inventory");
-            let host = hosts.get("host").await.expect("host");
+            hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.expect("inventory");
+            let host = hosts.get("flotilla", "host").await.expect("host");
             let instance = if other_instance { "cache-b" } else { "cache-a" };
             let realisation = flotilla_resources::FulfilmentRealisation::DockerPerVessel {
                 image: Some(flotilla_resources::PlacementImageSource::Literal(digest)),
             };
             let cost = image_placement_cost(
-                &backend,
-                "test",
+                &*engine.keyed::<flotilla_resources::FleetDesignation>(),
+                "flotilla",
                 Some(&host),
                 Some(instance),
                 &realisation,
@@ -5708,10 +5741,13 @@ mod tests {
     async fn composed_image_cost_follows_the_identity_build() {
         use flotilla_provisioning_testkit::{image_build::ImageBuildFixture, Ending};
         use flotilla_resources::{ImageAcquisitionCost, ImageDelivery, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
-        let backend = flotilla_provisioning_testkit::EngineBackend::open_in("host", "test");
-        let hosts = backend.using::<ResourceHost>("test");
-        let host =
-            hosts.create(&InputMeta::builder().name("host".into()).build(), &flotilla_resources::HostSpec::default()).await.expect("host");
+        let engine = flotilla_provisioning_testkit::EngineReads::open("host");
+        let hosts = engine.keyed::<ResourceHost>();
+        let designations = engine.keyed::<flotilla_resources::FleetDesignation>();
+        let host = hosts
+            .create("flotilla", &InputMeta::builder().name("host".into()).build(), flotilla_resources::HostSpec::default())
+            .await
+            .expect("host");
         let local_id = format!("sha256:{}", "1".repeat(64));
         let mut status = flotilla_resources::HostStatus {
             description: Some(
@@ -5724,8 +5760,8 @@ mod tests {
             ..Default::default()
         };
         status.capabilities.insert(flotilla_resources::IMAGE_DIGESTS_CAPABILITY.into(), serde_json::json!({"cache": [local_id]}));
-        hosts.update_status("host", &host.metadata.resource_version, &status).await.expect("inventory");
-        let host = hosts.get("host").await.expect("host");
+        hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.expect("inventory");
+        let host = hosts.get("flotilla", "host").await.expect("host");
         let layers = vec![ImageLayerSpec::builder()
             .name("base".into())
             .version("1".into())
@@ -5740,11 +5776,11 @@ mod tests {
         let fixture = ImageBuildFixture::at("home");
         fixture.host("host", "amd64");
         let cost = |host: ResourceObject<ResourceHost>| {
-            let (backend, realisation, reads, identity) = (&backend, &realisation, fixture.reads.clone(), identity.clone());
+            let (designations, realisation, reads, identity) = (&designations, &realisation, fixture.reads.clone(), identity.clone());
             async move {
                 image_placement_cost(
-                    backend,
-                    "test",
+                    &**designations,
+                    "flotilla",
                     Some(&host),
                     Some("cache"),
                     realisation,
@@ -5769,8 +5805,8 @@ mod tests {
         fixture.finish(&name, Ending::Ready(&format!("registry.test/crew@{manifest}")));
         assert_eq!(cost(host.clone()).await.expect("cost"), ImageAcquisitionCost::RegistryPull);
         status.capabilities.insert(flotilla_resources::IMAGE_DIGESTS_CAPABILITY.into(), serde_json::json!({"cache": [local_id, manifest]}));
-        hosts.update_status("host", &host.metadata.resource_version, &status).await.expect("pulled inventory");
-        let host = hosts.get("host").await.expect("host");
+        hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.expect("pulled inventory");
+        let host = hosts.get("flotilla", "host").await.expect("host");
         assert_eq!(cost(host.clone()).await.expect("cost"), ImageAcquisitionCost::Held);
         fixture.finish(&name, Ending::Lost(&manifest));
         assert_eq!(cost(host.clone()).await.expect("lost"), ImageAcquisitionCost::Build);
@@ -5988,11 +6024,13 @@ mod tests {
                     )
                     .await;
                 fixture
-                    .backend
-                    .using::<FulfilmentKind>("flotilla")
+                    .engine
+                    .reads()
+                    .listed::<FulfilmentKind>()
                     .create(
+                        "flotilla",
                         &InputMeta::builder().name(platform.into()).build(),
-                        &FulfilmentKindSpec::builder()
+                        FulfilmentKindSpec::builder()
                             .host_ref(platform.into())
                             .pool("passthrough".into())
                             .grants(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform(platform.to_string())]))
@@ -6030,7 +6068,7 @@ mod tests {
                 intent: &intent,
                 purpose: PlacementPurpose::Admission,
             };
-            let reads = fixture.owner.reads(fixture.backend.clone());
+            let reads = fixture.owner.reads(crate::test_support::kinds_of(&fixture.engine.engine));
             let (_, _, placements, _) = reads.decide_vessel_placements(&context, &mut workflow).await.unwrap();
             for platform in ["linux", "macos"] {
                 assert_eq!(placements[platform].1.provider_instance.as_deref(), Some(format!("{platform}-instance").as_str()));
