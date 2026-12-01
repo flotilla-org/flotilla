@@ -2289,6 +2289,8 @@ dependencies = [
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-session-log-testkit",
+ "serde_json",
 ]
 
 [[package]]
