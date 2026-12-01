@@ -1,26 +1,27 @@
 //! Render changed charters through the same role-template seam as first turns.
-#[cfg(test)]
-use flotilla_store_memory::InMemoryBackend;
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_agent::adapter::{
     append_convoy_work_context, build_convoy_crew_brief_with_options, CrewAssignment, CrewBriefMember, CrewBriefTemplateResolver,
 };
+use flotilla_messaging::ReceiverReads;
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_resources::{CrewSource, ResourceError, TerminalSessionSource, VESSEL_LABEL};
-use flotilla_store::ResourceBackend;
+use flotilla_store::CascadeSources;
 
 use flotilla_config::ConfigStore;
 
+/// Renders a changed charter with the crew's address book, read from `receivers` and `cascades`.
 pub struct LiveCharterBriefRenderer {
-    backend: ResourceBackend,
+    receivers: ReceiverReads,
+    cascades: CascadeSources,
     config: Arc<ConfigStore>,
 }
 
 impl LiveCharterBriefRenderer {
-    pub fn new(backend: ResourceBackend, config: Arc<ConfigStore>) -> Self {
-        Self { backend, config }
+    pub fn new(receivers: ReceiverReads, cascades: CascadeSources, config: Arc<ConfigStore>) -> Self {
+        Self { receivers, cascades, config }
     }
 }
 
@@ -85,7 +86,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
         append_convoy_work_context(&mut brief.content, convoy, &repositories, scopes, Some(&input.holder.spec.cwd));
         let address = flotilla_resources::crew_role_address(&input.project.metadata.name, &convoy.metadata.name, vessel, input.role);
-        let book = flotilla_messaging::crew_address_book(&self.backend, &context.namespace, &address).await?;
+        let book = flotilla_messaging::crew_address_book(&self.receivers, &self.cascades, &context.namespace, &address).await?;
         brief.content.push('\n');
         brief.content.push_str(&book.render());
         Ok(brief.content)
@@ -97,123 +98,90 @@ mod tests {
     use std::collections::BTreeMap;
 
     use flotilla_engine_messages::{view::body_text, EngineCharterNotices};
-    use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
+    use flotilla_engine_messages_testkit::designate_fleet;
     use flotilla_messaging::{reconcile_charter_notifications_with_receivers, MessageReceiverSnapshot};
+    use flotilla_resources::definition_provenance::{BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION};
     use flotilla_resources::{
-        Convoy, ConvoySpec, ConvoyStatus, CrewSpec, InputMeta, Project, ProjectSpec, RoleDefinition, Selector, TerminalBrief,
-        TerminalCrewContext, TerminalSession, TerminalSessionSpec, VesselRequirement, WorkflowSnapshot, CONVOY_LABEL, ROLE_LABEL,
+        ConvoySpec, ConvoyStatus, CrewSpec, InputMeta, Project, ProjectSpec, ReadResourceList, RoleDefinition, Selector, TerminalSession,
+        VesselRequirement, WorkflowSnapshot,
     };
+    use flotilla_store::kind_ports::ApplyMeta;
 
     use super::*;
+    use crate::engine_home::EngineHome;
 
     // Changing a charter re-renders its live role template, coalesces pending
     // revisions, and keeps the initial holder's brief and session untouched.
     #[tokio::test]
     async fn latest_charter_message_renders_the_live_role_template() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        designate_fleet(&backend, "flotilla").await;
-        let home = EngineMessagesHome::open("home", "flotilla", &backend);
-        let primitives = home.primitives();
+        let home = EngineHome::open("flotilla", "home");
+        designate_fleet(&home, "flotilla").await;
+        let primitives = home.messages().primitives();
         let config_dir = tempfile::tempdir().expect("config");
-        let renderer = LiveCharterBriefRenderer::new(backend.clone(), Arc::new(ConfigStore::with_base(config_dir.path())));
-        let projects = backend.definitions::<Project>("flotilla");
+        let renderer = LiveCharterBriefRenderer::new(
+            ReceiverReads { convoys: home.listed(), terminals: home.listed() },
+            CascadeSources { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
+            Arc::new(ConfigStore::with_base(config_dir.path())),
+        );
+        let projects = home.keyed::<Project>();
         projects
-            .create(&InputMeta::builder().name("root".into()).build(), &ProjectSpec::builder().display_name("root".into()).build())
+            .apply("flotilla", ApplyMeta::named("root"), ProjectSpec::builder().display_name("root".into()).build())
             .await
             .expect("project");
-        let convoy = backend
-            .using::<Convoy>("flotilla")
-            .create(
-                &InputMeta::builder().name("guide".into()).build(),
-                &ConvoySpec::builder().workflow_ref("standing".into()).project_ref("root".into()).role("guide".into()).build(),
-            )
-            .await
-            .expect("convoy");
         let agent = |role: &str| {
             CrewSpec::builder()
                 .role(role.into())
                 .source(CrewSource::Agent { selector: Selector::for_capability("coding"), prompt: None, brief_template: None })
                 .build()
         };
-        backend
-            .using::<Convoy>("flotilla")
-            .update_status(
-                "guide",
-                &convoy.metadata.resource_version,
-                &ConvoyStatus {
-                    workflow_snapshot: Some(WorkflowSnapshot {
-                        cascade: None,
-                        exit: None,
-                        turn_delivery: Default::default(),
-                        stall_nudges: Default::default(),
-                        supervision: None,
-                        vessels: vec![VesselRequirement::builder()
-                            .name("work".into())
-                            .crew(vec![
-                                CrewSpec::builder().role("watch".into()).source(CrewSource::Tool { command: "true".into() }).build(),
-                                agent("guide"),
-                                agent("checker"),
-                            ])
-                            .build()],
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("frozen launch plan");
-        let holder_spec = TerminalSessionSpec::builder()
-            .env_ref("env".into())
-            .role("guide".into())
-            .cwd("/workspace".into())
-            .pool("cleat".into())
-            .source(TerminalSessionSource::Agent {
-                selector: Selector::for_capability("coding"),
-                brief: TerminalBrief {
-                    path: "brief.md".into(),
-                    content: "frozen first turn".into(),
-                    artifact_digest: None,
-                    copies: Vec::new(),
-                },
-                context: Box::new(TerminalCrewContext {
-                    namespace: "flotilla".into(),
-                    convoy: "guide".into(),
-                    vessel_ref: "guide-work".into(),
-                }),
-            })
-            .build();
-        backend
-            .using::<TerminalSession>("flotilla")
-            .create(
-                &InputMeta::builder()
-                    .name("guide-terminal".into())
-                    .labels(BTreeMap::from([
-                        (CONVOY_LABEL.into(), "guide".into()),
-                        (VESSEL_LABEL.into(), "work".into()),
-                        (ROLE_LABEL.into(), "guide".into()),
-                    ]))
-                    .build(),
-                &holder_spec,
-            )
-            .await
-            .expect("holder");
+        let status = ConvoyStatus {
+            workflow_snapshot: Some(WorkflowSnapshot {
+                cascade: None,
+                exit: None,
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
+                vessels: vec![VesselRequirement::builder()
+                    .name("work".into())
+                    .crew(vec![
+                        CrewSpec::builder().role("watch".into()).source(CrewSource::Tool { command: "true".into() }).build(),
+                        agent("guide"),
+                        agent("checker"),
+                    ])
+                    .build()],
+            }),
+            ..Default::default()
+        };
+        let spec = ConvoySpec::builder().workflow_ref("standing".into()).project_ref("root".into()).role("guide".into()).build();
+        let launch = home.admit("guide", spec, status).await;
+        let vessel = home.vessel(&launch, "work", "env");
+        let holder = home.session(&vessel, "guide", "guide-terminal", "env");
+        let terminals = home.keyed::<TerminalSession>();
+        let holder_spec = terminals.get("flotilla", &holder).await.expect("holder").spec;
         let notices = EngineCharterNotices { primitives: Arc::clone(primitives), namespace: "flotilla".into() };
         for (revision, template) in [
             ("first", "Old {{ role }}"),
             ("second", "Newest {{ role }} {% for member in members %}{{ member.role }}={{ member.state }} {% endfor %}"),
         ] {
-            let project = projects.get("root").await.expect("project");
-            let mut meta = InputMeta::from(&project.metadata);
-            meta.annotations.insert("flotilla.work/charter-revision".into(), revision.into());
-            let mut spec = project.spec;
+            let mut spec = projects.get("flotilla", "root").await.expect("project").spec;
             spec.role_definitions.insert("guide".into(), RoleDefinition { brief_template: Some(template.into()), ..Default::default() });
-            projects.apply(&meta, &spec).await.expect("applied revision");
-            let receivers = MessageReceiverSnapshot::load(&backend, "flotilla").await.expect("receivers");
-            let listed = backend.including_replicas::<Project>("flotilla").list().await.expect("projects");
-            reconcile_charter_notifications_with_receivers(&notices, &renderer, &backend, &receivers, &listed)
+            // The charter's revision is the commit of the declaration project operations read it from.
+            let meta = InputMeta::builder()
+                .name("root".into())
+                .annotations(BTreeMap::from([
+                    (BOOTSTRAP_REPOSITORY_ANNOTATION.into(), "github.com/org/root".into()),
+                    (BOOTSTRAP_COMMIT_ANNOTATION.into(), revision.into()),
+                ]))
+                .build();
+            projects.apply("flotilla", ApplyMeta::of(&meta), spec).await.expect("applied revision");
+            let receivers = MessageReceiverSnapshot::load(&renderer.receivers, "flotilla").await.expect("receivers");
+            let listed = ReadResourceList { items: home.listed::<Project>().listed("flotilla").await.expect("projects") };
+            reconcile_charter_notifications_with_receivers(&notices, &renderer, &renderer.cascades, &receivers, &listed)
                 .await
                 .expect("render notification");
         }
-        let inbox = primitives.inbox_for("flotilla", "root/guide/work/guide").await.expect("the guide's inbox");
+        let address = flotilla_resources::crew_role_address("root", &launch, "work", "guide");
+        let inbox = primitives.inbox_for("flotilla", &address).await.expect("the guide's inbox");
         let pending: Vec<_> = primitives
             .open_in(&inbox)
             .expect("open messages")
@@ -227,6 +195,6 @@ mod tests {
         assert!(pending[0].contains("checker=latent"));
         assert!(pending[0].contains("charter@second"));
         assert!(!pending[0].contains("Old guide"));
-        assert_eq!(backend.using::<TerminalSession>("flotilla").get("guide-terminal").await.expect("holder").spec, holder_spec);
+        assert_eq!(terminals.get("flotilla", &holder).await.expect("holder").spec, holder_spec);
     }
 }

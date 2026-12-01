@@ -170,7 +170,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
     std::fs::create_dir_all(&repo_default_dir).expect("repo default dir");
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = LocalProvisioningProfile { repo_default_dir: repo_default_dir.display().to_string(), ..manual_profile(&host_id, false) };
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
 
     let provisioning = engine_startup(&daemon, NAMESPACE, &profile).await.expect("startup registration should succeed");
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("host heartbeat should succeed");
@@ -205,12 +205,12 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    backend
-        .clone()
-        .using::<WorkflowTemplate>(NAMESPACE)
+    surface
+        .keyed::<WorkflowTemplate>()
         .create(
+            NAMESPACE,
             &empty_meta("wf-a"),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .exit(flotilla_resources::ExitDeclaration::standard_table())
                 .inputs(Vec::new())
                 .vessels(vec![VesselRequirement::builder()
@@ -236,7 +236,14 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .await
         .expect("workflow template create should succeed");
     let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla.git").expect("repository spec");
-    flotilla_store_testkit::fixtures::project_on_repository(&backend, NAMESPACE, NAMESPACE, &repository_spec, "main").await;
+    flotilla_store_testkit::fixtures::project_on_repository(
+        (&*surface.keyed(), &*surface.keyed()),
+        NAMESPACE,
+        NAMESPACE,
+        &repository_spec,
+        "main",
+    )
+    .await;
     let mut rx = daemon.subscribe();
     let create_id = daemon
         .execute(
@@ -255,14 +262,14 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .await
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
-    let convoy_name = convoy_record_name(&backend, "convoy-a").await;
+    let convoy_name = convoy_record_name(&surface, "convoy-a").await;
     assert_eq!(created, created_launch(NAMESPACE, &convoy_name));
 
-    let convoys = backend.clone().using::<Convoy>(NAMESPACE);
+    let convoys = surface.listed::<Convoy>();
     let run_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if matches!(
-            convoys.get(&convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
+            convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
             Some(status)
                 if status.phase == ConvoyPhase::Active
                     && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Running)
@@ -270,17 +277,17 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
             break;
         }
         if tokio::time::Instant::now() >= run_deadline {
-            let convoy = convoys.get(&convoy_name).await.expect("convoy should exist");
-            let workspace = backend.clone().using::<Vessel>(NAMESPACE).list().await.expect("workspace list should succeed");
+            let convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("convoy should exist");
+            let workspace = surface.listed::<Vessel>().local(NAMESPACE).await.expect("workspace list should succeed");
             panic!("convoy did not reach running state: convoy={convoy:?} vessels={workspace:?}");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    let host = backend.clone().using::<Host>(NAMESPACE).get(&host_id).await.expect("host should exist after startup");
+    let host = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host should exist after startup");
     assert!(host.status.is_some(), "startup heartbeat should publish host status");
 
-    let workspaces = backend.clone().using::<Vessel>(NAMESPACE);
+    let workspaces = surface.listed::<Vessel>();
     // The work's vessel is its launch, named for it.
     let launch = daemon
         .lifecycle_reads()
@@ -294,7 +301,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
     let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut previous_idle_sample = None;
     loop {
-        let workspace = workspaces.get(&launch).await.expect("steady workspace should remain");
+        let workspace = workspaces.get(NAMESPACE, &launch).await.expect("steady workspace should remain");
         let sample = (workspace.metadata.resource_version, workspace.status.expect("steady workspace status").ready_at);
         if previous_idle_sample.as_ref() == Some(&sample) {
             break;
@@ -315,7 +322,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     if matches!(completion_action, CompletionAction::DeleteLive) {
         // A delete ends the convoy, never deletes it (#3108); what it held is released.
-        let holder = flotilla_resources::convoy::engine::checkout_holder(&convoys.get(&convoy_name).await.expect("convoy"))
+        let holder = flotilla_resources::convoy::engine::checkout_holder(&convoys.get(NAMESPACE, &convoy_name).await.expect("convoy"))
             .expect("held for its launch");
         let reads = daemon.lifecycle_reads();
         assert!(
@@ -344,7 +351,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         wait_until(|| {
             let convoys = convoys.clone();
             let convoy_name = convoy_name.clone();
-            let terminals = backend.using::<TerminalSession>(NAMESPACE);
+            let terminals = surface.listed::<TerminalSession>();
             let vessel_released = reads
                 .vessels()
                 .and_then(|vessels| vessels.get(&launch, None))
@@ -355,13 +362,13 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                 .is_ok_and(|held| !held.is_empty() && held.iter().all(|checkout| checkout.ended()));
             async move {
                 let abandoned = convoys
-                    .get(&convoy_name)
+                    .get(NAMESPACE, &convoy_name)
                     .await
                     .ok()
                     .and_then(|convoy| convoy.status)
                     .is_some_and(|status| status.phase == ConvoyPhase::Abandoned);
-                let sessions_stopped = terminals.list().await.is_ok_and(|list| {
-                    list.items.iter().all(|session| {
+                let sessions_stopped = terminals.local(NAMESPACE).await.is_ok_and(|list| {
+                    list.iter().all(|session| {
                         session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Stopped)
                     })
                 });
@@ -378,7 +385,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     let teardown_checkout_path = if matches!(completion_action, CompletionAction::Delete) {
         // The convoy's checkout, held for the launch its record names.
-        let convoy = convoys.get(&convoy_name).await.expect("convoy");
+        let convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("convoy");
         let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy).expect("held for its launch");
         let checkout = daemon
             .lifecycle_reads()
@@ -421,7 +428,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .await
         .expect("convoy completion command should succeed");
     if matches!(completion_action, CompletionAction::Delete) {
-        publish_merged_change_request(&backend, 884, "test-host").await;
+        publish_merged_change_request(&surface, 884, "test-host").await;
     }
 
     wait_until(|| {
@@ -429,7 +436,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         let convoy_name = convoy_name.clone();
         async move {
             matches!(
-                convoys.get(&convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
+                convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
                 Some(status)
                     if status.phase == ConvoyPhase::Landed
                         && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Complete)
@@ -451,7 +458,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                 .is_ok_and(|record| record.is_some_and(|record| record.ended()));
             async move {
                 convoys
-                    .get(&convoy_name)
+                    .get(NAMESPACE, &convoy_name)
                     .await
                     .ok()
                     .and_then(|convoy| convoy.status)
@@ -465,11 +472,11 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     if matches!(completion_action, CompletionAction::Delete) {
         wait_until(|| {
-            let terminals = backend.using::<TerminalSession>(NAMESPACE);
+            let terminals = surface.listed::<TerminalSession>();
             // Ended launches stay as history: each session's newest launch is released.
             async move {
-                terminals.list().await.is_ok_and(|list| {
-                    list.items.iter().all(|session| {
+                terminals.local(NAMESPACE).await.is_ok_and(|list| {
+                    list.iter().all(|session| {
                         session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Stopped)
                     })
                 })
@@ -497,11 +504,11 @@ async fn release_after_change_request(
     let CompletionAction::ChangeRequest { state, pushed, untracked, then, release } = completion else {
         panic!("a change request completion");
     };
-    let backend = daemon.resource_backend();
-    let convoys = backend.clone().using::<Convoy>(NAMESPACE);
+    let surface = daemon.resource_reads();
+    let convoys = surface.listed::<Convoy>();
     // The checkout is held for the convoy's launch, `<name>#<n>`, as the holder names it.
-    let holder =
-        flotilla_resources::convoy::engine::checkout_holder(&convoys.get(convoy_name).await.expect("convoy")).expect("held for its launch");
+    let holder = flotilla_resources::convoy::engine::checkout_holder(&convoys.get(NAMESPACE, convoy_name).await.expect("convoy"))
+        .expect("held for its launch");
     let reads = daemon.lifecycle_reads();
     let held = || reads.checkouts().and_then(|checkouts| checkouts.held(&holder)).expect("held checkouts");
     let checkout = held().into_iter().find(|checkout| !checkout.ended()).expect("convoy checkout should exist");
@@ -539,7 +546,7 @@ async fn release_after_change_request(
     record_successful_empty_branch_scan(daemon, convoy_name).await;
     let engine_path = daemon.convoy_engine_path();
     let engine = &engine_path;
-    let current = convoys.get(convoy_name).await.expect("convoy");
+    let current = convoys.get(NAMESPACE, convoy_name).await.expect("convoy");
     engine.verdict(&current, "template/decision-ledger", true, "operator", "ledger seen").await.expect("ledger kept");
     // The coder submits its PR, as `crew promise submit` does.
     let mut rx = daemon.subscribe();
@@ -566,13 +573,13 @@ async fn release_after_change_request(
         .await
         .expect("submit the PR");
     assert_eq!(wait_for_command_result(&mut rx, submit).await, CommandValue::Ok);
-    publish_change_request(&backend, 884, "test-host", state, &head).await;
+    publish_change_request(&surface, 884, "test-host", state, &head).await;
     if state == flotilla_resources::ObservedChangeRequestState::Closed {
         // The close rejects the submission, and the operator then retracts the promise.
         let pr_open_again = || {
             let convoys = convoys.clone();
             async move {
-                convoys.get(convoy_name).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
+                convoys.get(NAMESPACE, convoy_name).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
                     flotilla_resources::promises::owned(&status, "implement", "coder").iter().any(|promise| {
                         promise.id == "template/pr"
                             && promise.state == flotilla_resources::promises::PromiseState::Open
@@ -582,7 +589,7 @@ async fn release_after_change_request(
             }
         };
         wait_until_with_timeout(Duration::from_secs(20), pr_open_again).await;
-        let current = convoys.get(convoy_name).await.expect("convoy");
+        let current = convoys.get(NAMESPACE, convoy_name).await.expect("convoy");
         engine.verdict(&current, "template/pr", false, "operator", "closed unmerged; retraction accepted").await.expect("retract");
     }
 
@@ -592,7 +599,7 @@ async fn release_after_change_request(
             let convoys = convoys.clone();
             async move {
                 convoys
-                    .get(convoy_name)
+                    .get(NAMESPACE, convoy_name)
                     .await
                     .ok()
                     .and_then(|convoy| convoy.status)
@@ -620,10 +627,10 @@ async fn release_after_change_request(
             flotilla_protocol::WaitSubscriptionRequest { namespace: NAMESPACE.into(), leaves: vec![leaf], freshness_demand: None };
         daemon.subscribe_wait(waiter, request).await.expect("wait on the change request");
         daemon.unsubscribe_waits(waiter).await;
-        let records = backend.clone().using::<flotilla_resources::ChangeRequest>(NAMESPACE);
+        let records = surface.listed::<flotilla_resources::ChangeRequest>();
         let record = cr_name("github.com", "flotilla-org/flotilla", 884);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while tokio::time::Instant::now() < deadline && records.get(&record).await.is_ok() {
+        while tokio::time::Instant::now() < deadline && records.get(NAMESPACE, &record).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         drop(unreadable);
@@ -703,7 +710,7 @@ async fn release_after_change_request(
         // Archives are saved beside the clone a worktree is of, which may sit beside the
         // repositories' directory rather than in it.
         archives: saved_archives(repo_default_dir.parent().unwrap_or(repo_default_dir)),
-        convoy: convoys.get(convoy_name).await.ok().and_then(|convoy| convoy.status).map(|status| status.phase),
+        convoy: convoys.get(NAMESPACE, convoy_name).await.ok().and_then(|convoy| convoy.status).map(|status| status.phase),
         told,
         explained,
         still_told: told_about().await.len(),
@@ -752,7 +759,8 @@ fn saved_archives(root: &Path) -> usize {
 pub(super) async fn record_successful_empty_branch_scan(daemon: &InProcessDaemon, convoy: &str) {
     flotilla_store::note_convoy(
         &daemon.convoy_engine_path(),
-        &daemon.resource_backend().using::<Convoy>(NAMESPACE),
+        &*daemon.resource_reads().keyed::<Convoy>(),
+        NAMESPACE,
         convoy,
         &flotilla_resources::ConvoyStatusPatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
     )
@@ -768,17 +776,14 @@ pub(super) fn created_launch(project: &str, launch: &str) -> CommandValue {
     }
 }
 
-pub(super) async fn convoy_record_name(backend: &ResourceBackend, role: &str) -> String {
-    backend
-        .clone()
-        .using::<Convoy>(NAMESPACE)
-        .list_matching_labels(&BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), role.to_string())]))
+pub(super) async fn convoy_record_name(surface: &ResourceReads, role: &str) -> String {
+    surface
+        .listed::<Convoy>()
+        .newest_labelled(NAMESPACE, &BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), role.to_string())]))
         .await
         .expect("list convoy by role")
-        .items
-        .into_iter()
-        .next()
         .unwrap_or_else(|| panic!("convoy role {role}"))
+        .object
         .metadata
         .name
 }

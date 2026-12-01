@@ -214,7 +214,7 @@ impl ControllerRuntimeState {
     /// As [`Self::rust_build_jobs`], counting an SSH host's cores through
     /// `runner` (a vessel's agent, #3792) rather than its SSH runner.
     pub(super) async fn rust_build_jobs_through(&self, host_ref: &str, runner: Option<&dyn CommandRunner>) -> Result<usize, String> {
-        let host_spec = match self.daemon.resource_backend().using::<Host>(&self.namespace).get(host_ref).await {
+        let host_spec = match self.daemon.resource_reads().keyed::<Host>().get(&self.namespace, host_ref).await {
             Ok(host) => host.spec,
             Err(ResourceError::NotFound { .. }) if host_ref == self.local_host_ref => HostSpec::default(),
             Err(error) => return Err(format!("read build fulfilment setting for host {host_ref}: {error}")),

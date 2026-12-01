@@ -38,18 +38,18 @@ pub async fn apply_convoy_replica_feed(daemon: &InProcessDaemon, namespace: &str
 pub async fn seed_trusted_remote_convoy_project(daemon: &InProcessDaemon, namespace: &str) {
     let workflow = flotilla_resources::single_agent_workflow_spec();
 
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .using::<WorkflowTemplate>(namespace)
-        .create(&InputMeta::builder().name("remote-workflow".to_string()).build(), &workflow)
+    let reads = daemon.resource_reads();
+    reads
+        .keyed::<WorkflowTemplate>()
+        .create(namespace, &InputMeta::builder().name("remote-workflow".to_string()).build(), workflow)
         .await
         .expect("create workflow");
-    backend
-        .using::<Project>(namespace)
+    reads
+        .keyed::<Project>()
         .create(
+            namespace,
             &InputMeta::builder().name("flotilla".to_string()).build(),
-            &ProjectSpec::builder().display_name("Flotilla".to_string()).default_workflow_ref("remote-workflow".to_string()).build(),
+            ProjectSpec::builder().display_name("Flotilla".to_string()).default_workflow_ref("remote-workflow".to_string()).build(),
         )
         .await
         .expect("create project");

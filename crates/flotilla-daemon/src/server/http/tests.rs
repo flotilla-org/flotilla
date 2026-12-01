@@ -17,14 +17,14 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use flotilla_protocol::EnvironmentId;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{AccessDelivery, Clock, InputMeta, CONVOY_LABEL};
-use flotilla_store::ResourceBackend;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 use super::{
     login::{LOGIN_CODE_LIFETIME, SESSION_LIFETIME, SESSION_LIMIT},
-    table_tests::{delivery, engine_backend_in, EngineStore},
+    table_tests::{delivery, engine_reads_in, EngineStore},
     tcp::{TOKEN_DIRECTORY, TOKEN_FILE},
     CallerAuth, HttpRouter, ListenAddress, ListenerOrigin, LoginStore, TcpListener,
 };
@@ -47,12 +47,12 @@ impl Clock for ManualClock {
 
 /// One daemon incarnation's router: its own resource store, login store and clock.
 struct Incarnation {
-    backend: ResourceBackend,
+    reads: ResourceReads,
     clock: Arc<ManualClock>,
     logins: Arc<LoginStore>,
     origin: ListenerOrigin,
     router: Router,
-    /// The decided store an engine-served backend reads, when this incarnation opened one.
+    /// The decided store the engine-served surface reads, when this incarnation opened one.
     _store: Option<EngineStore>,
 }
 
@@ -61,23 +61,18 @@ impl Incarnation {
         Self::with_origin(ListenerOrigin::known(ORIGIN))
     }
 
-    /// Over the engine's home, as the daemon composes its backend (see `engine_backend`).
+    /// Over the engine's home, as the daemon composes its surface (see `engine_reads`).
     fn with_origin(origin: ListenerOrigin) -> Self {
-        let (backend, store) = engine_backend_in("flotilla");
-        Self { _store: Some(store), ..Self::over(backend, origin) }
+        let (reads, store) = engine_reads_in("flotilla");
+        Self { _store: Some(store), ..Self::over(reads, origin) }
     }
 
-    fn over(backend: ResourceBackend, origin: ListenerOrigin) -> Self {
+    fn over(reads: ResourceReads, origin: ListenerOrigin) -> Self {
         let clock = Arc::new(ManualClock(Mutex::new(DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z").expect("time").into())));
         let logins = Arc::new(LoginStore::new(clock.clone()));
-        let router = HttpRouter::builder()
-            .reads(super::reads_over(&backend))
-            .backend(backend.clone())
-            .logins(Arc::clone(&logins))
-            .tcp_origin(origin.clone())
-            .build()
-            .into_router();
-        Self { backend, clock, logins, origin, router, _store: None }
+        let router =
+            HttpRouter::builder().reads(reads.clone()).logins(Arc::clone(&logins)).tcp_origin(origin.clone()).build().into_router();
+        Self { reads, clock, logins, origin, router, _store: None }
     }
 
     /// The router as a listener serves it: the listener attaches the caller.
@@ -163,9 +158,9 @@ async fn hello_reports_build_identity_and_protocol_fingerprint() {
 async fn resource_api_serves_user_callers_with_its_existing_contract() {
     let daemon = Incarnation::new();
     daemon
-        .backend
-        .using::<AccessDelivery>("flotilla")
-        .create(&InputMeta::builder().name("listed".into()).build(), &delivery("demo"))
+        .reads
+        .keyed::<AccessDelivery>()
+        .create("flotilla", &InputMeta::builder().name("listed".into()).build(), delivery("demo"))
         .await
         .expect("seed delivery");
     let path = "/apis/flotilla.work/v1/namespaces/flotilla/accessdeliveries";
@@ -193,14 +188,14 @@ async fn resource_api_serves_user_callers_with_its_existing_contract() {
 #[tokio::test(start_paused = true)]
 async fn resource_watch_streams_newline_delimited_events() {
     let daemon = Incarnation::new();
-    let deliveries = daemon.backend.using::<AccessDelivery>("flotilla");
-    deliveries.create(&InputMeta::builder().name("before".into()).build(), &delivery("demo")).await.expect("seed delivery");
+    let deliveries = daemon.reads.keyed::<AccessDelivery>();
+    deliveries.create("flotilla", &InputMeta::builder().name("before".into()).build(), delivery("demo")).await.expect("seed delivery");
     let mut request = get("/apis/flotilla.work/v1/namespaces/flotilla/accessdeliveries?watch=true");
     request.extensions_mut().insert(CallerAuth::Socket(None));
     let response = daemon.router.clone().oneshot(request).await.expect("router");
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body().into_data_stream();
-    deliveries.create(&InputMeta::builder().name("after".into()).build(), &delivery("demo")).await.expect("watched delivery");
+    deliveries.create("flotilla", &InputMeta::builder().name("after".into()).build(), delivery("demo")).await.expect("watched delivery");
     let mut received = Vec::new();
     while !String::from_utf8_lossy(&received).contains("\"after\"") {
         let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), futures::StreamExt::next(&mut body))
@@ -230,11 +225,11 @@ async fn listed_version(daemon: &Incarnation, path: &str) -> String {
 #[tokio::test(start_paused = true)]
 async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
     let daemon = Incarnation::new();
-    let deliveries = daemon.backend.using::<AccessDelivery>("flotilla");
-    deliveries.create(&InputMeta::builder().name("before".into()).build(), &delivery("demo")).await.expect("seed delivery");
+    let deliveries = daemon.reads.keyed::<AccessDelivery>();
+    deliveries.create("flotilla", &InputMeta::builder().name("before".into()).build(), delivery("demo")).await.expect("seed delivery");
     let path = "/apis/flotilla.work/v1/namespaces/flotilla/accessdeliveries";
     let version = listed_version(&daemon, &format!("{path}/before?allProvenances=true")).await;
-    deliveries.create(&InputMeta::builder().name("after".into()).build(), &delivery("demo")).await.expect("delivery since");
+    deliveries.create("flotilla", &InputMeta::builder().name("after".into()).build(), delivery("demo")).await.expect("delivery since");
     let mut request = get(&format!("{path}?watch=true&resourceVersion={version}"));
     request.extensions_mut().insert(CallerAuth::Socket(None));
     let response = daemon.router.clone().oneshot(request).await.expect("router");
@@ -260,12 +255,12 @@ async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
 async fn resource_watch_resumes_from_a_listing_resource_version() {
     for replicas in ["", "&includeReplicas=true"] {
         let daemon = Incarnation::new();
-        let deliveries = daemon.backend.using::<AccessDelivery>("flotilla");
-        deliveries.create(&InputMeta::builder().name("before".into()).build(), &delivery("demo")).await.expect("seed delivery");
+        let deliveries = daemon.reads.keyed::<AccessDelivery>();
+        deliveries.create("flotilla", &InputMeta::builder().name("before".into()).build(), delivery("demo")).await.expect("seed delivery");
         let path = "/apis/flotilla.work/v1/namespaces/flotilla/accessdeliveries";
         let listing = if replicas.is_empty() { path.to_owned() } else { format!("{path}?includeReplicas=true") };
         let version = listed_version(&daemon, &listing).await;
-        deliveries.create(&InputMeta::builder().name("after".into()).build(), &delivery("demo")).await.expect("delivery since");
+        deliveries.create("flotilla", &InputMeta::builder().name("after".into()).build(), delivery("demo")).await.expect("delivery since");
         let mut request = get(&format!("{path}?watch=true&resourceVersion={version}{replicas}"));
         request.extensions_mut().insert(CallerAuth::Socket(None));
         let response = daemon.router.clone().oneshot(request).await.expect("router");
@@ -458,7 +453,7 @@ async fn session_cookie_over_a_unix_socket_is_ignored() {
 #[tokio::test]
 async fn resource_http_honors_declared_selectors() {
     let daemon = Incarnation::new();
-    let backend = daemon.backend.clone();
+    let reads = daemon.reads.clone();
     let request = |parameters: String| {
         let router = daemon.router.clone();
         async move {
@@ -474,9 +469,9 @@ async fn resource_http_honors_declared_selectors() {
     };
     // An AccessDelivery's one label is its convoy, read back from the record.
     for (name, label) in [("selected", "target"), ("excluded", "other"), ("punctuation()!", "a+b")] {
-        backend
-            .using::<AccessDelivery>("flotilla")
-            .create(&InputMeta::builder().name(name.to_owned()).build(), &delivery(label))
+        reads
+            .keyed::<AccessDelivery>()
+            .create("flotilla", &InputMeta::builder().name(name.to_owned()).build(), delivery(label))
             .await
             .unwrap();
     }
@@ -530,11 +525,11 @@ async fn engine_records_are_not_read_through_another_namespace() {
     use flotilla_resources::MessageRelation;
 
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", "flotilla");
-    let backend = home.backend().clone();
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+    let reads = home.reads().clone();
+    flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
     let spec = flotilla_engine_messages_testkit::intent("flotilla/reviewer", "flotilla/coder", MessageRelation::Peer, "a");
     home.messages.primitives().admit("to-coder", &spec).await.expect("admit");
-    let daemon = Incarnation::over(backend, ListenerOrigin::known(ORIGIN));
+    let daemon = Incarnation::over(reads, ListenerOrigin::known(ORIGIN));
     let items = |reply: Reply| {
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
         reply.json()["items"].as_array().expect("items").len()
@@ -553,11 +548,11 @@ async fn engine_served_kind_refuses_an_undeclared_query_field() {
     use flotilla_resources::MessageRelation;
 
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", "flotilla");
-    let backend = home.backend().clone();
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+    let reads = home.reads().clone();
+    flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
     let spec = flotilla_engine_messages_testkit::intent("flotilla/reviewer", "flotilla/coder", MessageRelation::Peer, "a");
     home.messages.primitives().admit("to-coder", &spec).await.expect("admit");
-    let daemon = Incarnation::over(backend, ListenerOrigin::known(ORIGIN));
+    let daemon = Incarnation::over(reads, ListenerOrigin::known(ORIGIN));
     let reply = daemon
         .call(CallerAuth::Socket(None), get("/apis/flotilla.work/v1/namespaces/flotilla/messages?fieldSelector=spec.unknown%3Dx"))
         .await;
@@ -574,8 +569,8 @@ async fn message_queries_answer_only_the_engine_messages_they_select() {
     use flotilla_store::MessageQuery;
 
     let engine = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", "flotilla");
-    let backend = engine.backend().clone();
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+    let reads = engine.reads().clone();
+    flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
     let home = &engine.messages;
     let intent =
         |sender: &str, receiver: &str, body: &str| flotilla_engine_messages_testkit::intent(sender, receiver, MessageRelation::Peer, body);
@@ -590,7 +585,7 @@ async fn message_queries_answer_only_the_engine_messages_they_select() {
     ] {
         primitives.admit(name, &spec).await.unwrap_or_else(|error| panic!("admit {name}: {error}"));
     }
-    let daemon = Incarnation::over(backend, ListenerOrigin::known(ORIGIN));
+    let daemon = Incarnation::over(reads, ListenerOrigin::known(ORIGIN));
     let names = |reply: Reply| {
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
         let mut names = reply.json()["items"]
@@ -974,11 +969,12 @@ fn rels(root: &serde_json::Value) -> Vec<&str> {
 async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME};
     daemon
-        .backend
-        .definitions::<flotilla_resources::Project>("flotilla")
+        .reads
+        .keyed::<flotilla_resources::Project>()
         .apply(
-            &InputMeta::builder().name("project-map".into()).build(),
-            &flotilla_resources::ProjectSpec::builder()
+            "flotilla",
+            flotilla_store::kind_ports::ApplyMeta::named("project-map"),
+            flotilla_resources::ProjectSpec::builder()
                 .display_name("project-map".into())
                 .default_workflow_ref("w".into())
                 .repositories(Vec::new())
@@ -987,11 +983,12 @@ async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
         .await
         .expect("charter project");
     daemon
-        .backend
-        .definitions::<FleetDesignation>("flotilla")
+        .reads
+        .keyed::<FleetDesignation>()
         .apply(
-            &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-            &FleetDesignationSpec { fleet: Some(fleet.into()), project: "project-map".into(), image_cache: None },
+            "flotilla",
+            flotilla_store::kind_ports::ApplyMeta::named(FLEET_DESIGNATION_NAME),
+            FleetDesignationSpec { fleet: Some(fleet.into()), project: "project-map".into(), image_cache: None },
         )
         .await
         .expect("designation");
@@ -1036,8 +1033,7 @@ async fn root_document_redirects_browsers_through_the_link_prefix() {
     assert_eq!(json.json()["link_prefix"], "https://flotilla.work/flotilla");
 
     let configured = HttpRouter::builder()
-        .reads(super::reads_over(&daemon.backend))
-        .backend(daemon.backend.clone())
+        .reads(daemon.reads.clone())
         .logins(Arc::clone(&daemon.logins))
         .link_prefix("https://pages.example/fleet/".into())
         .build()

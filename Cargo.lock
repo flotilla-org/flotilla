@@ -819,21 +819,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-channel"
-version = "0.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d85363c37faeca707aef026efa9f3b34d077bce547e48f770770625c6013679e"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
-
-[[package]]
 name = "crossterm"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1618,7 +1603,6 @@ dependencies = [
  "flotilla-provisioning",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-test-support",
  "flotilla-vcs",
  "hegeltest",
@@ -1702,7 +1686,6 @@ dependencies = [
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
@@ -2156,8 +2139,6 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-provisioning-testkit",
  "flotilla-resources",
- "flotilla-store",
- "flotilla-store-memory",
  "flotilla-test-support",
  "futures",
  "hegeltest",
@@ -2385,7 +2366,6 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-terminal",
  "flotilla-vcs",
@@ -2443,12 +2423,11 @@ dependencies = [
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",
  "flotilla-environment",
- "flotilla-protocol",
  "flotilla-provider-runtime",
+ "flotilla-provisioning-testkit",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
@@ -2519,11 +2498,11 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-schema-sqlite",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-terminal",
  "flotilla-tracing",
@@ -2631,7 +2610,6 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-terminal",
  "flotilla-test-support",
@@ -2727,7 +2705,6 @@ dependencies = [
  "flotilla-resources",
  "flotilla-schema-sqlite",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-transport",
  "futures",
  "reqwest 0.13.2",
@@ -2931,12 +2908,12 @@ dependencies = [
  "flotilla-messaging",
  "flotilla-protocol",
  "flotilla-provisioning",
+ "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "hegeltest",
  "rusqlite",
@@ -2975,6 +2952,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flotilla-address",
+ "flotilla-engine-convoys-testkit",
  "flotilla-engine-messages-testkit",
  "flotilla-engine-store",
  "flotilla-inbox",
@@ -2987,7 +2965,6 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-tracing",
  "flotilla-verbs",
@@ -3010,6 +2987,7 @@ dependencies = [
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
  "flotilla-quint-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
@@ -3439,8 +3417,6 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-resources",
- "flotilla-store",
- "flotilla-store-memory",
  "flotilla-test-support",
  "hegeltest",
  "reqwest 0.13.2",
@@ -3471,16 +3447,12 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
- "flotilla-store-testkit",
  "flotilla-tracing",
  "futures",
  "hegeltest",
  "serde",
- "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3504,6 +3476,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-change-request",
+ "flotilla-engine-convoys-testkit",
  "flotilla-fake-forge",
  "flotilla-forge-forgejo",
  "flotilla-forgejo-providers",
@@ -3511,10 +3484,11 @@ dependencies = [
  "flotilla-manifest",
  "flotilla-protocol",
  "flotilla-provider-runtime",
+ "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "futures",
  "hegeltest",
@@ -3553,11 +3527,11 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "futures",
  "serde_json",
@@ -3616,7 +3590,6 @@ dependencies = [
  "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-verbs",
  "futures",
@@ -3741,12 +3714,12 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning-testkit",
  "flotilla-quint-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
@@ -3776,12 +3749,12 @@ dependencies = [
  "flotilla-observation",
  "flotilla-protocol",
  "flotilla-provisioning",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
@@ -3988,8 +3961,6 @@ name = "flotilla-store"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
- "bon",
  "bytes",
  "chrono",
  "flotilla-address",
@@ -3997,67 +3968,20 @@ dependencies = [
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-hmac",
- "flotilla-build-features-logging",
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-schema",
- "flotilla-store-testkit",
  "flotilla-verbs",
  "futures",
  "hegeltest",
- "indexmap",
- "rstest",
- "rusqlite",
  "serde",
  "serde_json",
  "serde_path_to_error",
- "serde_yml",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-rusqlite",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "flotilla-store-memory"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bon",
- "bytes",
- "chrono",
- "flotilla-build-features",
- "flotilla-build-features-async",
- "flotilla-build-features-base",
- "flotilla-build-features-hmac",
- "flotilla-build-features-logging",
- "flotilla-build-features-os",
- "flotilla-build-features-tracing",
- "flotilla-build-features-types",
- "flotilla-protocol",
- "flotilla-resources",
- "flotilla-store",
- "flotilla-store-testkit",
- "futures",
- "hegeltest",
- "indexmap",
- "rstest",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_yml",
- "sha2",
- "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -4069,14 +3993,14 @@ dependencies = [
  "bon",
  "chrono",
  "flotilla-build-features-logging",
- "flotilla-kind-records-testkit",
  "flotilla-protocol",
+ "flotilla-provisioning",
+ "flotilla-provisioning-testkit",
+ "flotilla-read-surface",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-memory",
  "futures",
  "hegeltest",
- "rstest",
  "serde",
  "serde_json",
  "serde_yml",
@@ -4084,7 +4008,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -4245,8 +4168,6 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema-sqlite",
- "flotilla-store",
- "flotilla-store-memory",
  "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
@@ -7755,17 +7676,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "tokio-rusqlite"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302563ae4a2127f3d2c105f4f2f0bd7cae3609371755600ebc148e0ccd8510d6"
-dependencies = [
- "crossbeam-channel",
- "rusqlite",
- "tokio",
 ]
 
 [[package]]

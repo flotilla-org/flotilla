@@ -20,7 +20,7 @@ async fn turn_admission_returns_the_canonical_suppressed_message() {
     use flotilla_resources::Message;
 
     use crate::leaf_engine::{CrewTurnIntent, Party};
-    let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, surface, probe, held) = fixture(CrewWorkPhase::Working).await;
     probe.fail.store(false, Ordering::SeqCst);
     let request = CrewTurnIntent::builder()
         .namespace("flotilla".into())
@@ -37,7 +37,7 @@ async fn turn_admission_returns_the_canonical_suppressed_message() {
     let first = crew.deliver_turn(&request).await.expect("first admission");
     let coder = flotilla_resources::crew_role_address("flotilla", &held.launch, "work", "coder");
     held.messages().deliver_turn(&coder, &first.message.name, "session").await;
-    let before = held.convoy(&backend).await.status;
+    let before = held.convoy().await.status;
     let staging_calls = probe.calls.load(Ordering::SeqCst);
     let mut successor = request.clone();
     successor.source = "second".into();
@@ -46,9 +46,9 @@ async fn turn_admission_returns_the_canonical_suppressed_message() {
     assert!(first.new_turn);
     assert!(!suppressed.new_turn);
     assert_eq!(suppressed.message, first.message);
-    assert_eq!(held.convoy(&backend).await.status, before, "suppression must not reopen workflow state for an absent new turn");
+    assert_eq!(held.convoy().await.status, before, "suppression must not reopen workflow state for an absent new turn");
     assert_eq!(probe.calls.load(Ordering::SeqCst), staging_calls);
-    assert_eq!(backend.using::<Message>("flotilla").list().await.expect("inbox").items.len(), 1);
+    assert_eq!(surface.listed::<Message>().local("flotilla").await.expect("inbox").len(), 1);
 }
 
 // A queued follow-up continues workflow only after Message acceptance evidence;
@@ -56,9 +56,9 @@ async fn turn_admission_returns_the_canonical_suppressed_message() {
 #[tokio::test(start_paused = true)]
 async fn follow_up_reference_releases_from_message_evidence() {
     use flotilla_resources::Message;
-    let (crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
     crew.resume("flotilla", &held.launch, "continue after this turn", Some("work"), Some("coder")).await.unwrap();
-    let coder = || async { held.convoy(&backend).await.status.unwrap().crew_work["work"]["coder"].clone() };
+    let coder = || async { held.convoy().await.status.unwrap().crew_work["work"]["coder"].clone() };
     let pending = coder().await.pending_follow_up.unwrap();
     crew.reconcile_pending_supervisor_turns_once("flotilla").await.unwrap();
     assert_eq!(coder().await.pending_follow_up.as_ref(), Some(&pending));
@@ -69,7 +69,7 @@ async fn follow_up_reference_releases_from_message_evidence() {
     assert!(state.pending_follow_up.is_none());
     assert_eq!(state.resume_brief_id.as_deref(), Some(pending.name.as_str()));
     // The crew's current brief is the Message its resume names.
-    let messages = backend.using::<Message>("flotilla").list().await.unwrap().items;
+    let messages = surface.listed::<Message>().local("flotilla").await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!((messages[0].metadata.name.as_str(), messages[0].spec.body.as_str()), (pending.name.as_str(), "continue after this turn"));
 }
@@ -81,7 +81,7 @@ async fn read_by_one_turn(count: usize) -> (u64, u64) {
     use flotilla_resources::MessageRelation;
 
     use crate::leaf_engine::CrewTurnIntent;
-    let (crew, _backend, probe, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, _reads, probe, held) = fixture(CrewWorkPhase::Working).await;
     probe.fail.store(false, Ordering::SeqCst);
     let primitives = held.messages().primitives();
     let coder = flotilla_resources::convoy::engine::role_inbox(&held.receiver("work", "coder")).expect("the coder's inbox");
@@ -124,7 +124,7 @@ async fn a_turn_finds_what_it_supersedes_without_converting_open_messages() {
 async fn read_by_follow_ups(count: usize) -> (u64, u64) {
     use flotilla_messaging::Intent;
     use flotilla_resources::MessageRelation;
-    let (crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, _reads, _probe, held) = fixture(CrewWorkPhase::Working).await;
     let primitives = held.messages().primitives();
     let mut followed = Vec::new();
     for index in 0..count {
@@ -142,7 +142,7 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
         intent.principal = Some("operator".into());
         primitives.admit(&name, &intent).await.expect("admit the follow-up");
         held.messages().deliver_turn(&receiver, &name, "session").await;
-        let mut status = held.engine.view(&backend, &launch).await.status.unwrap_or_default();
+        let mut status = held.engine.view(&launch).await.status.unwrap_or_default();
         let coder = flotilla_resources::CrewWorkState::builder()
             .phase(CrewWorkPhase::Working)
             .pending_follow_up(ResourceRef::new("flotilla.work/v1", "Message", "flotilla", &name))
@@ -154,7 +154,7 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
     let (reconciled, reads) = flotilla_store::load_metrics::measure(crew.reconcile_pending_supervisor_turns_once("flotilla")).await;
     reconciled.expect("reconcile");
     for (launch, name) in &followed {
-        let coder = held.engine.view(&backend, launch).await.status.expect("status").crew_work["work"]["coder"].clone();
+        let coder = held.engine.view(launch).await.status.expect("status").crew_work["work"]["coder"].clone();
         assert!(coder.pending_follow_up.is_none(), "{launch}'s follow-up is consumed");
         assert_eq!(coder.resume_brief_id.as_deref(), Some(name.as_str()), "{launch}'s work continues from its follow-up");
     }
@@ -197,10 +197,10 @@ async fn remote_suppression_restores_workflow_before_replication() {
             Ok((ResourceRef::new("flotilla.work/v1", "Message", namespace, admitted.record), Some(admitted.home)))
         }
     }
-    let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
+    let (crew, surface, probe, held) = fixture(CrewWorkPhase::Done).await;
     probe.fail.store(false, Ordering::SeqCst);
     // The receiver home keeps its own Message store; it reads the same declarations.
-    let inbox = EngineMessagesHome::open_reading("remote", "flotilla", &backend, Arc::clone(held.engine.convoys.reads()));
+    let inbox = EngineMessagesHome::open_reading("remote", "flotilla", &surface, Arc::clone(held.engine.convoys().reads()));
     let mut existing = Intent::new(
         flotilla_engine_messages_testkit::party("system:turn-rules"),
         flotilla_resources::convoy::engine::role_inbox(&held.receiver("work", "coder")).expect("the coder's inbox"),
@@ -214,7 +214,7 @@ async fn remote_suppression_restores_workflow_before_replication() {
     let publisher = Arc::new(ReceiverPublisher(inbox));
     let publisher_port: Arc<dyn ResourceIntentPublisher> = publisher.clone();
     crew.set_resource_intent_publisher(Arc::downgrade(&publisher_port));
-    let before = held.convoy(&backend).await.status;
+    let before = held.convoy().await.status;
     let request = CrewTurnIntent::builder()
         .namespace("flotilla".into())
         .convoy(held.launch.clone())
@@ -230,7 +230,7 @@ async fn remote_suppression_restores_workflow_before_replication() {
     let admission = crew.deliver_turn(&request).await.unwrap();
     assert!(!admission.new_turn);
     assert_eq!(admission.message.name, "canonical");
-    assert_eq!(held.convoy(&backend).await.status, before);
+    assert_eq!(held.convoy().await.status, before);
     assert_eq!(publisher.0.views().await.unwrap().len(), 1);
     assert!(held.messages().views().await.unwrap().is_empty());
     // The sender awaits the message that answered for its turn, at the home that holds it.
@@ -267,14 +267,14 @@ async fn turn_admission_errors_restore_the_owned_activation() {
             Ok(())
         }
     }
-    let (crew, backend, probe, held) = fixture(CrewWorkPhase::Done).await;
+    let (crew, _reads, probe, held) = fixture(CrewWorkPhase::Done).await;
     probe.fail.store(false, Ordering::SeqCst);
     *crew.work_credential_reconciler.write().await = Some(Arc::new(AdmissionCollision {
         probe: probe.clone(),
         primitives: Arc::clone(held.messages().primitives()),
         receiver: held.receiver("work", "coder"),
     }));
-    let before = held.convoy(&backend).await.status;
+    let before = held.convoy().await.status;
     let request = CrewTurnIntent::builder()
         .namespace("flotilla".into())
         .convoy(held.launch.clone())
@@ -288,7 +288,7 @@ async fn turn_admission_errors_restore_the_owned_activation() {
     let error = crew.deliver_turn(&request).await.expect_err("durable admission fails");
     assert!(error.contains("different intent"), "{error}");
     assert!(probe.calls.load(Ordering::SeqCst) > 0, "exercise activation before admission");
-    assert_eq!(held.convoy(&backend).await.status, before, "after failed admission");
+    assert_eq!(held.convoy().await.status, before, "after failed admission");
     let records = held.messages().views().await.expect("receiver inbox");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].object.spec.body, "concurrent intent");
@@ -297,11 +297,12 @@ async fn turn_admission_errors_restore_the_owned_activation() {
 #[tokio::test(start_paused = true)]
 async fn resume_and_withdraw_wait_for_follow_up_replication() {
     for withdraw in [false, true] {
-        let (crew, backend, _, held) = fixture(CrewWorkPhase::Done).await;
-        let convoys = backend.using::<ResourceConvoy>("flotilla");
+        let (crew, surface, _, held) = fixture(CrewWorkPhase::Done).await;
+        let convoys = surface.keyed::<ResourceConvoy>();
         note_convoy(
             &held.engine.path(),
-            &convoys,
+            &*convoys,
+            "flotilla",
             &held.launch,
             &ConvoyStatusPatch::QueueMessageFollowUp {
                 vessel: "work".into(),
@@ -311,7 +312,7 @@ async fn resume_and_withdraw_wait_for_follow_up_replication() {
         )
         .await
         .expect("pending continuation");
-        let before = held.convoy(&backend).await.status;
+        let before = held.convoy().await.status;
         let error = if withdraw {
             crew.withdraw_pending_brief("flotilla", &held.launch).await.expect_err("withdraw awaits replication")
         } else {
@@ -327,19 +328,19 @@ async fn resume_and_withdraw_wait_for_follow_up_replication() {
             .expect_err("resume awaits replication")
         };
         assert!(error.contains("follow-up Message awaits replication"), "{error}");
-        assert_eq!(held.convoy(&backend).await.status, before, "unchanged workflow");
-        assert!(backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("inbox").items.is_empty());
+        assert_eq!(held.convoy().await.status, before, "unchanged workflow");
+        assert!(surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox").is_empty());
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
     for unconfirmed in [false, true] {
-        let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
+        let (crew, surface, probe, held) = fixture(CrewWorkPhase::Working).await;
         probe.fail.store(false, Ordering::SeqCst);
         // The session's home observes it freshly idle, holding a typed turn unconfirmed or not.
         let now = flotilla_resources::clock::now();
-        held.engine.engine.terminals.terminals.observations().update(&held.session, |observation| {
+        held.engine.fixture().terminals.terminals.observations().update(&held.session, |observation| {
             observation.attention = Some(flotilla_resources::TerminalAttention {
                 state: TerminalAttentionState::Idle,
                 as_of: now,
@@ -347,12 +348,12 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
             });
             observation.delivery_unconfirmed_since = unconfirmed.then_some(now);
         });
-        let sessions = backend.using::<ResourceTerminalSession>("flotilla");
-        let status = sessions.get("session").await.expect("freshly idle session").status;
+        let sessions = surface.keyed::<ResourceTerminalSession>();
+        let status = sessions.get("flotilla", "session").await.expect("freshly idle session").status;
         assert_eq!(status.as_ref().map(|status| status.phase), Some(ResourceTerminalSessionPhase::Running));
         crew.resume("flotilla", &held.launch, "next admitted brief", None, None).await.expect("admit at idle boundary");
-        assert_eq!(sessions.get("session").await.expect("unchanged receiver evidence").status, status);
-        let records = backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("inbox").items;
+        assert_eq!(sessions.get("flotilla", "session").await.expect("unchanged receiver evidence").status, status);
+        let records = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
         assert_eq!(records.len(), 1);
         assert!(records[0].status.as_ref().expect("admission status").resolved_receiver.is_none());
         assert_eq!(probe.calls.load(Ordering::SeqCst), 1, "workflow resumes but does not deliver");

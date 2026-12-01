@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{Relationship, RepositoryKey, SubjectKind};
 use flotilla_resources::{Convoy, ConvoyPhase, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject, ResourceProvenance};
+use flotilla_store::{kind_ports::KindListed, ListedViewSource};
 use futures::{stream::BoxStream, StreamExt};
 use tracing::warn;
 
@@ -33,7 +34,8 @@ impl Searched {
 /// Searches the branches of the convoys homed here as they and the change request records change,
 /// until the daemon stops.
 pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: String) {
-    let convoys = daemon.resource_backend().including_replicas::<Convoy>(&namespace);
+    let convoys = daemon.resource_reads().listed::<Convoy>();
+    let view = ListedViewSource::new(Arc::clone(&convoys), &namespace);
     // Subscribed before the convoys are listed, so a record written between the two is not missed.
     let mut records = match daemon.change_request_record_changes().await {
         Ok(changes) => Some(changes),
@@ -44,7 +46,7 @@ pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: S
     };
     let mut searched = HashMap::new();
     loop {
-        let (listed, mut events) = match flotilla_store::recover_view(&convoys).await {
+        let (listed, mut events) = match flotilla_store::recover_view(&view).await {
             Ok(view) => view,
             Err(error) => {
                 warn!(%error, "branch discovery stopped: the convoys did not read");
@@ -74,7 +76,7 @@ pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: S
                     None => return,
                 },
                 tick = next_change(&mut records) => match tick {
-                    Some(()) => records_changed(&daemon, &convoys, &namespace).await,
+                    Some(()) => records_changed(&daemon, &*convoys, &namespace).await,
                     None => {
                         warn!("the change request records' follow ended; convoys are searched only as they change");
                         records = None;
@@ -113,15 +115,15 @@ async fn changed(daemon: &InProcessDaemon, namespace: &str, searched: &mut HashM
 }
 
 /// Searches again the branch of each active convoy homed here that produces no change request.
-async fn records_changed(daemon: &InProcessDaemon, convoys: &flotilla_store::ReplicaReadResolver<Convoy>, namespace: &str) {
-    let listed = match convoys.list().await {
+async fn records_changed(daemon: &InProcessDaemon, convoys: &dyn KindListed<Convoy>, namespace: &str) {
+    let listed = match convoys.listed(namespace).await {
         Ok(listed) => listed,
         Err(error) => {
             warn!(%error, "the convoys did not read; branches are not searched again for this change");
             return;
         }
     };
-    for convoy in listed.items {
+    for convoy in listed {
         let produces = convoy.object.status.as_ref().filter(|status| status.phase == ConvoyPhase::Active).map(|status| {
             status
                 .subjects

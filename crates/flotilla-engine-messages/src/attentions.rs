@@ -12,7 +12,7 @@ use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Sender, Subject},
     convoy::engine::{split_launch, standing_name},
-    Convoy, ConvoyEnsure, Project, ResourceError, ResourceObject,
+    ConvoyEnsure, Project, ResourceError, ResourceObject,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -132,7 +132,7 @@ impl MessagePrimitives {
     /// The person inbox a convoy's attentions are sent to, as [`Self::cause`] names it: its
     /// dispatching principal's role in its project. None when the convoy is not held here.
     async fn convoy_attention_inbox(&self, namespace: &str, convoy: &str, roles: &FleetRoles) -> Result<Option<Address>, String> {
-        let convoy = match self.backend()?.including_replicas::<Convoy>(namespace).get(convoy).await {
+        let convoy = match self.keyed_reads().kinds().convoys.get_read(namespace, convoy).await {
             Ok(convoy) => convoy.object,
             Err(ResourceError::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.to_string()),
@@ -191,7 +191,7 @@ impl MessagePrimitives {
     /// generation never launched, or retired, so a role is told standing by its declaration, not
     /// by a launch.
     async fn standing_roles(&self, namespace: &str) -> Result<BTreeSet<(String, String)>, String> {
-        let ensures = self.backend()?.definitions::<ConvoyEnsure>(namespace).list().await.map_err(|error| error.to_string())?;
+        let ensures = self.keyed_reads().kinds().ensure_declarations.definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(ensures.into_iter().map(|ensure| (ensure.spec.project_ref, ensure.spec.role)).collect())
     }
 }
@@ -231,7 +231,7 @@ impl MessagePrimitives {
         project: Option<&str>,
     ) -> Result<Address, String> {
         let declared: Option<ResourceObject<Project>> = match project {
-            Some(project) => self.keyed_reads().declared::<Project>(namespace, project).await.map_err(|error| error.to_string())?,
+            Some(project) => self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?,
             None => None,
         };
         // The roles the project's own charter declares the principal holds.
@@ -305,7 +305,7 @@ impl MessagePrimitives {
     /// The standing role `ensure` declares, read at its declaration's revision.
     async fn standing_role(&self, namespace: &str, ensure: &str, project: &str, role: &str) -> Result<Read, String> {
         let ensure: ResourceObject<ConvoyEnsure> =
-            self.backend()?.definitions::<ConvoyEnsure>(namespace).get(ensure).await.map_err(|error| error.to_string())?;
+            self.keyed_reads().kinds().ensures.get(namespace, ensure).await.map_err(|error| error.to_string())?;
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         Ok(Read { address: child(&project, Kind::Role, role)?, revision: ensure.metadata.resource_version })
     }

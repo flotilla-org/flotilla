@@ -1,6 +1,5 @@
-//! The ManifestRoot port contract (#3824 layer 2c): one behaviour, run against the old store's
-//! roots and the engine's, so either can stand behind the manifest reconciler, project ops, the
-//! CLI's resolutions and the views.
+//! The ManifestRoot port contract: the engine's roots, behind the manifest reconciler, project ops,
+//! the CLI's resolutions and the views.
 
 use std::sync::Arc;
 
@@ -11,9 +10,6 @@ use flotilla_resources::{
     CharterSource, Clock, DocumentKey, DocumentPhase, DocumentState, ResolutionAction, ResolutionOutcome,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
-use flotilla_store_testkit::OldStoreManifestRoots;
 use flotilla_store_testkit::PausedClock;
 
 const NS: &str = "flotilla";
@@ -189,11 +185,6 @@ async fn contract(roots: &dyn ManifestRoots) {
     roots.declare(NS, ops, ops_declaration("ops")).await.expect("declared again");
     assert_eq!(roots.root(NS, ops).await.expect("read").expect("ops").status.applied_revision, None);
     assert_eq!(roots.roots(NS).await.expect("list").len(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_old_store_keeps_the_manifest_roots_contract() {
-    contract(&OldStoreManifestRoots::new(ResourceBackend::new(InMemoryBackend::default()))).await;
 }
 
 fn engine() -> (tempfile::TempDir, EngineManifestRoots) {

@@ -101,11 +101,12 @@ async fn cloud_vessel() -> CloudVessel {
     // The engine's readings, which a running daemon always has: they hold no clone here.
     engine_environments(&daemon);
     daemon
-        .resource_backend()
-        .definitions::<CredentialSpec>(NAMESPACE)
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("lab-forge"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::GitHttpToken { host: "forge.test".to_string(), username: "crew".to_string() },
                 source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -118,7 +119,7 @@ async fn cloud_vessel() -> CloudVessel {
     let runtime_dir = temp.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("runtime directory");
     let credential_store = Arc::new(CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_FORGE_TOKEN", FORGE_TOKEN), ("XDG_RUNTIME_DIR", &runtime_dir.display().to_string())])),
         EnvironmentBag::new(),

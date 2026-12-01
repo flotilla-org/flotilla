@@ -10,7 +10,7 @@ use flotilla_resources::{
     address::{remote_change_request_address, stored_change_request_address},
     ChangeRequest, ChangeRequestStatus, CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutSpec, Forge, LandedEvidence,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
 use flotilla_vcs::vcs as core_vcs;
 use flotilla_vcs::vcs::CheckoutRegistration;
@@ -77,13 +77,14 @@ pub struct CheckoutControllerRuntime {
 /// replicated observations in `namespace`, and the Forges its repository URL resolves through.
 #[derive(Clone)]
 pub struct ChangeRequestObservations {
-    backend: ResourceBackend,
+    forges: Arc<dyn KindListed<Forge>>,
+    change_requests: Arc<dyn KindListed<ChangeRequest>>,
     namespace: String,
 }
 
 impl ChangeRequestObservations {
-    pub fn new(backend: ResourceBackend, namespace: &str) -> Self {
-        Self { backend, namespace: namespace.to_owned() }
+    pub fn new(forges: Arc<dyn KindListed<Forge>>, change_requests: Arc<dyn KindListed<ChangeRequest>>, namespace: &str) -> Self {
+        Self { forges, change_requests, namespace: namespace.to_owned() }
     }
 }
 
@@ -111,25 +112,24 @@ impl CheckoutControllerRuntime {
         // Records name their repository by forge id, never by URL host: both sides resolve to
         // addresses through the declared Forges.
         let forges = observations
-            .backend
-            .definitions::<Forge>(&observations.namespace)
-            .list()
+            .forges
+            .definitions(&observations.namespace)
             .await
             .map_err(|error| error.to_string())?
             .into_iter()
             .map(|forge| forge.spec)
             .collect::<Vec<_>>();
         let Ok(wanted) = remote_change_request_address(url, number, &forges) else { return Ok(None) };
-        let copies = observations
-            .backend
-            .including_replicas::<ChangeRequest>(&observations.namespace)
-            .list()
-            .await
-            .map_err(|error| error.to_string())?;
+        let numbered = StoreQuery {
+            fields: std::collections::BTreeMap::from([("spec.number".to_owned(), number.to_string())]),
+            include_replicas: true,
+            ..StoreQuery::default()
+        };
+        let copies = observations.change_requests.query(&observations.namespace, &numbered).await.map_err(|error| error.to_string())?;
         // A demanded local placeholder may precede the observing host's copy.
         // Match the subject first, then use the shared whole-observation selection.
         Ok(flotilla_resources::pick_replica_read(
-            copies.items.into_iter().filter(|record| {
+            copies.into_iter().filter(|record| {
                 let spec = &record.object.spec;
                 spec.number == number
                     && stored_change_request_address(&spec.service, &spec.scope, number, &forges).is_ok_and(|address| address == wanted)

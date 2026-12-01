@@ -31,7 +31,7 @@ use flotilla_resources::{
     clone_records::CloneRecords,
     realisation_settings,
 };
-use flotilla_store::{load_metrics::carry, ReplicaReadResolver, ResourceBackend, TypedResolver};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeSources};
 use tracing::{debug, warn};
 
 /// A vessel older than this still waiting for its convoy's snapshot is stuck, not racing admission.
@@ -71,20 +71,30 @@ pub trait WorktreeMetadataResolver: Send + Sync {
     async fn worktree_metadata(&self, env_ref: &str, target: &str) -> Result<flotilla_vcs::vcs::WorktreeMetadata, String>;
 }
 
+/// The records the Vessel controller reads and writes by name, and what a crew's brief reads.
+#[derive(Clone)]
+pub struct VesselPlanningReads {
+    pub vessels: Arc<dyn KindKeyed<Vessel>>,
+    pub convoys: Arc<dyn KindKeyed<Convoy>>,
+    /// The write path: a repository a convoy names that no record yet declares is created here.
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
+    pub kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
+    /// A crew's brief artifact, read wherever it was recorded.
+    pub artifacts: Arc<dyn KindKeyed<Artifact>>,
+    /// A seated agent's brief carries its crew's address book, which lists every convoy and
+    /// terminal session.
+    pub receivers: flotilla_messaging::ReceiverReads,
+    pub cascade: CascadeSources,
+}
+
 pub struct VesselPlanning {
-    backend: ResourceBackend,
+    reads: VesselPlanningReads,
     lifecycle_reads: Arc<dyn LifecycleReads>,
     /// The account kinds' records: a crew whose binding ended waits.
     accounts: Arc<dyn AccountRecords>,
-    convoys: TypedResolver<Convoy>,
-    /// The write path: a repository a convoy names that no record yet declares is created here.
-    repositories: TypedResolver<Repository>,
     /// Keyed and indexed reads of the repositories, the engine's: no pass lists the kind.
     repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
-    kinds: TypedResolver<FulfilmentKind>,
-    artifacts: ReplicaReadResolver<Artifact>,
-    federated_convoys: Option<ReplicaReadResolver<Convoy>>,
-    federated_kinds: Option<ReplicaReadResolver<FulfilmentKind>>,
+    /// Set once a vessel's dependencies may be read from the home that placed it.
     local_host_ref: Option<CanonicalHostId>,
     additional_host_refs: std::collections::BTreeSet<CanonicalHostId>,
     namespace: String,
@@ -100,22 +110,16 @@ struct EnvironmentDependency {
 
 impl VesselPlanning {
     pub fn new(
-        backend: ResourceBackend,
+        reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     ) -> Self {
         Self {
-            backend: backend.clone(),
+            reads,
             lifecycle_reads: Arc::new(NoLifecycleReads),
             accounts,
-            convoys: backend.clone().using::<Convoy>(namespace),
-            repositories: backend.clone().using::<Repository>(namespace),
             repository_records,
-            kinds: backend.clone().using::<FulfilmentKind>(namespace),
-            artifacts: backend.including_replicas::<Artifact>(namespace),
-            federated_convoys: None,
-            federated_kinds: None,
             local_host_ref: None,
             additional_host_refs: Default::default(),
             namespace: namespace.to_string(),
@@ -222,7 +226,7 @@ impl VesselPlanning {
     }
 
     pub fn new_with_config_dir(
-        backend: ResourceBackend,
+        reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
@@ -230,7 +234,7 @@ impl VesselPlanning {
     ) -> Self {
         Self {
             brief_templates: CrewBriefTemplateResolver::with_config_dir(config_dir),
-            ..Self::new(backend, namespace, accounts, repository_records)
+            ..Self::new(reads, namespace, accounts, repository_records)
         }
     }
 
@@ -287,9 +291,7 @@ impl VesselPlanning {
         Ok(mounts)
     }
 
-    pub fn with_federated_dependencies(mut self, backend: &ResourceBackend, local_host_ref: CanonicalHostId) -> Self {
-        self.federated_convoys = Some(backend.including_replicas::<Convoy>(&self.namespace));
-        self.federated_kinds = Some(backend.including_replicas::<FulfilmentKind>(&self.namespace));
+    pub fn with_federated_dependencies(mut self, local_host_ref: CanonicalHostId) -> Self {
         self.local_host_ref = Some(local_host_ref);
         self
     }
@@ -299,23 +301,25 @@ impl VesselPlanning {
         self
     }
 
+    /// `name` as `vessel` reads it: this home's, or the copy of the home that placed it when the
+    /// reads are `federated`.
     async fn dependency<T: Resource>(
-        local: &TypedResolver<T>,
-        federated: Option<&ReplicaReadResolver<T>>,
+        records: &dyn KindKeyed<T>,
+        namespace: &str,
+        federated: bool,
         vessel: &ResourceObject<Vessel>,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
         let Some(origin) = vessel.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) else {
-            return local.get(name).await;
+            return records.get(namespace, name).await;
         };
-        let Some(federated) = federated else {
+        if !federated {
             return Err(ResourceError::not_found(name));
-        };
+        }
         // Every home's copy of the name, by its key; the origin's is the one read.
-        federated
-            .get_all(name)
+        records
+            .get_all(namespace, name)
             .await?
-            .items
             .into_iter()
             .find(|source| {
                 matches!(
@@ -329,17 +333,18 @@ impl VesselPlanning {
 
     /// `name` as this vessel reads it, or, as a placement snapshot, from whichever origin wrote it.
     async fn snapshot_dependency<T: Resource>(
-        local: &TypedResolver<T>,
-        federated: Option<&ReplicaReadResolver<T>>,
+        records: &dyn KindKeyed<T>,
+        namespace: &str,
+        federated: bool,
         vessel: &ResourceObject<Vessel>,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
-        match Self::dependency(local, federated, vessel, name).await {
+        match Self::dependency(records, namespace, federated, vessel, name).await {
             Err(ResourceError::NotFound { .. }) => {
-                let Some(federated) = federated else {
+                if !federated {
                     return Err(ResourceError::not_found(name));
-                };
-                let source = federated.get(name).await?;
+                }
+                let source = records.get_read(namespace, name).await?;
                 if is_prepared_snapshot(&source.object.metadata.labels, PLACEMENT_SNAPSHOT_KIND) {
                     Ok(source.object)
                 } else {
@@ -358,7 +363,7 @@ impl VesselPlanning {
         name: &str,
         decision: Option<&PlacementDecision>,
     ) -> Result<Placement, ResourceError> {
-        let kind = Self::snapshot_dependency(&self.kinds, self.federated_kinds.as_ref(), vessel, name).await?;
+        let kind = Self::snapshot_dependency(&*self.reads.kinds, &self.namespace, self.local_host_ref.is_some(), vessel, name).await?;
         Ok(Placement { kind, instance: decision.and_then(|decision| decision.provider_instance.clone()) })
     }
 
@@ -549,7 +554,8 @@ pub(crate) use seats::{feeder_choice, feeder_name};
 
 impl VesselPlanning {
     async fn prepare_plan(&self, obj: &ResourceObject<Vessel>) -> Result<VesselPrepared, ResourceError> {
-        let convoy = match Self::dependency(&self.convoys, self.federated_convoys.as_ref(), obj, &obj.spec.convoy_ref).await {
+        let federated = self.local_host_ref.is_some();
+        let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.spec.convoy_ref).await {
             Ok(convoy) => convoy,
             Err(ResourceError::NotFound { .. }) => {
                 return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.spec.convoy_ref)))
@@ -775,7 +781,14 @@ impl VesselPlanning {
                     if let Err(message) = repository_spec.verify_key(&convoy_repository.repo_ref) {
                         return Ok(VesselPrepared::failed(message));
                     }
-                    match flotilla_store::ensure_repository(&self.repositories, &convoy_repository.repo_ref, &repository_spec).await {
+                    match flotilla_store::ensure_repository(
+                        &*self.reads.repositories,
+                        &self.namespace,
+                        &convoy_repository.repo_ref,
+                        &repository_spec,
+                    )
+                    .await
+                    {
                         Ok(_) => {}
                         Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
                         Err(error) => return Err(error),
@@ -1175,7 +1188,7 @@ impl VesselPlanner for VesselPlanning {
     /// in its environment. A ready launch is checked for a crew that cannot be seated, which breaks
     /// it; once realised, its crews are seated ([`seats`]), and their sessions are holdings too.
     async fn plan(&self, launch: &str) -> Result<VesselPlan, String> {
-        let obj = self.backend.clone().using::<Vessel>(&self.namespace).get(launch).await.map_err(|error| error.to_string())?;
+        let obj = self.reads.vessels.get(&self.namespace, launch).await.map_err(|error| error.to_string())?;
         let realised_in = match engine_vessel(self.lifecycle_reads.as_ref(), &obj, None)?.map(|record| record.reading) {
             Some(LifecycleReading::Ready { identity }) => Some(identity),
             _ => None,
@@ -1287,21 +1300,26 @@ pub fn launch_env(requirement: &flotilla_resources::VesselRequirement) -> BTreeM
 
 /// The launch env of vessel `vessel`'s environment ([`launch_env`]), read from its convoy's
 /// frozen requirement.
-pub async fn vessel_launch_env(backend: &ResourceBackend, namespace: &str, vessel: &str) -> Result<BTreeMap<String, String>, String> {
-    Ok(launch_env(&vessel_requirement(backend, namespace, vessel).await?))
+pub async fn vessel_launch_env(
+    vessels: &dyn KindKeyed<Vessel>,
+    convoys: &dyn KindKeyed<Convoy>,
+    namespace: &str,
+    vessel: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    Ok(launch_env(&vessel_requirement(vessels, convoys, namespace, vessel).await?))
 }
 
 /// Vessel `vessel`'s requirement in its convoy's frozen workflow snapshot: what its crews run with,
 /// their credential grants among it.
 pub async fn vessel_requirement(
-    backend: &ResourceBackend,
+    vessels: &dyn KindKeyed<Vessel>,
+    convoys: &dyn KindKeyed<Convoy>,
     namespace: &str,
     vessel: &str,
 ) -> Result<flotilla_resources::VesselRequirement, String> {
-    let vessel = backend.using::<Vessel>(namespace).get(vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
-    let convoy = backend
-        .including_replicas::<Convoy>(namespace)
-        .get(&vessel.spec.convoy_ref)
+    let vessel = vessels.get(namespace, vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
+    let convoy = convoys
+        .get_read(namespace, &vessel.spec.convoy_ref)
         .await
         .map_err(|error| format!("read convoy {}: {error}", vessel.spec.convoy_ref))?
         .object;
@@ -1785,12 +1803,12 @@ mod tests {
         sync::Arc,
     };
 
-    use flotilla_protocol::{NodeId, PlacementDecision, PlacementTargetHost};
+    use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{
-        Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ResourceError, Vessel, VesselSpec,
+        Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, ResourceError, Vessel, VesselSpec,
         ACTUATOR_SOURCE_ROOT_ANNOTATION, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
     };
-    use flotilla_store::ResourceBackend;
 
     use flotilla_resources::checkout_path::{checkout_name, checkout_placement_scope};
 
@@ -1799,13 +1817,22 @@ mod tests {
         PlacementStrategy, VesselPlanning,
     };
 
-    /// The account records a planner reads: none of these tests binds an account.
-    fn repositories(backend: &ResourceBackend, namespace: &str) -> Arc<dyn flotilla_resources::repository_records::RepositoryRecords> {
-        flotilla_provisioning_testkit::serve_repositories(backend, namespace)
-    }
-
-    fn accounts(backend: &ResourceBackend) -> Arc<dyn flotilla_resources::account_access::AccountRecords> {
-        Arc::new(flotilla_store_testkit::OldStoreAccounts::new(backend.clone()))
+    /// A planner over `engine`'s kinds in `namespace`, as the composition root hands them.
+    fn planning(engine: &EngineReads, namespace: &str) -> VesselPlanning {
+        let reads = super::VesselPlanningReads {
+            vessels: engine.keyed(),
+            convoys: engine.keyed(),
+            repositories: engine.keyed(),
+            kinds: engine.keyed(),
+            artifacts: engine.keyed(),
+            receivers: flotilla_messaging::ReceiverReads { convoys: engine.listed(), terminals: engine.listed() },
+            cascade: flotilla_store::CascadeSources {
+                projects: engine.listed(),
+                designations: engine.keyed(),
+                crew_defaults: engine.listed(),
+            },
+        };
+        VesselPlanning::new(reads, namespace, Arc::clone(&engine.ports.accounts), Arc::clone(&engine.ports.repositories))
     }
 
     // #2682: deduplicate shared parents, retain every own-admin overlay, and
@@ -1822,8 +1849,8 @@ mod tests {
                 self.0.clone()
             }
         }
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
         let namespace = "test-mounts";
+        let engine = EngineReads::open_in("home", namespace);
         let repo_ref = RepositoryKey("test-repo".into());
         let clones = flotilla_provisioning_testkit::CloneFixture::default();
         clones.put_named(
@@ -1853,7 +1880,7 @@ mod tests {
             None,
         );
         let valid = WorktreeMetadata { common_dir: "/clone/.git".into(), admin_dir: "/clone/.git/worktrees/actual".into() };
-        let reconciler = VesselPlanning::new(backend.clone(), namespace, accounts(&backend), repositories(&backend, namespace))
+        let reconciler = planning(&engine, namespace)
             .with_lifecycle_reads(checkouts.reads.clone())
             .with_worktree_metadata(Arc::new(Metadata(Ok(valid.clone()))));
         assert!(reconciler.contained_git_mounts(&[]).await.expect("empty").is_empty());
@@ -1873,13 +1900,12 @@ mod tests {
             Ok(WorktreeMetadata { admin_dir: "/sibling".into(), ..valid.clone() }),
             Ok(WorktreeMetadata { admin_dir: "/clone/.git/worktrees/own/nested".into(), ..valid.clone() }),
         ] {
-            let refusing = VesselPlanning::new(backend.clone(), namespace, accounts(&backend), repositories(&backend, namespace))
+            let refusing = planning(&engine, namespace)
                 .with_lifecycle_reads(checkouts.reads.clone())
                 .with_worktree_metadata(Arc::new(Metadata(metadata)));
             assert!(refusing.contained_git_mounts(std::slice::from_ref(&own)).await.is_err(), "invalid metadata must fail closed");
         }
-        let unavailable = VesselPlanning::new(backend.clone(), namespace, accounts(&backend), repositories(&backend, namespace))
-            .with_lifecycle_reads(checkouts.reads.clone());
+        let unavailable = planning(&engine, namespace).with_lifecycle_reads(checkouts.reads.clone());
         assert!(
             matches!(unavailable.contained_git_mounts(&[own]).await, Err(ResourceError::Other { .. })),
             "missing resolver must retry without guessing paths or failing the vessel"
@@ -1918,13 +1944,6 @@ mod tests {
         }
     }
 
-    fn snapshot_meta(name: &str) -> InputMeta {
-        InputMeta::builder()
-            .name(name.to_string())
-            .labels(BTreeMap::from([(PREPARED_SNAPSHOT_LABEL.to_string(), PLACEMENT_SNAPSHOT_KIND.to_string())]))
-            .build()
-    }
-
     fn decision(provider_instance: Option<&str>) -> PlacementDecision {
         PlacementDecision {
             provider_instance: provider_instance.map(str::to_owned),
@@ -1946,40 +1965,41 @@ mod tests {
     // read from another origin. The provider instance is the decision's.
     #[tokio::test(start_paused = true)]
     async fn vessel_resolves_prepared_placement_snapshot_from_a_third_origin() {
-        let author = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("author"));
-        let driver = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()).with_local_root(NodeId::new("driver"));
+        use flotilla_resources::engine_records::KindRecords;
+        let driver = EngineReads::open("driver");
+        let author = driver.other_home("author");
         let kind_snapshot = "placement-snapshot-012345abcdef";
         let kind = |pool: &str| {
             FulfilmentKindSpec::builder().host_ref("h".into()).pool(pool.into()).realisation(FulfilmentRealisation::HostDirect).build()
         };
-        let kinds = author.using::<FulfilmentKind>("flotilla");
-        kinds.create(&snapshot_meta(kind_snapshot), &kind("passthrough")).await.expect("author kind snapshot");
-        kinds.create(&InputMeta::builder().name("ordinary-kind".into()).build(), &kind("cleat")).await.expect("author ordinary kind");
-        driver
-            .replica_writer::<FulfilmentKind>(NodeId::new("author"), "flotilla")
-            .replace(&kinds.list().await.expect("author kinds"), flotilla_resources::clock::now())
+        let kinds = flotilla_provisioning::engine::kinds::EngineKinds::open(
+            Arc::clone(author.service()),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
+        )
+        .expect("author kinds");
+        let snapshot = BTreeMap::from([(PREPARED_SNAPSHOT_LABEL.to_string(), PLACEMENT_SNAPSHOT_KIND.to_string())]);
+        KindRecords::<FulfilmentKind>::apply(&kinds, kind_snapshot, None, &snapshot, &BTreeMap::new(), &kind("passthrough"))
             .await
-            .expect("replicate kinds");
-        let reconciler = VesselPlanning::new(driver.clone(), "flotilla", accounts(&driver), repositories(&driver, "flotilla"))
-            .with_federated_dependencies(&driver, flotilla_protocol::CanonicalHostId::resolved("driver-host"));
+            .expect("author kind snapshot");
+        author.kind("ordinary-kind", &kind("cleat")).await;
+        driver.receive(&author);
+        let reconciler =
+            planning(&driver, "flotilla").with_federated_dependencies(flotilla_protocol::CanonicalHostId::resolved("driver-host"));
         for (name, origin) in [("local-vessel", None), ("remote-vessel", Some("convoy-origin"))] {
-            let mut meta = InputMeta::builder().name(name.to_string()).build();
+            // The vessel is only the planner's input: which origin placed it.
+            let mut vessel = flotilla_provisioning_testkit::object::<Vessel>(
+                name,
+                VesselSpec {
+                    convoy_ref: "convoy".to_string(),
+                    vessel_name: "work".to_string(),
+                    fulfilment_kind_ref: kind_snapshot.to_string(),
+                    adopted_checkout_refs: BTreeMap::new(),
+                },
+                Default::default(),
+            );
             if let Some(origin) = origin {
-                meta.annotations.insert(ACTUATOR_SOURCE_ROOT_ANNOTATION.to_string(), origin.to_string());
+                vessel.metadata.annotations.insert(ACTUATOR_SOURCE_ROOT_ANNOTATION.to_string(), origin.to_string());
             }
-            let vessel = driver
-                .using::<Vessel>("flotilla")
-                .create(
-                    &meta,
-                    &VesselSpec {
-                        convoy_ref: "convoy".to_string(),
-                        vessel_name: "work".to_string(),
-                        fulfilment_kind_ref: kind_snapshot.to_string(),
-                        adopted_checkout_refs: BTreeMap::new(),
-                    },
-                )
-                .await
-                .expect("vessel");
             let resolve = |name: &'static str, decision: Option<PlacementDecision>| {
                 let (reconciler, vessel) = (&reconciler, &vessel);
                 async move { reconciler.placement_dependency(vessel, name, decision.as_ref()).await }
@@ -1992,15 +2012,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn managed_checkout_names_are_scoped_by_placement_and_dispatch_attempt() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let convoy = backend
-            .using::<Convoy>("flotilla")
-            .create(
-                &InputMeta::builder().name("same-name".to_string()).build(),
-                &ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("scratch".to_string()).build(),
-            )
-            .await
-            .expect("create convoy");
+        let convoy = flotilla_provisioning_testkit::object::<Convoy>(
+            "same-name",
+            ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("scratch".to_string()).build(),
+            Default::default(),
+        );
         let mut later_attempt = convoy.clone();
         later_attempt.metadata.creation_timestamp += chrono::Duration::seconds(1);
 
@@ -2233,11 +2249,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_host_local_environment_warns_with_store_and_host_context() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let reconciler = VesselPlanning::new(backend.clone(), "flotilla", accounts(&backend), repositories(&backend, "flotilla"))
-            .with_federated_dependencies(&backend, flotilla_protocol::CanonicalHostId::resolved("feta-host"));
+    #[tokio::test]
+    async fn missing_host_local_environment_warns_with_store_and_host_context() {
+        let engine = EngineReads::open("home");
+        let reconciler =
+            planning(&engine, "flotilla").with_federated_dependencies(flotilla_protocol::CanonicalHostId::resolved("feta-host"));
         let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
         let message =
             tracing::dispatcher::with_default(&logging, || reconciler.missing_host_local_environment("host-direct-kiwi", "kiwi-host"));
@@ -2260,9 +2276,8 @@ mod tests {
             ..Default::default()
         };
         let fixture = EnvironmentFixture::default();
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let reconciler = VesselPlanning::new(backend.clone(), "flotilla", accounts(&backend), repositories(&backend, "flotilla"))
-            .with_lifecycle_reads(fixture.reads.clone());
+        let engine = EngineReads::open("home");
+        let reconciler = planning(&engine, "flotilla").with_lifecycle_reads(fixture.reads.clone());
         let dependency = || reconciler.environment("env").map(|record| super::environment_dependency(&record.expect("held"), &[]));
         fixture.request("env", &spec, None);
         assert!(!dependency().expect("requested").ready);

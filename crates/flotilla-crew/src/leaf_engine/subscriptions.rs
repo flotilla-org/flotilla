@@ -8,8 +8,9 @@ use std::{
 
 use flotilla_protocol::{DaemonEvent, LeafAddress, LeafFire, LeafWaitFailure, WaitSubscriptionRequest};
 use flotilla_resources::{
-    admit_leaf, evaluate_leaf, Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, Forge,
-    ForgeSpec, Issue, IssueLeafSubject, LeafMaker, ResourceError, ResourceObject, ThreeValue, Vessel, VesselLeafSubject, WorkLeafSubject,
+    admit_leaf, evaluate_leaf, Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject,
+    ForgeSpec, Issue, IssueLeafSubject, LeafMaker, ReadResourceList, ResourceError, ResourceObject, ThreeValue, Vessel, VesselLeafSubject,
+    WorkLeafSubject,
 };
 
 use super::routing::{ObjectAddress, ObjectKind, RowDependencies};
@@ -150,7 +151,7 @@ impl LeafSubscriptionTable {
     /// The namespace's declared Forges, which resolve a leaf's host-spelled
     /// service to its address.
     pub(super) async fn namespace_forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
-        let forges = self.inner.backend.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.inner.reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 
@@ -253,8 +254,8 @@ impl LeafSubscriptionTable {
             #[cfg(test)]
             self.inner.store_reads.fetch_add(1, Ordering::SeqCst);
             macro_rules! load {
-                ($kind:ty, $field:ident) => {
-                    match self.inner.backend.including_replicas::<$kind>(namespace).get(&address.name).await {
+                ($port:ident, $field:ident) => {
+                    match self.inner.reads.$port.get_read(namespace, &address.name).await {
                         Ok(item) => {
                             subjects.$field.insert(address.name.clone(), item.object);
                         }
@@ -264,16 +265,16 @@ impl LeafSubscriptionTable {
                 };
             }
             match address.kind {
-                ObjectKind::Convoy => load!(Convoy, convoys),
-                ObjectKind::Vessel => load!(Vessel, vessels),
-                ObjectKind::Artifact => load!(Artifact, artifacts),
+                ObjectKind::Convoy => load!(convoys, convoys),
+                ObjectKind::Vessel => load!(vessels, vessels),
+                ObjectKind::Artifact => load!(artifacts, artifacts),
                 ObjectKind::ChangeRequest => {
-                    let copies = self.inner.backend.including_replicas::<ChangeRequest>(namespace).get_all(&address.name).await?;
-                    subjects.change_requests.extend(freshest_change_requests(&change_request_sources(copies)));
+                    let items = self.inner.reads.change_requests.get_all(namespace, &address.name).await?;
+                    subjects.change_requests.extend(freshest_change_requests(&change_request_sources(ReadResourceList { items })));
                 }
                 ObjectKind::Issue => {
-                    let copies = self.inner.backend.including_replicas::<Issue>(namespace).get_all(&address.name).await?;
-                    subjects.issues.extend(freshest_issues(&issue_sources(copies)));
+                    let items = self.inner.reads.issues.get_all(namespace, &address.name).await?;
+                    subjects.issues.extend(freshest_issues(&issue_sources(ReadResourceList { items })));
                 }
             }
         }

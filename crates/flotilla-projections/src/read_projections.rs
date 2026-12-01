@@ -33,6 +33,7 @@ use flotilla_protocol::{
     ResourceRef, Subject, SubjectKind, ViewAddress,
 };
 use flotilla_provider_runtime::ObservationError;
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::attentions::{self, Attentions, Sender};
 use flotilla_resources::resolve_project_issue_sources_from_inventory;
 use flotilla_resources::{
@@ -40,12 +41,16 @@ use flotilla_resources::{
     bound_change_request_address, convoy_subject_rows, evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
     repository_display_labels, ChangeRequestStatus, Clock, ConditionValue, Convoy as ResourceConvoy, ConvoyStatus, CrewWorkPhase, Forge,
     FulfilmentKind, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus, IssueSourceResolution,
-    IssueSourceUnavailable, Project, ReadResourceObject, Repository, RepositoryKey, ResourceObject, ResourceProvenance, SettlementMode,
-    TerminalAttentionState, TerminalSession as ResourceTerminalSession, TerminalSessionPhase as ResourceTerminalSessionPhase,
-    TerminalSessionSource, Vessel, WorkPhase as ResourceWorkPhase, WorkflowTemplate, CONVOY_LABEL, HEARTBEAT_READY_TTL_SECS, ROLE_LABEL,
-    VESSEL_LABEL,
+    IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey, ResourceObject, ResourceProvenance,
+    SettlementMode, TerminalAttentionState, TerminalSession as ResourceTerminalSession,
+    TerminalSessionPhase as ResourceTerminalSessionPhase, TerminalSessionSource, Vessel, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
+    CONVOY_LABEL, HEARTBEAT_READY_TTL_SECS, ROLE_LABEL, VESSEL_LABEL,
 };
-use flotilla_store::{ProjectHierarchyStoreExt, ResourceBackend, StoreQuery};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    occupancy::OccupancyReads,
+    CascadeSources, StoreQuery, ViewSnapshot,
+};
 use tracing::warn;
 
 use crate::resource_explain::{checkout_provenance, explain_judgement, explained_provenance, observed_freshness};
@@ -82,15 +87,14 @@ pub trait MessageReceiverRead: Send + Sync {
     }
 }
 
-/// Resolve receiver evidence through the messaging resolver at the composition boundary.
-/// The supplied backend is the request snapshot: implementations must read only from it.
+/// Resolve receiver evidence through the messaging resolver at the composition boundary, from
+/// the convoys and terminals the request already read.
 /// On the engine path the evidence carries the messages to `receivers` (old addresses) and each
 /// `named` (receiver, record) message, read through the inboxes' indexes and by key.
 #[async_trait]
 pub trait MessageReceiverLoader: Send + Sync {
     async fn load(
         &self,
-        backend: &ResourceBackend,
         namespace: &str,
         convoys: Vec<ReadResourceObject<ResourceConvoy>>,
         terminals: Vec<ReadResourceObject<ResourceTerminalSession>>,
@@ -99,10 +103,104 @@ pub trait MessageReceiverLoader: Send + Sync {
     ) -> Result<Box<dyn MessageReceiverRead>, String>;
 }
 
+/// The kinds read projections list and query: the live records' ports, or a request snapshot's.
+#[derive(Clone)]
+pub struct ProjectionReads {
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
+    pub terminals: Arc<dyn KindListed<ResourceTerminalSession>>,
+    pub hosts: Arc<dyn KindListed<ResourceHost>>,
+    pub fulfilment_kinds: Arc<dyn KindListed<FulfilmentKind>>,
+    pub vessels: Arc<dyn KindListed<Vessel>>,
+    pub templates: Arc<dyn KindListed<WorkflowTemplate>>,
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub fleet_designations: Arc<dyn KindListed<flotilla_resources::FleetDesignation>>,
+    pub crew_defaults: Arc<dyn KindListed<flotilla_resources::CrewDefaults>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub change_requests: Arc<dyn KindListed<flotilla_resources::ChangeRequest>>,
+    pub messages: Arc<dyn KindListed<flotilla_resources::Message>>,
+    pub artifacts: Arc<dyn KindListed<flotilla_resources::Artifact>>,
+    pub access_deliveries: Arc<dyn KindListed<flotilla_resources::AccessDelivery>>,
+}
+
+/// What serves each kind's listed port.
+trait ListedSource {
+    fn port<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindListed<R>>;
+}
+
+impl ListedSource for ResourceReads {
+    fn port<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindListed<R>> {
+        self.listed::<R>()
+    }
+}
+
+impl ListedSource for ViewSnapshot {
+    fn port<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindListed<R>> {
+        self.listed::<R>()
+    }
+}
+
+impl ProjectionReads {
+    /// The live records, through the read surface.
+    pub fn live(reads: &ResourceReads) -> Self {
+        Self::over(reads)
+    }
+
+    /// What a request snapshot holds.
+    pub fn snapshot(snapshot: &ViewSnapshot) -> Self {
+        Self::over(snapshot)
+    }
+
+    fn over(source: &impl ListedSource) -> Self {
+        Self {
+            convoys: source.port(),
+            terminals: source.port(),
+            hosts: source.port(),
+            fulfilment_kinds: source.port(),
+            vessels: source.port(),
+            templates: source.port(),
+            projects: source.port(),
+            fleet_designations: source.port(),
+            crew_defaults: source.port(),
+            repositories: source.port(),
+            forges: source.port(),
+            change_requests: source.port(),
+            messages: source.port(),
+            artifacts: source.port(),
+            access_deliveries: source.port(),
+        }
+    }
+
+    fn occupancy(&self) -> OccupancyReads {
+        OccupancyReads { convoys: Arc::clone(&self.convoys), vessels: Arc::clone(&self.vessels), templates: Arc::clone(&self.templates) }
+    }
+
+    fn cascade(&self) -> CascadeSources {
+        CascadeSources {
+            projects: Arc::clone(&self.projects),
+            designations: Arc::clone(&self.fleet_designations) as Arc<dyn KindKeyed<_>>,
+            crew_defaults: Arc::clone(&self.crew_defaults),
+        }
+    }
+}
+
+/// `name`'s definition, or none where none is declared.
+async fn definition<R: flotilla_resources::Resource>(
+    records: &dyn KindKeyed<R>,
+    namespace: &str,
+    name: &str,
+) -> Result<Option<ResourceObject<R>>, String> {
+    match records.get(namespace, name).await {
+        Ok(object) => Ok(Some(object)),
+        Err(flotilla_resources::ResourceError::NotFound { .. }) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Projects resource and fleet state supplied by the daemon and FleetService.
 /// Host refresh stays with the daemon; FleetService gathers local and replica rows.
 pub struct ReadProjections<'a> {
-    pub backend: &'a ResourceBackend,
+    pub reads: ProjectionReads,
     pub message_receivers: &'a dyn MessageReceiverLoader,
     pub config: &'a ConfigStore,
     pub host_registry: &'a crate::host_registry::HostRegistry,
@@ -158,176 +256,173 @@ impl ReadProjections<'_> {
         })
     }
 
-    /// Read local and replicated convoy conditions across every stored namespace.
+    /// Read local and replicated convoy conditions in `namespace`.
     pub async fn crew_stalls(
-        backend: &ResourceBackend,
+        reads: &ProjectionReads,
+        attentions: &dyn Attentions,
+        namespace: &str,
         full: bool,
         now: DateTime<Utc>,
     ) -> Result<flotilla_protocol::CrewStallsResponse, String> {
         let mut rows = Vec::new();
-        for namespace in backend.stored_namespaces::<ResourceConvoy>().await.map_err(|error| error.to_string())? {
-            // A home's stall note stays at its home (#3108). Another host sees an operator-rung
-            // stall as the stall judge's open attention about the convoy's role, and a lower rung
-            // as the seat's open stall record, which the replicated convoy reads as a stalled crew.
-            let mut raised: BTreeMap<String, BTreeMap<String, DateTime<Utc>>> = BTreeMap::new();
-            for attention in backend.attentions().open(&namespace, Some(Sender::StallJudge), None).await? {
-                if let attentions::Subject::ConvoyRole { convoy, role } = attention.subject {
-                    raised.entry(convoy).or_default().insert(role, attention.raised_at);
-                }
+        // A home's stall note stays at its home (#3108). Another host sees an operator-rung
+        // stall as the stall judge's open attention about the convoy's role, and a lower rung
+        // as the seat's open stall record, which the replicated convoy reads as a stalled crew.
+        let mut raised: BTreeMap<String, BTreeMap<String, DateTime<Utc>>> = BTreeMap::new();
+        for attention in attentions.open(namespace, Some(Sender::StallJudge), None).await? {
+            if let attentions::Subject::ConvoyRole { convoy, role } = attention.subject {
+                raised.entry(convoy).or_default().insert(role, attention.raised_at);
             }
-            let mut stalled = vec![
-                StoreQuery { field_prefixes: BTreeMap::from([("status.stalled".into(), "{".into())]), ..Default::default() },
-                StoreQuery { fields: BTreeMap::from([("status.crew_work.*.*.phase".into(), "Stalled".into())]), ..Default::default() },
-            ];
-            if !raised.is_empty() {
-                stalled.push(StoreQuery::names(raised.keys().cloned(), false));
-            }
-            let convoys = backend
-                .query_declared::<ResourceConvoy>(
-                    &namespace,
-                    &StoreQuery {
-                        field_values: BTreeMap::from([(
-                            "status.phase".into(),
-                            ["Pending", "Active", "Interrupted", "Landing"].map(str::to_string).into(),
-                        )]),
-                        any_of: Some(stalled),
-                        include_replicas: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            let projects = backend
-                .definitions::<Project>(&namespace)
-                .list_names(convoys.items.iter().map(|source| source.object.spec.project_ref.clone()))
-                .await
-                .map_err(|error| error.to_string())?;
-            let artifacts = backend
-                .query_declared::<flotilla_resources::Artifact>(
-                    &namespace,
-                    &StoreQuery {
-                        field_values: BTreeMap::from([(
-                            "spec.convoy".into(),
-                            convoys.items.iter().map(|source| source.object.metadata.name.clone()).collect(),
-                        )]),
-                        include_replicas: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            for source in convoys.items {
-                let convoy = source.object;
-                let Some(status) = convoy.status.as_ref() else { continue };
-                let mut obligations = BTreeMap::new();
-                for stall in &status.stalls {
-                    let mut seats = stall
-                        .leaves
-                        .iter()
-                        .filter_map(|leaf| {
-                            let flotilla_protocol::LeafAddress::Work { work, .. } = &leaf.address else { return None };
-                            let role = leaf.field_path.strip_prefix(".crew.")?.strip_suffix(".phase")?;
-                            Some((Some(work.clone()), role.to_string()))
-                        })
-                        .collect::<Vec<_>>();
-                    if seats.is_empty() {
-                        if let Some(flotilla_resources::LeafMaker::Actor { vessel, role }) = &stall.maker {
-                            seats.push((Some(vessel.clone()), role.clone()));
-                        }
-                    }
-                    // A visible stall must not disappear merely because its maker or
-                    // leaves do not identify a crew actor (for example a controller wait).
-                    if seats.is_empty() {
-                        seats.push((None, String::new()));
-                    }
-                    for seat in seats {
-                        obligations.insert(seat, Some(stall));
-                    }
-                }
-                // A seat can read Stalled from its stall record with no condition noted here.
-                // Keep every stalled crew row; absent per-obligation metadata stays unknown.
-                for (vessel, crew) in &status.crew_work {
-                    for (role, state) in crew {
-                        if state.phase == CrewWorkPhase::Stalled {
-                            obligations.entry((Some(vessel.clone()), role.clone())).or_insert(None);
-                        }
-                    }
-                }
-                // An operator-rung attention names the convoy and role, not the vessel: it joins the
-                // role's stalled crews, or stands as its own row.
-                let operator = match source.provenance {
-                    ResourceProvenance::Replica { .. } => raised.remove(&convoy.metadata.name).unwrap_or_default(),
-                    ResourceProvenance::Local => BTreeMap::new(),
-                };
-                for role in operator.keys() {
-                    if !obligations.keys().any(|(_, held)| held == role) {
-                        obligations.insert((None, role.clone()), None);
-                    }
-                }
-                let project_display_name = projects
+        }
+        let mut stalled = vec![
+            StoreQuery { field_prefixes: BTreeMap::from([("status.stalled".into(), "{".into())]), ..Default::default() },
+            StoreQuery { fields: BTreeMap::from([("status.crew_work.*.*.phase".into(), "Stalled".into())]), ..Default::default() },
+        ];
+        if !raised.is_empty() {
+            stalled.push(StoreQuery::names(raised.keys().cloned(), false));
+        }
+        let convoys = reads
+            .convoys
+            .query(
+                namespace,
+                &StoreQuery {
+                    field_values: BTreeMap::from([(
+                        "status.phase".into(),
+                        ["Pending", "Active", "Interrupted", "Landing"].map(str::to_string).into(),
+                    )]),
+                    any_of: Some(stalled),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let projects = reads.projects.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let artifacts = reads
+            .artifacts
+            .query(
+                namespace,
+                &StoreQuery {
+                    field_values: BTreeMap::from([(
+                        "spec.convoy".into(),
+                        convoys.iter().map(|source| source.object.metadata.name.clone()).collect(),
+                    )]),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        for source in convoys {
+            let convoy = source.object;
+            let Some(status) = convoy.status.as_ref() else { continue };
+            let mut obligations = BTreeMap::new();
+            for stall in &status.stalls {
+                let mut seats = stall
+                    .leaves
                     .iter()
-                    .find(|project| project.metadata.name == convoy.spec.project_ref)
-                    .map(|project| project.spec.display_name.clone());
-                for ((vessel, role), stall) in obligations {
-                    // With no stall noted here, the seat's view holds what its stall record carries.
-                    let crew = vessel.as_ref().and_then(|vessel| status.crew_work.get(vessel)).and_then(|crew| crew.get(&role));
-                    let evidence = stall.map(|stall| stall.evidence.clone()).or_else(|| crew.and_then(|state| state.message.clone()));
-                    let reason = stall.map_or(crew.and_then(|state| state.stall_reason), |stall| stall.reason);
-                    let proposed_disposition =
-                        stall.map_or(crew.and_then(|state| state.stall_proposed_disposition), |stall| stall.proposed_disposition);
-                    let group = serde_json::to_string(&(
-                        reason,
-                        stall.and_then(|stall| stall.cause.as_ref()),
-                        evidence.as_ref().map(|evidence| evidence.split_whitespace().collect::<Vec<_>>().join(" ")),
-                    ))
-                    .map_err(|error| error.to_string())?;
-                    let rung = stall
-                        .map(|stall| stall.rung)
-                        .or_else(|| operator.contains_key(&role).then_some(flotilla_resources::StallRung::Operator));
-                    let raised_at = operator.get(&role).copied();
-                    let supervisor = stall
-                        .and_then(|stall| stall.supervisor.as_ref())
-                        .map(|supervisor| format!("{}/{}/{}", supervisor.convoy, supervisor.vessel, supervisor.role));
-                    let absence = match (&supervisor, stall) {
-                        (Some(_), _) => None,
-                        (None, Some(_)) => evidence.clone(),
-                        (None, None) if rung.is_some() => None,
-                        (None, None) => Some("no current stall condition recorded for this obligation".into()),
-                    };
-                    rows.push(
-                        flotilla_protocol::CrewStallRow::builder()
-                            .namespace(namespace.clone())
-                            .project(convoy.spec.project_ref.clone())
-                            .maybe_project_display_name(project_display_name.clone())
-                            .convoy(convoy.metadata.name.clone())
-                            .convoy_display_name(if convoy.spec.role.is_empty() {
-                                convoy.metadata.name.clone()
-                            } else {
-                                format!("{} #{}", convoy.spec.role, convoy.spec.generation)
-                            })
-                            .maybe_vessel(vessel)
-                            .role(role)
-                            .maybe_rung(rung)
-                            .maybe_supervisor(supervisor)
-                            .maybe_supervisor_absence_reason(absence)
-                            .maybe_began_at(stall.map(|stall| stall.began_at))
-                            .maybe_age_seconds(stall.map(|stall| now.signed_duration_since(stall.began_at).num_seconds().max(0) as u64))
-                            .maybe_raised_at(raised_at)
-                            .maybe_proposed_disposition(proposed_disposition)
-                            .maybe_evidence(evidence)
-                            .cause_group(group)
-                            .shared_cause_count(1)
-                            .artifacts(
-                                artifacts
-                                    .items
-                                    .iter()
-                                    .filter(|artifact| artifact.object.spec.convoy == convoy.metadata.name)
-                                    .map(|artifact| format!("artifact/{namespace}/{}", artifact.object.metadata.name))
-                                    .collect(),
-                            )
-                            .build(),
-                    );
+                    .filter_map(|leaf| {
+                        let flotilla_protocol::LeafAddress::Work { work, .. } = &leaf.address else { return None };
+                        let role = leaf.field_path.strip_prefix(".crew.")?.strip_suffix(".phase")?;
+                        Some((Some(work.clone()), role.to_string()))
+                    })
+                    .collect::<Vec<_>>();
+                if seats.is_empty() {
+                    if let Some(flotilla_resources::LeafMaker::Actor { vessel, role }) = &stall.maker {
+                        seats.push((Some(vessel.clone()), role.clone()));
+                    }
                 }
+                // A visible stall must not disappear merely because its maker or
+                // leaves do not identify a crew actor (for example a controller wait).
+                if seats.is_empty() {
+                    seats.push((None, String::new()));
+                }
+                for seat in seats {
+                    obligations.insert(seat, Some(stall));
+                }
+            }
+            // A seat can read Stalled from its stall record with no condition noted here.
+            // Keep every stalled crew row; absent per-obligation metadata stays unknown.
+            for (vessel, crew) in &status.crew_work {
+                for (role, state) in crew {
+                    if state.phase == CrewWorkPhase::Stalled {
+                        obligations.entry((Some(vessel.clone()), role.clone())).or_insert(None);
+                    }
+                }
+            }
+            // An operator-rung attention names the convoy and role, not the vessel: it joins the
+            // role's stalled crews, or stands as its own row.
+            let operator = match source.provenance {
+                ResourceProvenance::Replica { .. } => raised.remove(&convoy.metadata.name).unwrap_or_default(),
+                ResourceProvenance::Local => BTreeMap::new(),
+            };
+            for role in operator.keys() {
+                if !obligations.keys().any(|(_, held)| held == role) {
+                    obligations.insert((None, role.clone()), None);
+                }
+            }
+            let project_display_name = projects
+                .iter()
+                .find(|project| project.metadata.name == convoy.spec.project_ref)
+                .map(|project| project.spec.display_name.clone());
+            for ((vessel, role), stall) in obligations {
+                // With no stall noted here, the seat's view holds what its stall record carries.
+                let crew = vessel.as_ref().and_then(|vessel| status.crew_work.get(vessel)).and_then(|crew| crew.get(&role));
+                let evidence = stall.map(|stall| stall.evidence.clone()).or_else(|| crew.and_then(|state| state.message.clone()));
+                let reason = stall.map_or(crew.and_then(|state| state.stall_reason), |stall| stall.reason);
+                let proposed_disposition =
+                    stall.map_or(crew.and_then(|state| state.stall_proposed_disposition), |stall| stall.proposed_disposition);
+                let group = serde_json::to_string(&(
+                    reason,
+                    stall.and_then(|stall| stall.cause.as_ref()),
+                    evidence.as_ref().map(|evidence| evidence.split_whitespace().collect::<Vec<_>>().join(" ")),
+                ))
+                .map_err(|error| error.to_string())?;
+                let rung = stall
+                    .map(|stall| stall.rung)
+                    .or_else(|| operator.contains_key(&role).then_some(flotilla_resources::StallRung::Operator));
+                let raised_at = operator.get(&role).copied();
+                let supervisor = stall
+                    .and_then(|stall| stall.supervisor.as_ref())
+                    .map(|supervisor| format!("{}/{}/{}", supervisor.convoy, supervisor.vessel, supervisor.role));
+                let absence = match (&supervisor, stall) {
+                    (Some(_), _) => None,
+                    (None, Some(_)) => evidence.clone(),
+                    (None, None) if rung.is_some() => None,
+                    (None, None) => Some("no current stall condition recorded for this obligation".into()),
+                };
+                rows.push(
+                    flotilla_protocol::CrewStallRow::builder()
+                        .namespace(namespace.to_owned())
+                        .project(convoy.spec.project_ref.clone())
+                        .maybe_project_display_name(project_display_name.clone())
+                        .convoy(convoy.metadata.name.clone())
+                        .convoy_display_name(if convoy.spec.role.is_empty() {
+                            convoy.metadata.name.clone()
+                        } else {
+                            format!("{} #{}", convoy.spec.role, convoy.spec.generation)
+                        })
+                        .maybe_vessel(vessel)
+                        .role(role)
+                        .maybe_rung(rung)
+                        .maybe_supervisor(supervisor)
+                        .maybe_supervisor_absence_reason(absence)
+                        .maybe_began_at(stall.map(|stall| stall.began_at))
+                        .maybe_age_seconds(stall.map(|stall| now.signed_duration_since(stall.began_at).num_seconds().max(0) as u64))
+                        .maybe_raised_at(raised_at)
+                        .maybe_proposed_disposition(proposed_disposition)
+                        .maybe_evidence(evidence)
+                        .cause_group(group)
+                        .shared_cause_count(1)
+                        .artifacts(
+                            artifacts
+                                .iter()
+                                .filter(|artifact| artifact.object.spec.convoy == convoy.metadata.name)
+                                .map(|artifact| format!("artifact/{namespace}/{}", artifact.object.metadata.name))
+                                .collect(),
+                        )
+                        .build(),
+                );
             }
         }
         let mut counts = BTreeMap::new();
@@ -354,15 +449,15 @@ impl ReadProjections<'_> {
     }
 
     pub async fn dispatch_queue(
-        backend: &ResourceBackend,
+        projects: &dyn KindListed<Project>,
         namespace: &str,
         project_filter: Option<&str>,
         observed_at: DateTime<Utc>,
     ) -> Result<DispatchQueueResponse, String> {
         let projects = match project_filter {
-            Some(name) => backend.definitions::<Project>(namespace).list_names([name.into()]).await.map_err(|error| error.to_string())?,
+            Some(name) => definition(projects, namespace, name).await?.into_iter().collect(),
             // The unscoped queue displays every Project's dispatch entries.
-            None => project_ops::read_definition_catalog::<Project>(backend, namespace).await?,
+            None => project_ops::read_definition_catalog::<Project>(projects, namespace).await?,
         };
         let mut entries = Vec::new();
         for project in projects {
@@ -398,13 +493,14 @@ impl ReadProjections<'_> {
         // Every host is read: a kind joins its host by name below, and the decided store's Host
         // records answer no query relating them to another kind.
         let hosts = self
-            .backend
-            .query_declared::<ResourceHost>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            .reads
+            .hosts
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         let mut facts_by_host = BTreeMap::<String, ResourceHostStatus>::new();
         let mut host_specs = BTreeMap::<String, flotilla_resources::HostSpec>::new();
-        for host in hosts.items {
+        for host in hosts {
             host_specs.insert(host.object.metadata.name.clone(), host.object.spec.clone());
             if let Some(status) = host.object.status {
                 facts_by_host
@@ -419,23 +515,23 @@ impl ReadProjections<'_> {
         }
         // The fulfilment listing displays every kind, with joined host facts.
         let kinds = self
-            .backend
-            .query_declared::<FulfilmentKind>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            .reads
+            .fulfilment_kinds
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         // Free slots are judged, not stored: a capped host's cap less what it holds, as admission
         // counts it.
         let capped = kinds
-            .items
             .iter()
             .filter(|kind| {
                 host_specs.get(&kind.object.spec.host_ref).is_some_and(|host| host.vessel_cap(&kind.object.spec.realisation).is_some())
             })
             .map(|kind| kind.object.spec.host_ref.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        let occupancies = flotilla_store::occupancy::host_occupancies(self.backend, namespace, &capped).await?;
+        let occupancies = flotilla_store::occupancy::host_occupancies(&self.reads.occupancy(), namespace, &capped).await?;
         let mut rows = BTreeMap::new();
-        for kind in kinds.items {
+        for kind in kinds {
             let kind = kind.object;
             if kind.metadata.deletion_timestamp.is_some() {
                 continue;
@@ -513,7 +609,7 @@ impl ReadProjections<'_> {
         self.fleet_health_with(namespace, host_list, fleet_rows, fulfilments, local_host_id, now).await
     }
 
-    /// Fleet health over `fulfilments`, listed by the caller from a backend that serves every
+    /// Fleet health over `fulfilments`, listed by the caller from records that serve every
     /// kind their free slots are counted from.
     async fn fleet_health_with(
         &self,
@@ -562,11 +658,12 @@ impl ReadProjections<'_> {
             host_refs.insert(host_id.clone(), self.host_name.clone());
         }
         let resource_hosts = self
-            .backend
-            .query_declared::<ResourceHost>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            .reads
+            .hosts
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
-        for source in &resource_hosts.items {
+        for source in &resource_hosts {
             if matches!(source.provenance, ResourceProvenance::Local)
                 && local_host_id.as_deref() == Some(source.object.metadata.name.as_str())
             {
@@ -578,7 +675,7 @@ impl ReadProjections<'_> {
         }
         // All fleet views select the most recently followed self-report when multiple origins name one host.
         let streams = self.fleet.change_streams(now);
-        for (host, report) in replicated_host_reports(&resource_hosts.items, self.host_registry, &configured_by_node, &streams).await {
+        for (host, report) in replicated_host_reports(&resource_hosts, self.host_registry, &configured_by_node, &streams).await {
             host_refs.insert(report.host_id, host.clone());
             if let Some(followed_at) = report.followed_at {
                 host_syncs.insert(host.clone(), followed_at);
@@ -708,28 +805,22 @@ impl ReadProjections<'_> {
             rows
         };
         rows.sort_by(|left, right| right.is_local.cmp(&left.is_local).then_with(|| left.host.cmp(&right.host)));
-        let dispatch_queue = Self::dispatch_queue(self.backend, namespace, None, flotilla_resources::clock::now()).await?;
+        let dispatch_queue = Self::dispatch_queue(&*self.reads.projects, namespace, None, flotilla_resources::clock::now()).await?;
         Ok(FleetHealthResponse { hosts: rows, dispatch_queue, forge_budgets: Vec::new() })
     }
 
-    pub async fn list_projects(backend: &ResourceBackend, namespace: &str, now: DateTime<Utc>) -> Result<ProjectListResponse, String> {
+    pub async fn list_projects(reads: &ProjectionReads, namespace: &str, now: DateTime<Utc>) -> Result<ProjectListResponse, String> {
         // This listing displays every Project; reuse its complete inventory for
         // hierarchy inspection instead of reading the definitions a second time.
-        let projects = project_ops::read_definition_catalog::<Project>(backend, namespace).await?;
-        let fleet = backend
-            .definitions::<flotilla_resources::FleetDesignation>(namespace)
-            .list_names([flotilla_resources::FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .next()
-            .map(|designation| designation.spec.project);
+        let projects = project_ops::read_definition_catalog::<Project>(&*reads.projects, namespace).await?;
+        let fleet = reads.cascade().fleet(namespace).await.map_err(|error| error.to_string())?;
         let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
             fleet,
         );
-        let repositories = backend
-            .query_declared::<Repository>(
+        let repositories = reads
+            .repositories
+            .query(
                 namespace,
                 &StoreQuery::names(
                     projects.iter().flat_map(|project| project.spec.repositories.iter().map(|repository| repository.repo.to_string())),
@@ -740,7 +831,7 @@ impl ReadProjections<'_> {
             .map_err(|error| error.to_string())?;
         let mut inventory = BTreeMap::new();
         // Query order preserves local-before-replica point-read precedence.
-        for source in repositories.items {
+        for source in repositories {
             inventory.entry(source.object.metadata.name.clone()).or_insert(Ok(source.object));
         }
         let repositories = inventory
@@ -813,15 +904,13 @@ impl ReadProjections<'_> {
         // Refresh projects every visible host status, including cached self-origin
         // authors, so this genuinely requires the complete host catalog once.
         let hosts = self
-            .backend
-            .query_declared::<ResourceHost>(
-                namespace,
-                &StoreQuery { include_replicas: true, suppress_self_origin: false, ..Default::default() },
-            )
+            .reads
+            .hosts
+            .query(namespace, &StoreQuery { include_replicas: true, suppress_self_origin: false, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         let mut statuses = BTreeMap::<String, ResourceHostStatus>::new();
-        for source in hosts.items {
+        for source in hosts {
             let host = source.object;
             if host.metadata.deletion_timestamp.is_some() {
                 continue;
@@ -878,12 +967,13 @@ impl ReadProjections<'_> {
     pub async fn fleet_list(&self, namespace: &str, mut rows: Vec<FleetListRow>, now: DateTime<Utc>) -> Result<FleetListResponse, String> {
         let mut replicas = Vec::new();
         let host_sources = self
-            .backend
-            .query_declared::<ResourceHost>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            .reads
+            .hosts
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         let streams = self.fleet.change_streams(now);
-        let mut replicated_hosts = replicated_host_reports(&host_sources.items, self.host_registry, &HashMap::new(), &streams)
+        let mut replicated_hosts = replicated_host_reports(&host_sources, self.host_registry, &HashMap::new(), &streams)
             .await
             .into_iter()
             .map(|(host, report)| (host, (report.followed_at, report.status.and_then(|status| status.daemon_generation))))
@@ -968,7 +1058,7 @@ impl ReadProjections<'_> {
         });
         replicas.sort_by(|left, right| left.host.as_str().cmp(right.host.as_str()));
         let mut declaration_attention = Vec::new();
-        for project in self.backend.definitions::<Project>(namespace).list().await.map_err(|error| error.to_string())? {
+        for project in self.reads.projects.definitions(namespace).await.map_err(|error| error.to_string())? {
             let Some(refused) = project.status.as_ref().and_then(|status| status.declaration_refused.as_ref()) else { continue };
             let mut message = refused.message.clone();
             if now - refused.since >= DECLARATION_STALE_AFTER {
@@ -996,8 +1086,7 @@ impl ReadProjections<'_> {
                 &right.resource.name,
             ))
         });
-        let hierarchy =
-            flotilla_resources::ProjectHierarchy::load_for_inspection(self.backend, namespace).await.map_err(|error| error.to_string())?;
+        let hierarchy = self.reads.cascade().hierarchy_for_inspection(namespace).await.map_err(|error| error.to_string())?;
         let fleet_project = hierarchy.fleet().map(|name| ResourceRef::new("flotilla.work/v1", "Project", namespace, name));
         Ok(FleetListResponse { fleet_project, rows, replicas, declaration_attention })
     }
@@ -1012,9 +1101,10 @@ impl ReadProjections<'_> {
         crew_id: Option<&str>,
         convoy: Option<&str>,
     ) -> Result<FleetListResponse, String> {
-        let (reads, selected_project, matching) = self.fleet_inventory(namespace, project, crew_id, convoy).await?;
-        let rows = self.fleet.rows_with_backend(&reads, namespace, self.host_registry, self.lifecycles).await?;
-        let mut fleet = self.with_backend(&reads).fleet_list(namespace, rows, self.clock.now()).await?;
+        let (snapshot, selected_project, matching) = self.fleet_inventory(namespace, project, crew_id, convoy).await?;
+        let reads = ProjectionReads::snapshot(&snapshot);
+        let rows = self.fleet.rows(&reads, namespace, self.host_registry, self.lifecycles).await?;
+        let mut fleet = self.with_reads(reads).fleet_list(namespace, rows, self.clock.now()).await?;
         if let Some(selected_project) = selected_project {
             fleet.rows.retain(|row| row.convoy_ref.as_ref().is_some_and(|reference| matching.contains(reference)));
             fleet.declaration_attention.retain(|row| row.resource.name == selected_project);
@@ -1023,9 +1113,10 @@ impl ReadProjections<'_> {
         Ok(fleet)
     }
 
-    pub fn with_backend<'a>(&'a self, backend: &'a ResourceBackend) -> ReadProjections<'a> {
+    /// These projections over `reads`, a request snapshot's.
+    pub fn with_reads(&self, reads: ProjectionReads) -> ReadProjections<'_> {
         ReadProjections {
-            backend,
+            reads,
             message_receivers: self.message_receivers,
             config: self.config,
             host_registry: self.host_registry,
@@ -1045,39 +1136,40 @@ impl ReadProjections<'_> {
 
     pub async fn fleet_health_request(
         &self,
-        reads: &ResourceBackend,
         namespace: &str,
         host_list: HostListResponse,
         local_host_id: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<FleetHealthResponse, String> {
-        let reads = reads.clone();
         // Free vessel slots count the convoys and vessels a capped host holds. The engine serves
-        // those, so they are read from the request's backend, never the snapshot below, which
-        // holds only what the rows are drawn from.
-        let fulfilments = self.with_backend(&reads).fulfilment_list(namespace).await?;
-        let mut snapshot = project_ops::RequestSnapshot::new(&reads, namespace)?;
-        let sessions = reads
-            .query_declared::<ResourceTerminalSession>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+        // those, so they are read from the live records, never the snapshot below, which holds
+        // only what the rows are drawn from.
+        let fulfilments = self.fulfilment_list(namespace).await?;
+        let mut snapshot = project_ops::RequestSnapshot::new(self.node_id.clone(), namespace);
+        let sessions = self
+            .reads
+            .terminals
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         // Only the crewed convoys, whose checkouts' authority the rows name: health reads no
         // other Convoy body.
         let crewed =
-            sessions.items.iter().filter_map(|session| session.object.metadata.labels.get(CONVOY_LABEL).cloned()).collect::<BTreeSet<_>>();
+            sessions.iter().filter_map(|session| session.object.metadata.labels.get(CONVOY_LABEL).cloned()).collect::<BTreeSet<_>>();
         let convoys = if crewed.is_empty() {
-            flotilla_resources::ReadResourceList { items: Vec::new() }
+            Vec::new()
         } else {
-            reads.query_declared::<ResourceConvoy>(namespace, &StoreQuery::names(crewed, true)).await.map_err(|error| error.to_string())?
+            self.reads.convoys.query(namespace, &StoreQuery::names(crewed, true)).await.map_err(|error| error.to_string())?
         };
-        snapshot.insert::<ResourceTerminalSession>(sessions)?;
-        snapshot.insert::<ResourceConvoy>(convoys)?;
-        snapshot.copy::<ResourceHost>(&reads).await?;
-        snapshot.copy::<Project>(&reads).await?;
-        snapshot.copy::<flotilla_resources::FleetDesignation>(&reads).await?;
-        let reads = snapshot.finish();
-        let rows = self.fleet.rows_with_backend(&reads, namespace, self.host_registry, self.lifecycles).await?;
-        self.with_backend(&reads).fleet_health_with(namespace, host_list, rows, fulfilments, local_host_id, now).await
+        snapshot.insert(ReadResourceList { items: sessions })?;
+        snapshot.insert(ReadResourceList { items: convoys })?;
+        snapshot.copy(&*self.reads.hosts).await?;
+        snapshot.copy(&*self.reads.projects).await?;
+        snapshot.copy(&*self.reads.fleet_designations).await?;
+        let snapshot = snapshot.finish();
+        let reads = ProjectionReads::snapshot(&snapshot);
+        let rows = self.fleet.rows(&reads, namespace, self.host_registry, self.lifecycles).await?;
+        self.with_reads(reads).fleet_health_with(namespace, host_list, rows, fulfilments, local_host_id, now).await
     }
 
     pub async fn fleet_inventory(
@@ -1086,8 +1178,8 @@ impl ReadProjections<'_> {
         project: Option<&str>,
         crew_id: Option<&str>,
         convoy: Option<&str>,
-    ) -> Result<(ResourceBackend, Option<String>, BTreeSet<String>), String> {
-        use flotilla_resources::{FleetDesignation, FLEET_DESIGNATION_NAME};
+    ) -> Result<(ViewSnapshot, Option<String>, BTreeSet<String>), String> {
+        use flotilla_resources::FLEET_DESIGNATION_NAME;
         let scoped = project.is_some() || crew_id.is_some() || convoy.is_some();
         let (scope, context) = if !scoped {
             // Every convoy participates in the full fleet address catalog.
@@ -1106,8 +1198,9 @@ impl ReadProjections<'_> {
                 // The engine serves terminal sessions, so the crew's convoy is found from its
                 // session first: no store relation joins them.
                 let crew_sessions = self
-                    .backend
-                    .query_declared::<ResourceTerminalSession>(
+                    .reads
+                    .terminals
+                    .query(
                         namespace,
                         &StoreQuery {
                             fields: BTreeMap::from([("status.crew.id".into(), crew_id.into())]),
@@ -1117,7 +1210,7 @@ impl ReadProjections<'_> {
                     )
                     .await
                     .map_err(|error| error.to_string())?;
-                let convoys = crew_sessions.items.into_iter().filter_map(|source| match source.object.spec.source {
+                let convoys = crew_sessions.into_iter().filter_map(|source| match source.object.spec.source {
                     TerminalSessionSource::Agent { context, .. } => Some(context.convoy),
                     TerminalSessionSource::Tool { .. } => None,
                 });
@@ -1136,14 +1229,14 @@ impl ReadProjections<'_> {
             }
             None => scope.clone(),
         };
-        let convoys = self.backend.query_declared::<ResourceConvoy>(namespace, &convoy_query).await.map_err(|error| error.to_string())?;
+        let convoys = self.reads.convoys.query(namespace, &convoy_query).await.map_err(|error| error.to_string())?;
         let mut terminal_query = if scoped {
             // The engine serves terminal sessions, so a session is selected by its convoy's name:
             // no store relation joins them. Its scope's convoys are among those just read.
             StoreQuery {
                 field_values: BTreeMap::from([(
                     "metadata.labels.\"flotilla.work/convoy\"".into(),
-                    convoys.items.iter().map(|source| source.object.metadata.name.clone()).collect(),
+                    convoys.iter().map(|source| source.object.metadata.name.clone()).collect(),
                 )]),
                 include_replicas: true,
                 ..Default::default()
@@ -1166,13 +1259,11 @@ impl ReadProjections<'_> {
                 };
             }
         }
-        let sessions =
-            self.backend.query_declared::<ResourceTerminalSession>(namespace, &terminal_query).await.map_err(|error| error.to_string())?;
+        let sessions = self.reads.terminals.query(namespace, &terminal_query).await.map_err(|error| error.to_string())?;
         let context_convoy = if !scoped || project.is_some() {
             None
         } else if let Some(crew_id) = crew_id {
             let session = sessions
-                .items
                 .iter()
                 .find(|source| source.object.status.as_ref().and_then(|status| status.crew.as_ref()).is_some_and(|crew| crew.id == crew_id))
                 .ok_or_else(|| format!("unknown FLOTILLA_CREW_ID `{crew_id}`"))?;
@@ -1190,7 +1281,6 @@ impl ReadProjections<'_> {
                 let name = context_convoy.expect("scope has context");
                 Some(
                     convoys
-                        .items
                         .iter()
                         .find(|source| source.object.metadata.name == name)
                         .ok_or_else(|| format!("crew convoy `{name}` not found"))?
@@ -1202,13 +1292,12 @@ impl ReadProjections<'_> {
             }
         };
         let matching = convoys
-            .items
             .iter()
             .filter(|source| selected_project.as_deref().is_none_or(|project| source.object.spec.project_ref == project))
             .map(|source| source.object.metadata.name.clone())
             .collect::<BTreeSet<_>>();
         let mut host_names =
-            crate::fleet::environment_hosts(self.lifecycles, sessions.items.iter().map(|source| source.object.spec.env_ref.as_str()))?
+            crate::fleet::environment_hosts(self.lifecycles, sessions.iter().map(|source| source.object.spec.env_ref.as_str()))?
                 .into_values()
                 .collect::<BTreeSet<_>>();
         let summary = self.host_registry.local_host_summary().await;
@@ -1216,7 +1305,6 @@ impl ReadProjections<'_> {
             host_names.insert(host.to_string());
         }
         for origin in sessions
-            .items
             .iter()
             .filter_map(|source| match &source.provenance {
                 ResourceProvenance::Replica { origin_root, .. } => Some(origin_root),
@@ -1231,8 +1319,9 @@ impl ReadProjections<'_> {
             }
         }
         let hosts = self
-            .backend
-            .query_declared::<ResourceHost>(
+            .reads
+            .hosts
+            .query(
                 namespace,
                 &if scoped {
                     StoreQuery { suppress_self_origin: false, ..StoreQuery::names(host_names, true) }
@@ -1244,19 +1333,14 @@ impl ReadProjections<'_> {
             .await
             .map_err(|error| error.to_string())?;
         // The graph is also the fleet-designation projection's complete catalog.
-        let projects = project_ops::read_definition_catalog::<Project>(self.backend, namespace).await?;
-        let fleet = self
-            .backend
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut snapshot = project_ops::RequestSnapshot::new(self.backend, namespace)?;
-        snapshot.insert::<ResourceTerminalSession>(sessions)?;
-        snapshot.insert::<ResourceConvoy>(convoys)?;
-        snapshot.insert::<ResourceHost>(hosts)?;
-        snapshot.insert_definitions::<Project>(projects)?;
-        snapshot.insert_definitions::<FleetDesignation>(fleet)?;
+        let projects = project_ops::read_definition_catalog::<Project>(&*self.reads.projects, namespace).await?;
+        let fleet = definition(&*self.reads.fleet_designations, namespace, FLEET_DESIGNATION_NAME).await?;
+        let mut snapshot = project_ops::RequestSnapshot::new(self.node_id.clone(), namespace);
+        snapshot.insert(ReadResourceList { items: sessions })?;
+        snapshot.insert(ReadResourceList { items: convoys })?;
+        snapshot.insert(ReadResourceList { items: hosts })?;
+        snapshot.insert_definitions(projects)?;
+        snapshot.insert_definitions(fleet.into_iter().collect())?;
         Ok((snapshot.finish(), selected_project, matching))
     }
 
@@ -1273,24 +1357,19 @@ impl ReadProjections<'_> {
         // The one convoy lookup (#4272): the address's role in its project, or its record. A plain
         // name names its role in the one project holding it, a retired launch's included (run 3 F6).
         let typed = flotilla_store::ConvoyName::parse(name);
-        let project = typed.placed(self.backend, namespace).await?;
+        let project = typed.placed(&*self.reads.convoys, namespace).await?;
         let convoy_name = flotilla_store::ConvoyName { project: project.as_deref(), name: typed.name };
         // The candidate identities: the role's live holders through its index, or every holder
         // where none is live; `ConvoyName::select` owns the role, record and ambiguity rules.
-        let mut convoy_sources = flotilla_resources::ReadResourceList { items: convoy_name.candidates(self.backend, namespace).await? };
+        let mut convoy_sources = ReadResourceList { items: convoy_name.candidates(&*self.reads.convoys, namespace).await? };
         // A retired record leaves the indexed selection; it still reads by name.
         if convoy_name.select(&convoy_sources.items)?.is_none() {
-            let named = self
-                .backend
-                .including_replicas::<ResourceConvoy>(namespace)
-                .get_all(convoy_name.name)
-                .await
-                .map_err(|error| error.to_string())?;
-            convoy_sources.items.extend(named.items);
+            let named = self.reads.convoys.get_all(namespace, convoy_name.name).await.map_err(|error| error.to_string())?;
+            convoy_sources.items.extend(named);
         }
         // A plain name whose launches have all retired names its newest one.
         if convoy_name.select(&convoy_sources.items)?.is_none() {
-            convoy_sources.items.extend(convoy_name.newest_launch(self.backend, namespace).await?);
+            convoy_sources.items.extend(convoy_name.newest_launch(&*self.reads.convoys, namespace).await?);
         }
         let convoy_source = convoy_name.select(&convoy_sources.items)?.ok_or_else(|| format!("no convoy matches `{convoy_name}`"))?.clone();
         // The live generations of the standing role the convoy was ensured from, read through the
@@ -1309,8 +1388,8 @@ impl ReadProjections<'_> {
                 (flotilla_resources::labels::PROJECT_LABEL.to_owned(), project.clone()),
                 (flotilla_resources::labels::LAUNCH_OF_LABEL.to_owned(), launch_of.clone()),
             ]);
-            let read = self.backend.query_declared::<ResourceConvoy>(namespace, &generations).await.map_err(|error| error.to_string())?;
-            convoy_sources.items.extend(read.items);
+            let read = self.reads.convoys.query(namespace, &generations).await.map_err(|error| error.to_string())?;
+            convoy_sources.items.extend(read);
         }
         let convoy_source = &convoy_source;
         // With the engine holding the convoy, the promises explained are the engine's (#3587 layer 8),
@@ -1327,11 +1406,19 @@ impl ReadProjections<'_> {
             }
             None => None,
         };
-        let (receivers, project, receiver_aliases) =
-            convoy_receiver_evidence(self.message_receivers, self.backend, namespace, &convoy_sources.items, &convoy).await?;
+        let (receivers, project, receiver_aliases) = convoy_receiver_evidence(
+            self.message_receivers,
+            &*self.reads.terminals,
+            &*self.reads.projects,
+            namespace,
+            &convoy_sources.items,
+            &convoy,
+        )
+        .await?;
         let repositories = self
-            .backend
-            .query_declared::<Repository>(
+            .reads
+            .repositories
+            .query(
                 namespace,
                 &StoreQuery::names(
                     convoy.spec.repositories.iter().map(|repository| repository.repo_ref.to_string()).chain(
@@ -1343,24 +1430,17 @@ impl ReadProjections<'_> {
             .await
             .map_err(|error| error.to_string())?;
         let forge_names = repositories
-            .items
             .iter()
             .filter_map(|source| match source.object.spec.identity() {
                 flotilla_resources::RepositoryIdentity::Forge { forge_ref, .. } => Some(forge_ref.clone()),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
-        let forges = self
-            .backend
-            .definitions::<Forge>(namespace)
-            .list_names(forge_names)
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect::<Vec<_>>();
-        let repository_specs =
-            repositories.items.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
+        let mut forges = Vec::new();
+        for name in &forge_names {
+            forges.extend(definition(&*self.reads.forges, namespace, name).await?.map(|forge| forge.spec));
+        }
+        let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
         let reference_context = flotilla_resources::convoy_reference_context(
             &convoy.spec.repositories,
             Some(&convoy.spec.project_ref),
@@ -1382,14 +1462,11 @@ impl ReadProjections<'_> {
             _ => Vec::new(),
         };
         let vessel_sources = self
-            .backend
-            .query_declared::<Vessel>(
-                namespace,
-                &StoreQuery::labels(&BTreeMap::from([(CONVOY_LABEL.into(), convoy.metadata.name.clone())]), true, true),
-            )
+            .reads
+            .vessels
+            .query(namespace, &StoreQuery::labels(&BTreeMap::from([(CONVOY_LABEL.into(), convoy.metadata.name.clone())]), true, true))
             .await
-            .map_err(|error| error.to_string())?
-            .items;
+            .map_err(|error| error.to_string())?;
         let selected_vessels = flotilla_resources::select_convoy_children(&convoy, &vessel_sources);
         let expected = expected_checkout_refs(&convoy, selected_checkouts.keys().map(String::as_str));
         // A worktree's clone is read at the checkout's home, which also holds the clone.
@@ -1406,8 +1483,9 @@ impl ReadProjections<'_> {
             .collect::<Result<Vec<_>, String>>()?;
 
         let change_request_sources = self
-            .backend
-            .query_declared::<flotilla_resources::ChangeRequest>(
+            .reads
+            .change_requests
+            .query(
                 namespace,
                 &StoreQuery {
                     any_of: Some(
@@ -1436,8 +1514,7 @@ impl ReadProjections<'_> {
                 },
             )
             .await
-            .map_err(|error| error.to_string())?
-            .items;
+            .map_err(|error| error.to_string())?;
         // Evidence is aged against a clock read after every read of it: a value confirmed as it
         // is read must not appear to come from the future.
         // A checkout's held release, as teardown's open attention about it at its home tells it.
@@ -1508,11 +1585,7 @@ impl ReadProjections<'_> {
         let linked = match linked_names.is_empty() {
             true => Vec::new(),
             false => {
-                self.backend
-                    .query_declared::<ResourceConvoy>(namespace, &StoreQuery::names(linked_names, true))
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .items
+                self.reads.convoys.query(namespace, &StoreQuery::names(linked_names, true)).await.map_err(|error| error.to_string())?
             }
         };
         let landed_subjects = convoy_sources
@@ -1664,7 +1737,7 @@ impl ReadProjections<'_> {
                 Some(messages) => {
                     messages.iter().find(|message| message.object.metadata.name == *message_id).map(|message| message.object.clone())
                 }
-                None => match self.backend.including_replicas::<flotilla_resources::Message>(namespace).get(message_id).await {
+                None => match self.reads.messages.get_read(namespace, message_id).await {
                     Ok(message) => Some(message.object),
                     Err(flotilla_resources::ResourceError::NotFound { .. }) => None,
                     Err(error) => return Err(error.to_string()),
@@ -1732,12 +1805,11 @@ impl ReadProjections<'_> {
         crew_deliveries.sort_by(|left, right| left.session.cmp(&right.session));
 
         let pinned_workflow = self
-            .backend
-            .definitions::<WorkflowTemplate>(namespace)
-            .list_names([flotilla_resources::pinned_workflow_ref(&convoy).to_string()])
+            .reads
+            .templates
+            .get(namespace, flotilla_resources::pinned_workflow_ref(&convoy))
             .await
             .ok()
-            .and_then(|objects| objects.into_iter().next())
             .map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local });
         let role_vessels = convoy
             .status
@@ -1749,8 +1821,9 @@ impl ReadProjections<'_> {
 
         let stores = self.config.load_daemon_config()?.blob_stores;
         let artifact_sources = self
-            .backend
-            .query_declared::<flotilla_resources::Artifact>(
+            .reads
+            .artifacts
+            .query(
                 namespace,
                 &StoreQuery {
                     fields: BTreeMap::from([("spec.convoy".into(), convoy.metadata.name.clone())]),
@@ -1760,7 +1833,6 @@ impl ReadProjections<'_> {
             )
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .filter(|item| item.object.spec.convoy == convoy.metadata.name)
             .collect::<Vec<_>>();
@@ -1775,7 +1847,7 @@ impl ReadProjections<'_> {
             .collect::<Vec<_>>();
         artifacts.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.address.cmp(&b.address)));
 
-        let messages = message_views(self.backend, namespace, receivers.as_ref(), Some(&convoy), &receiver_aliases).await?;
+        let messages = message_views(&*self.reads.messages, namespace, receivers.as_ref(), Some(&convoy), &receiver_aliases).await?;
         let mut warnings: Vec<_> = convoy.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
         let mut host_names = selected_vessels
             .values()
@@ -1799,7 +1871,7 @@ impl ReadProjections<'_> {
             crate::fleet::environment_hosts(self.lifecycles, selected_sessions.values().map(|session| session.spec.env_ref.as_str()))?
                 .into_values(),
         );
-        warnings.extend(message_controller_warnings(self.backend, namespace, host_names).await?);
+        warnings.extend(message_controller_warnings(&*self.reads.hosts, namespace, host_names).await?);
         warnings.sort();
         warnings.dedup();
         let explanation = ConvoyExplanation {
@@ -1926,7 +1998,8 @@ impl ReadProjections<'_> {
             artifacts,
             settlement,
             account_bindings: account_binding_evidence(self.accounts, namespace, &convoy.metadata.name).await?,
-            access_deliveries: access_delivery_evidence(self.backend, self.lifecycles, namespace, &convoy.metadata.name).await?,
+            access_deliveries: access_delivery_evidence(&*self.reads.access_deliveries, self.lifecycles, namespace, &convoy.metadata.name)
+                .await?,
         };
         Ok((explanation, convoy))
     }
@@ -2089,37 +2162,19 @@ pub fn explain_subject_observation(
     }
 }
 
-/// Gather only the receiver evidence that can affect this convoy. The request
-/// snapshot turns the shared receiver resolver's joins into memory operations;
-/// it cannot fall back to storage or mutate it.
+/// Gather only the receiver evidence that can affect this convoy: its terminals, and the
+/// standing role it is the current generation of.
 pub async fn convoy_receiver_evidence(
     loader: &dyn MessageReceiverLoader,
-    backend: &ResourceBackend,
+    terminals: &dyn KindListed<ResourceTerminalSession>,
+    projects: &dyn KindKeyed<Project>,
     namespace: &str,
     convoys: &[ReadResourceObject<ResourceConvoy>],
     convoy: &ResourceObject<ResourceConvoy>,
 ) -> Result<(Box<dyn MessageReceiverRead>, Option<ResourceObject<Project>>, BTreeSet<String>), String> {
-    use flotilla_resources::{CrewDefaults, FleetDesignation, FLEET_DESIGNATION_NAME, ROLE_ADDRESS_ANNOTATION};
     let project_name = convoy.spec.project_ref.as_str();
     let target = StoreQuery::labels(&BTreeMap::from([(CONVOY_LABEL.into(), convoy.metadata.name.clone())]), true, true);
-    let terminals = backend
-        .query_declared::<ResourceTerminalSession>(
-            namespace,
-            &StoreQuery {
-                any_of: Some(vec![
-                    target.clone(),
-                    StoreQuery::related(
-                        "metadata.annotations.\"flotilla.work/role-address\"",
-                        "metadata.annotations.\"flotilla.work/role-address\"",
-                        target,
-                    ),
-                ]),
-                include_replicas: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    let terminals = terminals.query(namespace, &target).await.map_err(|error| error.to_string())?;
     // The standing role this convoy is the current generation of: its project's role address is
     // an alias. `convoys` holds the role's live generations.
     let current = convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).and_then(|ensure| {
@@ -2127,55 +2182,26 @@ pub async fn convoy_receiver_evidence(
             .remove(ensure)
             .filter(|generation| generation.metadata.name == convoy.metadata.name)
     });
-    let mut aliases = current.into_iter().map(|generation| format!("{project_name}/{}", generation.spec.role)).collect::<BTreeSet<_>>();
-    aliases.extend(
-        terminals
-            .items
-            .iter()
-            .filter(|terminal| terminal.object.metadata.labels.get(CONVOY_LABEL) == Some(&convoy.metadata.name))
-            .filter_map(|terminal| terminal.object.metadata.annotations.get(ROLE_ADDRESS_ANNOTATION).cloned()),
-    );
-    let adopted = terminals.items.iter().any(|terminal| terminal.object.metadata.annotations.contains_key(ROLE_ADDRESS_ANNOTATION));
-    // Every declaration can participate in hierarchy validation; this catalog
-    // is read once and reused for the reference projection and receiver cascade.
-    let projects = if adopted {
-        project_ops::read_definition_catalog::<Project>(backend, namespace).await?
-    } else {
-        backend.definitions::<Project>(namespace).list_names([convoy.spec.project_ref.clone()]).await.map_err(|error| error.to_string())?
-    };
-    let project = projects.iter().find(|project| project.metadata.name == project_name).cloned();
-    let mut snapshot = project_ops::RequestSnapshot::new(backend, namespace)?;
-    snapshot.insert_definitions(projects)?;
-    if adopted {
-        let fleet = backend
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
-        snapshot.insert_definitions(fleet)?;
-        // All defaults are cascade layers; their order and refusals participate.
-        let defaults = project_ops::read_definition_catalog::<CrewDefaults>(backend, namespace).await?;
-        snapshot.insert_definitions(defaults)?;
-    }
+    let aliases = current.into_iter().map(|generation| format!("{project_name}/{}", generation.spec.role)).collect::<BTreeSet<_>>();
+    let project = definition(projects, namespace, project_name).await?;
     // The messages this convoy's view reads: those to its crew seats and aliases, and the turns
     // its status names.
     let seats = flotilla_resources::convoy_crew_seats(convoy).into_iter().chain(aliases.iter().cloned()).collect::<Vec<_>>();
     let named = flotilla_resources::convoy_seat_turns(convoy);
-    let receivers = loader.load(&snapshot.finish(), namespace, convoys.to_vec(), terminals.items, &seats, &named).await?;
+    let receivers = loader.load(namespace, convoys.to_vec(), terminals, &seats, &named).await?;
     Ok((receivers, project, aliases))
 }
 
 /// What the access layer delivered for a convoy's crews (#3964): per access and place, the
 /// home, each need's mechanism and digest, and a failed delivery's retry.
 pub async fn access_delivery_evidence(
-    backend: &ResourceBackend,
+    access_deliveries: &dyn KindListed<flotilla_resources::AccessDelivery>,
     lifecycles: &dyn crate::ports::LifecycleReads,
     namespace: &str,
     convoy: &str,
 ) -> Result<Vec<flotilla_protocol::ExplainedAccessDelivery>, String> {
-    use flotilla_resources::AccessDelivery;
-    let records = backend
-        .query_declared::<AccessDelivery>(
+    let records = access_deliveries
+        .query(
             namespace,
             &StoreQuery {
                 labels: BTreeMap::from([(flotilla_resources::CONVOY_LABEL.to_string(), convoy.to_string())]),
@@ -2187,7 +2213,7 @@ pub async fn access_delivery_evidence(
         .map_err(|error| format!("read access deliveries: {error}"))?;
     let environments = lifecycles.environments();
     let mut connections = BTreeMap::new();
-    for record in &records.items {
+    for record in &records {
         let place = &record.object.spec.place;
         if !connections.contains_key(place) {
             // A place whose Environment is gone reports no connection; one that does not read says why.
@@ -2205,7 +2231,6 @@ pub async fn access_delivery_evidence(
         }
     }
     let mut explained = records
-        .items
         .iter()
         .map(|record| {
             let spec = &record.object.spec;
@@ -2311,7 +2336,7 @@ pub async fn account_binding_evidence(
 /// Select the active inbox and receiver candidates before decoding; resolve
 /// their holders purely against the request's shared evidence.
 pub async fn message_views(
-    backend: &flotilla_store::ResourceBackend,
+    messages: &dyn KindListed<flotilla_resources::Message>,
     namespace: &str,
     receivers: &dyn MessageReceiverRead,
     convoy: Option<&flotilla_resources::ResourceObject<ResourceConvoy>>,
@@ -2346,21 +2371,18 @@ pub async fn message_views(
             })
             .cloned()
             .collect(),
-        None => {
-            backend
-                .query_declared::<flotilla_resources::Message>(
-                    namespace,
-                    &StoreQuery {
-                        message: Some(flotilla_store::MessageQuery::active()),
-                        any_of: (!any_of.is_empty()).then_some(any_of),
-                        include_replicas: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())?
-                .items
-        }
+        None => messages
+            .query(
+                namespace,
+                &StoreQuery {
+                    message: Some(flotilla_store::MessageQuery::active()),
+                    any_of: (!any_of.is_empty()).then_some(any_of),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?,
     };
     if let Some(convoy) = convoy {
         records
@@ -2437,11 +2459,13 @@ fn spec_record_name(spec: &flotilla_resources::ChangeRequestSpec, forges: &[flot
 }
 
 /// Read only the hosts that can affect this convoy's inboxes.
-async fn message_controller_warnings(backend: &ResourceBackend, namespace: &str, hosts: BTreeSet<String>) -> Result<Vec<String>, String> {
-    let sources =
-        backend.query_declared::<ResourceHost>(namespace, &StoreQuery::names(hosts, true)).await.map_err(|error| error.to_string())?;
+async fn message_controller_warnings(
+    hosts: &dyn KindListed<ResourceHost>,
+    namespace: &str,
+    names: BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let sources = hosts.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
     Ok(sources
-        .items
         .into_iter()
         .filter_map(|host| {
             let condition = host.object.status.as_ref().and_then(message_controller_failure)?;
@@ -2458,12 +2482,8 @@ mod message_health_tests {
     // and clears the warning when that host's durable condition clears.
     #[tokio::test]
     async fn explanation_names_message_controller_exhaustion_and_recovery() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let hosts = backend.using::<ResourceHost>("flotilla");
-        let host = hosts
-            .create(&flotilla_resources::InputMeta::builder().name("feta".into()).build(), &flotilla_resources::HostSpec::default())
-            .await
-            .unwrap();
+        let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi-root");
+        let hosts = engine.listed::<ResourceHost>();
         let status = ResourceHostStatus {
             conditions: vec![flotilla_resources::HostCondition::builder()
                 .condition_type("Controller/Message")
@@ -2475,33 +2495,31 @@ mod message_health_tests {
                 .build()],
             ..Default::default()
         };
-        let host = hosts.update_status("feta", &host.metadata.resource_version, &status).await.unwrap();
-        assert!(message_controller_warnings(&backend, "flotilla", ["other-host".into()].into()).await.unwrap().is_empty());
-        let warnings = message_controller_warnings(&backend, "flotilla", ["feta".into()].into()).await.unwrap();
+        engine.put_host_at_its_home("feta", &flotilla_resources::HostSpec::default(), Some(&status)).await;
+        assert!(message_controller_warnings(&*hosts, "flotilla", ["other-host".into()].into()).await.unwrap().is_empty());
+        let warnings = message_controller_warnings(&*hosts, "flotilla", ["feta".into()].into()).await.unwrap();
         assert_eq!(warnings, ["host feta: Controller/Message (RestartBudgetExhausted): Message controller stopped after 10 failures"]);
-        hosts.update_status("feta", &host.metadata.resource_version, &ResourceHostStatus::default()).await.unwrap();
-        assert!(message_controller_warnings(&backend, "flotilla", ["feta".into()].into()).await.unwrap().is_empty());
+        engine.put_host_at_its_home("feta", &flotilla_resources::HostSpec::default(), Some(&ResourceHostStatus::default())).await;
+        assert!(message_controller_warnings(&*hosts, "flotilla", ["feta".into()].into()).await.unwrap().is_empty());
     }
 }
 
 #[cfg(test)]
 mod access_delivery_tests {
     use super::*;
-    use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta, CONVOY_LABEL};
+    use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta};
 
     // Behaviour: a delivery whose place's Environment does not read shows the read's error, not
     // "no connection".
     #[tokio::test]
     async fn an_unreadable_environment_shows_why_its_connection_is_unknown() {
-        let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        backend
-            .using::<AccessDelivery>("flotilla")
+        let engine = flotilla_provisioning_testkit::EngineReads::open("home");
+        let deliveries = engine.listed::<AccessDelivery>();
+        deliveries
             .create(
-                &InputMeta::builder()
-                    .name("access-1".into())
-                    .labels(BTreeMap::from([(CONVOY_LABEL.to_owned(), "convoy-a".to_owned())]))
-                    .build(),
-                &AccessDeliverySpec {
+                "flotilla",
+                &InputMeta::builder().name("access-1".into()).build(),
+                AccessDeliverySpec {
                     access: "flotilla/convoy-a/work/coder".into(),
                     place: "env-work".into(),
                     harness: "claude-code".into(),
@@ -2512,15 +2530,15 @@ mod access_delivery_tests {
             )
             .await
             .expect("delivered");
-        let engine = flotilla_provisioning_testkit::EngineFixture::at("home");
+        let lifecycles = engine.lifecycle();
 
-        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
-        assert_eq!((&deliveries[0].agent_connection, &deliveries[0].agent_connection_error), (&None, &None), "{deliveries:?}");
+        let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        assert_eq!((&found[0].agent_connection, &found[0].agent_connection_error), (&None, &None), "{found:?}");
 
-        engine.environments.poison();
-        let deliveries = access_delivery_evidence(&backend, engine.reads().as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
-        let error = deliveries[0].agent_connection_error.as_deref().expect("the read's error");
+        engine.engine.environments.poison();
+        let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
+        let error = found[0].agent_connection_error.as_deref().expect("the read's error");
         assert!(error.starts_with("read environment env-work: "), "{error}");
-        assert_eq!(deliveries[0].agent_connection, None);
+        assert_eq!(found[0].agent_connection, None);
     }
 }

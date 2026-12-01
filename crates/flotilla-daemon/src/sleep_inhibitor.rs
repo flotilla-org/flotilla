@@ -1,16 +1,20 @@
 use std::{
     collections::BTreeSet,
     process::{Output, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
-    Convoy, ConvoyPhase, Host, HostStatusPatch, ReadResourceList, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject,
-    ResourceProvenance, Vessel, WatchEvent, WatchStart,
+    Convoy, ConvoyPhase, Host, HostStatusPatch, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject, ResourceProvenance,
+    Vessel,
 };
-use flotilla_store::{apply_status_patch, ReplicaReadResolver, TypedResolver};
+use flotilla_store::{
+    apply_status_patch,
+    kind_ports::{KindKeyed, KindListed},
+};
 use futures::StreamExt;
 use tokio::{
     io::AsyncReadExt,
@@ -54,23 +58,29 @@ trait SleepInhibitor: Send {
     async fn maintain(&mut self, required: bool) -> Result<SleepInhibitionHealth, String>;
 }
 
-pub(super) async fn run(
-    convoys: ReplicaReadResolver<Convoy>,
-    vessels: TypedResolver<Vessel>,
-    hosts: TypedResolver<Host>,
-    host_id: String,
-) -> Result<(), ResourceError> {
-    run_with_inhibitor(convoys, vessels, hosts, host_id, SystemSleepInhibitor::default(), SystemSleepCapabilityProbe).await
+/// What the inhibitor follows: every active convoy and this home's vessels, whose crews hold the
+/// host awake, and the Host record it reports its health on. It holds a set over whole kinds, so
+/// it watches them listed.
+pub(super) struct SleepInhibitorReads {
+    pub convoys: Arc<dyn KindListed<Convoy>>,
+    pub vessels: Arc<dyn KindListed<Vessel>>,
+    pub hosts: Arc<dyn KindKeyed<Host>>,
+    pub namespace: String,
+}
+
+pub(super) async fn run(reads: SleepInhibitorReads, host_id: String) -> Result<(), ResourceError> {
+    run_with_inhibitor(reads, host_id, SystemSleepInhibitor::default(), SystemSleepCapabilityProbe).await
 }
 
 async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
-    convoys: ReplicaReadResolver<Convoy>,
-    vessels: TypedResolver<Vessel>,
-    hosts: TypedResolver<Host>,
+    reads: SleepInhibitorReads,
     host_id: String,
     mut inhibitor: I,
     mut capability_probe: P,
 ) -> Result<(), ResourceError> {
+    let SleepInhibitorReads { convoys, vessels, hosts, namespace } = reads;
+    let canonical_host_id = flotilla_protocol::CanonicalHostId::resolved(&host_id);
+    let host = HostHealthRecord { hosts, namespace: namespace.clone(), host_id };
     let mut health = InhibitionHealthTracker::default();
     let sleep_capability = match capability_probe.detect().await {
         Ok(capability) => capability,
@@ -82,26 +92,24 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     info!(?sleep_capability, "determined host sleep capability");
     // Hold while the federated view is being established. Sleeping during an
     // unknown replica state is more expensive than briefly holding needlessly.
-    maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &hosts, &host_id).await?;
+    maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
 
     // Overlay watches cannot resume from a list cursor. Start the watch first,
     // then list, so events racing with the snapshot remain queued for us.
-    let mut watch = convoys.watch().await?;
-    let listed = convoys.list().await?;
-    let canonical_host_id = flotilla_protocol::CanonicalHostId::resolved(&host_id);
+    let mut watch = convoys.watch(&namespace).await?;
+    let listed = convoys.listed(&namespace).await?;
     let mut active_convoys = ActiveConvoys::from_objects(&listed, &canonical_host_id);
 
     // Vessels are engine-served, whose watches cannot resume from a list either. An event queued
     // before the list replays a name onto the set in order, so the set ends at the last event.
-    let mut vessel_watch = vessels.watch(WatchStart::Now).await?;
-    let listed_vessels = vessels.list().await?;
-    let mut active_vessels = ActiveVessels::from_objects(&listed_vessels.items);
+    let mut vessel_watch = vessels.watch(&namespace).await?;
+    let listed_vessels = vessels.local(&namespace).await?;
+    let mut active_vessels = ActiveVessels::from_objects(&listed_vessels);
     maintain_and_publish(
         &mut inhibitor,
         effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
         &mut health,
-        &hosts,
-        &host_id,
+        &host,
     )
     .await?;
 
@@ -118,17 +126,16 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                             &mut inhibitor,
                             effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
                             &mut health,
-                            &hosts,
-                            &host_id,
+                            &host,
                         ).await?;
                         recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
                     }
                     Some(Err(error)) => {
-                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &hosts, &host_id).await?;
+                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
                         return Err(error);
                     }
                     None => {
-                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &hosts, &host_id).await?;
+                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
                         return Err(ResourceError::other("sleep inhibitor convoy watch ended"));
                     }
                 }
@@ -141,17 +148,16 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                             &mut inhibitor,
                             effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
                             &mut health,
-                            &hosts,
-                            &host_id,
+                            &host,
                         ).await?;
                         recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
                     }
                     Some(Err(error)) => {
-                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &hosts, &host_id).await?;
+                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
                         return Err(error);
                     }
                     None => {
-                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &hosts, &host_id).await?;
+                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
                         return Err(ResourceError::other("sleep inhibitor vessel watch ended"));
                     }
                 }
@@ -161,8 +167,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                     &mut inhibitor,
                     effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
                     &mut health,
-                    &hosts,
-                    &host_id,
+                    &host,
                 ).await?;
                 recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
             }
@@ -180,17 +185,19 @@ impl ActiveVessels {
         Self { names: objects.iter().map(|vessel| vessel.metadata.name.clone()).collect() }
     }
 
-    fn apply(&mut self, event: WatchEvent<Vessel>) {
+    /// Only this home's vessels hold its host awake: another home's copies are left out.
+    fn apply(&mut self, event: ReadWatchEvent<Vessel>) {
         match event {
-            WatchEvent::Added(vessel) | WatchEvent::Modified(vessel) => {
-                self.names.insert(vessel.metadata.name);
+            ReadWatchEvent::Added(vessel) | ReadWatchEvent::Modified(vessel) if vessel.provenance == ResourceProvenance::Local => {
+                self.names.insert(vessel.object.metadata.name);
             }
-            WatchEvent::Deleted(vessel) => {
-                self.names.remove(&vessel.metadata.name);
+            ReadWatchEvent::Deleted(vessel) if vessel.provenance == ResourceProvenance::Local => {
+                self.names.remove(&vessel.object.metadata.name);
             }
-            WatchEvent::DeletedByName(tombstone) => {
+            ReadWatchEvent::DeletedByName { tombstone, provenance: ResourceProvenance::Local } => {
                 self.names.remove(&tombstone.name);
             }
+            _ => {}
         }
     }
 
@@ -199,12 +206,18 @@ impl ActiveVessels {
     }
 }
 
+/// The Host record the inhibitor reports its health on.
+struct HostHealthRecord {
+    hosts: Arc<dyn KindKeyed<Host>>,
+    namespace: String,
+    host_id: String,
+}
+
 async fn maintain_and_publish(
     inhibitor: &mut impl SleepInhibitor,
     required: bool,
     tracker: &mut InhibitionHealthTracker,
-    hosts: &TypedResolver<Host>,
-    host_id: &str,
+    host: &HostHealthRecord,
 ) -> Result<(), ResourceError> {
     let result = inhibitor.maintain(required).await;
     let observation = tracker.observe(result);
@@ -220,8 +233,13 @@ async fn maintain_and_publish(
         ),
     }
     if let Some(health) = observation.changed {
-        apply_status_patch(hosts, host_id, &HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() })
-            .await?;
+        apply_status_patch(
+            &*host.hosts,
+            &host.namespace,
+            &host.host_id,
+            &HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() },
+        )
+        .await?;
     }
     Ok(())
 }
@@ -296,8 +314,8 @@ struct ActiveConvoys {
 }
 
 impl ActiveConvoys {
-    fn from_objects(listed: &ReadResourceList<Convoy>, host_id: &flotilla_protocol::CanonicalHostId) -> Self {
-        let keys = listed.items.iter().filter(|convoy| convoy_requires_inhibitor(&convoy.object, host_id)).map(convoy_key).collect();
+    fn from_objects(listed: &[ReadResourceObject<Convoy>], host_id: &flotilla_protocol::CanonicalHostId) -> Self {
+        let keys = listed.iter().filter(|convoy| convoy_requires_inhibitor(&convoy.object, host_id)).map(convoy_key).collect();
         Self { keys }
     }
 
@@ -700,8 +718,25 @@ mod tests {
         land(&home.convoys.path(), &home.convoy(launch).await).await;
     }
 
-    async fn create_host(hosts: &TypedResolver<Host>) {
-        hosts.create(&InputMeta::builder().name("test-host".to_string()).build(), &HostSpec::default()).await.expect("create host");
+    async fn create_host(hosts: &dyn KindKeyed<Host>) {
+        hosts
+            .create(NAMESPACE, &InputMeta::builder().name("test-host".to_string()).build(), HostSpec::default())
+            .await
+            .expect("create host");
+    }
+
+    /// What the inhibitor follows at `home`, as the daemon hands it.
+    fn reads(home: &EngineHome) -> SleepInhibitorReads {
+        SleepInhibitorReads {
+            convoys: home.reads().listed(),
+            vessels: home.reads().listed(),
+            hosts: home.reads().keyed(),
+            namespace: NAMESPACE.to_string(),
+        }
+    }
+
+    fn host_record(home: &EngineHome) -> HostHealthRecord {
+        HostHealthRecord { hosts: home.reads().keyed(), namespace: NAMESPACE.to_string(), host_id: "test-host".to_string() }
     }
 
     /// Waits for the inhibitor to release, every state before the release a hold. The work that
@@ -724,15 +759,13 @@ mod tests {
     #[ignore = "the engine Host does not carry sleep_inhibition yet; the carry (#3108) un-ignores it"]
     async fn startup_reacquires_for_an_existing_active_convoy() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&backend, "active", ConvoyPhase::Active, Some("test-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts.clone(),
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -741,7 +774,7 @@ mod tests {
         assert!(next_state(&mut rx).await, "uncertain startup must hold");
         assert!(next_state(&mut rx).await);
         assert_eq!(
-            hosts.get("test-host").await.expect("get host").status.expect("host status").sleep_inhibition,
+            hosts.get(NAMESPACE, "test-host").await.expect("get host").status.expect("host status").sleep_inhibition,
             SleepInhibitionHealth::Held
         );
         task.abort();
@@ -750,15 +783,13 @@ mod tests {
     #[tokio::test]
     async fn releases_only_after_the_last_convoy_becomes_terminal() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         let first = create_convoy(&backend, "first", ConvoyPhase::Active, Some("test-host")).await;
         let second = create_convoy(&backend, "second", ConvoyPhase::Active, Some("test-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts,
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -778,16 +809,14 @@ mod tests {
     async fn remotely_dispatched_convoy_placed_here_holds_inhibition() {
         let local = EngineHome::open("test-host");
         let remote = EngineHome::open("dispatch-host");
-        let hosts = local.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = local.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&remote, "remote", ConvoyPhase::Active, Some("test-host")).await;
         remote.replicate_to(&local);
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            local.including_replicas::<Convoy>(NAMESPACE),
-            local.using::<Vessel>(NAMESPACE),
-            hosts,
+            reads(&local),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -801,15 +830,13 @@ mod tests {
     #[tokio::test]
     async fn locally_dispatched_convoy_placed_elsewhere_does_not_hold_inhibition() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&backend, "remote-work", ConvoyPhase::Active, Some("other-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts,
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -823,15 +850,13 @@ mod tests {
     #[tokio::test]
     async fn unknown_placement_holds_until_the_convoy_lands() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         let unplaced = create_convoy(&backend, "unplaced", ConvoyPhase::Active, None).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts,
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -847,9 +872,8 @@ mod tests {
     #[tokio::test]
     async fn local_vessel_holds_after_its_convoy_no_longer_requires_inhibition() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        let vessels = backend.using::<Vessel>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         let launch = create_convoy(&backend, "winding-down", ConvoyPhase::Landed, Some("test-host")).await;
         let engine_vessels = &backend.engine.engine.vessels;
         let followed = engine_vessels.vessels.follow(std::sync::Arc::clone(backend.service())).expect("follow the vessels");
@@ -857,9 +881,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            vessels.clone(),
-            hosts,
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -893,15 +915,13 @@ mod tests {
     #[tokio::test]
     async fn active_work_does_not_require_inhibition_when_the_host_cannot_sleep() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&backend, "active", ConvoyPhase::Active, Some("test-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts.clone(),
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::unavailable(),
@@ -909,7 +929,7 @@ mod tests {
 
         assert!(!next_state(&mut rx).await, "incapable host must not inhibit during startup");
         assert!(!next_state(&mut rx).await, "active work must not inhibit an incapable host");
-        let status = hosts.get("test-host").await.expect("get host").status.expect("host status");
+        let status = hosts.get(NAMESPACE, "test-host").await.expect("get host").status.expect("host status");
         assert_eq!(status.sleep_inhibition, SleepInhibitionHealth::NotRequired);
         assert!(status.conditions.iter().all(|condition| condition.condition_type != "SleepInhibition"));
         task.abort();
@@ -919,15 +939,13 @@ mod tests {
     #[ignore = "the engine Host does not carry sleep_inhibition yet; the carry (#3108) un-ignores it"]
     async fn capability_probe_failure_conservatively_requires_inhibition() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&backend, "active", ConvoyPhase::Active, Some("test-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts.clone(),
+            reads(&backend),
             "test-host".to_string(),
             RecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::failing(),
@@ -936,7 +954,7 @@ mod tests {
         assert!(next_state(&mut rx).await, "uncertain startup must inhibit when capability detection fails");
         assert!(next_state(&mut rx).await, "active work must inhibit when capability detection fails");
         assert_eq!(
-            hosts.get("test-host").await.expect("get host").status.expect("host status").sleep_inhibition,
+            hosts.get(NAMESPACE, "test-host").await.expect("get host").status.expect("host status").sleep_inhibition,
             SleepInhibitionHealth::Held
         );
         task.abort();
@@ -946,15 +964,13 @@ mod tests {
     #[ignore = "the engine Host does not carry sleep_inhibition yet; the carry (#3108) un-ignores it"]
     async fn sleep_capable_host_with_failing_inhibitor_becomes_degraded() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         create_convoy(&backend, "active", ConvoyPhase::Active, Some("test-host")).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let task = tokio::spawn(run_with_inhibitor(
-            backend.including_replicas::<Convoy>(NAMESPACE),
-            backend.using::<Vessel>(NAMESPACE),
-            hosts.clone(),
+            reads(&backend),
             "test-host".to_string(),
             FailingRecordingInhibitor { states: tx },
             FixedSleepCapabilityProbe::available(),
@@ -966,7 +982,7 @@ mod tests {
         assert!(next_state(&mut rx).await);
         tokio::task::yield_now().await;
 
-        let status = hosts.get("test-host").await.expect("get host").status.expect("host status");
+        let status = hosts.get(NAMESPACE, "test-host").await.expect("get host").status.expect("host status");
         assert_eq!(
             status.sleep_inhibition,
             SleepInhibitionHealth::Failed { consecutive_failures: FAILURE_THRESHOLD, message: "polkit denied".to_string() }
@@ -979,8 +995,8 @@ mod tests {
     #[ignore = "the engine Host does not carry sleep_inhibition yet; the carry (#3108) un-ignores it"]
     async fn persistent_failure_publishes_a_host_condition_that_recovery_clears() {
         let backend = EngineHome::open("test-host");
-        let hosts = backend.using::<Host>(NAMESPACE);
-        create_host(&hosts).await;
+        let hosts = backend.reads().keyed::<Host>();
+        create_host(&*hosts).await;
         let mut inhibitor = ScriptedInhibitor {
             results: VecDeque::from([
                 Err("polkit denied".to_string()),
@@ -992,10 +1008,12 @@ mod tests {
         let mut tracker = InhibitionHealthTracker::default();
 
         for _ in 0..FAILURE_THRESHOLD {
-            maintain_and_publish(&mut inhibitor, true, &mut tracker, &hosts, "test-host").await.expect("publish sleep inhibition health");
+            maintain_and_publish(&mut inhibitor, true, &mut tracker, &host_record(&backend))
+                .await
+                .expect("publish sleep inhibition health");
         }
 
-        let failed = hosts.get("test-host").await.expect("get failed host").status.expect("failed host status");
+        let failed = hosts.get(NAMESPACE, "test-host").await.expect("get failed host").status.expect("failed host status");
         assert_eq!(
             failed.sleep_inhibition,
             SleepInhibitionHealth::Failed { consecutive_failures: FAILURE_THRESHOLD, message: "polkit denied".to_string() }
@@ -1006,9 +1024,9 @@ mod tests {
         assert!(failed.conditions[0].message.contains("sleep inhibition required but not held"));
         assert!(failed.conditions[0].message.contains("polkit denied"));
 
-        maintain_and_publish(&mut inhibitor, true, &mut tracker, &hosts, "test-host").await.expect("publish sleep inhibition recovery");
+        maintain_and_publish(&mut inhibitor, true, &mut tracker, &host_record(&backend)).await.expect("publish sleep inhibition recovery");
 
-        let recovered = hosts.get("test-host").await.expect("get recovered host").status.expect("recovered host status");
+        let recovered = hosts.get(NAMESPACE, "test-host").await.expect("get recovered host").status.expect("recovered host status");
         assert_eq!(recovered.sleep_inhibition, SleepInhibitionHealth::Held);
         assert!(recovered.conditions.iter().all(|condition| condition.condition_type != "SleepInhibition"));
     }

@@ -228,7 +228,7 @@ pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerR
     let reads = runtime.state.daemon.lifecycle_reads();
     let terminals = reads.terminals().expect("terminal sessions");
     let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
-    let holder = runtime.state.daemon.resource_backend().using::<TerminalSession>(NAMESPACE).get(name).await.expect("session view");
+    let holder = runtime.state.daemon.resource_reads().keyed::<TerminalSession>().get(NAMESPACE, name).await.expect("session view");
     let mut observation =
         runtime.observe_attention(name, (&holder).into()).await.expect("terminal observation").expect("observed attention");
     if let Some(attention) = &mut observation.attention {

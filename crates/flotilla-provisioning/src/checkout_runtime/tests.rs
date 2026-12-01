@@ -1,4 +1,3 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::{
     collections::BTreeSet,
     fs,
@@ -15,11 +14,11 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ProcessCommandRunner;
+use flotilla_provisioning_testkit::{replicate_home_at, EngineReads};
 use flotilla_resources::{
     environment_records::{EnvironmentRecord, EnvironmentRecords},
     CheckoutBranchProvenance, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_store::ResourceBackend;
 use tempfile::TempDir;
 
 use super::*;
@@ -1482,8 +1481,8 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
     }
     let local_has_status = tc.draw(hegel::generators::booleans());
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let home = ResourceBackend::new(InMemoryBackend::default());
-        let observer = ResourceBackend::new(InMemoryBackend::default());
+        let home = EngineReads::open_in("home", NAMESPACE);
+        let observer = EngineReads::open_in("observer", NAMESPACE);
         let name = flotilla_resources::address::record_name(
             &flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 3556, &[]).unwrap(),
         )
@@ -1494,8 +1493,8 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
             .number(3556)
             .observing_authority("observer".into())
             .build();
-        let remote_records = observer.using::<ChangeRequest>(NAMESPACE);
-        let remote = remote_records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.unwrap();
+        let remote_records = observer.keyed::<ChangeRequest>();
+        let remote = remote_records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec.clone()).await.unwrap();
         let observed_at = flotilla_resources::clock::now() - chrono::Duration::seconds(5);
         let remote_status = ChangeRequestStatus {
             title: Default::default(),
@@ -1508,20 +1507,21 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
             review: ChangeRequestReviewObservation { actionable_at_head: Observation::known(false, observed_at) },
             mergeable: Observation::known(ObservedMergeability::Mergeable, observed_at),
         };
-        remote_records.update_status(&name, &remote.metadata.resource_version, &remote_status).await.unwrap();
-        let local_records = home.using::<ChangeRequest>(NAMESPACE);
-        let local = local_records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.unwrap();
+        remote_records.set_status(NAMESPACE, &name, &remote.metadata.resource_version, &remote_status).await.unwrap();
+        let local_records = home.keyed::<ChangeRequest>();
+        let local = local_records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
         if local_has_status {
             let mut stale = remote_status;
             stale.state = Observation::known(ObservedChangeRequestState::Open, observed_at - chrono::Duration::seconds(1));
-            local_records.update_status(&name, &local.metadata.resource_version, &stale).await.unwrap();
+            local_records.set_status(NAMESPACE, &name, &local.metadata.resource_version, &stale).await.unwrap();
         }
-        home.replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("observer"), NAMESPACE)
-            .replace(&remote_records.list().await.unwrap(), flotilla_resources::clock::now())
-            .await
-            .unwrap();
-        let runtime =
-            CheckoutControllerRuntime::new(Arc::new(NoCommands), None, Some(ChangeRequestObservations::new(home.clone(), NAMESPACE)));
+        // The observer is heard after this home's last write, so its copy is the fresher.
+        replicate_home_at(&observer.service, "observer", &home.service, flotilla_resources::clock::now() + chrono::Duration::seconds(1));
+        let runtime = CheckoutControllerRuntime::new(
+            Arc::new(NoCommands),
+            None,
+            Some(ChangeRequestObservations::new(home.listed(), home.listed(), NAMESPACE)),
+        );
         let observed = runtime.observed_change_request_of("https://github.com/flotilla-org/flotilla", "3556").await.unwrap();
         assert_eq!(observed.and_then(|status| status.state.value), Some(ObservedChangeRequestState::Merged));
     });
@@ -1535,7 +1535,7 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
     use flotilla_resources::{
         ChangeRequestReviewObservation, ChangeRequestSpec, ForgeKind, ForgeSpec, InputMeta, Observation, ObservedChangeRequestState,
     };
-    let home = ResourceBackend::new(InMemoryBackend::default());
+    let home = EngineReads::open_in("home", NAMESPACE);
     let forge = ForgeSpec::builder()
         .forge_id("lab".to_string())
         .kind(ForgeKind::Forgejo)
@@ -1543,8 +1543,11 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
         .https_url("https://forgejo.lab.flotilla.work".to_string())
         .git_ssh_host("forgejo.lab.flotilla.work".to_string())
         .build();
-    home.using::<flotilla_resources::Forge>(NAMESPACE).create(&InputMeta::builder().name("lab".into()).build(), &forge).await.unwrap();
-    let records = home.using::<ChangeRequest>(NAMESPACE);
+    home.keyed::<flotilla_resources::Forge>()
+        .create(NAMESPACE, &InputMeta::builder().name("lab".into()).build(), forge.clone())
+        .await
+        .unwrap();
+    let records = home.keyed::<ChangeRequest>();
     let observed_at = flotilla_resources::clock::now();
     for (service, state) in [("lab", ObservedChangeRequestState::Merged), ("github.com", ObservedChangeRequestState::Open)] {
         let name = flotilla_resources::address::record_name(
@@ -1558,7 +1561,7 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
             .number(4)
             .observing_authority("observer".into())
             .build();
-        let created = records.create(&InputMeta::builder().name(name.clone()).build(), &spec).await.unwrap();
+        let created = records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
         let status = ChangeRequestStatus {
             title: Default::default(),
             author: Default::default(),
@@ -1570,10 +1573,13 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
             review: ChangeRequestReviewObservation { actionable_at_head: Observation::unknown(observed_at) },
             mergeable: Observation::unknown(observed_at),
         };
-        records.update_status(&name, &created.metadata.resource_version, &status).await.unwrap();
+        records.set_status(NAMESPACE, &name, &created.metadata.resource_version, &status).await.unwrap();
     }
-    let runtime =
-        CheckoutControllerRuntime::new(Arc::new(ProcessCommandRunner), None, Some(ChangeRequestObservations::new(home, NAMESPACE)));
+    let runtime = CheckoutControllerRuntime::new(
+        Arc::new(ProcessCommandRunner),
+        None,
+        Some(ChangeRequestObservations::new(home.listed(), home.listed(), NAMESPACE)),
+    );
     let state = |url: &'static str| {
         let runtime = &runtime;
         async move { runtime.observed_change_request_of(url, "4").await.unwrap().and_then(|status| status.state.value) }

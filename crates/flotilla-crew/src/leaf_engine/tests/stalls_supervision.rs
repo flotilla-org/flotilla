@@ -21,12 +21,11 @@ fn resume_coder_under(case: &Case, harness: &str) {
 
 /// When the coder's session started, as its view reads.
 async fn coder_session_started(case: &Case) -> DateTime<Utc> {
-    case.backend
-        .using::<TerminalSession>("flotilla")
-        .list()
+    case.surface
+        .listed::<TerminalSession>()
+        .local("flotilla")
         .await
         .expect("sessions")
-        .items
         .into_iter()
         .find(|session| session.spec.role == "coder")
         .and_then(|session| session.status?.started_at)
@@ -261,12 +260,13 @@ async fn missing_turn_hook_case(age: i64, claude: bool, other_attention: bool) {
 async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
     use flotilla_resources::{ProjectSpec, RoleDefinition, RoleSubscription};
     let case = project_supervision_case(&[]).await;
-    let projects = case.backend.definitions::<Project>("flotilla");
+    let projects = case.surface.listed::<Project>();
     for (name, parent) in [("root", None), ("empty-parent", Some("root")), ("wheelhouse", Some("empty-parent"))] {
         projects
             .create(
+                "flotilla",
                 &InputMeta::builder().name(name.into()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name(name.into())
                     .maybe_parent(parent.map(str::to_string))
                     .role_definitions(if name == "root" {
@@ -291,7 +291,7 @@ async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
     // The guide is the standing role's generation: the role's holder.
     let guide = case.home.admit_ensured("fleet-guide", "root-guide", spec, single_agent("guide")).await;
     let vessel = case.home.vessel(&guide, "work", "env");
-    case.home.seat(&case.backend, &guide, (&vessel, "work"), ("guide", "guide-terminal"), CrewWorkPhase::Working).await;
+    case.home.seat(&guide, (&vessel, "work"), ("guide", "guide-terminal"), CrewWorkPhase::Working).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let requests = case.delivery.requests.lock().expect("requests");
     assert_eq!(requests.len(), 1);
@@ -480,7 +480,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
     let case = supervised_case(workflow, &[]).await;
     case.note(|status| status.stalls.clear()).await;
     resume_coder(&case);
-    let checkouts = &case.home.engine.checkouts;
+    let checkouts = &case.home.fixture().checkouts;
     let launch = checkouts.put_ready(
         "actor-checkout",
         &CheckoutSpec::Observed(
@@ -565,11 +565,12 @@ async fn unavailable_governor_tells_the_operator_once() {
     for unavailable in GovernorUnavailable::ALL {
         let case = project_supervision_case(&[]).await;
         // The stalled convoy's project is defined, so its operator inbox is a person's inbox.
-        case.backend
-            .definitions::<Project>("flotilla")
+        case.surface
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("wheelhouse".into()).build(),
-                &flotilla_resources::ProjectSpec::builder().display_name("wheelhouse".into()).build(),
+                flotilla_resources::ProjectSpec::builder().display_name("wheelhouse".into()).build(),
             )
             .await
             .expect("project");
@@ -583,7 +584,7 @@ async fn unavailable_governor_tells_the_operator_once() {
         match unavailable {
             GovernorUnavailable::DeliveryError => case.delivery.unavailable.store(true, Ordering::SeqCst),
             GovernorUnavailable::NoLiveGeneration => {
-                let governor = case.home.view(&case.backend, &governor).await;
+                let governor = case.home.view(&governor).await;
                 case.home.engine().abandon(&governor, "operator", "abandoned").await.expect("abandon the governor");
             }
             GovernorUnavailable::CrewMissing => {}
@@ -594,7 +595,7 @@ async fn unavailable_governor_tells_the_operator_once() {
         }
         let stall = case.status().await.stalled.expect("stall");
         assert_eq!((stall.rung, stall.supervisor.as_ref()), (StallRung::Operator, None), "{unavailable:?}");
-        let told = case.backend.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions");
+        let told = case.home.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions");
         let [attention] = told.as_slice() else { panic!("{unavailable:?}: one attention for the stalled seat: {told:?}") };
         assert_eq!(attention.subject, Subject::ConvoyRole { convoy: case.work.clone(), role: "coder".into() });
         let why = if matches!(unavailable, GovernorUnavailable::DeliveryError) { "supervisor delivery failed" } else { "no live governor" };
@@ -602,9 +603,9 @@ async fn unavailable_governor_tells_the_operator_once() {
         // Telling the same stall again stores nothing new.
         let fact = flotilla_resources::attentions::Fact::Stalled { convoy: case.work.clone(), role: "coder".into() };
         let again = flotilla_resources::attentions::Attention::new(fact, attention.reason.clone(), stall.began_at);
-        case.backend.attentions().raise("flotilla", &again).await.expect("raise again");
+        case.home.attentions().raise("flotilla", &again).await.expect("raise again");
         // The generic verb lists each message as the engine stores it, its sender an address.
-        let stored = case.backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("stored messages").items;
+        let stored = case.surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("stored messages");
         let told = stored.iter().filter(|message| message.spec.sender.ends_with("/role:stall-judge")).count();
         assert_eq!(told, 1, "{unavailable:?}");
     }
@@ -835,8 +836,7 @@ async fn replicated_governor_receives_stall_in_one_pass() {
     let case = project_supervision_case(&[]).await;
     // The governors are another daemon's, heard here as its log arrives; the older one is the
     // standing role's generation.
-    let remote_backend = ResourceBackend::new(InMemoryBackend::default());
-    let remote = EngineHome::install(&remote_backend, "flotilla", "remote");
+    let remote = EngineHome::open("flotilla", "remote");
     let governor = governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
     governor_at(&remote, "newer-unowned-governor", None, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
@@ -931,7 +931,7 @@ async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_gene
     let case = project_supervision_case(&[("governor-two", 2, ConvoyPhase::Active), ("governor-three", 3, ConvoyPhase::Active)]).await;
     // The standing role's only generation has ended.
     let ended = governor_at(&case.home, "governor-one", Some("wheelhouse-governor"), 1).await;
-    case.home.end(&case.backend, &ended, ConvoyPhase::Abandoned).await;
+    case.home.end(&ended, ConvoyPhase::Abandoned).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, case.governor("governor-three"));
@@ -955,8 +955,8 @@ async fn stale_busy_screen_does_not_stall() {
 
 #[tokio::test(start_paused = true)]
 async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (_, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let launch = home.admit("delivery", convoy_spec(), single_agent("coder")).await;
     home.vessel(&launch, "work", "delivery-env");
     let repository = flotilla_resources::RepositorySpec::remote("https://example.org/example/repo").expect("repository");
@@ -968,7 +968,7 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
     };
     let clone = flotilla_resources::clone_records::clone_name(&repository, "delivery-env").expect("clone name");
     // The clones are the engine's (#3108): the worktree, held for the launch, names its clone.
-    home.engine.checkouts.put_ready(
+    home.fixture().checkouts.put_ready(
         "delivery-checkout",
         &CheckoutSpec::Worktree(flotilla_resources::CheckoutWorktreeSpec {
             repo_ref: repository.key(),
@@ -981,15 +981,15 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
         }),
         Some(&CheckoutHolder::Convoy(launch.clone())),
     );
-    let clones = &home.engine.clones;
+    let clones = &home.fixture().clones;
     let first = clones.request(&repository, &clone_spec, false);
     let judge_clone = || async {
-        let convoy = home.view(&backend, &launch).await;
+        let convoy = home.view(&launch).await;
         caught_up(&wake, &convoy).await;
         let objects = HashMap::from([(launch.clone(), convoy)]);
         wake.sync_rows("flotilla", &objects).await.expect("arm clone controller row");
         wake.judge_stalls("flotilla", &objects).await.expect("judge clone controller row");
-        home.view(&backend, &launch).await.status.expect("status").stalled
+        home.view(&launch).await.status.expect("status").stalled
     };
     // A transient failure retries without stalling.
     clones.retry(&first, "network unreachable");
@@ -1036,7 +1036,7 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
             Err(self.0.clone())
         }
     }
-    let (backend, home) = engine_backend().await;
+    let (_, home) = engine_backend().await;
     let now = flotilla_resources::clock::now();
     let retry_at = now + chrono::Duration::seconds(60);
     let error = {
@@ -1044,9 +1044,8 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
             GithubRateLimit { kind: GithubRateLimitKind::Secondary, retry_source: GithubRetrySource::RetryAfter, retry_at: Some(retry_at) };
         limit.observation_error("GraphQL".into())
     };
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "authority".into(),
+    let refresher = refresher_at(
+        &home,
         Arc::new(LimitedSource(error)),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
@@ -1057,8 +1056,8 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
     .expect("key");
     refresher.refresh_once(&subject).await.expect_err("limited observation records its diagnostic");
     let (event_tx, _) = broadcast::channel(4);
-    let table = engine_table(backend.clone(), &home, broadcast_test_sink(event_tx), refresher);
-    let launch = launch_at(&backend, &home, "cooldown", ledger_owed(), ConvoyPhase::Landing).await;
+    let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
+    let launch = launch_at(&home, "cooldown", ledger_owed(), ConvoyPhase::Landing).await;
     let id = uuid::Uuid::new_v4();
     table.inner.rows.lock().await.insert(
         id,
@@ -1076,10 +1075,10 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
     let wake = ReconcilerWake::new(table);
     let deadline = retry_at + chrono::Duration::seconds(15);
     for at in [now, retry_at, deadline - chrono::Duration::nanoseconds(1), deadline] {
-        let convoy = home.view(&backend, &launch).await;
+        let convoy = home.view(&launch).await;
         caught_up(&wake, &convoy).await;
         wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), convoy)]), at).await.expect("judge");
-        let status = home.view(&backend, &launch).await.status.expect("status");
+        let status = home.view(&launch).await.status.expect("status");
         assert_eq!(status.phase, ConvoyPhase::Landing, "missing merge evidence must never land");
         assert_eq!(status.stalled.is_some(), at >= deadline, "only the expired refresh plus cadence can stall");
     }
@@ -1088,14 +1087,14 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
 /// The messages a judgement loads and converts and the convoy records it gets, with `others + 1`
 /// local launches each holding a message waiting for its coder.
 async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (_, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let mut objects = HashMap::new();
     for index in 0..=others {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
         let launch = home.admit(&format!("convoy-{index}"), spec, single_agent("coder")).await;
         home.vessel(&launch, "work", "env");
-        let convoy = home.view(&backend, &launch).await;
+        let convoy = home.view(&launch).await;
         let seat = flotilla_resources::convoy_crew_seats(&convoy).remove(0);
         let intent = flotilla_messaging::Intent::new(
             flotilla_engine_messages_testkit::party("system:turn-rules"),
@@ -1103,7 +1102,7 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
             flotilla_resources::MessageRelation::System,
             format!("turn {index}"),
         );
-        home.messages.primitives().admit(&format!("turn-{index}"), &intent).await.expect("admit the turn");
+        home.messages().primitives().admit(&format!("turn-{index}"), &intent).await.expect("admit the turn");
         objects.insert(launch, convoy);
     }
     for convoy in objects.values() {
@@ -1111,11 +1110,11 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
     }
     let now = flotilla_resources::clock::now();
     wake.judge_stalls_at("flotilla", &objects, now).await.expect("bootstrap");
-    let before = home.convoys.keyed_gets().convoys;
+    let before = home.convoys().keyed_gets().convoys;
     let (judged, reads) = flotilla_store::load_metrics::measure(wake.judge_stalls_at("flotilla", &objects, now)).await;
     judged.expect("judgement");
     let messages = reads.get("Message").copied().unwrap_or_default();
-    (messages.decoded, messages.converted, home.convoys.keyed_gets().convoys - before)
+    (messages.decoded, messages.converted, home.convoys().keyed_gets().convoys - before)
 }
 
 // Behaviour: a stall judgement reads each crew seat's messages as the engine holds them: it
@@ -1125,85 +1124,6 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
 async fn a_judgement_reads_seat_messages_without_converting_them() {
     assert_eq!(read_by_one_judgement(5).await, (6, 0, 0), "six seats' messages are loaded, and none converted");
     assert_eq!(read_by_one_judgement(60).await, (61, 0, 0), "sixty-one seats' messages are loaded, and none converted");
-}
-
-// #3044: populated kinds are bootstrapped once; repeated no-op judgements perform zero
-// backing-store reads, including indirect supervisor routing reads. (The read counter wraps the
-// resource backend: the launches' engine reads are not counted, the Project and Message reads
-// of routing are.)
-#[tokio::test(start_paused = true)]
-async fn steady_state_stall_judgements_do_not_read_the_store() {
-    use flotilla_store_testkit::ReadCountsBackendExt;
-    let (backend, home) = engine_backend().await;
-    let counted = backend.clone().with_read_counts();
-    let wake = supervision_wake(&counted, &home);
-    backend
-        .definitions::<Project>("flotilla")
-        .create(
-            &InputMeta::builder().name("project".into()).build(),
-            &flotilla_resources::ProjectSpec::builder().display_name("Project".into()).build(),
-        )
-        .await
-        .expect("project");
-    let mut objects = HashMap::new();
-    for index in 0..32 {
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("project".into()).build();
-        let launch = home.admit(&format!("convoy-{index}"), spec, single_agent("coder")).await;
-        home.vessel(&launch, "work", "env");
-        objects.insert(launch.clone(), home.view(&backend, &launch).await);
-    }
-    for convoy in objects.values() {
-        caught_up(&wake, convoy).await;
-    }
-    let now = flotilla_resources::clock::now();
-    wake.judge_stalls_at("flotilla", &objects, now).await.expect("bootstrap");
-    let before = counted.read_snapshot();
-    for _ in 0..64 {
-        wake.judge_stalls_at("flotilla", &objects, now).await.expect("steady state judgement");
-    }
-    let reads = counted.read_snapshot().since(&before);
-    reads.assert_zero("stall judgement including nested routing helpers");
-}
-
-// #3045: the leaf engine's steady state is served by watch views. After one
-// bootstrap pass, reconcile passes that observe convoy changes delivered by
-// watches read no store, on any task: views refresh from events.
-#[tokio::test(start_paused = true)]
-async fn leaf_engine_steady_state_reconcile_reads_no_store() {
-    use flotilla_store_testkit::ReadCountsBackendExt;
-    let (backend, home) = engine_backend().await;
-    let counted = backend.clone().with_read_counts();
-    let wake = supervision_wake(&counted, &home);
-    backend
-        .definitions::<Project>("flotilla")
-        .create(
-            &InputMeta::builder().name("project".into()).build(),
-            &flotilla_resources::ProjectSpec::builder().display_name("Project".into()).build(),
-        )
-        .await
-        .expect("project");
-    let mut launches = Vec::new();
-    for index in 0..8 {
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("project".into()).build();
-        let launch = home.admit(&format!("convoy-{index}"), spec, single_agent("coder")).await;
-        home.vessel(&launch, "work", "env");
-        launches.push(launch);
-    }
-    wake.subscriptions.reconcile_stalls_once("flotilla").await.expect("bootstrap pass");
-    let bootstrap = counted.read_snapshot();
-    assert!(!bootstrap.lists().is_empty(), "the bootstrap pass builds its views from lists\n{bootstrap}");
-    for index in 0..16 {
-        // A change to a launch reaches the views as an event, not a relist.
-        let launch = &launches[index % 8];
-        touch(&backend, &home, launch).await;
-        let convoy = home.view(&backend, launch).await;
-        caught_up(&wake, &convoy).await;
-        wake.subscriptions.reconcile_stalls_once("flotilla").await.expect("steady state pass");
-        let resident = wake.local_convoys("flotilla").await.expect("resident convoys");
-        let scanned = |convoy: &ResourceObject<Convoy>| convoy.status.as_ref().expect("status").branch_subject_scan_at;
-        assert_eq!(scanned(&resident[launch]), scanned(&convoy));
-    }
-    counted.read_snapshot().since(&bootstrap).assert_zero("leaf engine reconcile passes");
 }
 
 // #3118: one declared stall episode yields one receiver-homed Message even
@@ -1242,9 +1162,13 @@ async fn stall_message_scenario(repeat_report: bool, restart: bool) {
         }
     }
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
-    designate_fleet(&case.backend, "flotilla").await;
-    let delivery =
-        Arc::new(InboxDelivery(EngineMessagesHome::open_reading("home", "flotilla", &case.backend, Arc::clone(case.home.convoys.reads()))));
+    designate_fleet(&case.surface, "flotilla").await;
+    let delivery = Arc::new(InboxDelivery(EngineMessagesHome::open_reading(
+        "home",
+        "flotilla",
+        &case.surface,
+        Arc::clone(case.home.convoys().reads()),
+    )));
     let now = flotilla_resources::clock::now();
     let stale_objects = case.objects().await;
     let mut wake = case.wake.clone();
@@ -1304,15 +1228,13 @@ async fn stale_stall_snapshot_publishes_one_supervisor_message() {
 #[tokio::test(start_paused = true)]
 async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
-    let remote_backend = ResourceBackend::new(InMemoryBackend::default());
-    let remote = EngineHome::install(&remote_backend, "flotilla", "remote");
+    let remote = EngineHome::open("flotilla", "remote");
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
     let launch =
         remote.admit("replicated-work", spec, ConvoyStatus { workflow_snapshot: Some(supervised_workflow()), ..Default::default() }).await;
     remote.vessel(&launch, "work", "env");
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
-    let replicas = case.backend.including_replicas::<Convoy>("flotilla");
-    let visible = replicas.get(&launch).await.expect("visible replica");
+    let visible = case.surface.keyed::<Convoy>().get_read("flotilla", &launch).await.expect("visible replica");
     assert!(matches!(visible.provenance, flotilla_resources::ResourceProvenance::Replica { .. }));
     let mut source = visible.object.clone();
     external_patches::mark_crew_stalled(
@@ -1329,7 +1251,7 @@ async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
     case.wake.sync_rows("flotilla", &objects).await.expect("old rows");
     case.wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now()).await.expect("judge obsolete caller map");
     assert!(case.delivery.requests.lock().expect("requests").is_empty(), "a replica must never emit a supervision turn");
-    let heard = replicas.get(&launch).await.expect("visible replica");
+    let heard = case.surface.keyed::<Convoy>().get_read("flotilla", &launch).await.expect("visible replica");
     assert!(heard.object.status.expect("status").stalled.is_none(), "judging must not note a stall on another home's launch");
 }
 
@@ -1345,7 +1267,7 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
         let case = working_coder(claim_less_workflow()).await;
         // The coder handed its follow-up task to itself: it has a task.
         case.note(|status| status.crew_work.get_mut("work").expect("work").get_mut("coder").expect("crew").task_assigned = true).await;
-        case.home.seat(&case.backend, &case.work, (&case.vessel, "work"), ("coder", "resumed-coder"), phase).await;
+        case.home.seat(&case.work, (&case.vessel, "work"), ("coder", "resumed-coder"), phase).await;
         sync_work_rows(&case).await;
         let now = flotilla_resources::clock::now();
         for second in [0, 60, 120, 180, 900, 1800] {
@@ -1548,7 +1470,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         let case = working_coder(workflow).await;
         // The sessions' log is followed, as a daemon follows its store: the watch view learns
         // of the request and its retries.
-        let _follower = case.home.engine.terminals.terminals.follow(Arc::clone(case.home.service())).expect("follow sessions");
+        let _follower = case.home.fixture().terminals.terminals.follow(Arc::clone(case.home.service())).expect("follow sessions");
         let status = case.status().await;
         assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Pending);
         let start = status.started_at.expect("the launch started");
@@ -1569,7 +1491,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         let cell = case.wake.views("flotilla").await.expect("views");
         let views = cell.get().expect("initialized views");
         let mut changes = views.sessions.subscribe_local_keys();
-        let session = case.home.engine.terminals.request(&request);
+        let session = case.home.fixture().terminals.request(&request);
         // The judge reads its watch view, so it judges once that view has heard the request: a
         // session for the coder's seat on its vessel.
         let heard = || async {
@@ -1608,16 +1530,22 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         case.note(|status| status.attention = None).await;
         // Retry failures are diagnostic evidence, not successful progress: a launch that is
         // retrying shows its reading's reason, as the session view does.
-        case.home.engine.terminals.retry(&session, "launcher retry failed");
+        case.home.fixture().terminals.retry(&session, "launcher retry failed");
+        let coder_session = || async {
+            let sessions = case.surface.listed::<TerminalSession>().local("flotilla").await.expect("sessions");
+            sessions.into_iter().find(|session| session.spec.role == "coder").expect("the coder's session")
+        };
+        view_heard(&views.sessions, &coder_session().await).await;
         assert!(judge(1901).await.attention.expect("retry stays overdue").reason.contains("launcher retry failed"));
         // The session runs: the coder works, and the launch's attention clears.
         let agent = AgentLaunch { adapter: "claude".into(), model: None, stance: "trusted-implicit".into() };
-        case.home.engine.terminals.ready(
+        case.home.fixture().terminals.ready(
             &session,
             "resumed-coder-runtime",
             &TerminalLaunchFacts { agent: Some(agent), ..Default::default() },
         );
         assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+        view_heard(&views.sessions, &coder_session().await).await;
         assert!(judge(1902).await.attention.is_none(), "recovery clears launch attention");
     });
 }
@@ -1625,30 +1553,30 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
 // A vessel the engine realises is launch progress: its Ready restarts the launch bound.
 #[tokio::test(start_paused = true)]
 async fn engine_vessel_progress_resets_the_launch_bound() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("graphql-budget".into()).project_ref("wheelhouse".into()).build();
     let launch =
         home.admit("stalled-work", spec, ConvoyStatus { workflow_snapshot: Some(supervised_workflow()), ..Default::default() }).await;
     // The work's vessel is requested, not yet realised; no session starts before it is.
-    let vessel = home.engine.vessels.request(&launch, "work", "test-host");
-    let start = home.view(&backend, &launch).await.status.and_then(|status| status.started_at).expect("the launch started");
+    let vessel = home.fixture().vessels.request(&launch, "work", "test-host");
+    let start = home.view(&launch).await.status.and_then(|status| status.started_at).expect("the launch started");
     let judge = |at: DateTime<Utc>| {
-        let (backend, home, wake, launch) = (&backend, &home, &wake, &launch);
+        let (_, home, wake, launch) = (&surface, &home, &wake, &launch);
         async move {
-            let convoy = home.view(backend, launch).await;
+            let convoy = home.view(launch).await;
             caught_up(wake, &convoy).await;
             wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), convoy)]), at).await.expect("judge");
-            home.view(backend, launch).await.status.expect("status").attention
+            home.view(launch).await.status.expect("status").attention
         }
     };
     assert!(judge(start).await.is_none());
     // The vessels' log is followed, as a daemon follows its store: the watch view learns of Ready.
-    let _follower = home.engine.vessels.vessels.follow(Arc::clone(home.service())).expect("follow vessels");
+    let _follower = home.fixture().vessels.vessels.follow(Arc::clone(home.service())).expect("follow vessels");
     let cell = wake.views("flotilla").await.expect("views");
     let views = cell.get().expect("initialized views");
     let mut changes = views.vessels.subscribe_local_keys();
-    home.engine.vessels.ready(&vessel, "env");
+    home.fixture().vessels.ready(&vessel, "env");
     // The judge reads its watch view, so it judges once that view has heard Ready.
     let ready_at = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {

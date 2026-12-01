@@ -125,11 +125,12 @@ impl LabForge {
 async fn declare_identity(daemon: &InProcessDaemon, dir: &Path, forge_id: &str) {
     let token_file = dir.join(format!("{forge_id}-daemon-token"));
     daemon
-        .resource_backend()
-        .definitions::<CredentialSpec>(NAMESPACE)
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta(&format!("{forge_id}-daemon")),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Forgejo { forge_ref: forge_id.into(), username: format!("{forge_id}-bot") },
                 source: CredentialSource::File { path: token_file.to_str().expect("token path").into() },
                 lifecycle: CredentialLifecycle::Static,
@@ -187,9 +188,7 @@ async fn lab_forge() -> LabForge {
     // The daemon reads its machine ID as it starts, not from the host's `/etc/machine-id`.
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"forge-identity-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(temp.path()));
-    let daemon =
-        daemon_with_backend_and_runner(Vec::new(), Arc::clone(&config), flotilla_store_memory::engine_home_backend(), Arc::new(HostGit))
-            .await;
+    let daemon = daemon_with_runner(Vec::new(), Arc::clone(&config), Arc::new(HostGit)).await;
     engine_environments(&daemon);
     // Each forge and the daemon's file-sourced identity on it: `lab`, and `lab2` beside it.
     for (forge_id, token) in [("lab", LAB_TOKEN), ("lab2", LAB2_TOKEN)] {
@@ -202,7 +201,7 @@ async fn lab_forge() -> LabForge {
             .https_url(format!("{origin}/{forge_id}"))
             .git_ssh_host("localhost".to_string())
             .build();
-        daemon.resource_backend().definitions::<Forge>(NAMESPACE).create(&empty_meta(forge_id), &forge).await.expect("Forge");
+        daemon.resource_reads().keyed::<Forge>().create(NAMESPACE, &empty_meta(forge_id), forge).await.expect("Forge");
         declare_identity(&daemon, temp.path(), forge_id).await;
     }
     let host_id = daemon.local_host_id().expect("local host ID").to_string();
@@ -269,7 +268,7 @@ async fn an_unusable_daemon_identity_refuses_its_own_forges_git_with_the_reason(
         repository: repository.into(),
     };
     forge.map_identities(&["lab", "lab2"]);
-    forge.daemon.resource_backend().definitions::<CredentialSpec>(NAMESPACE).delete("lab-daemon").await.expect("withdraw lab's identity");
+    forge.daemon.resource_reads().keyed::<CredentialSpec>().delete(NAMESPACE, "lab-daemon").await.expect("withdraw lab's identity");
 
     let refused = resolver.default_branch(&on("lab", "acme/widgets")).await.expect_err("lab's Git is refused");
     assert!(refused.contains("forge lab: daemon Forgejo credential lab-daemon"), "{refused}");

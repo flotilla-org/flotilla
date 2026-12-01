@@ -27,7 +27,7 @@ use flotilla_resources::{
     CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError, ResourceObject, Vessel,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use flotilla_vcs::{
     checkout_integration::RecordedAssociation,
     vcs::{CheckoutMaterialisationError, LocalCloneRequest},
@@ -143,7 +143,9 @@ impl BranchValidation for ForgeBranchValidation {
 /// cloned into, from the convoy's frozen requirement.
 pub(super) struct ConvoyHolderInputs {
     pub(super) daemon: Arc<InProcessDaemon>,
-    pub(super) backend: ResourceBackend,
+    pub(super) vessels: Arc<dyn KindKeyed<Vessel>>,
+    pub(super) convoys: Arc<dyn KindKeyed<Convoy>>,
+    pub(super) forges: Arc<dyn KindListed<Forge>>,
     pub(super) namespace: String,
     pub(super) lifecycle_reads: Arc<dyn LifecycleReads>,
 }
@@ -162,8 +164,7 @@ impl ConvoyHolderInputs {
             .await
             .map_err(|error| format!("read environment {environment}: {error}"))??;
         let Some(vessel) = record.and_then(|record| record.vessel) else { return Ok(CloneCredentials::default()) };
-        let vessel =
-            self.backend.using::<Vessel>(&self.namespace).get(&vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
+        let vessel = self.vessels.get(&self.namespace, &vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
         let Some(requirement) = convoy
             .status
             .as_ref()
@@ -187,16 +188,15 @@ impl HolderInputs for ConvoyHolderInputs {
         let Some(CheckoutHolder::Convoy(launch)) = holder else { return Ok(CheckoutInputs::default()) };
         // The holder is a launch (`<launch_of>#<n>`), and the Convoy views are named by their launch.
         let owner = Some(flotilla_resources::checkout_records::launched(launch).to_owned());
-        let convoy = match self.backend.including_replicas::<Convoy>(&self.namespace).get(launch).await {
+        let convoy = match self.convoys.get_read(&self.namespace, launch).await {
             Ok(convoy) => convoy.object,
             // A holder with no record supplies nothing but its name.
             Err(ResourceError::NotFound { .. }) => return Ok(CheckoutInputs { owner, ..CheckoutInputs::default() }),
             Err(error) => return Err(format!("read convoy {launch}: {error}")),
         };
         let forges: Vec<_> = self
-            .backend
-            .definitions::<Forge>(&self.namespace)
-            .list()
+            .forges
+            .definitions(&self.namespace)
             .await
             .map_err(|error| format!("read forges: {error}"))?
             .into_iter()
@@ -227,7 +227,7 @@ impl HolderInputs for ConvoyHolderInputs {
     /// convoy released is searched.
     async fn associate(&self, holder: Option<&CheckoutHolder>) {
         let Some(CheckoutHolder::Convoy(launch)) = holder else { return };
-        let convoy = match self.backend.including_replicas::<Convoy>(&self.namespace).get(launch).await {
+        let convoy = match self.convoys.get_read(&self.namespace, launch).await {
             Ok(convoy) => convoy.object,
             Err(error) => {
                 debug!(convoy = %launch, %error, "a released checkout's convoy did not read; its association is not searched");
@@ -439,54 +439,24 @@ mod tests {
     use std::sync::Mutex;
 
     use flotilla_inbox::InboxBackend;
-    use flotilla_provisioning_testkit::EngineBackend;
-    use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
+    use flotilla_provisioning_testkit::EngineReads;
     use flotilla_schema::Frozen;
-    use flotilla_schema_sqlite::stream::Service;
     use flotilla_state_machines::machines::message::{MessageReference, MessageSpec, Relation};
 
     use super::*;
     use flotilla_engine_messages::{MessagePrimitives, RequestAnswer};
-    use flotilla_engine_messages_testkit::Served;
+    use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
 
     const NAMESPACE: &str = "flotilla";
     const HOME: &str = "home-a";
 
-    /// The home's Message primitives, with the backend that serves them held as long as they are.
-    async fn primitives(dir: &tempfile::TempDir) -> Served<Arc<MessagePrimitives>> {
-        let home = EngineBackend::open_in(HOME, NAMESPACE);
-        let backend = home.backend.clone();
-        backend
-            .clone()
-            .using::<Project>(NAMESPACE)
-            .create(
-                &InputMeta::builder().name("fleet".to_string()).build(),
-                &ProjectSpec::builder()
-                    .display_name("Fleet".to_string())
-                    .default_workflow_ref("w".to_string())
-                    .repositories(Vec::new())
-                    .build(),
-            )
-            .await
-            .expect("fleet project");
-        backend
-            .definitions::<FleetDesignation>(NAMESPACE)
-            .create(
-                &InputMeta::builder().name(FLEET_DESIGNATION_NAME.to_string()).build(),
-                &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
-            )
-            .await
-            .expect("designation");
-        let service = Arc::new(
-            Service::open(&dir.path().join("decided.sqlite"), HOME, flotilla_engine_store::registry().expect("registry")).expect("store"),
-        );
-        Served::holding(
-            Arc::new(
-                MessagePrimitives::open(HOME, service, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
-                    .expect("primitives"),
-            ),
-            home,
-        )
+    /// The home's engine and its Message path over the same store, the fleet designated so the
+    /// system roles resolve.
+    async fn home() -> (EngineReads, EngineMessagesHome) {
+        let engine = EngineReads::open_in(HOME, NAMESPACE);
+        designate_fleet(&engine, NAMESPACE).await;
+        let messages = EngineMessagesHome::over(Arc::clone(&engine.service), NAMESPACE, &engine);
+        (engine, messages)
     }
 
     /// The checkouts asked about, and the launch each is realised under.
@@ -532,8 +502,8 @@ mod tests {
     // not realised here is answered too.
     #[tokio::test(start_paused = true)]
     async fn the_inspector_inspects_each_requests_subject_then_answers_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let primitives = primitives(&dir).await;
+        let (_engine, messages) = home().await;
+        let primitives = Arc::clone(messages.primitives());
         let realised = Arc::new(Realised::default());
         let inspector = Arc::new(CheckoutInspector { inspection: Arc::clone(&realised) as _ });
         let before = request(&primitives, "feature").await;

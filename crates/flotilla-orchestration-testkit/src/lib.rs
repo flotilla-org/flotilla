@@ -2,16 +2,17 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler, StandingConvoyBackingInspector};
+use flotilla_admission::reconcilers::convoy_ensure::EnsureReads;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CommandAction, HostName, NodeId};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::BRIEF_ARTIFACTS_ANNOTATION;
 use flotilla_resources::{
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, Host as ResourceHost, InputMeta, Project,
     ProjectSpec, Repository, RepositoryKey, RepositorySpec, ResourceObject, WorkflowTemplate,
 };
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::kind_ports::ApplyMeta;
 use std::{sync::Arc, time::Duration};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,6 @@ use chrono::TimeZone;
 use flotilla_charter::ops_entry::PRESENTS_AS_ANNOTATION;
 use flotilla_charter::ops_entry::SOURCE_ENTRY_PATH_ANNOTATION;
 use flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION;
-use flotilla_core::in_process::*;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_projections::ports::{StandingRoleReading, StandingRoles};
 use flotilla_protocol::StandingRoleHold;
@@ -53,6 +53,8 @@ mod admission;
 pub use admission::*;
 
 mod in_process;
+/// The daemon the scenarios compose, which a scenario controller is composed over.
+pub use flotilla_core::in_process::InProcessDaemon;
 pub use in_process::InProcessDiscoveryExt;
 mod vessels;
 pub use vessels::{run_vessels, RunningVessels};
@@ -66,83 +68,76 @@ pub use teardown::*;
 mod addressing;
 pub use addressing::*;
 
-/// Injects the controller crate at the composition boundary without a production cycle.
+/// Injects the controller crate at the composition boundary without a production cycle. Each
+/// call composes the controller over `daemon`'s ports, as the runtime does.
 #[async_trait]
 pub trait EnsureScenarioController: Send + Sync {
-    fn create(
-        &self,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
-    ) -> Arc<dyn ConvoyEnsureReconciler>;
+    fn create(&self, daemon: &InProcessDaemon) -> Arc<dyn ConvoyEnsureReconciler>;
     async fn dependency_hash(
         &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
+        daemon: &InProcessDaemon,
         namespace: &str,
         ensure: &ResourceObject<ConvoyEnsure>,
     ) -> Result<String, String>;
-    async fn start(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
-        backend: ResourceBackend,
-        clock: Arc<dyn Clock>,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<String, String>;
+    async fn start(&self, daemon: &InProcessDaemon, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<String, String>;
+}
+
+/// What standing-convoy reconciliation at `daemon` reads, from its read surface.
+pub fn ensure_reads(daemon: &InProcessDaemon) -> EnsureReads {
+    let reads = daemon.resource_reads();
+    EnsureReads {
+        ensures: reads.listed(),
+        projects: reads.keyed(),
+        repositories: reads.keyed(),
+        workflows: reads.keyed(),
+        fulfilment_kinds: reads.keyed(),
+        hosts: reads.listed(),
+        convoys: reads.listed(),
+        cascade: flotilla_store::CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+    }
+}
+
+/// The admission `daemon` serves its controller, for a scenario that drives one pass directly.
+pub fn admission(daemon: &InProcessDaemon) -> &dyn ConvoyEnsureAdmission {
+    daemon
 }
 
 async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioController, replica_before_admission: bool) {
-    let (first, _first_backend, _first_clock, _first_temp) = standing_ensure_fixture_for(factory, "feta", true).await;
-    let (second, _second_backend, _second_clock, _second_temp) = standing_ensure_fixture_for(factory, "udder", true).await;
+    // The second origin declared the ensure first, so it stays the ensure's home once the first
+    // origin's copy replicates to it: an ensure belongs to its earliest declaration.
+    let declared_later = standing_epoch() + chrono::Duration::seconds(1);
+    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_at(factory, "feta", true, declared_later).await;
+    let (second, second_reads, _second_clock, _second_temp) = standing_ensure_fixture_for(factory, "udder", true).await;
     for daemon in [&first, &second] {
         configure_standing_ensure_agent(daemon, Vec::new()).await;
     }
+    let replicate = |from: &InProcessDaemon, to: &InProcessDaemon| {
+        flotilla_provisioning_testkit::replicate_home(&from.decided_store(), from.node_id().as_str(), &to.decided_store());
+    };
 
     // Exercise both simultaneous first admissions and an already-visible replica.
     first.reconcile_convoy_ensures_once("flotilla").await.expect("first admission");
     if replica_before_admission {
-        let mut snapshots = first.resource_backend().using::<FulfilmentKind>("flotilla").list().await.expect("first placements");
-        snapshots.items.retain(|kind| kind.metadata.name.starts_with("placement-snapshot-"));
-        second
-            .resource_backend()
-            .replica_writer::<FulfilmentKind>(first.node_id().clone(), "flotilla")
-            .replace(&snapshots, flotilla_resources::clock::now())
-            .await
-            .expect("replicate before second admission");
+        replicate(&first, &second);
     }
     second.reconcile_convoy_ensures_once("flotilla").await.expect("second admission");
-    let first_store = first.resource_backend();
-    let second_store = second.resource_backend();
-    for (source, destination, root) in
-        [(&first_store, &second_store, first.node_id().clone()), (&second_store, &first_store, second.node_id().clone())]
-    {
-        let mut snapshots = source.using::<FulfilmentKind>("flotilla").list().await.expect("placement log");
-        snapshots.items.retain(|kind| kind.metadata.name.starts_with("placement-snapshot-"));
-        destination
-            .replica_writer::<FulfilmentKind>(root, "flotilla")
-            .replace(&snapshots, flotilla_resources::clock::now())
-            .await
-            .expect("exchange placement snapshots");
-    }
+    replicate(&first, &second);
+    replicate(&second, &first);
     // A remote reference may still be in flight when the first origin releases
     // its convoy. The second admission must retain its own frozen placement.
-    let first_convoy = first_store.using::<ResourceConvoy>("flotilla").list().await.expect("first convoys").items.remove(0);
-    flotilla_store::PreparedSnapshotGarbageCollector::new(first_store.clone(), "flotilla")
+    let first_convoy = first_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("first convoys").remove(0);
+    flotilla_store::PreparedSnapshotGarbageCollector::new(first_reads.listed(), first_reads.listed(), first_reads.listed(), "flotilla")
         .collect(&first_convoy.metadata.name)
         .await
         .expect("collect first origin snapshots");
-    let second_convoy = second_store.using::<ResourceConvoy>("flotilla").list().await.expect("second convoys").items.remove(0);
+    let second_convoy = second_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("second convoys").remove(0);
     assert_ne!(
         first_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION],
         second_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION],
         "origins must own distinct snapshot identities even when replicas are visible"
     );
     let snapshot = &second_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION];
-    second_store.using::<FulfilmentKind>("flotilla").get(snapshot).await.expect("second origin retains its placement");
+    second_reads.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("second origin retains its placement");
 }
 
 /// Admits convoy `record` at `daemon`'s home with `role`'s identity in `project`; returns its launch.
@@ -165,7 +160,7 @@ async fn create_identity_convoy(daemon: &InProcessDaemon, record: &str, role: &s
 
 /// Lands convoy `name` at `daemon`'s home: an operator keeps its work, and it is delivered.
 async fn land_convoy(daemon: &InProcessDaemon, name: &str) {
-    let convoy = daemon.resource_backend().using::<ResourceConvoy>("flotilla").get(name).await.expect("convoy");
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("convoy");
     let engine = convoy_engine(daemon);
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
     engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
@@ -209,15 +204,15 @@ fn install_engine(daemon: &InProcessDaemon) {
     daemon.install_lifecycle_reads(engine(daemon).reads()).expect("install the engine's readings");
 }
 
-/// The standing role's holds open in `flotilla`.
-async fn open_holds(backend: &ResourceBackend) -> Vec<OpenAttention> {
-    let open = backend.attentions().open("flotilla", Some(Sender::Standing), None).await.expect("attentions");
+/// The standing role's holds open in `flotilla` at `daemon`'s home.
+async fn open_holds(daemon: &InProcessDaemon) -> Vec<OpenAttention> {
+    let open = daemon.attentions().open("flotilla", Some(Sender::Standing), None).await.expect("attentions");
     open.into_iter().filter(OpenAttention::is_hold).collect()
 }
 
-/// Every attention open in `flotilla`.
-async fn open_attentions(backend: &ResourceBackend) -> Vec<OpenAttention> {
-    backend.attentions().open("flotilla", None, None).await.expect("attentions")
+/// Every attention open in `flotilla` at `daemon`'s home.
+async fn open_attentions(daemon: &InProcessDaemon) -> Vec<OpenAttention> {
+    daemon.attentions().open("flotilla", None, None).await.expect("attentions")
 }
 
 /// A person acknowledges every message waiting for them at `daemon`'s home, and says how many.
@@ -283,7 +278,7 @@ fn test_meta(name: &str) -> InputMeta {
 
 async fn standing_ensure_fixture(
     factory: &dyn EnsureScenarioController,
-) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<VirtualClock>, tempfile::TempDir) {
+) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
     standing_ensure_fixture_for(factory, "local", true).await
 }
 
@@ -291,38 +286,45 @@ async fn standing_ensure_fixture_for(
     factory: &dyn EnsureScenarioController,
     host: &str,
     materialize_ensure: bool,
-) -> (Arc<InProcessDaemon>, ResourceBackend, Arc<VirtualClock>, tempfile::TempDir) {
+) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
+    standing_ensure_fixture_at(factory, host, materialize_ensure, standing_epoch()).await
+}
+
+/// The instant a standing fixture's daemon starts at.
+fn standing_epoch() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("timestamp")
+}
+
+/// [`standing_ensure_fixture_for`], its daemon started, and its ensure declared, at `now`.
+async fn standing_ensure_fixture_at(
+    factory: &dyn EnsureScenarioController,
+    host: &str,
+    materialize_ensure: bool,
+    now: chrono::DateTime<Utc>,
+) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"standing-{host}\"\n")).expect("daemon config");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let now = Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("timestamp");
     let clock = Arc::new(VirtualClock::new(now));
-    let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new(host),
-        backend.clone(),
-        clock.clone(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
-    flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
-    install_engine(&daemon);
-    daemon
-        .install_convoy_ensure_reconciler(factory.create(daemon.convoy_teardown(), daemon.resource_backend(), daemon.clock_for_scenarios()))
-        .await;
+    let daemon = start_daemon(temp.path(), host, clock.clone()).await;
+    let reads = daemon.resource_reads();
+    flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
+    daemon.install_convoy_ensure_reconciler(factory.create(&daemon)).await;
     let repository_spec = RepositorySpec::remote("https://github.com/acme/standing").expect("repository spec");
     let repository_key = repository_spec.key();
-    backend.using::<Repository>("flotilla").create(&test_meta(&repository_key.to_string()), &repository_spec).await.expect("repository");
-    create_host_direct_placement((&*daemon).into(), &format!("host-direct-{host}-vessels"), &format!("{host}-vessels")).await;
+    reads
+        .keyed::<Repository>()
+        .create("flotilla", &test_meta(&repository_key.to_string()), repository_spec.clone())
+        .await
+        .expect("repository");
+    create_host_direct_placement(&daemon, &format!("host-direct-{host}-vessels"), &format!("{host}-vessels")).await;
     create_standing_agent_placement(&daemon).await;
     if materialize_ensure {
-        backend
-            .definitions::<Project>("flotilla")
+        reads
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &test_meta("standing-project"),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Standing Project".to_string())
                     .default_workflow_ref("quartermaster".to_string())
                     .repositories(vec![ProjectRepositorySpec {
@@ -338,14 +340,15 @@ async fn standing_ensure_fixture_for(
             .await
             .expect("project");
     }
-    backend
-        .using::<WorkflowTemplate>("flotilla")
+    reads
+        .keyed::<WorkflowTemplate>()
         .create(
+            "flotilla",
             &InputMeta::builder()
                 .name(flotilla_charter::ops_entry::materialized_workflow_name("standing-project", "quartermaster"))
                 .annotations(project_ops_stamps("standing-project", &repository_key))
                 .build(),
-            &WorkflowTemplateSpec::builder()
+            WorkflowTemplateSpec::builder()
                 .vessels(vec![VesselRequirement::builder()
                     .name("work".to_string())
                     .repository_refs(vec![repository_key.clone()])
@@ -356,9 +359,10 @@ async fn standing_ensure_fixture_for(
         .await
         .expect("standing workflow");
     if materialize_ensure {
-        backend
-            .definitions::<ConvoyEnsure>("flotilla")
+        reads
+            .keyed::<ConvoyEnsure>()
             .create(
+                "flotilla",
                 &InputMeta::builder()
                     .name("quartermaster".to_string())
                     .annotations(BTreeMap::from([
@@ -368,7 +372,7 @@ async fn standing_ensure_fixture_for(
                         (SOURCE_ENTRY_PATH_ANNOTATION.to_string(), "ops/quartermaster.md".to_string()),
                     ]))
                     .build(),
-                &ConvoyEnsureSpec {
+                ConvoyEnsureSpec {
                     project_ref: "standing-project".to_string(),
                     role: "quartermaster".to_string(),
                     driver_ref: None,
@@ -383,7 +387,23 @@ async fn standing_ensure_fixture_for(
             .await
             .expect("ensure declaration");
     }
-    (daemon, backend, clock, temp)
+    (daemon, reads, clock, temp)
+}
+
+/// A scenario daemon named `host` over the store in `dir`, on `clock`, reading the engine over its
+/// decided store; a daemon started again over the same `dir` reads what the first one wrote.
+async fn start_daemon(dir: &std::path::Path, host: &str, clock: Arc<VirtualClock>) -> Arc<InProcessDaemon> {
+    let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
+        Vec::new(),
+        Arc::new(ConfigStore::with_base(dir)),
+        fake_discovery(false),
+        HostName::new(host),
+        clock,
+        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
+    )
+    .await;
+    install_engine(&daemon);
+    daemon
 }
 
 /// A standing convoy's obligation is its agent seats' lifetime duties, so its governor is an
@@ -397,7 +417,7 @@ async fn create_standing_agent_placement(daemon: &InProcessDaemon) {
             ..Default::default()
         },
     )]);
-    create_docker_placement(daemon.into(), "standing-agent", "standing-agent-host", BTreeSet::new(), facts).await;
+    create_docker_placement(daemon, "standing-agent", "standing-agent-host", BTreeSet::new(), facts).await;
 }
 
 struct VerifiedDeadBacking;
@@ -443,14 +463,14 @@ async fn launch_convoy(daemon: &InProcessDaemon, name: &str, spec: ConvoySpec, p
 /// Ends generation `name` Failed at `daemon`'s home now, as its work failing would. Status is
 /// derived on the engine (#3108), so the failure is the engine's edge, not a status write.
 async fn fail_generation(daemon: &InProcessDaemon, name: &str, reason: &str) {
-    let convoy = daemon.resource_backend().using::<ResourceConvoy>("flotilla").get(name).await.expect("generation");
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("generation");
     convoy_engine(daemon).fail(&convoy, "operator", reason).await.expect("fail generation");
 }
 
 /// An operator abandons generation `name` at `daemon`'s home: on the engine a convoy ends and is
 /// never deleted (#3108), so this is what reaping a live generation is.
 async fn abandon_generation(daemon: &InProcessDaemon, name: &str) {
-    let convoy = daemon.resource_backend().using::<ResourceConvoy>("flotilla").get(name).await.expect("generation");
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("generation");
     convoy_engine(daemon).abandon(&convoy, "operator", "operator reap").await.expect("abandon generation");
 }
 
@@ -468,12 +488,11 @@ async fn fail_ensured_generation(daemon: &InProcessDaemon) -> String {
 
 async fn fail_latest_ensured_generation(daemon: &InProcessDaemon, clock: &VirtualClock) -> String {
     let convoy = daemon
-        .resource_backend()
-        .using::<ResourceConvoy>("flotilla")
-        .list()
+        .resource_reads()
+        .listed::<ResourceConvoy>()
+        .local("flotilla")
         .await
         .expect("generations")
-        .items
         .into_iter()
         .max_by_key(|convoy| convoy.spec.generation)
         .expect("latest generation");
@@ -485,11 +504,11 @@ async fn fail_latest_ensured_generation(daemon: &InProcessDaemon, clock: &Virtua
 
 /// Sets the standing ensure's agent overrides; the fixture already placed its governor agent.
 async fn configure_standing_ensure_agent(daemon: &InProcessDaemon, overrides: Vec<flotilla_protocol::AgentOverride>) {
-    let ensures = daemon.resource_backend().using::<ConvoyEnsure>("flotilla");
-    let mut ensure = ensures.get("quartermaster").await.expect("standing ensure");
+    let ensures = daemon.resource_reads().keyed::<ConvoyEnsure>();
+    let mut ensure = ensures.get("flotilla", "quartermaster").await.expect("standing ensure");
     ensure.spec.agent_overrides = overrides;
     ensures
-        .update(&InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, &ensure.spec)
+        .update("flotilla", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, ensure.spec)
         .await
         .expect("update standing ensure");
 }
@@ -506,19 +525,19 @@ fn governor() -> CrewSpec {
         .build()
 }
 
-async fn admitted_standing_workflow(daemon: &InProcessDaemon, backend: &ResourceBackend) -> WorkflowTemplateSpec {
+async fn admitted_standing_workflow(daemon: &InProcessDaemon) -> WorkflowTemplateSpec {
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing convoy");
-    let convoy = backend
-        .using::<ResourceConvoy>("flotilla")
-        .list()
+    let reads = daemon.resource_reads();
+    let convoy = reads
+        .listed::<ResourceConvoy>()
+        .local("flotilla")
         .await
         .expect("list admitted convoys")
-        .items
         .into_iter()
         .next()
         .expect("admitted convoy");
     let snapshot = convoy.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).expect("workflow snapshot annotation");
-    backend.using::<WorkflowTemplate>("flotilla").get(snapshot).await.expect("workflow snapshot").spec
+    reads.keyed::<WorkflowTemplate>().get("flotilla", snapshot).await.expect("workflow snapshot").spec
 }
 
 #[derive(Default)]
@@ -543,20 +562,25 @@ impl BriefArtifactWriter for RecordingBriefArtifacts {
     }
 }
 
-async fn set_ensure_driver(backend: &ResourceBackend, driver_ref: &str) {
-    let ensures = backend.using::<ConvoyEnsure>("flotilla");
-    let ensure = ensures.get("quartermaster").await.expect("ensure");
+async fn set_ensure_driver(reads: &ResourceReads, driver_ref: &str) {
+    let ensures = reads.keyed::<ConvoyEnsure>();
+    let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let mut spec = ensure.spec;
     spec.driver_ref = Some(driver_ref.to_string());
-    ensures.update(&InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, &spec).await.expect("set ensure driver");
+    ensures
+        .update("flotilla", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, spec)
+        .await
+        .expect("set ensure driver");
 }
 
-async fn placement_kind(backend: &ResourceBackend, name: &str, host_ref: &str) -> ResourceObject<FulfilmentKind> {
-    backend
-        .using::<FulfilmentKind>("flotilla")
+async fn placement_kind(daemon: &InProcessDaemon, name: &str, host_ref: &str) -> ResourceObject<FulfilmentKind> {
+    daemon
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &test_meta(name),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
                 .pool("passthrough".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
@@ -566,41 +590,11 @@ async fn placement_kind(backend: &ResourceBackend, name: &str, host_ref: &str) -
         .expect("fulfilment kind")
 }
 
-/// Where a scenario's placement Hosts are written. A plain store holds whatever it is given; a
-/// daemon's engine takes another host's Host only from that host's home (ADR 0064), so it is
-/// written there and replicated in, as that host's daemon would publish it.
-#[derive(Clone, Copy)]
-enum HostsAt<'a> {
-    Store(&'a ResourceBackend),
-    Daemon(&'a InProcessDaemon),
-}
-
-impl<'a> From<&'a ResourceBackend> for HostsAt<'a> {
-    fn from(backend: &'a ResourceBackend) -> Self {
-        Self::Store(backend)
-    }
-}
-
-impl<'a> From<&'a InProcessDaemon> for HostsAt<'a> {
-    fn from(daemon: &'a InProcessDaemon) -> Self {
-        Self::Daemon(daemon)
-    }
-}
-
-impl HostsAt<'_> {
-    fn backend(self) -> ResourceBackend {
-        match self {
-            Self::Store(backend) => backend.clone(),
-            Self::Daemon(daemon) => daemon.resource_backend(),
-        }
-    }
-}
-
 /// A ready host with room for vessels, advertising the fixture providers and `facts`. Its
 /// heartbeat, and when its home was last heard, stay fresh however far a scenario advances its
 /// virtual clock.
 async fn create_placement_host(
-    at: HostsAt<'_>,
+    daemon: &InProcessDaemon,
     host_ref: &str,
     capabilities: BTreeMap<String, serde_json::Value>,
     facts: BTreeMap<String, flotilla_resources::FulfilmentFacts>,
@@ -621,34 +615,25 @@ async fn create_placement_host(
         admission_free_space_floor_bytes: Some(20 * 1024 * 1024 * 1024),
         ..HostStatus::default()
     };
-    match at {
-        HostsAt::Daemon(daemon) => {
-            let target = daemon.decided_store();
-            flotilla_provisioning_testkit::put_host_at_its_home_heard(&target, host_ref, &spec, Some(&status), fresh_until).await;
-        }
-        HostsAt::Store(backend) => {
-            let hosts = backend.using::<ResourceHost>("flotilla");
-            let host = hosts.create(&test_meta(host_ref), &spec).await.expect("host create");
-            hosts.update_status(&host.metadata.name, &host.metadata.resource_version, &status).await.expect("host status update");
-        }
-    }
+    // Another host's Host is written at that host's home and heard here, as its daemon publishes it.
+    flotilla_provisioning_testkit::put_host_at_its_home_heard(&daemon.decided_store(), host_ref, &spec, Some(&status), fresh_until).await;
 }
 
 /// Registers the host-direct kind standing convoys place onto.
-async fn create_host_direct_placement(at: HostsAt<'_>, kind_name: &str, host_ref: &str) {
-    create_placement_host(at, host_ref, BTreeMap::new(), BTreeMap::new()).await;
-    placement_kind(&at.backend(), kind_name, host_ref).await;
+async fn create_host_direct_placement(daemon: &InProcessDaemon, kind_name: &str, host_ref: &str) {
+    create_placement_host(daemon, host_ref, BTreeMap::new(), BTreeMap::new()).await;
+    placement_kind(daemon, kind_name, host_ref).await;
 }
 
 async fn create_docker_placement(
-    at: HostsAt<'_>,
+    daemon: &InProcessDaemon,
     kind_name: &str,
     host_ref: &str,
     held_credentials: BTreeSet<String>,
     facts: BTreeMap<String, flotilla_resources::FulfilmentFacts>,
 ) {
     create_placement_host(
-        at,
+        daemon,
         host_ref,
         BTreeMap::from([
             (flotilla_resources::HELD_CREDENTIALS_CAPABILITY.to_string(), serde_json::json!(held_credentials)),
@@ -658,11 +643,13 @@ async fn create_docker_placement(
         facts,
     )
     .await;
-    at.backend()
-        .using::<FulfilmentKind>("flotilla")
+    daemon
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &test_meta(kind_name),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
                 .pool("passthrough".to_string())
                 .grants(BTreeSet::from([

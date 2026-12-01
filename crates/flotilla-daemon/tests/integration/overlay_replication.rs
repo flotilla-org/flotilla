@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use flotilla_config::ConfigStore;
@@ -14,7 +13,7 @@ use flotilla_resources::{
     ObservedCheckoutSpec, Project, ProjectSpec, RepositoryKey, ResourceProvenance, TerminalSession, TerminalSessionSource,
     TerminalSessionSpec,
 };
-use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend};
+use flotilla_store::kind_ports::ApplyMeta;
 use futures::StreamExt;
 
 fn config(path: std::path::PathBuf, machine_id: &str) -> Arc<ConfigStore> {
@@ -24,16 +23,11 @@ fn config(path: std::path::PathBuf, machine_id: &str) -> Arc<ConfigStore> {
 }
 
 async fn daemon(path: std::path::PathBuf, machine_id: &str, host: &str) -> Arc<InProcessDaemon> {
-    daemon_with_backend(path, machine_id, host, engine_home_backend()).await
-}
-
-async fn daemon_with_backend(path: std::path::PathBuf, machine_id: &str, host: &str, backend: ResourceBackend) -> Arc<InProcessDaemon> {
-    InProcessDaemon::new_with_resource_backend(
+    InProcessDaemon::new(
         vec![],
         config(path, machine_id),
         fake_discovery(false),
         HostName::new(host),
-        backend,
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await
@@ -45,8 +39,8 @@ async fn await_host_replica(at: &InProcessDaemon, home: &InProcessDaemon) -> flo
     let name = home.local_host_id().expect("home host id").to_string();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let hosts = at.resource_backend().including_replicas::<Host>("flotilla").list().await.expect("list host sources");
-            if let Some(host) = hosts.items.into_iter().find(|host| {
+            let hosts = at.resource_reads().listed::<Host>().listed("flotilla").await.expect("list host sources");
+            if let Some(host) = hosts.into_iter().find(|host| {
                 host.object.metadata.name == name
                     && matches!(&host.provenance, ResourceProvenance::Replica { origin_root, .. } if origin_root == home.node_id())
             }) {
@@ -71,13 +65,14 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
     crate::engine(&kiwi);
     let feta_host_id = feta.local_host_summary().await.environment_id.host_id().expect("feta host id").to_string();
     let reported_at = flotilla_resources::clock::now();
-    let feta_hosts = feta.resource_backend().using::<Host>("flotilla");
+    let feta_hosts = feta.resource_reads().listed::<Host>();
     let feta_host = feta_hosts
-        .create(&InputMeta::builder().name(feta_host_id.clone()).build(), &HostSpec::default())
+        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
         .await
         .expect("create feta host self-report");
     feta_hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &feta_host_id,
             &feta_host.metadata.resource_version,
             &HostStatus {
@@ -114,11 +109,14 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     crate::engine_environments(&kiwi);
     crate::engine_environments(&feta);
     let feta_host_id = feta.local_host_id().expect("feta host id").to_string();
-    let feta_hosts = feta.resource_backend().using::<Host>("flotilla");
-    let host =
-        feta_hosts.create(&InputMeta::builder().name(feta_host_id.clone()).build(), &HostSpec::default()).await.expect("create feta host");
+    let feta_hosts = feta.resource_reads().listed::<Host>();
+    let host = feta_hosts
+        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
+        .await
+        .expect("create feta host");
     feta_hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &feta_host_id,
             &host.metadata.resource_version,
             &HostStatus {
@@ -215,7 +213,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     .await
     .expect("start other host query projection");
     let repository_key = RepositoryKey("repo_flotilla".into());
-    let home = feta.resource_backend();
+    let home = feta.resource_reads();
     // The convoy is feta's engine launch, active before any PR exists.
     let convoy = crate::admit_convoy(
         &feta,
@@ -257,7 +255,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     // the engine at its home, is inspected as associated with it. Neither changes the convoy's
     // phase: the checkout's change wakes the convoy.
     let now = flotilla_resources::clock::now();
-    let change_requests = home.clone().using::<flotilla_resources::ChangeRequest>("flotilla");
+    let change_requests = home.listed::<flotilla_resources::ChangeRequest>();
     let record_name = flotilla_resources::address::record_name(
         &flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2301, &[])
             .expect("change request address"),
@@ -265,8 +263,9 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     .expect("record name");
     let record = change_requests
         .create(
+            "flotilla",
             &InputMeta::builder().name(record_name.clone()).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".to_string())
                 .scope("flotilla-org/flotilla".to_string())
                 .number(2301)
@@ -276,7 +275,8 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
         .await
         .expect("forge observes the change request");
     change_requests
-        .update_status(
+        .set_status(
+            "flotilla",
             &record_name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
@@ -314,7 +314,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
         .expect("crew opens PR without changing convoy phase");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if kiwi.resource_backend().including_replicas::<Convoy>("flotilla").get(&convoy).await.is_ok() {
+            if kiwi.resource_reads().keyed::<Convoy>().get_read("flotilla", &convoy).await.is_ok() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -325,7 +325,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     kiwi.discover_convoy_branch_subjects("flotilla", &convoy, "fix/crew-branch").await.expect("replica host skips home-only discovery");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let replica = kiwi.resource_backend().including_replicas::<Convoy>("flotilla").get(&convoy).await;
+            let replica = kiwi.resource_reads().keyed::<Convoy>().get_read("flotilla", &convoy).await;
             if replica.ok().and_then(|record| record.object.status).is_some_and(|status| {
                 status.subjects.iter().any(|entry| {
                     entry.subject.kind == SubjectKind::ChangeRequest
@@ -374,16 +374,16 @@ async fn a_peer_relays_another_origins_project_definition() {
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
     let feta = daemon(temp.path().join("feta"), "feta-root", "feta").await;
     let gouda = daemon(temp.path().join("gouda"), "gouda-root", "gouda").await;
-    kiwi.resource_backend()
-        .definitions::<Project>("flotilla")
-        .apply(&InputMeta::builder().name("widgets".to_string()).build(), &project_spec("Widgets", "default"))
+    kiwi.resource_reads()
+        .keyed::<Project>()
+        .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("widgets".to_string()).build()), project_spec("Widgets", "default"))
         .await
         .expect("create Project on kiwi");
 
     let kiwi_feta = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if feta.resource_backend().definitions::<Project>("flotilla").get("widgets").await.is_ok() {
+            if feta.resource_reads().keyed::<Project>().get("flotilla", "widgets").await.is_ok() {
                 break;
             }
             tokio::task::yield_now().await;
@@ -397,9 +397,9 @@ async fn a_peer_relays_another_origins_project_definition() {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if gouda
-                .resource_backend()
-                .definitions::<Project>("flotilla")
-                .get("widgets")
+                .resource_reads()
+                .keyed::<Project>()
+                .get("flotilla", "widgets")
                 .await
                 .is_ok_and(|project| project.spec.display_name == "Widgets")
             {
@@ -411,15 +411,13 @@ async fn a_peer_relays_another_origins_project_definition() {
     .await
     .expect("feta did not relay kiwi Project to gouda");
     assert!(
-        gouda.resource_backend().using::<Project>("flotilla").list().await.expect("gouda local Project log").items.is_empty(),
+        gouda.resource_reads().listed::<Project>().local("flotilla").await.expect("gouda local Project log").is_empty(),
         "relay must preserve the kiwi origin instead of re-authoring on gouda"
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let mut raw_project_watch = watch_resource_kind_including_replicas(&feta.resource_backend(), "flotilla", "projects")
-        .await
-        .expect("watch every home's Projects");
+    let mut raw_project_watch = feta.resource_reads().listed::<Project>().watch("flotilla").await.expect("watch every home's Projects");
     assert!(
-        tokio::time::timeout(Duration::from_millis(150), raw_project_watch.stream.next()).await.is_err(),
+        tokio::time::timeout(Duration::from_millis(150), raw_project_watch.next()).await.is_err(),
         "peers must not echo an unchanged third-origin Project indefinitely"
     );
     drop(feta_gouda);
@@ -436,9 +434,9 @@ async fn a_replica_delete_of_an_engine_record_is_refused_naming_its_home() {
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
     let feta = daemon(temp.path().join("feta"), "feta-root", "feta").await;
     let feta_host_id = feta.local_host_summary().await.environment_id.host_id().expect("feta host id").to_string();
-    feta.resource_backend()
-        .using::<Host>("flotilla")
-        .create(&InputMeta::builder().name(feta_host_id).build(), &HostSpec::default())
+    feta.resource_reads()
+        .keyed::<Host>()
+        .create("flotilla", &InputMeta::builder().name(feta_host_id).build(), HostSpec::default())
         .await
         .expect("create feta's Host at its home");
     let link = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
@@ -538,11 +536,12 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
     // kiwi names feta's rows by.
     let description = feta.local_host_description().await;
     let feta_host_id = description.environment_id.host_id().expect("feta host id").to_string();
-    let hosts = feta.resource_backend().using::<Host>("flotilla");
+    let hosts = feta.resource_reads().listed::<Host>();
     let spec = HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() };
-    let created = hosts.create(&InputMeta::builder().name(feta_host_id.clone()).build(), &spec).await.expect("feta's Host");
+    let created = hosts.create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), spec).await.expect("feta's Host");
     hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &feta_host_id,
             &created.metadata.resource_version,
             &HostStatus { description: Some(description), ..Default::default() },
@@ -596,16 +595,15 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
     assert_eq!(binding.resource_ref(), None);
     assert!(serde_json::to_string(&checkout_attach.plan).expect("attach plan").contains("/srv/widgets"));
     // kiwi reads feta's checkout from the engine, homed on feta; kiwi holds none of its own.
-    let sources = kiwi.resource_backend().including_replicas::<Checkout>("flotilla").list().await.expect("checkout sources");
-    assert!(!sources.items.is_empty(), "kiwi reads feta's checkout");
+    let sources = kiwi.resource_reads().listed::<Checkout>().listed("flotilla").await.expect("checkout sources");
+    assert!(!sources.is_empty(), "kiwi reads feta's checkout");
     assert!(
         sources
-            .items
             .iter()
-            .all(|source| matches!(&source.provenance, ResourceProvenance::Replica { origin_root, .. } if origin_root == feta.node_id())),
+            .all(|source| matches!(&source.provenance, ResourceProvenance::Replica { origin_root, .. } if *origin_root == *feta.node_id())),
         "every checkout kiwi lists is homed on feta"
     );
-    assert!(kiwi.resource_backend().using::<Checkout>("flotilla").list().await.expect("local checkouts").items.is_empty());
+    assert!(kiwi.resource_reads().listed::<Checkout>().local("flotilla").await.expect("local checkouts").is_empty());
     checkouts.finish(&launch, flotilla_provisioning_testkit::Ending::Released);
     flotilla_daemon_testkit::engine::engine(&feta).terminals.release(&independent);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -636,10 +634,14 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
     crate::engine_environments(&kiwi);
     let feta_environments = crate::engine_environments(&feta);
     let feta_host_id = feta.local_host_id().expect("feta host id").to_string();
-    let feta_hosts = feta.resource_backend().using::<Host>("flotilla");
-    let host = feta_hosts.create(&InputMeta::builder().name(feta_host_id.clone()).build(), &HostSpec::default()).await.expect("feta host");
+    let feta_hosts = feta.resource_reads().listed::<Host>();
+    let host = feta_hosts
+        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
+        .await
+        .expect("feta host");
     feta_hosts
-        .update_status(
+        .set_status(
+            "flotilla",
             &feta_host_id,
             &host.metadata.resource_version,
             &HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() },
@@ -694,9 +696,9 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
     std::fs::write(kiwi.config_store().base_path().join("hosts.toml"), "[hosts.feta]\nhostname = 'feta.example'\n").expect("hop config");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let sessions = kiwi.resource_backend().including_replicas::<TerminalSession>("flotilla").list().await.expect("sessions");
-            let convoys = feta.resource_backend().including_replicas::<Convoy>("flotilla").list().await.expect("convoys");
-            if !sessions.items.is_empty() && !convoys.items.is_empty() {
+            let sessions = kiwi.resource_reads().listed::<TerminalSession>().listed("flotilla").await.expect("sessions");
+            let convoys = feta.resource_reads().listed::<Convoy>().listed("flotilla").await.expect("convoys");
+            if !sessions.is_empty() && !convoys.is_empty() {
                 break;
             }
             tokio::task::yield_now().await;
@@ -743,9 +745,9 @@ mod governor_relay {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if daemon
-                    .resource_backend()
-                    .definitions::<WorkflowTemplate>("flotilla")
-                    .get(name)
+                    .resource_reads()
+                    .keyed::<WorkflowTemplate>()
+                    .get("flotilla", name)
                     .await
                     .is_ok_and(|object| object.spec == *expected)
                 {
@@ -792,27 +794,31 @@ mod governor_relay {
     }
 
     async fn governor_snapshot(daemon: &InProcessDaemon) -> (ResourceObject<Convoy>, WorkflowTemplateSpec) {
-        let backend = daemon.resource_backend();
-        let convoys = backend.using::<Convoy>("flotilla").list().await.expect("list admitted convoys");
+        let backend = daemon.resource_reads();
+        let convoys = backend.listed::<Convoy>().local("flotilla").await.expect("list admitted convoys");
         // An ended launch stays on the engine, so the governor is the one live launch.
-        let mut live = convoys.items.into_iter().filter(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()));
+        let mut live = convoys.into_iter().filter(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()));
         let convoy = live.next().expect("admitted governor");
         assert!(live.next().is_none(), "one live governor");
         let snapshot = backend
-            .definitions::<WorkflowTemplate>("flotilla")
-            .get(&convoy.metadata.annotations[WORKFLOW_SNAPSHOT_ANNOTATION])
+            .keyed::<WorkflowTemplate>()
+            .get("flotilla", &convoy.metadata.annotations[WORKFLOW_SNAPSHOT_ANNOTATION])
             .await
             .expect("admission's immutable workflow snapshot");
         (convoy, snapshot.spec)
     }
 
     async fn register_host_direct_kind(daemon: &InProcessDaemon) {
-        let backend = daemon.resource_backend();
+        let backend = daemon.resource_reads();
         let host_id = daemon.local_host_id().expect("local host id").to_string();
-        let hosts = backend.using::<Host>("flotilla");
-        let host = hosts.create(&InputMeta::builder().name(host_id.clone()).build(), &HostSpec::default()).await.expect("admission host");
+        let hosts = backend.listed::<Host>();
+        let host = hosts
+            .create("flotilla", &InputMeta::builder().name(host_id.clone()).build(), HostSpec::default())
+            .await
+            .expect("admission host");
         hosts
-            .update_status(
+            .set_status(
+                "flotilla",
                 &host_id,
                 &host.metadata.resource_version,
                 &HostStatus {
@@ -830,10 +836,11 @@ mod governor_relay {
             .await
             .expect("ready admission host");
         backend
-            .using::<FulfilmentKind>("flotilla")
+            .keyed::<FulfilmentKind>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name(format!("host-direct-{host_id}")).build(),
-                &FulfilmentKindSpec::builder()
+                FulfilmentKindSpec::builder()
                     .host_ref(host_id)
                     .pool("cleat".to_string())
                     .grants(BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::host_account_reach()]))
@@ -854,12 +861,11 @@ mod governor_relay {
             std::fs::write(config_path.join("daemon.toml"), format!("machine_id = \"{host}\"\n[admission]\nfree_space_floor_gib = 0\n"))
                 .expect("machine identity");
             let config = Arc::new(ConfigStore::with_base(config_path));
-            let daemon = InProcessDaemon::new_with_resource_backend(
+            let daemon = InProcessDaemon::new(
                 vec![],
                 config,
                 fake_discovery(false),
                 HostName::new(host),
-                engine_home_backend(),
                 std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
             )
             .await;
@@ -873,11 +879,12 @@ mod governor_relay {
             crate::engine(root);
         }
         udder
-            .resource_backend()
-            .definitions::<Project>("flotilla")
+            .resource_reads()
+            .keyed::<Project>()
             .apply(
-                &InputMeta::builder().name("andamento".to_string()).build(),
-                &ProjectSpec::builder().display_name("Andamento".to_string()).default_workflow_ref("governor".to_string()).build(),
+                "flotilla",
+                ApplyMeta::of(&InputMeta::builder().name("andamento".to_string()).build()),
+                ProjectSpec::builder().display_name("Andamento".to_string()).default_workflow_ref("governor".to_string()).build(),
             )
             .await
             .expect("create admission project");
@@ -889,20 +896,23 @@ mod governor_relay {
         // No processes are launched: this tests admission independently of adapters.
         workflow.vessels[0].crew[0].source = CrewSource::Tool { command: "true".to_string() };
         workflow.turn_delivery.clear();
-        let templates = feta.resource_backend().definitions::<WorkflowTemplate>("flotilla");
+        let templates = feta.resource_reads().listed::<WorkflowTemplate>();
         let metadata = InputMeta::builder().name("governor".to_string()).build();
-        templates.apply(&metadata, &workflow).await.expect("author feta governor");
+        templates.apply("flotilla", ApplyMeta::of(&metadata), workflow.clone()).await.expect("author feta governor");
 
         // Copied manifests can retain read-view annotations. A local source must
         // not poison the relay stream for unrelated third-origin definitions.
-        kiwi.resource_backend()
-            .definitions::<WorkflowTemplate>("flotilla")
+        kiwi.resource_reads()
+            .keyed::<WorkflowTemplate>()
             .apply(
-                &InputMeta::builder()
-                    .name("a-local-template".to_string())
-                    .annotations(BTreeMap::from([("flotilla.work/origin-root".to_string(), "old-root".to_string())]))
-                    .build(),
-                &workflow,
+                "flotilla",
+                ApplyMeta::of(
+                    &InputMeta::builder()
+                        .name("a-local-template".to_string())
+                        .annotations(BTreeMap::from([("flotilla.work/origin-root".to_string(), "old-root".to_string())]))
+                        .build(),
+                ),
+                workflow.clone(),
             )
             .await
             .expect("author local template with retained annotation");
@@ -917,11 +927,20 @@ mod governor_relay {
         .expect("connect feta--kiwi--udder");
         for root in [kiwi, udder] {
             await_template(root, "governor", &workflow).await;
-            let backend = root.resource_backend();
-            assert!(backend.using::<WorkflowTemplate>("flotilla").get("governor").await.is_err(), "relay must not author locally");
-            let sources = backend.including_replicas::<WorkflowTemplate>("flotilla").list_replica_sources().await.expect("raw sources");
-            let source = sources.items.iter().find(|source| source.object.metadata.name == "governor").expect("governor replica");
-            assert!(matches!(&source.provenance, ResourceProvenance::Replica { origin_root, .. } if origin_root == feta.node_id()));
+            let backend = root.resource_reads();
+            assert!(
+                !backend
+                    .listed::<WorkflowTemplate>()
+                    .local("flotilla")
+                    .await
+                    .expect("local templates")
+                    .iter()
+                    .any(|template| template.metadata.name == "governor"),
+                "relay must not author locally"
+            );
+            let sources = backend.listed::<WorkflowTemplate>().sources("flotilla").await.expect("raw sources");
+            let source = sources.iter().find(|source| source.object.metadata.name == "governor").expect("governor replica");
+            assert!(matches!(&source.provenance, ResourceProvenance::Replica { origin_root, .. } if *origin_root == *feta.node_id()));
         }
         let admitted = admit_governor(udder).await;
         assert!(matches!(admitted, CommandValue::ConvoyStarted { .. }), "{admitted:?}");
@@ -938,7 +957,7 @@ mod governor_relay {
         assert_eq!(first_snapshot, expected_snapshot);
 
         workflow.vessels[0].crew[0].source = CrewSource::Tool { command: "echo revised-governor".to_string() };
-        templates.apply(&metadata, &workflow).await.expect("revise feta template during live watches");
+        templates.apply("flotilla", ApplyMeta::of(&metadata), workflow.clone()).await.expect("revise feta template during live watches");
         for root in [kiwi, udder] {
             await_template(root, "governor", &workflow).await;
         }
@@ -953,7 +972,10 @@ mod governor_relay {
         assert_eq!(governor_snapshot(udder).await.1, expected_snapshot, "re-admission must capture the newly relayed merge view");
 
         // Also cover a record first authored after all watches are already live.
-        templates.apply(&InputMeta::builder().name("late-governor".to_string()).build(), &workflow).await.expect("author late template");
+        templates
+            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("late-governor".to_string()).build()), workflow.clone())
+            .await
+            .expect("author late template");
         await_template(udder, "late-governor", &workflow).await;
     }
 }

@@ -39,15 +39,16 @@ fn result(events: &[DaemonEvent], id: u64, node: &NodeId) -> CommandValue {
 // state and propagate through CommandFinished; successful failure is persisted.
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
-    let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
+    let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
         port: &UnusedSubjects,
         crew: &crew,
-        resource_backend: &backend,
+        convoys: &*convoys,
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };
@@ -74,12 +75,12 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         assert!(
             matches!(result(&recording.events(), id, &node), CommandValue::Error { message } if message.contains("requires an operator principal"))
         );
-        let convoy = held.convoy(&backend).await;
+        let convoy = held.convoy().await;
         assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     }
     actions.execute_action_crew_fail(3, &command, &Some(operator)).await.unwrap();
     assert_eq!(result(&recording.events(), 3, &node), CommandValue::Ok);
-    let convoy = held.convoy(&backend).await;
+    let convoy = held.convoy().await;
     assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
 }
 
@@ -87,15 +88,16 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
 // a successful stall stores its declared reason and preserves command ordering.
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_stall_errors_and_routing_refusal() {
-    let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let recording = Arc::new(RecordingEventSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
     let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
+    let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
         port: &UnusedSubjects,
         crew: &crew,
-        resource_backend: &backend,
+        convoys: &*convoys,
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };
@@ -129,8 +131,8 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
         }
         // The stall's supervision is sent with its awaiting-reply record: the coder reads
         // Stalled once it is.
-        crew.reconcile_crew_stalls_once("flotilla").await.expect("stall pass");
-        let status = held.convoy(&backend).await.status.unwrap();
+        held.reconcile_stalls(&crew).await.expect("stall pass");
+        let status = held.convoy().await.status.unwrap();
         assert_eq!(
             status.crew_work["work"]["coder"].phase,
             if expected.is_some() { CrewWorkPhase::Working } else { CrewWorkPhase::Stalled }
@@ -150,9 +152,9 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
 // in CommandFinished and must not record a successful lifecycle mutation.
 #[tokio::test(start_paused = true)]
 async fn escalation_refusal_reaches_command_finished() {
-    let (crew, backend, _, held) = fixture(CrewWorkPhase::Working).await;
+    let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let status = held
-        .stall(&backend, |stalled| {
+        .stall(|stalled| {
             stalled.rung = flotilla_protocol::StallRung::Governor;
             stalled.supervision_index = Some(1);
             stalled.supervisor =
@@ -164,10 +166,11 @@ async fn escalation_refusal_reaches_command_finished() {
     let sink: Arc<dyn EventSink> = recording.clone();
     let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
     let node = NodeId::new("handler");
+    let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
         port: &UnusedSubjects,
         crew: &crew,
-        resource_backend: &backend,
+        convoys: &*convoys,
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };
@@ -190,5 +193,5 @@ async fn escalation_refusal_reaches_command_finished() {
         result(&recording.events(), 1, &node),
         CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }
     ));
-    assert_eq!(held.convoy(&backend).await.status, status);
+    assert_eq!(held.convoy().await.status, status);
 }

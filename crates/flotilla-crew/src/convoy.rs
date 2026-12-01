@@ -19,7 +19,10 @@ use flotilla_resources::convoy::reconcile::*;
 use flotilla_resources::host_records::HostRecords;
 use flotilla_resources::*;
 use flotilla_store::{
-    load_metrics::carry, occupancy::host_occupancy, PreparedSnapshotGarbageCollector, ReplicaReadResolver, ResourceBackend,
+    kind_ports::KindKeyed,
+    load_metrics::carry,
+    occupancy::{host_occupancy, OccupancyReads},
+    PreparedSnapshotGarbageCollector,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,14 +33,14 @@ const CONVOY_CONTROLLER: &str = "convoy-controller";
 
 #[derive(Clone)]
 pub struct ConvoyReconciler {
-    vessels: Option<ReplicaReadResolver<Vessel>>,
-    artifacts: Option<ReplicaReadResolver<Artifact>>,
-    change_requests: Option<ReplicaReadResolver<ChangeRequest>>,
+    artifacts: Option<Arc<dyn KindKeyed<Artifact>>>,
+    change_requests: Option<Arc<dyn KindKeyed<ChangeRequest>>>,
     forges: Option<Arc<dyn flotilla_resources::forge_records::ForgeRecords>>,
     /// The planners' Host port: a host by name, and its changes.
     hosts: Arc<dyn HostRecords>,
-    /// The store and namespace whose live convoys and vessels count a host's vessels against its cap.
-    occupancy: Option<(ResourceBackend, String)>,
+    /// The live convoys and vessels, and their namespace, that count a host's vessels against its
+    /// cap.
+    occupancy: Option<(OccupancyReads, String)>,
     change_request_stale_after: std::time::Duration,
     landing_evidence_stale_after: std::time::Duration,
     clock: Arc<dyn Clock>,
@@ -73,7 +76,6 @@ impl ConvoyReconciler {
         messages: crate::ports::MessagePath,
     ) -> Self {
         Self {
-            vessels: None,
             artifacts: None,
             change_requests: None,
             forges: None,
@@ -89,24 +91,20 @@ impl ConvoyReconciler {
         }
     }
 
-    pub fn with_artifacts(mut self, artifacts: ReplicaReadResolver<Artifact>) -> Self {
+    /// Every home's artifacts, read by name in a convoy's namespace.
+    pub fn with_artifacts(mut self, artifacts: Arc<dyn KindKeyed<Artifact>>) -> Self {
         self.artifacts = Some(artifacts);
         self
     }
 
-    /// Every home's vessels, read for a convoy's own.
-    pub fn with_vessels(mut self, vessels: ReplicaReadResolver<Vessel>) -> Self {
-        self.vessels = Some(vessels);
+    /// Counts a capped host's vessels from `namespace` of `reads`.
+    pub fn with_occupancy(mut self, reads: OccupancyReads, namespace: &str) -> Self {
+        self.occupancy = Some((reads, namespace.to_owned()));
         self
     }
 
-    /// Counts a capped host's vessels from `namespace` of `backend`.
-    pub fn with_occupancy(mut self, backend: ResourceBackend, namespace: &str) -> Self {
-        self.occupancy = Some((backend, namespace.to_owned()));
-        self
-    }
-
-    pub fn with_change_requests(mut self, change_requests: ReplicaReadResolver<ChangeRequest>, stale_after: std::time::Duration) -> Self {
+    /// Every home's change requests, read by name in a convoy's namespace.
+    pub fn with_change_requests(mut self, change_requests: Arc<dyn KindKeyed<ChangeRequest>>, stale_after: std::time::Duration) -> Self {
         self.change_requests = Some(change_requests);
         self.change_request_stale_after = stale_after;
         self
@@ -190,8 +188,8 @@ impl ConvoyReconciler {
     /// What `host` holds against its vessel cap, as admission counts it, or None without the
     /// store to count it from.
     async fn vessel_occupancy(&self, host: &str) -> Result<Option<HostOccupancy>, ResourceError> {
-        let Some((backend, namespace)) = &self.occupancy else { return Ok(None) };
-        host_occupancy(backend, namespace, host).await.map(Some).map_err(ResourceError::other)
+        let Some((reads, namespace)) = &self.occupancy else { return Ok(None) };
+        host_occupancy(reads, namespace, host).await.map(Some).map_err(ResourceError::other)
     }
 
     /// Why `obj` waits for capacity on a host its placement chose, if it does: the host is not
@@ -402,7 +400,7 @@ impl ConvoyReconciler {
         if names.is_empty() {
             return Ok(());
         }
-        let change_requests = self.read_change_requests(names, &forges).await?;
+        let change_requests = self.read_change_requests(&obj.metadata.namespace, names, &forges).await?;
         if let Some(ConvoyStatusPatch::ObservePromise { vessel, role, operation }) =
             flotilla_resources::convoy::promises::next_ended_observation(status, &change_requests, &forges, self.clock.now())
         {
@@ -446,13 +444,14 @@ impl ConvoyReconciler {
     /// selected as the listing selected them. None without a ChangeRequest reader.
     async fn read_change_requests(
         &self,
+        namespace: &str,
         names: BTreeSet<String>,
         forges: &[flotilla_resources::ForgeSpec],
     ) -> Result<BTreeMap<String, ResourceObject<ChangeRequest>>, ResourceError> {
         let Some(change_requests) = &self.change_requests else { return Ok(BTreeMap::new()) };
         let mut sources = Vec::new();
         for name in names {
-            sources.extend(change_requests.get_all(&name).await?.items);
+            sources.extend(change_requests.get_all(namespace, &name).await?);
         }
         Ok(select_change_requests(sources.iter().map(|source| &source.object))
             .into_values()
@@ -608,8 +607,11 @@ impl ConvoyReconciler {
             _ => BTreeSet::new(),
         };
         engine.memory().note_evidence(&obj.metadata.name, ChangeRequest::API_PATHS.kind, change_request_names.clone());
-        let change_requests =
-            if needs_pr { self.read_change_requests(change_request_names.clone(), &forges).await? } else { BTreeMap::new() };
+        let change_requests = if needs_pr {
+            self.read_change_requests(&obj.metadata.namespace, change_request_names.clone(), &forges).await?
+        } else {
+            BTreeMap::new()
+        };
         // Evidence is aged against a clock read after it is read: a change request this home
         // observes is confirmed as it is read, and must not appear to come from the future.
         let now = self.clock.now();
@@ -633,7 +635,7 @@ impl ConvoyReconciler {
             Some(artifacts) if needs_ledger => {
                 let mut held = BTreeMap::new();
                 for name in artifact_names {
-                    match artifacts.get(&name).await {
+                    match artifacts.get_read(&obj.metadata.namespace, &name).await {
                         Ok(read) => {
                             held.insert(name, read.object);
                         }

@@ -5,8 +5,8 @@ use crate::leaf_engine::stalls::stalled_source_actor;
 /// whose session `reviewer-session` was lost, so the launch reads Interrupted. The actor rows of
 /// `armed` are armed.
 async fn interrupted_launch(armed: &[&str]) -> Case {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
     let mut status = single_agent("coder");
@@ -15,9 +15,9 @@ async fn interrupted_launch(armed: &[&str]) -> Case {
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
     let work = home.admit("interrupted-work", spec, status).await;
     let vessel = home.vessel(&work, "work", "env");
-    home.seat(&backend, &work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
-    home.seat(&backend, &work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Interrupted).await;
-    let case = Case { backend, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
+    home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
+    home.seat(&work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Interrupted).await;
+    let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
     assert_eq!(case.status().await.phase, ConvoyPhase::Interrupted);
     for role in armed {
         let id = uuid::Uuid::new_v4();
@@ -81,8 +81,8 @@ async fn interrupted_seat_does_not_read_stalled() {
 // same way.
 #[tokio::test(start_paused = true)]
 async fn failed_session_seat_is_interrupted_not_stalled() {
-    let (backend, home) = engine_backend().await;
-    let wake = supervision_wake(&backend, &home);
+    let (surface, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
     let mut status = single_agent("coder");
@@ -91,10 +91,10 @@ async fn failed_session_seat_is_interrupted_not_stalled() {
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
     let work = home.admit("failed-session-work", spec, status).await;
     let vessel = home.vessel(&work, "work", "env");
-    home.seat(&backend, &work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
-    let reviewer = home.seat(&backend, &work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Working).await;
-    home.engine.terminals.failed(&reviewer.expect("the reviewer's session"), "agent launch rejected");
-    let case = Case { backend, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
+    home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
+    let reviewer = home.seat(&work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Working).await;
+    home.fixture().terminals.failed(&reviewer.expect("the reviewer's session"), "agent launch rejected");
+    let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
     let id = uuid::Uuid::new_v4();
     case.wake.subscriptions.inner.rows.lock().await.insert(
         id,

@@ -18,7 +18,7 @@ use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
     AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, HELD_CREDENTIALS_CAPABILITY,
 };
-use flotilla_store::{Listed, TypedResolver};
+use flotilla_store::{kind_ports::KindKeyed, Listed};
 use serde_json::json;
 use tracing::warn;
 
@@ -328,16 +328,15 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     runtime_health: &RuntimeHealth,
 ) -> Result<(), String> {
     daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
-    let backend = daemon.resource_backend();
-    let hosts = backend.clone().using::<Host>(namespace);
+    let hosts = daemon.resource_reads().listed::<Host>();
     let mut memory = runtime_health.heartbeat.lock().await;
     // This daemon's own Host, listed again only once the Hosts moved: after bringing its own in
     // line with the profile, among other writes.
-    let mut listed = memory.hosts.read(&hosts).await.map_err(|err| err.to_string())?;
+    let mut listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
     let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
     let existing = listed.iter().find(own);
-    if ensure_host_matches(&hosts, existing, &profile.host_id, &profile.display_name, profile.max_vessels).await? {
-        listed = memory.hosts.read(&hosts).await.map_err(|err| err.to_string())?;
+    if ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, profile.max_vessels).await? {
+        listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
         // A Host made or remade holds none of what was published.
         memory.published = None;
     }
@@ -398,7 +397,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     runtime_health
         .heartbeat_publish
         .0
-        .publish(&hosts, &profile.host_id, &report.patch(profile, daemon.clock().now()))
+        .publish(&*hosts, namespace, &profile.host_id, &report.patch(profile, daemon.clock().now()))
         .await
         .map_err(|err| err.to_string())?;
     memory.published = Some(report);
@@ -408,7 +407,8 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
 /// Where the heartbeat publishes its own Host's status.
 #[async_trait::async_trait]
 pub(super) trait HostStatusPublish: Send + Sync {
-    async fn publish(&self, hosts: &TypedResolver<Host>, name: &str, patch: &HostStatusPatch) -> Result<(), ResourceError>;
+    async fn publish(&self, hosts: &dyn KindKeyed<Host>, namespace: &str, name: &str, patch: &HostStatusPatch)
+        -> Result<(), ResourceError>;
 }
 
 /// Publishes through the store, which writes only an observation that changed.
@@ -416,8 +416,14 @@ struct StoreStatusPublish;
 
 #[async_trait::async_trait]
 impl HostStatusPublish for StoreStatusPublish {
-    async fn publish(&self, hosts: &TypedResolver<Host>, name: &str, patch: &HostStatusPatch) -> Result<(), ResourceError> {
-        flotilla_store::observe_status(hosts, name, patch).await
+    async fn publish(
+        &self,
+        hosts: &dyn KindKeyed<Host>,
+        namespace: &str,
+        name: &str,
+        patch: &HostStatusPatch,
+    ) -> Result<(), ResourceError> {
+        flotilla_store::observe_status(hosts, namespace, name, patch).await
     }
 }
 
@@ -546,7 +552,7 @@ pub(super) async fn resolve_daemon_forgejo_credential_condition(
     if config.credentials.forgejo.is_empty() {
         return Ok(None);
     }
-    let backend = daemon.resource_backend();
+    let forges = daemon.resource_reads().listed::<Forge>();
     // A configured manifest source may not have completed even its first pass.
     // Its status is published only after the directory has been processed.
     if let Some(manifests) = &config.manifests {
@@ -570,7 +576,7 @@ pub(super) async fn resolve_daemon_forgejo_credential_condition(
     let namespaces = BTreeSet::from([namespace.to_string()]);
     let mut declared = BTreeSet::new();
     for declared_namespace in &namespaces {
-        let forges = backend.definitions::<Forge>(declared_namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = forges.definitions(declared_namespace).await.map_err(|error| error.to_string())?;
         declared.extend(forges.into_iter().map(|forge| forge.spec.forge_id));
     }
     let unresolved = config.credentials.forgejo.keys().filter(|id| !declared.contains(*id)).map(|id| format!("`{id}`")).collect::<Vec<_>>();

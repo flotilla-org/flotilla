@@ -258,7 +258,7 @@ fn wired(messages: &Arc<RecordingMessages>) -> Option<MessagePath> {
 #[tokio::test(start_paused = true)]
 async fn a_failed_first_record_write_is_written_by_the_repeat() {
     let messages = RecordingMessages::new(1);
-    let (crew, _backend, probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Done, wired(&messages)).await;
+    let (crew, _reads, probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Done, wired(&messages)).await;
     probe.fail.store(false, Ordering::SeqCst);
     let seat = |role: &str| Party::Seat { project: "flotilla".into(), convoy: held.launch.clone(), role: role.into() };
     let request = CrewTurnIntent::builder()
@@ -290,8 +290,8 @@ async fn a_failed_first_record_write_is_written_by_the_repeat() {
 #[tokio::test(start_paused = true)]
 async fn the_stall_reconciler_ends_records_of_subjects_not_stalled() {
     let messages = RecordingMessages::new(0);
-    let (crew, _backend, _probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Working, wired(&messages)).await;
-    crew.reconcile_crew_stalls_once("flotilla").await.expect("one pass");
+    let (crew, _reads, _probe, held) = fixture_with_message_path(flotilla_resources::CrewWorkPhase::Working, wired(&messages)).await;
+    held.reconcile_stalls(&crew).await.expect("one pass");
     let project = flotilla_address::Address::project("flotilla").expect("project address");
     let convoy = flotilla_resources::convoy::engine::launch_address(&project, &held.launch).expect("launch address");
     assert_eq!(messages.ended.lock().expect("ended").as_slice(), &[(vec![held.receiver("work", "coder"), convoy.to_string()], vec![])]);

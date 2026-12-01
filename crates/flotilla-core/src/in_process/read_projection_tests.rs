@@ -12,22 +12,31 @@ use flotilla_protocol::{
     commands::ExplainedSubjectObservation, EnvironmentId, FleetHostStaleness, FleetListRow, FleetStaleness, HostName, NodeId, Subject,
     SubjectKind,
 };
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     ChangeRequestStatus, Clock, ConvoyStatus, CrewWorkPhase, FulfilmentKind, FulfilmentRealisation, HostStatus as ResourceHostStatus,
     Project, ReadResourceObject, ResourceProvenance, WorkPhase as ResourceWorkPhase, PROJECT_LABEL, ROLE_LABEL,
 };
-use flotilla_store::ResourceBackend;
 
 use flotilla_projections::fleet::FleetService;
 
 use flotilla_projections::read_projections::*;
 #[cfg(test)]
 pub(super) async fn crew_message_views(
-    backend: &flotilla_store::ResourceBackend,
+    reads: &ResourceReads,
     namespace: &str,
 ) -> Result<Vec<flotilla_protocol::query::CrewMessageView>, String> {
-    let receivers = flotilla_messaging::MessageReceiverSnapshot::load(backend, namespace).await.map_err(|error| error.to_string())?;
-    message_views(backend, namespace, &super::projection_ports::MessageReceiverEvidence(receivers, None), None, &BTreeSet::new()).await
+    let receiver_reads = flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() };
+    let receivers =
+        flotilla_messaging::MessageReceiverSnapshot::load(&receiver_reads, namespace).await.map_err(|error| error.to_string())?;
+    message_views(
+        &*reads.listed::<flotilla_resources::Message>(),
+        namespace,
+        &super::projection_ports::MessageReceiverEvidence(receivers, None),
+        None,
+        &BTreeSet::new(),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -69,15 +78,16 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
             let home = flotilla_engine_convoys_testkit::EngineHome::open("home");
-            let backend = home.backend().clone();
+            let resources = home.reads().clone();
             let path = home.convoys.path();
             let now = flotilla_resources::clock::now();
             let began_at = now + ChronoDuration::seconds(if future { 10 } else { -300 });
-            backend
-                .using::<Project>("flotilla")
+            resources
+                .keyed::<Project>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("project".into()).build(),
-                    &ProjectSpec::builder().display_name("Project display".into()).default_workflow_ref("scratch".into()).build(),
+                    ProjectSpec::builder().display_name("Project display".into()).default_workflow_ref("scratch".into()).build(),
                 )
                 .await
                 .expect("project");
@@ -149,7 +159,10 @@ mod tests {
                 }
             }
             for full in [false, true] {
-                let response = ReadProjections::crew_stalls(&backend, full, now).await.expect("stalls");
+                let response =
+                    ReadProjections::crew_stalls(&ProjectionReads::live(&resources), &*home.messages.attentions(), "flotilla", full, now)
+                        .await
+                        .expect("stalls");
                 let obligations_per_convoy = if unrecognized { 1 } else { roles };
                 assert_eq!(response.rows.len(), count * obligations_per_convoy);
                 assert_eq!(response.full, full);
@@ -207,7 +220,7 @@ mod tests {
                 ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() },
             )
             .await;
-        let convoys = home.backend().using::<flotilla_resources::Convoy>("flotilla");
+        let convoys = home.reads().listed::<flotilla_resources::Convoy>();
         let path = home.convoys.path();
         let declare = |role: &str, report: &str| {
             flotilla_resources::external_patches::mark_crew_stalled(
@@ -221,7 +234,9 @@ mod tests {
             )
         };
         // The coder declares a stall, and its supervision opens the stall record about its seat.
-        flotilla_store::note_convoy(&path, &convoys, &launch, &declare("coder", "rate limit")).await.expect("the coder declares");
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare("coder", "rate limit"))
+            .await
+            .expect("the coder declares");
         let project = flotilla_address::Address::project("flotilla").expect("project");
         let seat = flotilla_resources::convoy::engine::seat_address(&project, &launch, "coder").expect("the coder's seat");
         let records = flotilla_engine_messages::awaiting::AwaitingReplies::open("home-a", home.service()).expect("records");
@@ -244,10 +259,20 @@ mod tests {
             .expect("the stall record");
         // The reviewer declares too, and the home's note of the coder's stall ends while its record
         // stays open.
-        flotilla_store::note_convoy(&path, &convoys, &launch, &declare("reviewer", "needs a review")).await.expect("the reviewer declares");
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare("reviewer", "needs a review"))
+            .await
+            .expect("the reviewer declares");
         let end = flotilla_resources::ConvoyStatusPatch::EndStall { seat: Some(("work".into(), "coder".into())) };
-        flotilla_store::note_convoy(&path, &convoys, &launch, &end).await.expect("the coder's note ends");
-        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &end).await.expect("the coder's note ends");
+        let response = ReadProjections::crew_stalls(
+            &ProjectionReads::live(home.reads()),
+            &*home.messages.attentions(),
+            "flotilla",
+            false,
+            flotilla_resources::clock::now(),
+        )
+        .await
+        .expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         let row = response.rows.iter().find(|row| row.role == "coder").expect("the coder stays listed");
         assert_eq!(row.rung, None);
@@ -279,7 +304,7 @@ mod tests {
                 ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() },
             )
             .await;
-        let convoys = home.backend().using::<flotilla_resources::Convoy>("flotilla");
+        let convoys = home.reads().listed::<flotilla_resources::Convoy>();
         let path = home.convoys.path();
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
             let declare = flotilla_resources::external_patches::mark_crew_stalled(
@@ -291,9 +316,17 @@ mod tests {
                 None,
                 report.into(),
             );
-            flotilla_store::note_convoy(&path, &convoys, &launch, &declare).await.expect("the seat declares");
+            flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare).await.expect("the seat declares");
         }
-        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
+        let response = ReadProjections::crew_stalls(
+            &ProjectionReads::live(home.reads()),
+            &*home.messages.attentions(),
+            "flotilla",
+            false,
+            flotilla_resources::clock::now(),
+        )
+        .await
+        .expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
             let row = response.rows.iter().find(|row| row.role == role).expect("the seat is listed");
@@ -318,7 +351,7 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        let convoys = home_a.backend().using::<flotilla_resources::Convoy>("flotilla");
+        let convoys = home_a.reads().listed::<flotilla_resources::Convoy>();
         let declare = flotilla_resources::external_patches::mark_crew_stalled(
             launch.clone(),
             "work".into(),
@@ -328,7 +361,7 @@ mod tests {
             Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
             "needs scope".into(),
         );
-        flotilla_store::note_convoy(&home_a.convoys.path(), &convoys, &launch, &declare).await.expect("the coder declares");
+        flotilla_store::note_convoy(&home_a.convoys.path(), &*convoys, "flotilla", &launch, &declare).await.expect("the coder declares");
         // Its supervision opens the stall record about its seat, carrying what the coder declared.
         let project = flotilla_address::Address::project("flotilla").expect("project");
         let seat = flotilla_resources::convoy::engine::seat_address(&project, &launch, "coder").expect("the coder's seat");
@@ -357,10 +390,26 @@ mod tests {
             response.rows.into_iter().next().expect("the coder's row")
         };
         let here = row_at(
-            ReadProjections::crew_stalls(home_a.backend(), false, flotilla_resources::clock::now()).await.expect("stalls at home-a"),
+            ReadProjections::crew_stalls(
+                &ProjectionReads::live(home_a.reads()),
+                &*home_a.messages.attentions(),
+                "flotilla",
+                false,
+                flotilla_resources::clock::now(),
+            )
+            .await
+            .expect("stalls at home-a"),
         );
         let there = row_at(
-            ReadProjections::crew_stalls(home_b.backend(), false, flotilla_resources::clock::now()).await.expect("stalls at home-b"),
+            ReadProjections::crew_stalls(
+                &ProjectionReads::live(home_b.reads()),
+                &*home_b.messages.attentions(),
+                "flotilla",
+                false,
+                flotilla_resources::clock::now(),
+            )
+            .await
+            .expect("stalls at home-b"),
         );
         assert_eq!((there.convoy.as_str(), there.vessel.as_deref(), there.role.as_str()), (launch.as_str(), Some("work"), "coder"));
         assert_eq!(there.evidence.as_deref(), Some("needs scope"));
@@ -409,7 +458,15 @@ mod tests {
         let records = AwaitingReplies::open("home-a", home.service()).expect("records");
         let seat: flotilla_address::Address = "project:flotilla/convoy:demo/role:coder".parse().expect("seat");
         assert!(!records.stalled(&seat).expect("read"), "no engine stall record at the operator rung");
-        let response = ReadProjections::crew_stalls(home.backend(), false, flotilla_resources::clock::now()).await.expect("stalls");
+        let response = ReadProjections::crew_stalls(
+            &ProjectionReads::live(home.reads()),
+            &*home.messages.attentions(),
+            "flotilla",
+            false,
+            flotilla_resources::clock::now(),
+        )
+        .await
+        .expect("stalls");
         assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
         assert_eq!((response.rows[0].vessel.as_deref(), response.rows[0].role.as_str()), (Some("work"), "coder"));
         assert_eq!(response.rows[0].rung, Some(flotilla_resources::StallRung::Operator));
@@ -417,7 +474,7 @@ mod tests {
 
     struct ProjectionFixture {
         temp: tempfile::TempDir,
-        backend: ResourceBackend,
+        resources: ResourceReads,
         config: Arc<ConfigStore>,
         registry: flotilla_projections::host_registry::HostRegistry,
         environments: EnvironmentManager,
@@ -455,7 +512,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let node_id = NodeId::new("local-node");
             let home = flotilla_engine_convoys_testkit::EngineHome::open_with(node_id.as_str(), "flotilla", Arc::clone(&clock));
-            let backend = home.backend().clone();
+            let resources = home.reads().clone();
             let config = Arc::new(ConfigStore::with_base(temp.path()));
             let event_sink: Arc<dyn EventSink> = Arc::new(RecordingEventSink::default());
             let runner: Arc<dyn flotilla_provider_runtime::CommandRunner> = Arc::new(ProcessCommandRunner);
@@ -476,17 +533,41 @@ mod tests {
             );
             let environments =
                 EnvironmentManager::from_local_state(environment_id, host_id, Arc::clone(&runner), EnvironmentBag::new(), Arc::new(vec![]));
+            let ownership = crate::in_process::source_ownership(&resources, &node_id);
             let refresher = ChangeRequestRefresher::new(
-                backend.clone(),
+                flotilla_observation::change_request_observer::ChangeRequestObserverReads {
+                    namespace: "flotilla".to_owned(),
+                    change_requests: resources.listed(),
+                    convoys: resources.listed(),
+                    ownership: ownership.clone(),
+                },
                 node_id.to_string(),
                 Arc::new(GhChangeRequestObservationSource::new(Arc::clone(&runner))),
                 ChangeRequestRefreshCadence::default(),
             );
             let subscriptions = super::super::projection_ports::LeafSubscriptionDiagnostics(LeafSubscriptionTable::new(
-                backend.clone(),
+                flotilla_crew::leaf_engine::LeafReads {
+                    home: node_id.clone(),
+                    convoys: resources.listed(),
+                    vessels: resources.listed(),
+                    terminals: resources.listed(),
+                    change_requests: resources.listed(),
+                    issues: resources.listed(),
+                    artifacts: resources.listed(),
+                    forges: resources.listed(),
+                    projects: resources.listed(),
+                    designations: resources.listed(),
+                    crew_defaults: resources.listed(),
+                    attentions: home.messages.attentions(),
+                },
+                flotilla_observation::issue_observer::IssueObserverReads {
+                    namespace: "flotilla".to_owned(),
+                    issues: resources.listed(),
+                    ownership,
+                },
                 Arc::clone(&event_sink),
                 refresher,
-                home.engine.reads(),
+                home.engine.lifecycle(),
                 flotilla_crew::leaf_engine::Engines { messages: home.messages.messages(), convoys: home.convoys.path() },
             ));
             let fleet = FleetService::new(AggregatorProjectionState::new(), host_name.clone(), None);
@@ -500,7 +581,7 @@ mod tests {
                 convoy_engine,
                 home,
                 temp,
-                backend,
+                resources,
                 config,
                 registry,
                 environments,
@@ -520,7 +601,7 @@ mod tests {
         fn projections(&self) -> ReadProjections<'_> {
             ReadProjections {
                 message_receivers: &self.receivers,
-                backend: &self.backend,
+                reads: ProjectionReads::live(&self.resources),
                 config: &self.config,
                 host_registry: &self.registry,
                 environment_manager: self,
@@ -533,7 +614,7 @@ mod tests {
                 convoy_engine: &self.convoy_engine,
                 accounts: self.home.engine.ports.accounts.as_ref(),
                 manifest_roots: self.home.engine.ports.manifest_roots.as_ref(),
-                attentions: self.backend.attentions(),
+                attentions: self.home.messages.attentions(),
             }
         }
 
@@ -556,11 +637,12 @@ mod tests {
         let active = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "new/repo".into() };
         let second = flotilla_protocol::IssueSource { service: "https://gitlab.com".into(), scope: "other/repo".into() };
         fixture
-            .backend
-            .using::<Project>("flotilla")
+            .resources
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("sample".to_string()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Sample".to_string())
                     .default_workflow_ref("single-agent".to_string())
                     .issue_source_bindings(vec![
@@ -573,18 +655,21 @@ mod tests {
             .await
             .expect("project");
 
-        let response = ReadProjections::list_projects(&fixture.backend, "flotilla", fixture.clock.now()).await.expect("project list");
+        let response = ReadProjections::list_projects(&ProjectionReads::live(&fixture.resources), "flotilla", fixture.clock.now())
+            .await
+            .expect("project list");
         assert_eq!(response.projects[0].issue_sources, vec![active, second]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn fulfilment_projection_joins_kind_with_host_facts() {
         let fixture = ProjectionFixture::new();
-        let kinds = fixture.backend.clone().using::<FulfilmentKind>("flotilla");
+        let kinds = fixture.resources.listed::<FulfilmentKind>();
         kinds
             .create(
+                "flotilla",
                 &InputMeta::builder().name("linux-cleat".to_string()).build(),
-                &FulfilmentKindSpec::builder()
+                FulfilmentKindSpec::builder()
                     .host_ref("local-id".to_string())
                     .pool("cleat".to_string())
                     .grants(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform("linux".to_string())]))
@@ -638,12 +723,12 @@ mod tests {
         // A host is homed at its own daemon: the local host is the one this home's node names.
         let host_id = fixture.node_id.to_string();
         fixture
-            .backend
-            .clone()
-            .using::<FulfilmentKind>("flotilla")
+            .resources
+            .keyed::<FulfilmentKind>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("local-kind".to_string()).build(),
-                &FulfilmentKindSpec::builder()
+                FulfilmentKindSpec::builder()
                     .host_ref(host_id.clone())
                     .pool("cleat".to_string())
                     .realisation(FulfilmentRealisation::HostDirect)
@@ -652,16 +737,18 @@ mod tests {
             .await
             .expect("kind");
         // The local host is written at this home, as its own heartbeat writes it.
-        let hosts = fixture.backend.clone().using::<flotilla_resources::Host>("flotilla");
+        let hosts = fixture.resources.listed::<flotilla_resources::Host>();
         let host = hosts
             .create(
+                "flotilla",
                 &InputMeta::builder().name(host_id.clone()).build(),
-                &HostSpec { display_name: "local".to_string(), connection: Default::default(), ..HostSpec::default() },
+                HostSpec { display_name: "local".to_string(), connection: Default::default(), ..HostSpec::default() },
             )
             .await
             .expect("host");
         hosts
-            .update_status(
+            .set_status(
+                "flotilla",
                 &host_id,
                 &host.metadata.resource_version,
                 &ResourceHostStatus {
@@ -1013,7 +1100,7 @@ mod tests {
         let engine = flotilla_provisioning_testkit::EnvironmentFixture::default();
         let merged_rows = fixture
             .fleet
-            .rows_with_backend(&fixture.backend, "flotilla", &fixture.registry, engine.reads.as_ref())
+            .rows(&ProjectionReads::live(&fixture.resources), "flotilla", &fixture.registry, engine.reads.as_ref())
             .await
             .expect("fleet rows");
         assert_eq!(merged_rows.len(), 1, "unmapped origin must not create a phantom host row");
@@ -1143,11 +1230,12 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        let requests = fixture.backend.using::<ChangeRequest>("flotilla");
+        let requests = fixture.resources.listed::<ChangeRequest>();
         let record = requests
             .create(
+                "flotilla",
                 &InputMeta::builder().name(cr_name("github.com", "owner/one", 42)).build(),
-                &ChangeRequestSpec::builder()
+                ChangeRequestSpec::builder()
                     .service("github.com".into())
                     .scope("owner/one".into())
                     .number(42)
@@ -1157,7 +1245,7 @@ mod tests {
             .await
             .expect("request");
         requests
-            .update_status(&record.metadata.name, &record.metadata.resource_version, &subject_status(fixture.clock.now()))
+            .set_status("flotilla", &record.metadata.name, &record.metadata.resource_version, &subject_status(fixture.clock.now()))
             .await
             .expect("status");
         let explanation = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explain");
@@ -1193,11 +1281,12 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        let requests = fixture.backend.using::<ChangeRequest>("flotilla");
+        let requests = fixture.resources.listed::<ChangeRequest>();
         let record = requests
             .create(
+                "flotilla",
                 &InputMeta::builder().name(cr_name("github.com", "owner/one", 16)).build(),
-                &ChangeRequestSpec::builder()
+                ChangeRequestSpec::builder()
                     .service("github.com".into())
                     .scope("owner/one".into())
                     .number(16)
@@ -1211,7 +1300,7 @@ mod tests {
         status.checks = Observation::known(ObservedChecks::Pending, now);
         status.mergeable = Observation::unknown(now);
         status.review_decision = Observation::known(ObservedReviewDecision::None, now);
-        requests.update_status(&record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
+        requests.set_status("flotilla", &record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
         let explanation = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explain");
         let observation = explanation.subject_observations.iter().find(|row| row.subject == subject).expect("subject row");
         assert_eq!(observation.checks.value.as_deref(), Some("pending"));
@@ -1221,8 +1310,8 @@ mod tests {
 
         // Checks pass while the forge still says nothing of mergeability: unknown, not a review.
         status.checks = Observation::known(ObservedChecks::Pass, now);
-        let record = requests.get(&record.metadata.name).await.expect("request");
-        requests.update_status(&record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
+        let record = requests.get("flotilla", &record.metadata.name).await.expect("request");
+        requests.set_status("flotilla", &record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
         let explanation = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explain");
         let observation = explanation.subject_observations.iter().find(|row| row.subject == subject).expect("subject row");
         assert_eq!(observation.readiness.value.as_deref(), Some("unknown"));
@@ -1258,12 +1347,13 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        let requests = fixture.backend.using::<ChangeRequest>("flotilla");
+        let requests = fixture.resources.listed::<ChangeRequest>();
         for scope in ["owner/two", "owner/unrelated"] {
             let record = requests
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name(cr_name("github.com", scope, 42)).build(),
-                    &ChangeRequestSpec::builder()
+                    ChangeRequestSpec::builder()
                         .service("github.com".into())
                         .scope(scope.into())
                         .number(42)
@@ -1276,16 +1366,17 @@ mod tests {
             if scope == "owner/two" {
                 status.state.value = Some(ObservedChangeRequestState::Merged);
             }
-            requests.update_status(&record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
+            requests.set_status("flotilla", &record.metadata.name, &record.metadata.resource_version, &status).await.expect("status");
         }
         // #2471: a request another home observes reads here as that home observed it: its
         // Unknown checks stay unknown.
-        let remote = flotilla_provisioning_testkit::EngineBackend::open("remote");
-        let remote_requests = remote.using::<ChangeRequest>("flotilla");
+        let remote = flotilla_provisioning_testkit::EngineReads::open("remote");
+        let remote_requests = remote.listed::<ChangeRequest>();
         let duplicate = remote_requests
             .create(
+                "flotilla",
                 &InputMeta::builder().name(cr_name("github.com", "owner/one", 42)).build(),
-                &ChangeRequestSpec::builder()
+                ChangeRequestSpec::builder()
                     .service("github.com".into())
                     .scope("owner/one".into())
                     .number(42)
@@ -1298,7 +1389,7 @@ mod tests {
         remote_status.state.value = Some(ObservedChangeRequestState::Draft);
         remote_status.checks.value = None;
         remote_requests
-            .update_status(&duplicate.metadata.name, &duplicate.metadata.resource_version, &remote_status)
+            .set_status("flotilla", &duplicate.metadata.name, &duplicate.metadata.resource_version, &remote_status)
             .await
             .expect("remote status");
         flotilla_provisioning_testkit::replicate_home_at(&remote.service, remote.home(), fixture.home.service(), now);
@@ -1368,7 +1459,15 @@ mod tests {
         }
 
         // A verb on one convoy resolves the plain name to its newest launch.
-        assert_eq!(flotilla_store::resolve_convoy_record(&fixture.backend, "flotilla", "start-fail@flotilla").await, Ok(newest));
+        assert_eq!(
+            flotilla_store::resolve_convoy_record(
+                &*fixture.resources.listed::<flotilla_resources::Convoy>(),
+                "flotilla",
+                "start-fail@flotilla"
+            )
+            .await,
+            Ok(newest)
+        );
         // Its project is its namespace, as admission gives a convoy of no project ref.
         let explanation =
             fixture.projections().explain_convoy("flotilla", "start-fail@flotilla").await.expect("explained by its plain name");
@@ -1379,7 +1478,9 @@ mod tests {
             .and_then(|project| project.child(flotilla_address::Kind::Convoy, "start-fail"))
             .expect("address");
         assert_eq!(
-            flotilla_store::subject_record_name(&fixture.backend, "flotilla", &address).await.expect("read"),
+            flotilla_store::subject_record_name(&*fixture.resources.listed::<flotilla_resources::Convoy>(), "flotilla", &address)
+                .await
+                .expect("read"),
             None,
             "a role address names no retired convoy"
         );
@@ -1577,11 +1678,12 @@ mod tests {
             )
             .expect("record name");
             fixture
-                .backend
-                .using::<flotilla_resources::Artifact>("flotilla")
+                .resources
+                .keyed::<flotilla_resources::Artifact>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name(name).build(),
-                    &flotilla_resources::ArtifactSpec::builder()
+                    flotilla_resources::ArtifactSpec::builder()
                         .convoy(launch.clone())
                         .producer(producer.into())
                         .kind("decision-ledger".into())
@@ -1616,7 +1718,7 @@ mod tests {
         let replica_first = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let backend = flotilla_provisioning_testkit::EngineBackend::open("home");
+            let resources = flotilla_provisioning_testkit::EngineReads::open("home");
             let at = Utc.with_ymd_and_hms(2026, 10, 5, 12, 0, 0).single().expect("timestamp");
             let name = flotilla_resources::address::record_name(
                 &flotilla_resources::address::artifact_address("claimed", "coder", "decision-ledger", "claimed").expect("artifact address"),
@@ -1634,9 +1736,9 @@ mod tests {
                 .build();
             spec.recorded_at = Some(at + ChronoDuration::seconds(if later { 1 } else { -1 }));
             spec.summary.insert("comment_url".into(), serde_json::json!("https://example.test/local"));
-            let object = backend
-                .using::<flotilla_resources::Artifact>("flotilla")
-                .create(&InputMeta::builder().name(name).build(), &spec)
+            let object = resources
+                .keyed::<flotilla_resources::Artifact>()
+                .create("flotilla", &InputMeta::builder().name(name).build(), spec)
                 .await
                 .expect("artifact");
             let local = ReadResourceObject { object: object.clone(), provenance: ResourceProvenance::Local };
@@ -1693,8 +1795,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn project_and_dispatch_queries_project_in_memory_records() {
-        let backend = flotilla_provisioning_testkit::EngineBackend::open("home");
-        let projects = backend.clone().definitions::<Project>("flotilla");
+        let resources = flotilla_provisioning_testkit::EngineReads::open("home");
+        let projects = resources.listed::<Project>();
         let earlier = flotilla_resources::clock::now() - ChronoDuration::minutes(3);
         let observed_at = earlier + ChronoDuration::minutes(2);
         let issue = flotilla_protocol::IssueRef {
@@ -1703,16 +1805,17 @@ mod tests {
         };
         projects
             .create(
+                "flotilla",
                 &InputMeta::builder().name("app".to_string()).build(),
-                &ProjectSpec::builder().display_name("App".to_string()).default_workflow_ref("implement".to_string()).build(),
+                ProjectSpec::builder().display_name("App".to_string()).default_workflow_ref("implement".to_string()).build(),
             )
             .await
             .expect("create project");
-        let current = backend.clone().using::<Project>("flotilla").get("app").await.expect("read project");
-        backend
-            .clone()
-            .using::<Project>("flotilla")
-            .update_status(
+        let current = resources.keyed::<Project>().get("flotilla", "app").await.expect("read project");
+        resources
+            .keyed::<Project>()
+            .set_status(
+                "flotilla",
                 "app",
                 &current.metadata.resource_version,
                 &ProjectStatus {
@@ -1731,16 +1834,20 @@ mod tests {
             .await
             .expect("publish dispatch status");
 
-        let listed = ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("project list");
+        let listed = ReadProjections::list_projects(&ProjectionReads::live(&resources), "flotilla", flotilla_resources::clock::now())
+            .await
+            .expect("project list");
         assert_eq!(listed.projects.len(), 1);
         assert_eq!(listed.projects[0].name, "app");
         assert_eq!(listed.projects[0].display_name, "App");
-        let queued = ReadProjections::dispatch_queue(&backend, "flotilla", Some("app"), observed_at).await.expect("dispatch queue");
+        let queued = ReadProjections::dispatch_queue(&*resources.listed::<Project>(), "flotilla", Some("app"), observed_at)
+            .await
+            .expect("dispatch queue");
         assert_eq!(queued.entries.len(), 1);
         assert_eq!(queued.entries[0].issue, issue);
         assert_eq!(queued.entries[0].age_seconds, 120);
         assert!(!queued.entries[0].attention);
-        assert!(ReadProjections::dispatch_queue(&backend, "flotilla", Some("other"), observed_at)
+        assert!(ReadProjections::dispatch_queue(&*resources.listed::<Project>(), "flotilla", Some("other"), observed_at)
             .await
             .expect("filtered queue")
             .entries
@@ -1757,7 +1864,7 @@ mod tests {
         use flotilla_store::load_metrics::{measure, ReadCounts};
         async fn listings(n: usize) -> Vec<ReadCounts> {
             let fixture = ProjectionFixture::new();
-            flotilla_engine_messages_testkit::designate_fleet(&fixture.backend, "flotilla").await;
+            flotilla_engine_messages_testkit::designate_fleet(&fixture.resources, "flotilla").await;
             let engine = &fixture.home.engine.engine;
             let mut target = None;
             for index in 0..=n {
@@ -1791,7 +1898,7 @@ mod tests {
                 }
             }
             let (launch, crew) = target.expect("the target");
-            fixture.backend.using::<flotilla_resources::TerminalSession>("flotilla").list().await.expect("the session views");
+            fixture.resources.listed::<flotilla_resources::TerminalSession>().local("flotilla").await.expect("the session views");
             let mut costs = Vec::new();
             for (project, crew, convoy) in
                 [(Some("app"), None, None), (None, Some(crew.as_str()), None), (None, None, Some(launch.as_str()))]
@@ -1815,7 +1922,7 @@ mod tests {
         use flotilla_store::load_metrics::{measure, ReadCounts};
         async fn explain(n: usize) -> ReadCounts {
             let fixture = ProjectionFixture::new();
-            flotilla_engine_messages_testkit::designate_fleet(&fixture.backend, "flotilla").await;
+            flotilla_engine_messages_testkit::designate_fleet(&fixture.resources, "flotilla").await;
             let mut target = flotilla_engine_convoys_testkit::convoy(
                 "flotilla",
                 "target",
@@ -1843,11 +1950,12 @@ mod tests {
             // A person is addressed by the role they hold: here person `target` holds role `target`
             // in the project. The engine has no topic inbox.
             fixture
-                .backend
-                .definitions::<Project>("flotilla")
+                .resources
+                .keyed::<Project>()
                 .create(
+                    "flotilla",
                     &InputMeta::builder().name("flotilla".into()).build(),
-                    &ProjectSpec::builder()
+                    ProjectSpec::builder()
                         .display_name("Flotilla".into())
                         .role_definitions(BTreeMap::from([(
                             "target".into(),
@@ -1869,7 +1977,7 @@ mod tests {
                     )
                     .await;
             }
-            fixture.backend.using::<flotilla_resources::TerminalSession>("flotilla").list().await.expect("the session views");
+            fixture.resources.listed::<flotilla_resources::TerminalSession>().local("flotilla").await.expect("the session views");
             let (explanation, reads) = measure(fixture.projections().explain_convoy("flotilla", "guide@flotilla")).await;
             let explanation = explanation.expect("explain");
             assert_eq!(
@@ -1889,20 +1997,20 @@ mod tests {
     async fn message_views_preserve_waiting_reasons_and_delivery_identity() {
         use flotilla_resources::MessageRelation;
         let engine = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
-        let backend = engine.backend().clone();
-        flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+        let resources = engine.reads().clone();
+        flotilla_engine_messages_testkit::designate_fleet(&resources, "flotilla").await;
         let home = &engine.messages;
         let mut intent = flotilla_engine_messages_testkit::intent("system:turn-rules", "flotilla/coder", MessageRelation::System, "brief");
         // A reply is awaited, so the delivered message stays open and is listed.
         intent.expectation = flotilla_messaging::IntentExpectation::Reply;
         home.primitives().admit("view", &intent).await.expect("admit");
-        let pending = super::crew_message_views(&backend, "flotilla").await.expect("waiting view");
+        let pending = super::crew_message_views(&resources, "flotilla").await.expect("waiting view");
         assert_eq!(pending[0].phase, "deliverable");
         assert!(pending[0].reason.as_deref().is_some_and(|reason| !reason.is_empty()));
         assert!(pending[0].crew_id.is_none());
         // The receiving session takes the message and its receipt is recorded.
         home.deliver_turn("flotilla/coder", "view", "session-coder").await;
-        let delivered = super::crew_message_views(&backend, "flotilla").await.expect("delivered view");
+        let delivered = super::crew_message_views(&resources, "flotilla").await.expect("delivered view");
         assert_eq!(delivered[0].phase, "delivered");
         assert_eq!(delivered[0].crew_id.as_deref(), Some("session-coder"));
         assert_eq!(delivered[0].session.as_deref(), Some("session-coder"));
@@ -1916,22 +2024,22 @@ mod tests {
         use flotilla_resources::MessageRelation;
 
         let engine = flotilla_engine_convoys_testkit::EngineHome::open("home-a");
-        let backend = engine.backend().clone();
-        flotilla_engine_messages_testkit::designate_fleet(&backend, "flotilla").await;
+        let resources = engine.reads().clone();
+        flotilla_engine_messages_testkit::designate_fleet(&resources, "flotilla").await;
         let home = &engine.messages;
         for name in ["waiting", "settled"] {
             let intent = flotilla_engine_messages_testkit::intent("system:turn-rules", "flotilla/coder", MessageRelation::System, name);
             home.primitives().admit(name, &intent).await.expect("admit");
         }
         home.deliver_turn("flotilla/coder", "settled", "session-coder").await;
-        let views = super::crew_message_views(&backend, "flotilla").await.expect("message views");
+        let views = super::crew_message_views(&resources, "flotilla").await.expect("message views");
         assert_eq!(views.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["waiting"]);
     }
 }
 
 #[cfg(test)]
 mod project_hierarchy_projection_tests {
-    use flotilla_provisioning_testkit::{replicate_home, EngineBackend};
+    use flotilla_provisioning_testkit::{replicate_home, EngineReads};
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec};
 
     use super::ReadProjections;
@@ -1940,26 +2048,34 @@ mod project_hierarchy_projection_tests {
     // parent to it; the fleet's own parent remains absent.
     #[tokio::test(start_paused = true)]
     async fn project_list_marks_fleet_and_resolved_parent() {
-        let backend = EngineBackend::open("home");
+        let resources = EngineReads::open("home");
         for name in ["root", "product"] {
-            backend
-                .definitions::<Project>("flotilla")
+            resources
+                .keyed::<Project>()
                 .apply(
-                    &InputMeta::builder().name(name.into()).build(),
-                    &ProjectSpec::builder().display_name(name.into()).default_workflow_ref("work".into()).build(),
+                    "flotilla",
+                    flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name(name.into()).build()),
+                    ProjectSpec::builder().display_name(name.into()).default_workflow_ref("work".into()).build(),
                 )
                 .await
                 .expect("project");
         }
-        backend
-            .definitions::<FleetDesignation>("flotilla")
+        resources
+            .keyed::<FleetDesignation>()
             .apply(
-                &InputMeta::builder().name("fleet".into()).build(),
-                &FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
+                "flotilla",
+                flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("fleet".into()).build()),
+                FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
             )
             .await
             .expect("fleet");
-        let response = ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("list");
+        let response = ReadProjections::list_projects(
+            &flotilla_projections::read_projections::ProjectionReads::live(&resources),
+            "flotilla",
+            flotilla_resources::clock::now(),
+        )
+        .await
+        .expect("list");
         let root = response.projects.iter().find(|project| project.name == "root").expect("root");
         let product = response.projects.iter().find(|project| project.name == "product").expect("product");
         assert!(root.is_fleet);
@@ -1969,7 +2085,7 @@ mod project_hierarchy_projection_tests {
         // An invalid incoming replica must stay visible so operators can repair
         // it; one dangling edge must not suppress every Project list row.
         // Its parent is declared at a third home that this one does not hear from.
-        let remote = EngineBackend::open("remote");
+        let remote = EngineReads::open("remote");
         let third = remote.other_home("third");
         third
             .project(
@@ -1981,17 +2097,23 @@ mod project_hierarchy_projection_tests {
             .await;
         remote.receive(&third);
         remote
-            .definitions::<Project>("flotilla")
+            .keyed::<Project>()
             .apply(
-                &InputMeta::builder().name("broken".into()).build(),
-                &ProjectSpec::builder().display_name("Broken".into()).default_workflow_ref("work".into()).parent("missing".into()).build(),
+                "flotilla",
+                flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("broken".into()).build()),
+                ProjectSpec::builder().display_name("Broken".into()).default_workflow_ref("work".into()).parent("missing".into()).build(),
             )
             .await
             .expect("incoming record");
-        replicate_home(&remote.service, remote.home(), &backend.service);
-        assert!(backend.definitions::<Project>("flotilla").get("missing").await.is_err(), "the parent is not heard here");
-        let response =
-            ReadProjections::list_projects(&backend, "flotilla", flotilla_resources::clock::now()).await.expect("repairable list");
+        replicate_home(&remote.service, remote.home(), &resources.service);
+        assert!(resources.keyed::<Project>().get("flotilla", "missing").await.is_err(), "the parent is not heard here");
+        let response = ReadProjections::list_projects(
+            &flotilla_projections::read_projections::ProjectionReads::live(&resources),
+            "flotilla",
+            flotilla_resources::clock::now(),
+        )
+        .await
+        .expect("repairable list");
         assert_eq!(response.projects.len(), 3);
         assert_eq!(response.projects.iter().find(|project| project.name == "broken").unwrap().parent.as_deref(), Some("missing"));
     }

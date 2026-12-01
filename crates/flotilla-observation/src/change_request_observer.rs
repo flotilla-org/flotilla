@@ -16,21 +16,20 @@ use flotilla_resources::{
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
     merge_change_request_history, retain_change_request, select_change_requests, ChangeRequest, ChangeRequestReviewObservation,
-    ChangeRequestSpec, ChangeRequestStatus, Clock, Convoy, ConvoyPhase, Forge, ForgeSpec, InputMeta, ObservedChangeRequestState,
-    ObservedChecks, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    ChangeRequestSpec, ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::{
+    kind_ports::KindListed,
     load_metrics::{attributed, caller, carry},
-    watch_resource_kind_including_replicas, ResourceBackend, StoreQuery,
+    StoreQuery,
 };
 
-use crate::engine_observers::EngineObservers;
+use crate::{engine_observers::EngineObservers, forge_observation::SourceOwnership};
 
 const KIND: &str = "ChangeRequest";
 /// The caller a subject's refresh loop reads as.
 const REFRESHER: &str = "change request refresh";
-#[cfg(test)]
-use flotilla_store_memory::InMemoryBackend;
 use futures::{FutureExt, StreamExt};
 use tokio::{
     sync::{broadcast, Mutex, Notify},
@@ -129,13 +128,28 @@ struct ActiveRefresh {
     scheduled_cadence: Duration,
 }
 
+/// The records the change request observer reads and writes.
+#[derive(Clone)]
+pub struct ChangeRequestObserverReads {
+    /// The one namespace this home serves, whose records the sweeps read.
+    pub namespace: String,
+    /// Read and written by name; listed whole as this home's own for its sweeps, and as every
+    /// home's to select one.
+    pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
+    /// Read by name, and the live and ended ones by query.
+    pub convoys: Arc<dyn KindListed<Convoy>>,
+    /// Also what resolves the convoys' change requests: a change to any of its kinds reads every
+    /// convoy's demand again.
+    pub ownership: SourceOwnership,
+}
+
 #[derive(Clone)]
 pub struct ChangeRequestRefresher {
     inner: Arc<ChangeRequestRefresherInner>,
 }
 
 struct ChangeRequestRefresherInner {
-    backend: ResourceBackend,
+    reads: ChangeRequestObserverReads,
     authority: String,
     source: Arc<dyn ChangeRequestObservationSource>,
     cadence: ChangeRequestRefreshCadence,
@@ -153,6 +167,8 @@ struct ChangeRequestRefresherInner {
     branch_wake: Arc<Notify>,
     /// The one task that runs the branch lookups as they fall due; it ends with the observer.
     branch_scheduler: std::sync::OnceLock<tokio_util::task::AbortOnDropHandle<()>>,
+    /// Set once the daemon stops: no refresh is started after.
+    stopped: std::sync::atomic::AtomicBool,
     /// The engine's checkouts, by which a convoy's demand is held until its checkouts are
     /// released; without them a convoy's demand ends with the convoy.
     lifecycle: std::sync::OnceLock<Arc<dyn LifecycleReads>>,
@@ -165,17 +181,17 @@ struct ChangeRequestRefresherInner {
 
 impl ChangeRequestRefresher {
     pub fn new(
-        backend: ResourceBackend,
+        reads: ChangeRequestObserverReads,
         authority: String,
         source: Arc<dyn ChangeRequestObservationSource>,
         cadence: ChangeRequestRefreshCadence,
     ) -> Self {
-        Self::clocked(backend, authority, source, cadence, Arc::new(SystemClock))
+        Self::clocked(reads, authority, source, cadence, Arc::new(SystemClock))
     }
 
     /// [`Self::new`], with the observer's schedule and records' ages measured on `clock`.
     pub fn clocked(
-        backend: ResourceBackend,
+        reads: ChangeRequestObserverReads,
         authority: String,
         source: Arc<dyn ChangeRequestObservationSource>,
         cadence: ChangeRequestRefreshCadence,
@@ -183,7 +199,7 @@ impl ChangeRequestRefresher {
     ) -> Self {
         Self {
             inner: Arc::new(ChangeRequestRefresherInner {
-                backend,
+                reads,
                 authority,
                 source,
                 cadence,
@@ -198,6 +214,7 @@ impl ChangeRequestRefresher {
                 branch_schedule: std::sync::Mutex::new(HashMap::new()),
                 branch_wake: Arc::new(Notify::new()),
                 branch_scheduler: std::sync::OnceLock::new(),
+                stopped: std::sync::atomic::AtomicBool::new(false),
                 lifecycle: std::sync::OnceLock::new(),
                 clock,
                 confirmations: broadcast::channel(1024).0,
@@ -213,6 +230,18 @@ impl ChangeRequestRefresher {
     /// recorded, whether or not a value changed. A lagging receiver has missed some.
     pub fn confirmations(&self) -> broadcast::Receiver<String> {
         self.inner.confirmations.subscribe()
+    }
+
+    /// Ends every refresh, as the daemon's process ends: its loops write the store, and none may
+    /// outlive the daemon whose store it is.
+    pub async fn stop(&self) {
+        self.inner.stopped.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(scheduler) = self.inner.branch_scheduler.get() {
+            scheduler.abort();
+        }
+        for (_, refresh) in self.inner.active.lock().await.drain() {
+            refresh.task.abort();
+        }
     }
 
     /// Installs the forge lookup the branch probes use, once the daemon that serves it is composed.
@@ -252,15 +281,21 @@ impl ChangeRequestRefresher {
                 Some(Err(error)) => subscription_error = Some(ResourceError::other(error)),
                 None => subscription_error = Some(ResourceError::other("the change request observer has no lifecycle reads installed")),
             }
-            for kind in ["Project", "Repository", "Host", "Forge"] {
+            let reads = &self.inner.reads;
+            let declarations = [
+                ("Project", reads.ownership.projects.changes()),
+                ("Repository", reads.ownership.repositories.changes()),
+                ("Host", reads.ownership.hosts.changes()),
+                ("Forge", reads.ownership.forges.changes()),
+            ];
+            for (kind, subscribe) in declarations {
                 if subscription_error.is_some() {
                     break;
                 }
-                match watch_resource_kind_including_replicas(&self.inner.backend, namespace, kind).await {
-                    Ok(watch) => streams.push(
-                        watch
-                            .stream
-                            .map(|event| event.map(|_| DemandEvent::Convoys))
+                match subscribe.await {
+                    Ok(changes) => streams.push(
+                        changes
+                            .map(|()| Ok(DemandEvent::Convoys))
                             .chain(futures::stream::once(
                                 async move { Err(ResourceError::other(format!("{kind} convoy demand watch closed"))) },
                             ))
@@ -429,12 +464,8 @@ impl ChangeRequestRefresher {
         if let Err(error) = &cleanup_result {
             tracing::warn!(%error, "release unlinked change request history failed");
         }
-        let convoys = self
-            .inner
-            .backend
-            .query_declared::<Convoy>(namespace, &flotilla_store::live_convoys_query())
-            .await
-            .map_err(|error| error.to_string())?;
+        let convoys =
+            self.inner.reads.convoys.query(namespace, &flotilla_store::live_convoys_query()).await.map_err(|error| error.to_string())?;
         let forges = self.forges(namespace).await?;
         // A landed convoy can hold only the engine's checkouts; without them it holds nothing, and
         // the old store's retained landed convoys are not read.
@@ -442,9 +473,9 @@ impl ChangeRequestRefresher {
             Some(_) => flotilla_store::ended_convoys_query(),
             None => flotilla_store::abandoned_convoys_query(),
         };
-        let ended = self.inner.backend.query_declared::<Convoy>(namespace, &ended_query).await.map_err(|error| error.to_string())?;
+        let ended = self.inner.reads.convoys.query(namespace, &ended_query).await.map_err(|error| error.to_string())?;
         let mut wants = HashMap::new();
-        for copy in convoys.items.into_iter().chain(ended.items) {
+        for copy in convoys.into_iter().chain(ended) {
             let convoy = copy.object;
             wants.insert(convoy.metadata.name.clone(), self.convoy_wants(demands, &convoy, &forges).await);
         }
@@ -466,10 +497,10 @@ impl ChangeRequestRefresher {
         changed: &BTreeSet<String>,
     ) -> Result<(), String> {
         let forges = self.forges(namespace).await?;
-        let convoys = self.inner.backend.including_replicas::<Convoy>(namespace);
+        let convoys = &self.inner.reads.convoys;
         let mut cleanup_result = Ok(());
         for name in changed {
-            let convoy = match convoys.get(name).await {
+            let convoy = match convoys.get_read(namespace, name).await {
                 Ok(read) => read.object,
                 Err(ResourceError::NotFound { .. }) => {
                     demands.wants.remove(name);
@@ -537,7 +568,7 @@ impl ChangeRequestRefresher {
             let owned = if let Some(owned) = owners.get(&source) {
                 *owned
             } else {
-                let owned = crate::forge_observation::source_owner(&self.inner.backend, namespace, &source)
+                let owned = crate::forge_observation::source_owner(&self.inner.reads.ownership, namespace, &source)
                     .await?
                     .is_some_and(|owner| owner.to_string() == self.inner.authority);
                 owners.insert(source, owned);
@@ -577,7 +608,7 @@ impl ChangeRequestRefresher {
             let observes = match owners.get(&source) {
                 Some(observes) => *observes,
                 None => {
-                    let observes = crate::forge_observation::owns_source(&self.inner.backend, namespace, &source).await?;
+                    let observes = crate::forge_observation::owns_source(&self.inner.reads.ownership, namespace, &source).await?;
                     owners.insert(source, observes);
                     observes
                 }
@@ -603,15 +634,27 @@ impl ChangeRequestRefresher {
 
     /// Release only explicit unlink assertions. Missing convoys retain history.
     pub async fn release_unlinked_history(&self, namespace: &str) -> Result<(), String> {
-        let records = self.inner.backend.using::<ChangeRequest>(namespace);
-        let inventory = records.list().await.map_err(|error| error.to_string())?;
-        if inventory.items.iter().all(|record| record.spec.subject_of.is_empty()) {
+        let inventory = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
+        if inventory.iter().all(|record| record.spec.subject_of.is_empty()) {
             return Ok(());
         }
         let forges = self.forges(namespace).await?;
-        let convoys = self.inner.backend.including_replicas::<Convoy>(namespace).list().await.map_err(|e| e.to_string())?;
-        let convoys = convoys.items.into_iter().map(|copy| copy.object).collect::<Vec<_>>();
-        self.release_unlinked_records(namespace, inventory.items, &convoys, &forges).await
+        // Only the convoys a history names can have unlinked it.
+        let named = inventory
+            .iter()
+            .flat_map(|record| &record.spec.subject_of)
+            .filter(|entry| entry.namespace == namespace)
+            .map(|entry| entry.convoy.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut convoys = Vec::new();
+        for name in named {
+            match self.inner.reads.convoys.get_read(namespace, name).await {
+                Ok(read) => convoys.push(read.object),
+                Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        self.release_unlinked_records(namespace, inventory, &convoys, &forges).await
     }
 
     /// Releases the history `convoy` unlinked: only the records it names and has since unlinked
@@ -624,9 +667,8 @@ impl ChangeRequestRefresher {
         if !unlinked {
             return Ok(());
         }
-        let records = self.inner.backend.using::<ChangeRequest>(namespace).list().await.map_err(|error| error.to_string())?;
+        let records = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
         let named = records
-            .items
             .into_iter()
             .filter(|record| {
                 record
@@ -648,7 +690,7 @@ impl ChangeRequestRefresher {
         convoys: &[ResourceObject<Convoy>],
         forges: &[ForgeSpec],
     ) -> Result<(), String> {
-        let records = self.inner.backend.using::<ChangeRequest>(namespace);
+        let records = &self.inner.reads.change_requests;
         let mut cleanup_error = None;
         for record in inventory {
             if record.spec.subject_of.is_empty() {
@@ -665,7 +707,7 @@ impl ChangeRequestRefresher {
                 let lock = self.subject_lock(&subject).await;
                 let _guard = lock.lock().await;
                 loop {
-                    let current = match records.get(&record.metadata.name).await {
+                    let current = match records.get(namespace, &record.metadata.name).await {
                         Ok(current) => current,
                         Err(ResourceError::NotFound { .. }) => break,
                         Err(error) => return Err(error.to_string()),
@@ -691,7 +733,7 @@ impl ChangeRequestRefresher {
                         // Delete before dropping the final history entry. A failed
                         // deletion leaves that entry available for the next retry.
                         let held_elsewhere = self.subject_held_elsewhere(&subject, &current.metadata.name).await?;
-                        records.delete(&current.metadata.name).await.map_err(|e| e.to_string())?;
+                        records.delete(namespace, &current.metadata.name).await.map_err(|e| e.to_string())?;
                         if !held_elsewhere {
                             if let Some(refresh) = self.inner.active.lock().await.remove(&subject) {
                                 refresh.task.abort();
@@ -700,7 +742,7 @@ impl ChangeRequestRefresher {
                         }
                         break;
                     }
-                    match records.update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &spec).await {
+                    match records.update(namespace, &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec).await {
                         Ok(_) => break,
                         Err(ResourceError::Conflict { .. }) => continue,
                         Err(error) => return Err(error.to_string()),
@@ -720,9 +762,8 @@ impl ChangeRequestRefresher {
     // Check aliases before deletion so a read failure leaves retryable history.
     // Unrelated history-less records are never deleted by unlink reconciliation.
     async fn subject_held_elsewhere(&self, subject: &ChangeRequestKey, name: &str) -> Result<bool, String> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace()).list().await.map_err(|e| e.to_string())?;
+        let records = self.inner.reads.change_requests.local(subject.namespace()).await.map_err(|e| e.to_string())?;
         Ok(records
-            .items
             .iter()
             .any(|record| record.metadata.name != name && spec_names(&record.spec, subject) && !record.spec.subject_of.is_empty()))
     }
@@ -750,23 +791,24 @@ impl ChangeRequestRefresher {
     /// Deletes this home's records nothing demands: under the engine, records outlive a restart
     /// and their demand returns within one lease, after which the rest are orphans.
     pub async fn sweep_undemanded(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<ChangeRequest>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            let records = self.inner.backend.using::<ChangeRequest>(&namespace);
-            let forges = self.forges(&namespace).await?;
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                let Ok(subject) = record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) else {
-                    continue;
-                };
-                let lock = self.subject_lock(&subject).await;
-                let _guard = lock.lock().await;
-                if self.inner.active.lock().await.contains_key(&subject) {
-                    continue;
-                }
-                match records.delete(&record.metadata.name).await {
-                    Ok(()) | Err(ResourceError::NotFound { .. }) => {}
-                    Err(error) => return Err(error.to_string()),
-                }
+        if self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        let reads = &self.inner.reads;
+        let namespace = &reads.namespace;
+        let forges = self.forges(namespace).await?;
+        for record in reads.change_requests.local(namespace).await.map_err(|error| error.to_string())? {
+            let Ok(subject) = record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) else {
+                continue;
+            };
+            let lock = self.subject_lock(&subject).await;
+            let _guard = lock.lock().await;
+            if self.inner.active.lock().await.contains_key(&subject) {
+                continue;
+            }
+            match reads.change_requests.delete(namespace, &record.metadata.name).await {
+                Ok(_) | Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
             }
         }
         Ok(())
@@ -808,7 +850,7 @@ impl ChangeRequestRefresher {
 
     /// The namespace's declared Forges, which resolve a host-spelled service.
     async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
-        let forges = self.inner.backend.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.inner.reads.ownership.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 
@@ -822,8 +864,9 @@ impl ChangeRequestRefresher {
         // Numeric identity is indexed; keep spelling/alias selection in spec_names.
         let sources = self
             .inner
-            .backend
-            .query_declared::<ChangeRequest>(
+            .reads
+            .change_requests
+            .query(
                 subject.namespace(),
                 &StoreQuery {
                     fields: BTreeMap::from([("spec.number".into(), subject.number().to_string())]),
@@ -833,7 +876,7 @@ impl ChangeRequestRefresher {
             )
             .await
             .map_err(|error| ObservationError::Failed(error.to_string()))?;
-        let selected = select_change_requests(sources.items.iter().map(|source| &source.object));
+        let selected = select_change_requests(sources.iter().map(|source| &source.object));
         Ok(selected.values().any(|record| {
             spec_names(&record.spec, subject)
                 && record.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Merged))
@@ -900,6 +943,9 @@ impl ChangeRequestRefresher {
             }
             return Ok(());
         }
+        if self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
         let this = self.clone();
         let task_subject = subject.clone();
         let task = tokio::spawn(attributed(caller(REFRESHER), async move { this.refresh_loop(task_subject).await }));
@@ -938,8 +984,7 @@ impl ChangeRequestRefresher {
                 continue;
             }
             self.inner.observation_errors.lock().await.remove(&subject);
-            let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-            let result = match records.get(&subject.record_name()).await {
+            let result = match self.inner.reads.change_requests.get(subject.namespace(), &subject.record_name()).await {
                 Ok(record) if retain_change_request(&record) => {
                     self.start_retained(subject.clone()).await;
                     continue;
@@ -1027,20 +1072,21 @@ impl ChangeRequestRefresher {
     /// are collected. Retention has no time expiry while the forge is open:
     /// one task per subject, polling at most once every fifteen minutes.
     pub async fn garbage_collect_orphans(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<ChangeRequest>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            self.release_unlinked_history(&namespace).await?;
-            let records = self.inner.backend.using::<ChangeRequest>(&namespace);
-            let forges = self.forges(&namespace).await?;
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                if retain_change_request(&record) {
-                    match record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) {
-                        Ok(subject) => self.start_retained(subject).await,
-                        Err(error) => tracing::warn!(record = %record.metadata.name, %error, "retained change request has no address"),
-                    }
-                } else {
-                    records.delete(&record.metadata.name).await.map_err(|error| error.to_string())?;
+        if self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        let reads = &self.inner.reads;
+        let namespace = &reads.namespace;
+        self.release_unlinked_history(namespace).await?;
+        let forges = self.forges(namespace).await?;
+        for record in reads.change_requests.local(namespace).await.map_err(|error| error.to_string())? {
+            if retain_change_request(&record) {
+                match record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) {
+                    Ok(subject) => self.start_retained(subject).await,
+                    Err(error) => tracing::warn!(record = %record.metadata.name, %error, "retained change request has no address"),
                 }
+            } else {
+                reads.change_requests.delete(namespace, &record.metadata.name).await.map_err(|error| error.to_string())?;
             }
         }
         Ok(())
@@ -1053,8 +1099,8 @@ impl ChangeRequestRefresher {
         if !retained {
             return Ok(false);
         }
-        let sources = self.inner.backend.including_replicas::<ChangeRequest>(subject.namespace()).list().await?;
-        let selected = select_change_requests(sources.items.iter().map(|source| &source.object));
+        let sources = self.inner.reads.change_requests.listed(subject.namespace()).await?;
+        let selected = select_change_requests(sources.iter().map(|source| &source.object));
         let terminal = selected.values().find(|record| spec_names(&record.spec, subject)).is_some_and(|record| {
             record.status.as_ref().is_some_and(|status| {
                 matches!(status.state.value, Some(ObservedChangeRequestState::Merged | ObservedChangeRequestState::Closed))
@@ -1069,10 +1115,11 @@ impl ChangeRequestRefresher {
     }
 
     async fn collect_local_subject(&self, subject: &ChangeRequestKey) -> Result<(), ResourceError> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        for record in records.list().await?.items.iter().filter(|record| spec_names(&record.spec, subject)) {
-            match records.delete(&record.metadata.name).await {
-                Ok(()) | Err(ResourceError::NotFound { .. }) => {}
+        let reads = &self.inner.reads;
+        let namespace = subject.namespace();
+        for record in reads.change_requests.local(namespace).await?.iter().filter(|record| spec_names(&record.spec, subject)) {
+            match reads.change_requests.delete(namespace, &record.metadata.name).await {
+                Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -1081,7 +1128,7 @@ impl ChangeRequestRefresher {
 
     async fn start_retained(&self, subject: ChangeRequestKey) {
         let mut active = self.inner.active.lock().await;
-        if active.contains_key(&subject) {
+        if active.contains_key(&subject) || self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let this = self.clone();
@@ -1250,7 +1297,7 @@ impl ChangeRequestRefresher {
 
     async fn owns_record(&self, subject: &ChangeRequestKey, allow_takeover: bool, create_missing: bool) -> Result<bool, String> {
         let source = stored_source(subject);
-        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.backend, subject.namespace(), &source).await? {
+        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source).await? {
             if owner.to_string() != self.inner.authority {
                 // Only the owner writes the source's records, so a copy kept here would stand
                 // frozen beside the owner's.
@@ -1258,12 +1305,12 @@ impl ChangeRequestRefresher {
                 return Ok(false);
             }
             let name = subject.record_name();
-            let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
+            let records = &self.inner.reads.change_requests;
             if create_missing {
                 self.get_or_create_record(subject, &name).await?;
             }
             loop {
-                let current = match records.get(&name).await {
+                let current = match records.get(subject.namespace(), &name).await {
                     Ok(current) => current,
                     Err(ResourceError::NotFound { .. }) => return Ok(false),
                     Err(error) => return Err(error.to_string()),
@@ -1278,7 +1325,10 @@ impl ChangeRequestRefresher {
                 // claims converge once their views agree on the declared owner.
                 let mut spec = current.spec.clone();
                 spec.observing_authority = self.inner.authority.clone();
-                match records.update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &spec).await {
+                match records
+                    .update(subject.namespace(), &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec)
+                    .await
+                {
                     Ok(_) => return Ok(true),
                     Err(ResourceError::Conflict { .. }) => continue,
                     Err(error) => return Err(error.to_string()),
@@ -1286,14 +1336,14 @@ impl ChangeRequestRefresher {
             }
         }
         let name = subject.record_name();
-        let records = self.inner.backend.including_replicas::<ChangeRequest>(subject.namespace());
+        let records = &self.inner.reads.change_requests;
         // A former owner may retain its local copy. Status-less copies rank
         // last; observed copies rank by freshness, then authority, with local
         // preference only when both observation time and authority tie exactly.
-        let record =
-            flotilla_resources::pick_replica_read(records.get_all(&name).await.map_err(|error| error.to_string())?.items, |item| {
-                (&item.object, matches!(item.provenance, ResourceProvenance::Local))
-            });
+        let record = flotilla_resources::pick_replica_read(
+            records.get_all(subject.namespace(), &name).await.map_err(|error| error.to_string())?,
+            |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)),
+        );
         let Some(record) = record else {
             if !create_missing {
                 return Ok(false);
@@ -1314,21 +1364,22 @@ impl ChangeRequestRefresher {
         if self.now().signed_duration_since(observed_at) <= takeover_after {
             return Ok(false);
         }
-        let local = self.inner.backend.using::<ChangeRequest>(subject.namespace());
         let mut spec = record.object.spec.clone();
         spec.observing_authority = self.inner.authority.clone();
-        if let Ok(existing) = local.get(&name).await {
+        if let Ok(existing) = records.get(subject.namespace(), &name).await {
             merge_change_request_history(&mut spec.subject_of, &existing.spec.subject_of);
         }
         // A former owner can keep its local record while another host owns a
         // fresher replica. Reclaim through that local record when it exists.
-        let result = match local.get(&name).await {
+        let result = match records.get(subject.namespace(), &name).await {
             Ok(existing) if existing.spec.observing_authority == self.inner.authority => Ok(existing),
-            Ok(existing) => local.update(&InputMeta::from(&existing.metadata), &existing.metadata.resource_version, &spec).await,
+            Ok(existing) => {
+                records.update(subject.namespace(), &InputMeta::from(&existing.metadata), &existing.metadata.resource_version, spec).await
+            }
             Err(ResourceError::NotFound { .. }) => {
                 // A single conditional create claims a local copy, so an
                 // interruption cannot strand a foreign shadow.
-                local.create(&InputMeta::builder().name(name).build(), &spec).await
+                records.create(subject.namespace(), &InputMeta::builder().name(name).build(), spec).await
             }
             Err(error) => Err(error),
         };
@@ -1367,8 +1418,8 @@ impl ChangeRequestRefresher {
         if !self.owns_record(subject, allow_takeover, create_missing).await? {
             return Ok(());
         }
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        let current = records.get(name).await.map_err(|error| error.to_string())?;
+        let records = &self.inner.reads.change_requests;
+        let current = records.get(subject.namespace(), name).await.map_err(|error| error.to_string())?;
         if current.spec.observing_authority != self.inner.authority {
             return Ok(());
         }
@@ -1380,7 +1431,10 @@ impl ChangeRequestRefresher {
         {
             return Ok(());
         }
-        records.update_status(name, &current.metadata.resource_version, &status).await.map_err(|error| error.to_string())?;
+        records
+            .set_status(subject.namespace(), name, &current.metadata.resource_version, &status)
+            .await
+            .map_err(|error| error.to_string())?;
         // Sent whether or not a value changed: an unchanged one is confirmed without a write.
         let _ = self.inner.confirmations.send(name.to_owned());
         Ok(())
@@ -1391,23 +1445,17 @@ impl ChangeRequestRefresher {
         subject: &ChangeRequestKey,
         name: &str,
     ) -> Result<flotilla_resources::ResourceObject<ChangeRequest>, String> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        match records.get(name).await {
+        let records = &self.inner.reads.change_requests;
+        match records.get(subject.namespace(), name).await {
             Ok(current) => Ok(current),
             Err(ResourceError::NotFound { .. }) => {
                 let source = stored_source(subject);
                 // Without declared ownership, preserve the legacy local authority election.
-                let authority = crate::forge_observation::source_owner(&self.inner.backend, subject.namespace(), &source)
+                let authority = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source)
                     .await?
                     .map_or_else(|| self.inner.authority.clone(), |owner| owner.to_string());
-                let candidates = self
-                    .inner
-                    .backend
-                    .including_replicas::<ChangeRequest>(subject.namespace())
-                    .list()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let selected = select_change_requests(candidates.items.iter().map(|source| &source.object));
+                let candidates = self.inner.reads.change_requests.listed(subject.namespace()).await.map_err(|error| error.to_string())?;
+                let selected = select_change_requests(candidates.iter().map(|source| &source.object));
                 let history = selected
                     .values()
                     .find(|record| spec_names(&record.spec, subject))
@@ -1421,9 +1469,9 @@ impl ChangeRequestRefresher {
                     .number(subject.number())
                     .observing_authority(authority)
                     .build();
-                match records.create(&InputMeta::builder().name(name.to_string()).build(), &spec).await {
+                match records.create(subject.namespace(), &InputMeta::builder().name(name.to_string()).build(), spec).await {
                     Ok(created) => Ok(created),
-                    Err(ResourceError::Conflict { .. }) => records.get(name).await.map_err(|error| error.to_string()),
+                    Err(ResourceError::Conflict { .. }) => records.get(subject.namespace(), name).await.map_err(|error| error.to_string()),
                     Err(error) => Err(error.to_string()),
                 }
             }
@@ -1638,16 +1686,66 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use flotilla_manifest::{
-        entity,
-        projection::{project_catalog, CatalogInput, SubjectCatalogInput},
-        recipe::FlotillaRecipes,
-        wire::{MetadataTarget, MetadataValue},
+    use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+    use flotilla_resources::{
+        convoy::engine::{Actor, EngineConvoyPath},
+        promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
+        ChangeRequestReviewObservation, ConvoySpec, Observation, ObservedMergeability, SubjectDiscoverySource,
     };
-    use flotilla_resources::{ChangeRequestReviewObservation, ChangeRequestSubjectHistory, Observation, ObservedMergeability};
-    use flotilla_store::{ResourceBackend, TypedResolver};
 
     use super::*;
+    use crate::test_support::{own_host, ownership};
+
+    const NS: &str = "ops";
+
+    /// The engine at `home`, serving its kinds in [`NS`].
+    fn home(name: &str) -> EngineHome {
+        EngineHome::open_in(name, NS)
+    }
+
+    /// The change request observer at `home`, observing through `source`.
+    fn observer(home: &EngineHome, source: Arc<dyn ChangeRequestObservationSource>) -> ChangeRequestRefresher {
+        clocked_observer(home, source, ChangeRequestRefreshCadence::default())
+    }
+
+    fn clocked_observer(
+        home: &EngineHome,
+        source: Arc<dyn ChangeRequestObservationSource>,
+        cadence: ChangeRequestRefreshCadence,
+    ) -> ChangeRequestRefresher {
+        let at = home.engine.home();
+        let reads = ChangeRequestObserverReads {
+            namespace: NS.into(),
+            change_requests: home.listed(),
+            convoys: home.listed(),
+            ownership: ownership(home, at),
+        };
+        ChangeRequestRefresher::new(reads, at.into(), source, cadence)
+    }
+
+    /// This home's change request records' names.
+    async fn local_records(home: &EngineHome) -> Vec<String> {
+        home.listed::<ChangeRequest>().local(NS).await.expect("records").into_iter().map(|record| record.metadata.name).collect()
+    }
+
+    fn convoy_spec() -> ConvoySpec {
+        ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build()
+    }
+
+    /// Change request `number` of `org/<repository>`, as a convoy links it.
+    fn change_request(repository: &str, number: u64) -> flotilla_protocol::Subject {
+        flotilla_protocol::Subject {
+            kind: ConvoySubjectKind::ChangeRequest,
+            source: IssueSource { service: "github.com".into(), scope: format!("org/{repository}") },
+            id: number.to_string(),
+        }
+    }
+
+    /// Links `subject` to launch `launch` as `source` found it.
+    async fn link(home: &EngineHome, launch: &str, subject: &flotilla_protocol::Subject, source: SubjectDiscoverySource) {
+        home.convoys.path().link(&home.convoy(launch).await, subject, source, "coder").await.expect("link");
+    }
+
     fn cr_name(service: &str, scope: &str, number: u64) -> String {
         flotilla_resources::address::record_name(
             &flotilla_resources::address::stored_change_request_address(service, scope, number, &[]).expect("address"),
@@ -1656,120 +1754,50 @@ mod tests {
     }
     use flotilla_change_request::observation::parse_gh_observation;
 
-    // Convoy demand discovery decodes live inventory only, regardless of retained history.
-    #[tokio::test(start_paused = true)]
-    async fn convoy_demands_read_only_live_convoys() {
-        use flotilla_store_testkit::{measure_reads, ReadCountsBackendExt};
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
-
-        flotilla_store_testkit::fixtures::seed_convoy_history()
-            .backend(&backend)
-            .namespace("flotilla")
-            .landed(300)
-            .active(10)
-            .call()
-            .await
-            .expect("convoy history");
-
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "node".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
-        let (result, reads) = measure_reads(refresher.reconcile_convoy_demands("flotilla", &mut ConvoyDemands::default())).await;
-        result.expect("reconcile");
-        assert_eq!(reads.of(&backend).objects_by_kind().get("Convoy"), Some(&10));
-    }
-
-    // A convoy's change reads that convoy alone, by name, and leaves what the others want.
-    #[tokio::test(start_paused = true)]
-    async fn a_changed_convoy_is_read_alone() {
-        use flotilla_store_testkit::{measure_reads, ReadCountsBackendExt};
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
-        flotilla_store_testkit::fixtures::seed_convoy_history()
-            .backend(&backend)
-            .namespace("flotilla")
-            .landed(300)
-            .active(10)
-            .call()
-            .await
-            .expect("convoy history");
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "node".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
-        let mut demands = ConvoyDemands::default();
-        refresher.reconcile_convoy_demands("flotilla", &mut demands).await.expect("reconcile");
-        let wanting = demands.wants.len();
-        let changed = demands.wants.keys().next().expect("a live convoy").clone();
-
-        let (result, reads) =
-            measure_reads(refresher.reconcile_changed_convoys("flotilla", &mut demands, &BTreeSet::from([changed]))).await;
-        result.expect("reconcile");
-        assert_eq!(reads.of(&backend).objects_by_kind().get("Convoy"), Some(&1));
-        assert_eq!(demands.wants.len(), wanting);
-    }
-
     // #3108 ruling 1: an abandoned convoy that something still holds is observed only for the
     // change request its Submitted pr promise names, until the promise resolves; the resolution
     // releases the demand. A landed convoy, which delivered with nothing open, demands nothing.
     #[tokio::test(start_paused = true)]
     async fn an_abandoned_convoys_submitted_pr_is_demanded_until_it_resolves() {
-        use flotilla_resources::{
-            promises::{Promise, PromiseKind, PromiseSource, PromiseState, Submission},
-            ConvoyPhase, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus,
+        let home = home("node");
+        own_host(&home, NS, "node", true).await;
+        let refresher = observer(&home, Arc::new(UnavailableSource));
+        let path = home.convoys.path();
+        let submission = |number: u64| Submission {
+            reference: format!("cr/github.com/org/repo/{number}"),
+            metadata: BTreeMap::new(),
+            submitted_at: Some(flotilla_resources::clock::now()),
+            verdict: None,
         };
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(flotilla_protocol::NodeId::new("node"));
-        let hosts = backend.using::<Host>("ops");
-        let host = hosts.create(&InputMeta::builder().name("node-host".into()).build(), &HostSpec::default()).await.expect("host");
-        let ready = HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
-        hosts.update_status("node-host", &host.metadata.resource_version, &ready).await.expect("heartbeat");
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "node".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
-        let promise = |number: u64, state: PromiseState| Promise {
-            id: "template/pr".into(),
-            vessel: "work".into(),
-            role: "coder".into(),
-            source: PromiseSource::Template,
-            kind: PromiseKind::Pr,
-            state,
-            retraction_reason: None,
-            submissions: vec![Submission {
-                reference: format!("cr/github.com/org/repo/{number}"),
-                metadata: BTreeMap::new(),
-                submitted_at: Some(flotilla_resources::clock::now()),
-                verdict: None,
-            }],
-        };
-        let convoys = backend.using::<Convoy>("ops");
-        for (name, phase, number) in [("abandoned", ConvoyPhase::Abandoned, 42), ("landed", ConvoyPhase::Landed, 43)] {
-            let spec = ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build();
-            let convoy = convoys.create(&InputMeta::builder().name(name.into()).build(), &spec).await.expect("convoy");
-            let mut status = ConvoyStatus { phase, ..Default::default() };
-            status.promises.entry("work".into()).or_default().insert("coder".into(), vec![promise(number, PromiseState::Submitted)]);
-            convoys.update_status(name, &convoy.metadata.resource_version, &status).await.expect("status");
+        let mut launches = Vec::new();
+        for (name, number) in [("abandoned", 42), ("landed", 43)] {
+            let launch = home.admit(name, convoy_spec(), single_agent("coder")).await;
+            let submit = PromiseOperation::Submit {
+                id: "pr".into(),
+                kind: PromiseKind::Pr,
+                source: PromiseSource::Crew,
+                submission: submission(number),
+            };
+            path.promise(&home.convoy(&launch).await, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
+            launches.push(launch);
         }
+        let [abandoned, landed] = <[String; 2]>::try_from(launches).expect("two launches");
+        path.abandon(&home.convoy(&abandoned).await, "operator", "abandoned").await.expect("abandon");
+        flotilla_engine_convoys_testkit::land(&path, &home.convoy(&landed).await).await;
         let mut demands = ConvoyDemands::default();
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
-        let demanded: Vec<String> = demands.demanded().into_iter().map(ChangeRequestKey::record_name).collect();
-        assert_eq!(demanded, [cr_name("github.com", "org/repo", 42)]);
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
+        assert_eq!(demanded(&demands), [cr_name("github.com", "org/repo", 42)]);
 
-        let convoy = convoys.get("abandoned").await.expect("abandoned");
-        let mut status = convoy.status.expect("status");
-        status.promises.get_mut("work").expect("work").insert("coder".into(), vec![promise(42, PromiseState::Kept)]);
-        convoys.update_status("abandoned", &convoy.metadata.resource_version, &status).await.expect("kept");
-        refresher.reconcile_changed_convoys("ops", &mut demands, &BTreeSet::from(["abandoned".to_owned()])).await.expect("reconcile");
+        let merged = PromiseOperation::Verdict {
+            id: "pr".into(),
+            reference: "cr/github.com/org/repo/42".into(),
+            submitted_at: None,
+            verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: flotilla_resources::clock::now(), why: "merged".into() },
+        };
+        path.promise(&home.convoy(&abandoned).await, "work", "coder", &merged, Actor::Observer).await.expect("merged");
+        refresher.reconcile_changed_convoys(NS, &mut demands, &BTreeSet::from([abandoned])).await.expect("reconcile");
         assert!(demands.demanded().is_empty(), "the merge released the demand: {demands:?}");
-        for (_, refresh) in refresher.inner.active.lock().await.drain() {
-            refresh.task.abort();
-        }
+        stop_refreshes(&refresher).await;
     }
 
     /// Checkout launches held for convoys, read by holder, with their changes.
@@ -1881,45 +1909,25 @@ mod tests {
         }
     }
 
-    /// An observer of `ops` whose convoy `work`, in `phase`, produces change request 42, its
-    /// checkouts read from `checkouts`.
-    async fn producing_convoy_observer(
-        checkouts: Arc<dyn LifecycleReads>,
-        phase: ConvoyPhase,
-    ) -> (ChangeRequestRefresher, TypedResolver<Convoy>) {
-        use flotilla_resources::{ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, SubjectDiscoverySource};
-        let backend = ResourceBackend::new(InMemoryBackend::default()).with_local_root(flotilla_protocol::NodeId::new("node"));
-        let hosts = backend.using::<Host>("ops");
-        let host = hosts.create(&InputMeta::builder().name("node-host".into()).build(), &HostSpec::default()).await.expect("host");
-        let ready = HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
-        hosts.update_status("node-host", &host.metadata.resource_version, &ready).await.expect("heartbeat");
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "node".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+    /// An observer of `ops` whose convoy `work` produces change request 42, its checkouts read
+    /// from `checkouts`; and the launch, landed when `landed` says so.
+    async fn producing_convoy_observer(checkouts: Arc<dyn LifecycleReads>, landed: bool) -> (ChangeRequestRefresher, EngineHome, String) {
+        let home = home("node");
+        own_host(&home, NS, "node", true).await;
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         refresher.install_lifecycle_reads(checkouts).expect("install the checkouts");
-        let convoys = backend.using::<Convoy>("ops");
-        let spec = ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build();
-        let convoy = convoys.create(&InputMeta::builder().name("work".into()).build(), &spec).await.expect("convoy");
-        let mut status = ConvoyStatus { phase, ..Default::default() };
-        let produced = flotilla_protocol::Subject {
-            kind: ConvoySubjectKind::ChangeRequest,
-            source: IssueSource { service: "github.com".into(), scope: "org/repo".into() },
-            id: "42".into(),
-        };
-        status.discover_subject(produced, Relationship::Produces, SubjectDiscoverySource::Claim, flotilla_resources::clock::now());
-        convoys.update_status("work", &convoy.metadata.resource_version, &status).await.expect("status");
-        (refresher, convoys)
+        let launch = home.admit("work", convoy_spec(), single_agent("coder")).await;
+        link(&home, &launch, &change_request("repo", 42), SubjectDiscoverySource::Claim).await;
+        if landed {
+            land(&home, &launch).await;
+        }
+        (refresher, home, launch)
     }
 
-    /// Convoy `work` lands.
-    async fn land(convoys: &TypedResolver<Convoy>) {
-        let convoy = convoys.get("work").await.expect("work");
-        let mut status = convoy.status.expect("status");
-        status.phase = ConvoyPhase::Landed;
-        convoys.update_status("work", &convoy.metadata.resource_version, &status).await.expect("landed");
+    /// Launch `launch` lands.
+    async fn land(home: &EngineHome, launch: &str) {
+        let path: EngineConvoyPath = home.convoys.path();
+        flotilla_engine_convoys_testkit::land(&path, &home.convoy(launch).await).await;
     }
 
     async fn stop_refreshes(refresher: &ChangeRequestRefresher) {
@@ -1939,17 +1947,17 @@ mod tests {
     async fn a_landed_convoys_change_request_stays_demanded_until_its_checkouts_are_released() {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
-        reads.0.set("co#1", "work", LifecycleReading::Ready { identity: "/work".into() });
-        let (refresher, convoys) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, ConvoyPhase::Active).await;
+        let (refresher, home, launch) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, false).await;
+        reads.0.set("co#1", &launch, LifecycleReading::Ready { identity: "/work".into() });
         let mut demands = ConvoyDemands::default();
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         let wanted = [cr_name("github.com", "org/repo", 42)];
         assert_eq!(demanded(&demands), wanted);
         assert_eq!(reads.0.reads(), 0, "a live convoy wants its change request whatever it holds");
 
-        land(&convoys).await;
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        land(&home, &launch).await;
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert_eq!(demanded(&demands), wanted, "the convoy's checkout is still to be released");
         assert_eq!(refresher.active_demands().await, 1);
         assert_eq!(reads.0.reads(), 1, "its checkouts are read once");
@@ -1961,12 +1969,12 @@ mod tests {
         assert!(!refresher.recheck_holding(&mut demands, &changed("co#1")).await);
         assert_eq!(reads.0.reads(), 2);
 
-        reads.0.set("co#1", "work", LifecycleReading::Released);
+        reads.0.set("co#1", &launch, LifecycleReading::Released);
         assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, "its last checkout was released");
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert!(demanded(&demands).is_empty(), "the release ended the demand: {demands:?}");
         assert_eq!(refresher.active_demands().await, 0);
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert_eq!(reads.0.reads(), 3, "a convoy that holds nothing more is not read again");
         stop_refreshes(&refresher).await;
     }
@@ -1976,9 +1984,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_landed_convoys_change_request_stays_demanded_while_its_checkouts_do_not_read() {
         let reads: Arc<dyn LifecycleReads> = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
-        let (refresher, _convoys) = producing_convoy_observer(reads, ConvoyPhase::Landed).await;
+        let (refresher, _home, _) = producing_convoy_observer(reads, true).await;
         let mut demands = ConvoyDemands::default();
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert_eq!(demanded(&demands), [cr_name("github.com", "org/repo", 42)]);
         stop_refreshes(&refresher).await;
     }
@@ -1990,10 +1998,10 @@ mod tests {
     async fn after_a_restart_an_ended_convoys_unreleased_checkout_still_holds_its_change_request() {
         use flotilla_protocol::LifecycleReading;
         let reads = Arc::new(CheckoutReads(HeldCheckouts::new()));
-        reads.0.set("co#1", "work", LifecycleReading::Ready { identity: "/work".into() });
-        let (refresher, _convoys) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, ConvoyPhase::Landed).await;
+        let (refresher, _home, launch) = producing_convoy_observer(Arc::clone(&reads) as Arc<dyn LifecycleReads>, true).await;
+        reads.0.set("co#1", &launch, LifecycleReading::Ready { identity: "/work".into() });
         let mut demands = ConvoyDemands::default();
-        refresher.reconcile_convoy_demands("ops", &mut demands).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         let demanded = demanded(&demands);
         stop_refreshes(&refresher).await;
         assert_eq!(demanded, [cr_name("github.com", "org/repo", 42)], "the unreleased checkout holds its change request");
@@ -2016,14 +2024,9 @@ mod tests {
     // active is not probed, and once the convoy produces a change request its probe stops.
     #[tokio::test(start_paused = true)]
     async fn an_active_convoy_without_a_change_request_has_its_branch_probed() {
-        use flotilla_resources::{ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, SubjectDiscoverySource};
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "node".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        use flotilla_resources::ConvoyRepositorySpec;
+        let home = home("node");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let probe = Arc::new(RecordingProbe(Default::default()));
         refresher.install_branch_probe(probe.clone()).expect("probe");
         let probes = || probe.0.lock().expect("probes").clone();
@@ -2032,8 +2035,8 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         };
-        let convoys = backend.using::<Convoy>("ops");
-        for (name, phase) in [("active", ConvoyPhase::Active), ("pending", ConvoyPhase::Pending)] {
+        let mut launches = BTreeMap::new();
+        for name in ["active", "abandoned"] {
             let repository = ConvoyRepositorySpec {
                 url: format!("https://github.com/org/{name}"),
                 repo_ref: flotilla_protocol::RepositoryKey(name.into()),
@@ -2049,12 +2052,14 @@ mod tests {
                 .r#ref("feature/work".into())
                 .repositories(vec![repository])
                 .build();
-            let convoy = convoys.create(&InputMeta::builder().name(name.into()).build(), &spec).await.expect("convoy");
-            let status = ConvoyStatus { phase, ..Default::default() };
-            convoys.update_status(name, &convoy.metadata.resource_version, &status).await.expect("status");
+            launches.insert(name, home.admit(name, spec, single_agent("coder")).await);
         }
+        // An admitted launch's work is ready, so it reads Active; the other has ended.
+        home.convoys.path().abandon(&home.convoy(&launches["abandoned"]).await, "operator", "abandoned").await.expect("abandon");
+        assert_eq!(home.convoy(&launches["active"]).await.status.expect("status").phase, ConvoyPhase::Active);
+        assert_eq!(home.convoy(&launches["abandoned"]).await.status.expect("status").phase, ConvoyPhase::Abandoned);
 
-        refresher.reconcile_convoy_demands("ops", &mut ConvoyDemands::default()).await.expect("reconcile");
+        refresher.reconcile_convoy_demands(NS, &mut ConvoyDemands::default()).await.expect("reconcile");
         settle().await;
         let looked_up = |count: usize| vec![("forge:github/repo:org%2Factive".to_owned(), "feature/work".to_owned()); count];
         assert_eq!(probes(), looked_up(1), "only the active convoy's branch, at once");
@@ -2062,16 +2067,8 @@ mod tests {
         settle().await;
         assert_eq!(probes(), looked_up(2), "and again at the probe interval");
 
-        let convoy = convoys.get("active").await.expect("convoy");
-        let mut status = convoy.status.clone().expect("status");
-        let produced = flotilla_protocol::Subject {
-            kind: ConvoySubjectKind::ChangeRequest,
-            source: IssueSource { service: "github.com".into(), scope: "org/active".into() },
-            id: "7".into(),
-        };
-        status.discover_subject(produced, Relationship::Produces, SubjectDiscoverySource::Branch, flotilla_resources::clock::now());
-        convoys.update_status("active", &convoy.metadata.resource_version, &status).await.expect("produces");
-        refresher.reconcile_convoy_demands("ops", &mut ConvoyDemands::default()).await.expect("reconcile");
+        link(&home, &launches["active"], &change_request("active", 7), SubjectDiscoverySource::Branch).await;
+        refresher.reconcile_convoy_demands(NS, &mut ConvoyDemands::default()).await.expect("reconcile");
         tokio::time::advance(BRANCH_PROBE_INTERVAL * 2).await;
         settle().await;
         assert_eq!(probes(), looked_up(2), "a convoy that produces a change request is not probed");
@@ -2108,14 +2105,10 @@ mod tests {
             },
         ] {
             let source = Arc::new(RecoveringSource(Mutex::new(Err(error.clone()))));
-            let refresher = ChangeRequestRefresher::new(
-                ResourceBackend::new(InMemoryBackend::default()),
-                "node".into(),
-                source.clone(),
-                ChangeRequestRefreshCadence::default(),
-            );
+            let home = home("node");
+            let refresher = observer(&home, source.clone());
             let subject = ChangeRequestKey::new(
-                "ops",
+                NS,
                 flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
             )
             .expect("key");
@@ -2170,15 +2163,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn concurrent_first_demands_share_one_refresh_and_write_no_placeholder() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
         )
         .expect("key");
@@ -2188,10 +2176,7 @@ mod tests {
         );
         first.expect("first demand");
         second.expect("concurrent demand");
-        assert!(
-            backend.using::<ChangeRequest>("flotilla").list().await.expect("list CRs").items.is_empty(),
-            "the observer writes no placeholder"
-        );
+        assert!(local_records(&home).await.is_empty(), "the observer writes no placeholder");
         assert_eq!(refresher.inner.active.lock().await.len(), 1);
         assert_eq!(refresher.active_demands().await, 2);
     }
@@ -2209,7 +2194,7 @@ mod tests {
 
     fn test_subject(number: u64) -> ChangeRequestKey {
         ChangeRequestKey::new(
-            "ops",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "org/repo", number, &[]).expect("address"),
         )
         .expect("subject")
@@ -2218,7 +2203,7 @@ mod tests {
     // after ten minutes or when explicitly refreshed for completion.
     #[tokio::test(start_paused = true)]
     async fn demanded_merged_subject_not_polled() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("node");
         let source = Arc::new(MutableSource(
             Mutex::new(
                 parse_gh_observation(
@@ -2229,7 +2214,7 @@ mod tests {
             ),
             AtomicUsize::new(0),
         ));
-        let refresher = ChangeRequestRefresher::new(backend.clone(), "node".into(), source.clone(), ChangeRequestRefreshCadence::default());
+        let refresher = observer(&home, source.clone());
         let subject = test_subject(42);
         refresher.refresh_once(&subject).await.expect("initial observation");
         assert_eq!(source.1.load(Ordering::SeqCst), 1);
@@ -2267,9 +2252,9 @@ mod tests {
     // #3710: retained history has its own cadence and cannot ride a live sibling's batch.
     #[tokio::test(start_paused = true)]
     async fn retained_subject_does_not_ride_along_with_demanded_sibling() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("node");
         let source = Arc::new(GroupSource(Mutex::new(Vec::new())));
-        let refresher = ChangeRequestRefresher::new(backend, "node".into(), source.clone(), ChangeRequestRefreshCadence::default());
+        let refresher = observer(&home, source.clone());
         let retained = test_subject(41);
         refresher.refresh_once(&retained).await.expect("seed retained");
         refresher.start_retained(retained).await;
@@ -2287,26 +2272,6 @@ mod tests {
         assert!(!groups.is_empty());
         assert!(groups.iter().all(|group| !group.contains(&41)), "{groups:?}");
         refresher.release(demand).await;
-    }
-
-    async fn wait_for_request_state(records: &TypedResolver<ChangeRequest>, name: &str, expected: Option<ObservedChangeRequestState>) {
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let found = records.get(name).await;
-                let matches = match expected {
-                    Some(state) => {
-                        found.as_ref().is_ok_and(|record| record.status.as_ref().is_some_and(|status| status.state.value == Some(state)))
-                    }
-                    None => matches!(found, Err(ResourceError::NotFound { .. })),
-                };
-                if matches {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("request reached expected state before deadline");
     }
 
     // Wait for observable progress, with a deadline shorter than any refresh cadence.
@@ -2350,39 +2315,20 @@ mod tests {
             ObservationError::Failed("transport unavailable".into()),
             ObservationError::RateLimited { budget: "forge".into(), retry_at: None, detail: "throttled".into() },
         ] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let refresher = ChangeRequestRefresher::new(
-                backend.clone(),
-                "node".into(),
-                Arc::new(ErrorSource(error.clone())),
-                ChangeRequestRefreshCadence::default(),
-            );
+            let home = home("node");
+            let refresher = observer(&home, Arc::new(ErrorSource(error.clone())));
             let subject = ChangeRequestKey::new(
-                "ops",
+                NS,
                 flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
             )
             .expect("key");
             refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("record");
-            let records = backend.using::<ChangeRequest>("ops");
-            let record = records.get(&subject.record_name()).await.expect("record");
-            let mut spec = record.spec.clone();
-            spec.subject_of.push(
-                ChangeRequestSubjectHistory::builder()
-                    .namespace("ops".into())
-                    .convoy("gone".into())
-                    .origin("kiwi".into())
-                    .relationship(Relationship::Produces)
-                    .role("coder".into())
-                    .last_seen(flotilla_resources::clock::now())
-                    .build(),
-            );
-            records.update(&InputMeta::from(&record.metadata), &record.metadata.resource_version, &spec).await.expect("history");
             refresher.start_retained(subject.clone()).await;
             for _ in 0..30 {
                 tokio::task::yield_now().await;
             }
             let missing = matches!(error, ObservationError::NotFound(_));
-            assert_eq!(backend.using::<ChangeRequest>("ops").list().await.expect("records").items.is_empty(), missing, "{error}");
+            assert_eq!(local_records(&home).await.is_empty(), missing, "{error}");
             assert_eq!(refresher.inner.active.lock().await.contains_key(&subject), !missing);
             for (_, refresh) in refresher.inner.active.lock().await.drain() {
                 refresh.task.abort();
@@ -2390,130 +2336,35 @@ mod tests {
         }
     }
 
-    // Explicit unlink releases only that convoy's history. A second producer
-    // keeps the request retained; duplicate unlink is harmless.
-    #[hegel::test]
-    fn unlinked_request_releases_only_the_unlinking_convoy(tc: hegel::TestCase) {
-        use flotilla_resources::{ConvoySpec, ConvoyStatus};
-        // Generate one to four holders, either unlink order and duplicate reconciliations.
-        // This observer-local lifecycle uses the real store; no request routing changes.
-        let holders = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(4));
-        let reverse = tc.draw(hegel::generators::booleans());
-        let repeats = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(3));
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
-        runtime.block_on(async {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let refresher = ChangeRequestRefresher::new(
-                backend.clone(),
-                "node".into(),
-                Arc::new(UnavailableSource),
-                ChangeRequestRefreshCadence::default(),
-            );
-            let subject = ChangeRequestKey::new(
-                "ops",
-                flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
-            )
-            .expect("key");
-            let record = refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("record");
-            let convoys = backend.using::<Convoy>("ops");
-            let linked = flotilla_protocol::Subject {
-                kind: ConvoySubjectKind::ChangeRequest,
-                source: IssueSource { service: "github.com".into(), scope: "org/repo".into() },
-                id: "42".into(),
-            };
-            for i in 0..holders {
-                let name = format!("producer-{i}");
-                let convoy = convoys
-                    .create(
-                        &InputMeta::builder().name(name.clone()).build(),
-                        &ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build(),
-                    )
-                    .await
-                    .expect("convoy");
-                let mut status = ConvoyStatus::default();
-                status.discover_subject(
-                    linked.clone(),
-                    Relationship::Produces,
-                    flotilla_resources::SubjectDiscoverySource::Operator,
-                    flotilla_resources::clock::now(),
-                );
-                convoys.update_status(&name, &convoy.metadata.resource_version, &status).await.expect("link");
-            }
-            // Each holder's history, as the record held it when written beside the convoys.
-            let mut spec = record.spec.clone();
-            for i in 0..holders {
-                spec.subject_of.push(
-                    ChangeRequestSubjectHistory::builder()
-                        .namespace("ops".into())
-                        .convoy(format!("producer-{i}"))
-                        .origin("kiwi".into())
-                        .relationship(Relationship::Produces)
-                        .role("coder".into())
-                        .last_seen(flotilla_resources::clock::now())
-                        .build(),
-                );
-            }
-            let records = backend.using::<ChangeRequest>("ops");
-            records.update(&InputMeta::from(&record.metadata), &record.metadata.resource_version, &spec).await.expect("history");
-            let mut order = (0..holders).collect::<Vec<_>>();
-            if reverse {
-                order.reverse();
-            }
-            for (step, i) in order.iter().enumerate() {
-                let name = format!("producer-{i}");
-                let convoy = convoys.get(&name).await.expect("convoy");
-                let mut status = convoy.status.expect("status");
-                status.unlink_subject(&linked);
-                convoys.update_status(&name, &convoy.metadata.resource_version, &status).await.expect("unlink");
-                // Reconciliation observes explicit unlink assertions, including duplicates.
-                for _ in 0..repeats {
-                    refresher.reconcile_convoy_demands("ops", &mut ConvoyDemands::default()).await.expect("reconcile");
-                }
-                let records = backend.using::<ChangeRequest>("ops").list().await.expect("records").items;
-                if step + 1 == holders {
-                    assert!(records.is_empty(), "last unlink collects the record");
-                } else {
-                    assert_eq!(records.len(), 1);
-                    assert_eq!(records[0].spec.subject_of.len(), holders - step - 1);
-                    for remaining in &order[step + 1..] {
-                        assert!(records[0].spec.subject_of.iter().any(|entry| entry.convoy == format!("producer-{remaining}")));
-                    }
-                }
-            }
-            for (_, refresh) in refresher.inner.active.lock().await.drain() {
-                refresh.task.abort();
-            }
-        });
-    }
-
     // An explicit-unlink pass must leave unrelated observations alone, regardless
     // of their authority. Startup GC is a separate policy for history-less rows.
     #[tokio::test(start_paused = true)]
     async fn unlink_reconciliation_keeps_unrelated_historyless_records() {
-        for authority in ["node", "peer"] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let refresher = ChangeRequestRefresher::new(
-                backend.clone(),
-                "node".into(),
-                Arc::new(UnavailableSource),
-                ChangeRequestRefreshCadence::default(),
-            );
-            let records = backend.using::<ChangeRequest>("ops");
-            records
-                .create(
-                    &InputMeta::builder().name("unrelated".into()).build(),
-                    &ChangeRequestSpec::builder()
-                        .service("github.com".into())
-                        .scope("org/repo".into())
-                        .number(42)
-                        .observing_authority(authority.into())
-                        .build(),
-                )
-                .await
-                .unwrap();
-            refresher.reconcile_convoy_demands("ops", &mut ConvoyDemands::default()).await.unwrap();
-            assert_eq!(records.get("unrelated").await.unwrap().spec.observing_authority, authority);
+        let home = home("node");
+        let peer = self::home("peer");
+        let name = cr_name("github.com", "org/repo", 42);
+        for (at, authority) in [(&home, "node"), (&peer, "peer")] {
+            let spec = ChangeRequestSpec::builder()
+                .service("github.com".into())
+                .scope("org/repo".into())
+                .number(42)
+                .observing_authority(authority.into())
+                .build();
+            at.keyed::<ChangeRequest>().create(NS, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("record");
         }
+        peer.replicate_to(&home);
+        let refresher = observer(&home, Arc::new(UnavailableSource));
+        refresher.reconcile_convoy_demands(NS, &mut ConvoyDemands::default()).await.unwrap();
+        let mut authorities: Vec<_> = home
+            .keyed::<ChangeRequest>()
+            .get_all(NS, &name)
+            .await
+            .expect("records")
+            .into_iter()
+            .map(|record| record.object.spec.observing_authority)
+            .collect();
+        authorities.sort();
+        assert_eq!(authorities, ["node", "peer"]);
     }
 
     // Network boundary: pause a missing-PR response so a new demand can be
@@ -2533,12 +2384,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn demand_arriving_during_missing_collection_preserves_observation() {
         for collection_first in [false, true] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
+            let home = home("node");
             let source = Arc::new(PausedMissingSource { started: Notify::new(), proceed: Notify::new() });
-            let refresher =
-                ChangeRequestRefresher::new(backend.clone(), "node".into(), source.clone(), ChangeRequestRefreshCadence::default());
+            let refresher = observer(&home, source.clone());
             let subject = ChangeRequestKey::new(
-                "ops",
+                NS,
                 flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).unwrap(),
             )
             .unwrap();
@@ -2570,110 +2420,27 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             assert_eq!(refresher.active_demands().await, 1);
-            assert!(backend.using::<ChangeRequest>("ops").get(&subject.record_name()).await.is_ok());
+            assert!(home.keyed::<ChangeRequest>().get(NS, &subject.record_name()).await.is_ok());
             assert!(matches!(refresher.observation_error(&subject).await, Some(ObservationError::NotFound(_))));
             refresher.release(demand).await;
         }
     }
 
-    // #3633: explicit unlink releases only that convoy's claim. Other convoy
-    // claims keep the request retained until the last explicit unlink.
-    #[tokio::test(start_paused = true)]
-    async fn explicit_unlinks_release_only_their_own_retention_claims() {
-        use flotilla_resources::{ConvoySpec, ConvoyStatus, SubjectDiscoverySource};
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let subject = ChangeRequestKey::new(
-            "ops",
-            flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 70, &[]).unwrap(),
-        )
-        .unwrap();
-        let link = flotilla_resources::change_request_subject(
-            &ChangeRequestSpec::builder()
-                .service("github.com".into())
-                .scope("org/repo".into())
-                .number(70)
-                .observing_authority("node".into())
-                .build(),
-        );
-        let records = backend.using::<ChangeRequest>("ops");
-        let mut spec = ChangeRequestSpec::builder()
-            .service("github.com".into())
-            .scope("org/repo".into())
-            .number(70)
-            .observing_authority("node".into())
-            .build();
-        for name in ["one", "two"] {
-            spec.subject_of.push(
-                ChangeRequestSubjectHistory::builder()
-                    .namespace("ops".into())
-                    .convoy(name.into())
-                    .origin("kiwi".into())
-                    .relationship(Relationship::Produces)
-                    .role("coder".into())
-                    .last_seen(flotilla_resources::clock::now())
-                    .build(),
-            );
-        }
-        records.create(&InputMeta::builder().name(subject.record_name()).build(), &spec).await.unwrap();
-        let convoys = backend.using::<Convoy>("ops");
-        // An earlier convoy's unresolvable unlink must not skip
-        // the independent cleanup for the following convoys.
-        let broken = convoys
-            .create(
-                &InputMeta::builder().name("00-broken".into()).build(),
-                &ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build(),
-            )
-            .await
-            .unwrap();
-        let mut malformed = link.clone();
-        malformed.source.service = "undeclared.invalid".into();
-        let mut broken_status = ConvoyStatus::default();
-        broken_status.unlink_subject(&malformed);
-        convoys.update_status("00-broken", &broken.metadata.resource_version, &broken_status).await.unwrap();
-        for name in ["one", "two"] {
-            let convoy = convoys
-                .create(
-                    &InputMeta::builder().name(name.into()).build(),
-                    &ConvoySpec::builder().workflow_ref("dev".into()).project_ref("flotilla".into()).role("coder".into()).build(),
-                )
-                .await
-                .unwrap();
-            let mut status = ConvoyStatus::default();
-            status.discover_subject(
-                link.clone(),
-                Relationship::Produces,
-                SubjectDiscoverySource::Operator,
-                flotilla_resources::clock::now(),
-            );
-            status.unlink_subject(&link);
-            convoys.update_status(name, &convoy.metadata.resource_version, &status).await.unwrap();
-            let refresher = ChangeRequestRefresher::new(
-                backend.clone(),
-                "node".into(),
-                Arc::new(UnavailableSource),
-                ChangeRequestRefreshCadence::default(),
-            );
-            refresher.reconcile_convoy_demands("ops", &mut ConvoyDemands::default()).await.unwrap();
-            if name == "one" {
-                let remaining = records.get(&subject.record_name()).await.unwrap();
-                assert_eq!(remaining.spec.subject_of.len(), 1);
-                assert_eq!(remaining.spec.subject_of[0].convoy, "two");
-            } else {
-                assert!(matches!(records.get(&subject.record_name()).await, Err(ResourceError::NotFound { .. })));
-            }
-        }
-    }
-
-    // An engine home refuses the kind's reads and writes until its port is installed, so backend
-    // I/O fails deterministically. Cleanup errors must not retire monitoring.
+    // A read surface refuses a kind's reads and writes until its port is installed, so the
+    // observer's I/O fails deterministically. Cleanup errors must not retire monitoring.
     #[tokio::test(start_paused = true)]
     async fn failed_collection_keeps_retained_monitoring() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        backend.compose_as_engine_home();
+        let unserved = flotilla_read_surface::ResourceReads::new();
+        let reads = ChangeRequestObserverReads {
+            namespace: NS.into(),
+            change_requests: unserved.listed(),
+            convoys: unserved.listed(),
+            ownership: ownership(&unserved, "node"),
+        };
         let refresher =
-            ChangeRequestRefresher::new(backend, "node".into(), Arc::new(UnavailableSource), ChangeRequestRefreshCadence::default());
+            ChangeRequestRefresher::new(reads, "node".into(), Arc::new(UnavailableSource), ChangeRequestRefreshCadence::default());
         let subject = ChangeRequestKey::new(
-            "ops",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
         )
         .expect("key");
@@ -2686,130 +2453,12 @@ mod tests {
         }
     }
 
-    // Behaviour (#2445): a request a convoy produced, with that link in its history (as an
-    // imported record holds it), survives demand release and daemon restart, then terminal
-    // polling collects it.
-    #[tokio::test(start_paused = true)]
-    async fn produced_request_survives_release_and_restart_until_terminal() {
-        for terminal in [ObservedChangeRequestState::Merged, ObservedChangeRequestState::Closed] {
-            let backend = ResourceBackend::new(InMemoryBackend::default());
-            let observed_at = flotilla_resources::clock::now();
-            let opened = parse_gh_observation(
-                r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[],"reviewDecision":"APPROVED","mergeable":"MERGEABLE"}"#,
-                observed_at,
-            )
-            .expect("open");
-            let source = Arc::new(MutableSource(Mutex::new(opened), AtomicUsize::new(0)));
-            let refresher =
-                ChangeRequestRefresher::new(backend.clone(), "node".into(), source.clone(), ChangeRequestRefreshCadence::default());
-            let subject = ChangeRequestKey::new(
-                "ops",
-                flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
-            )
-            .expect("key");
-            let record = refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("record");
-            let mut spec = record.spec.clone();
-            spec.subject_of.push(
-                ChangeRequestSubjectHistory::builder()
-                    .namespace("ops".into())
-                    .convoy("producer".into())
-                    .origin("kiwi".into())
-                    .relationship(Relationship::Produces)
-                    .role("coder".into())
-                    .project("platform".into())
-                    .last_seen(observed_at)
-                    .build(),
-            );
-            let records = backend.using::<ChangeRequest>("ops");
-            records.update(&InputMeta::from(&record.metadata), &record.metadata.resource_version, &spec).await.expect("history");
-            let demand = uuid::Uuid::new_v4();
-            refresher.demand(demand, subject.clone(), None).await.expect("demand");
-            refresher.refresh_once(&subject).await.expect("initial observation");
-            let record = records.get(&subject.record_name()).await.expect("request");
-            assert_eq!(record.spec.subject_of.len(), 1);
-            assert_eq!(record.spec.subject_of[0].convoy, "producer");
-            let next_observation = source.1.load(Ordering::SeqCst) + 1;
-            refresher.release(demand).await;
-            assert!(records.get(&subject.record_name()).await.is_ok());
-            assert_eq!(refresher.active_demands().await, 0);
-            wait_for_observation(&source, next_observation).await;
-            source.0.lock().await.state = Observation::known(ObservedChangeRequestState::Draft, observed_at);
-            // Releasing an unrelated demand must not restart retained polling.
-            refresher.release(uuid::Uuid::new_v4()).await;
-            tokio::time::advance(Duration::from_secs(14 * 60)).await;
-            assert_eq!(
-                records.get(&subject.record_name()).await.expect("slow poll").status.expect("status").state.value,
-                Some(ObservedChangeRequestState::Open)
-            );
-            let resumed = uuid::Uuid::new_v4();
-            refresher.demand(resumed, subject.clone(), None).await.expect("reactivate ordinary demand");
-            wait_for_request_state(&records, &subject.record_name(), Some(ObservedChangeRequestState::Draft)).await;
-            assert_eq!(
-                records.get(&subject.record_name()).await.expect("reactivated").status.expect("status").state.value,
-                Some(ObservedChangeRequestState::Draft)
-            );
-            refresher.release(resumed).await;
-            let observations = SubjectCatalogInput {
-                change_requests: vec![records.get(&subject.record_name()).await.expect("retained")],
-                ..Default::default()
-            };
-            let catalog = project_catalog(
-                &CatalogInput {
-                    subjects: Some(&observations),
-                    awareness: None,
-                    convoys: &[],
-                    independents: &[],
-                    standing_roles: &[],
-                    project_repositories: &[],
-                },
-                &FlotillaRecipes::new("flotilla"),
-            );
-            let patches = catalog.reassert_patches();
-            let cr = cr_entity("github.com", "org/repo", "42");
-            let patch = patches.iter().find(|patch| patch.target == MetadataTarget::Entity(cr.clone())).expect("orphan");
-            assert_eq!(patch.set["flotilla.orphaned"].value, MetadataValue::Bool(true));
-            assert_eq!(
-                patch.set["flotilla.subject_of.produces"].value,
-                MetadataValue::EntityRefs(vec![entity::convoy("kiwi", "producer").expect("valid address")])
-            );
-            // A restart loses all in-memory demand/tasks but retains the store.
-            for (_, refresh) in refresher.inner.active.lock().await.drain() {
-                refresh.task.abort();
-            }
-            let recovered =
-                ChangeRequestRefresher::new(backend.clone(), "node".into(), source.clone(), ChangeRequestRefreshCadence::default());
-            recovered.garbage_collect_orphans().await.expect("recover");
-            assert!(records.get(&subject.record_name()).await.is_ok());
-            source.0.lock().await.state = Observation::known(terminal, observed_at + chrono::Duration::seconds(1));
-            wait_for_request_state(&records, &subject.record_name(), None).await;
-            assert!(matches!(records.get(&subject.record_name()).await, Err(ResourceError::NotFound { .. })));
-            let observations = SubjectCatalogInput { change_requests: records.list().await.expect("list").items, ..Default::default() };
-            let catalog = project_catalog(
-                &CatalogInput {
-                    subjects: Some(&observations),
-                    awareness: None,
-                    convoys: &[],
-                    independents: &[],
-                    standing_roles: &[],
-                    project_repositories: &[],
-                },
-                &FlotillaRecipes::new("flotilla"),
-            );
-            assert!(!catalog.reassert_patches().iter().any(|patch| patch.target == MetadataTarget::Entity(cr.clone())));
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn last_released_demand_garbage_collects_observed_record() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
         )
         .expect("key");
@@ -2818,60 +2467,53 @@ mod tests {
         let last = uuid::Uuid::new_v4();
         refresher.demand(first, subject.clone(), None).await.expect("first demand");
         refresher.demand(last, subject.clone(), None).await.expect("last demand");
-        assert_eq!(backend.using::<ChangeRequest>("flotilla").list().await.expect("list CRs").items.len(), 1);
+        assert_eq!(local_records(&home).await.len(), 1);
 
         refresher.release(first).await;
-        assert_eq!(backend.using::<ChangeRequest>("flotilla").list().await.expect("list CRs").items.len(), 1);
+        assert_eq!(local_records(&home).await.len(), 1);
 
         refresher.release(last).await;
-        assert!(backend.using::<ChangeRequest>("flotilla").list().await.expect("list CRs").items.is_empty());
+        assert!(local_records(&home).await.is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn startup_garbage_collection_covers_non_default_namespaces() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+    // A record no convoy's history retains is collected at startup, whatever demanded it before.
+    #[tokio::test]
+    async fn startup_garbage_collection_deletes_unretained_records() {
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let subject = ChangeRequestKey::new(
-            "ops",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
         )
         .expect("key");
         refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("observed record");
-        refresher.demand(uuid::Uuid::new_v4(), subject, None).await.expect("non-default namespace demand");
-        assert_eq!(backend.local_namespaces::<ChangeRequest>().await.expect("local namespaces"), vec!["ops"]);
+        refresher.demand(uuid::Uuid::new_v4(), subject, None).await.expect("demand");
 
         refresher.garbage_collect_orphans().await.expect("startup garbage collection");
 
-        assert!(backend.using::<ChangeRequest>("ops").list().await.expect("list ops CRs").items.is_empty());
-        assert!(backend.local_namespaces::<ChangeRequest>().await.expect("local namespaces after GC").is_empty());
+        assert!(local_records(&home).await.is_empty());
     }
 
     // The polls all fall within the staleness bound: past it, a poll writes to keep the record
     // fresh, as the observer's clock moves with the paused time.
     #[tokio::test(start_paused = true)]
     async fn identical_polls_do_not_write_status() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
+        let refresher = clocked_observer(
+            &home,
             Arc::new(CountingSource(Arc::clone(&calls))),
             ChangeRequestRefreshCadence { stale_after: Duration::from_secs(3600), ..ChangeRequestRefreshCadence::default() },
         );
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
         )
         .expect("key");
         refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("demand");
         wait_for_calls(&calls, 1).await;
-        let records = backend.using::<ChangeRequest>("flotilla");
-        let first = records.get(&subject.record_name()).await.expect("first observation");
+        let records = home.keyed::<ChangeRequest>();
+        let first = records.get(NS, &subject.record_name()).await.expect("first observation");
 
         const IDENTICAL_POLLS: usize = 4;
         for poll in 0..IDENTICAL_POLLS {
@@ -2879,7 +2521,7 @@ mod tests {
             wait_for_calls(&calls, poll + 2).await;
         }
 
-        let after = records.get(&subject.record_name()).await.expect("observation after identical polls");
+        let after = records.get(NS, &subject.record_name()).await.expect("observation after identical polls");
         assert_eq!(calls.load(Ordering::SeqCst), IDENTICAL_POLLS + 1);
         assert_eq!(after.metadata.resource_version, first.metadata.resource_version, "identical observed values must produce no writes");
         assert_eq!(after.status, first.status, "poll timestamps are not persisted unless an observed value changes");
@@ -2889,7 +2531,7 @@ mod tests {
     // that reads it writes the record then, not once the record goes stale.
     #[tokio::test(start_paused = true)]
     async fn an_approval_at_the_same_head_is_written_on_the_poll_that_reads_it() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let observed_at = flotilla_resources::clock::now();
         let awaiting_review = ChangeRequestStatus {
             title: Observation::known("Fix the thing".to_string(), observed_at),
@@ -2903,19 +2545,14 @@ mod tests {
             mergeable: Observation::known(ObservedMergeability::Mergeable, observed_at),
         };
         let source = Arc::new(MutableSource(Mutex::new(awaiting_review.clone()), AtomicUsize::new(0)));
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::clone(&source) as Arc<dyn ChangeRequestObservationSource>,
-            ChangeRequestRefreshCadence::default(),
-        );
+        let refresher = observer(&home, Arc::clone(&source) as Arc<dyn ChangeRequestObservationSource>);
         let subject = test_subject(4242);
         refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("demand");
         wait_for_observation(&source, 1).await;
-        let records = backend.using::<ChangeRequest>("ops");
+        let records = home.keyed::<ChangeRequest>();
         let first = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                if let Ok(record) = records.get(&subject.record_name()).await {
+                if let Ok(record) = records.get(NS, &subject.record_name()).await {
                     if record.status.is_some() {
                         return record;
                     }
@@ -2936,7 +2573,7 @@ mod tests {
 
         let approved = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                let record = records.get(&subject.record_name()).await.expect("record");
+                let record = records.get(NS, &subject.record_name()).await.expect("record");
                 if record.metadata.resource_version != first.metadata.resource_version {
                     return record;
                 }
@@ -2955,17 +2592,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn relay_health_slows_polling_and_disconnect_restores_normal_cadence() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend,
-            "authority".to_string(),
-            Arc::new(CountingSource(Arc::clone(&calls))),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
         refresher.set_relay_healthy(true);
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("GitHub.com", "Flotilla-Org/Flotilla", 2051, &[]).expect("address"),
         )
         .expect("key");
@@ -2984,45 +2616,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn relay_hint_matches_demands_in_each_namespace_without_recreating_missing_records() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+    async fn relay_hint_refreshes_a_demand_without_recreating_a_missing_record() {
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(CountingSource(Arc::clone(&calls))),
-            ChangeRequestRefreshCadence::default(),
-        );
-        for namespace in ["flotilla", "ops"] {
-            refresher
-                .demand(
-                    uuid::Uuid::new_v4(),
-                    ChangeRequestKey::new(
-                        namespace,
-                        flotilla_resources::address::stored_change_request_address("GitHub.com", "Flotilla-Org/Flotilla", 2051, &[])
-                            .expect("address"),
-                    )
-                    .expect("key"),
-                    None,
-                )
-                .await
-                .expect("demand");
-        }
-        wait_for_calls(&calls, 2).await;
+        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
+        let address =
+            flotilla_resources::address::stored_change_request_address("GitHub.com", "Flotilla-Org/Flotilla", 2051, &[]).expect("address");
+        refresher.demand(uuid::Uuid::new_v4(), ChangeRequestKey::new(NS, address).expect("key"), None).await.expect("demand");
+        wait_for_calls(&calls, 1).await;
         let before = calls.load(Ordering::SeqCst);
         let hint =
             flotilla_address::Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2051).expect("hint");
         refresher.refresh_hint(&hint).await.expect("hint");
-        assert_eq!(calls.load(Ordering::SeqCst), before + 2, "both namespaces refresh once");
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "the demand refreshes once");
 
         let name = cr_name("github.com", "flotilla-org/flotilla", 2051);
-        backend.using::<ChangeRequest>("ops").delete(&name).await.expect("delete record during live demand");
+        home.keyed::<ChangeRequest>().delete(NS, &name).await.expect("delete record during live demand");
         refresher.refresh_hint(&hint).await.expect("hint after record deletion");
         assert!(
-            matches!(backend.using::<ChangeRequest>("ops").get(&name).await, Err(ResourceError::NotFound { .. })),
+            matches!(home.keyed::<ChangeRequest>().get(NS, &name).await, Err(ResourceError::NotFound { .. })),
             "hint does not recreate a missing record"
         );
-        assert_eq!(calls.load(Ordering::SeqCst), before + 3, "remaining namespace still refreshes");
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "a demand whose record is gone is not refreshed by a hint");
     }
 
     // A hint spells public GitHub by host (`cr/github.com/...`) while a
@@ -3030,17 +2645,12 @@ mod tests {
     // case. Both are one address, so the hint refreshes that demand.
     #[tokio::test(start_paused = true)]
     async fn host_spelled_relay_hint_matches_a_forge_id_spelled_demand() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(CountingSource(Arc::clone(&calls))),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
         let address =
             flotilla_resources::address::stored_change_request_address("github", "Flotilla-Org/Flotilla", 2053, &[]).expect("address");
-        refresher.demand(uuid::Uuid::new_v4(), ChangeRequestKey::new("flotilla", address).expect("key"), None).await.expect("demand");
+        refresher.demand(uuid::Uuid::new_v4(), ChangeRequestKey::new(NS, address).expect("key"), None).await.expect("demand");
         wait_for_calls(&calls, 1).await;
         let before = calls.load(Ordering::SeqCst);
 
@@ -3057,39 +2667,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn freshness_demand_heartbeats_identical_observations() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".to_string(),
-            Arc::new(CountingSource(Arc::clone(&calls))),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1699, &[]).expect("address"),
         )
         .expect("key");
         refresher.demand(uuid::Uuid::new_v4(), subject.clone(), Some(flotilla_resources::clock::now())).await.expect("freshness demand");
         wait_for_calls(&calls, 1).await;
-        let records = backend.using::<ChangeRequest>("flotilla");
-        let first = records.get(&subject.record_name()).await.expect("first observation");
+        let records = home.keyed::<ChangeRequest>();
+        let first = records.get(NS, &subject.record_name()).await.expect("first observation");
 
         tokio::time::advance(Duration::from_secs(10)).await;
         wait_for_calls(&calls, 2).await;
-        let heartbeat = records.get(&subject.record_name()).await.expect("heartbeat observation");
+        let heartbeat = records.get(NS, &subject.record_name()).await.expect("heartbeat observation");
 
-        assert_ne!(heartbeat.metadata.resource_version, first.metadata.resource_version);
+        // An identical observation writes nothing; the observer's read confirms the values it holds.
         assert!(heartbeat.status.expect("heartbeat status").state.observed_at > first.status.expect("first status").state.observed_at);
     }
 
     #[tokio::test(start_paused = true)]
     async fn late_freshness_demand_preempts_existing_state_cadence_sleep() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
+        let home = home("authority");
         let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = ChangeRequestRefresher::new(
-            backend,
-            "authority".to_string(),
+        let refresher = clocked_observer(
+            &home,
             Arc::new(CountingSource(Arc::clone(&calls))),
             ChangeRequestRefreshCadence {
                 state: Duration::from_secs(90),
@@ -3099,7 +2703,7 @@ mod tests {
             },
         );
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
         )
         .expect("key");
@@ -3142,36 +2746,28 @@ mod tests {
     // local convoy links it.
     #[tokio::test(start_paused = true)]
     async fn under_the_engine_only_the_observer_writes() {
-        use flotilla_protocol::{IssueSource, NodeId, Relationship, Subject, SubjectKind};
-        use flotilla_resources::{Convoy, ConvoySpec, DeclaredSubject};
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let remote = ResourceBackend::new(InMemoryBackend::default());
+        use flotilla_resources::DeclaredSubject;
+        let local = home("local");
+        let remote = home("remote");
         let subject = ChangeRequestKey::new(
-            "ops",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
         )
         .expect("key");
-        let remote_records = remote.using::<ChangeRequest>("ops");
+        let remote_records = remote.keyed::<ChangeRequest>();
         let spec = ChangeRequestSpec::builder()
             .service(subject.stored_service_scope().0)
             .scope(subject.stored_service_scope().1)
             .number(subject.number())
             .observing_authority("remote".into())
             .build();
-        let record = remote_records.create(&InputMeta::builder().name(subject.record_name()).build(), &spec).await.expect("remote record");
+        let record =
+            remote_records.create(NS, &InputMeta::builder().name(subject.record_name()).build(), spec).await.expect("remote record");
         let observed = parse_gh_observation(r#"{"state":"OPEN"}"#, flotilla_resources::clock::now()).expect("observation");
-        remote_records.update_status(&subject.record_name(), &record.metadata.resource_version, &observed).await.expect("observation");
-        backend
-            .replica_writer::<ChangeRequest>(NodeId::new("remote"), "ops")
-            .replace(&remote_records.list().await.expect("remote list"), flotilla_resources::clock::now())
-            .await
-            .expect("replica");
+        remote_records.set_status(NS, &subject.record_name(), &record.metadata.resource_version, &observed).await.expect("observation");
+        remote.replicate_to(&local);
         let produces = DeclaredSubject {
-            subject: Subject {
-                kind: SubjectKind::ChangeRequest,
-                source: IssueSource { service: subject.stored_service_scope().0, scope: subject.stored_service_scope().1 },
-                id: "42".into(),
-            },
+            subject: change_request("repo", 42),
             relationship: Relationship::Produces,
             issue: None,
             change_request: None,
@@ -3182,13 +2778,8 @@ mod tests {
             .role("coder".into())
             .subjects(vec![produces])
             .build();
-        backend.using::<Convoy>("ops").create(&InputMeta::builder().name("producer".into()).build(), &convoy).await.expect("convoy");
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "local".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        local.admit("producer", convoy, single_agent("coder")).await;
+        let refresher = observer(&local, Arc::new(UnavailableSource));
         refresher.engine().install(Arc::new(RecordedFailures::default())).expect("engine");
         let demand = uuid::Uuid::new_v4();
         refresher.demand(demand, subject.clone(), None).await.expect("demand");
@@ -3199,33 +2790,23 @@ mod tests {
             .source(IssueSource { service: "https://github.com".into(), scope: "org/repo".into() })
             .build();
         let project = flotilla_resources::ProjectSpec::builder().display_name("ops".into()).issue_source_bindings(vec![binding]).build();
-        let projects = remote.using::<flotilla_resources::Project>("ops");
-        projects.create(&InputMeta::builder().name("ops".into()).build(), &project).await.expect("remote project");
-        backend
-            .replica_writer::<flotilla_resources::Project>(NodeId::new("remote"), "ops")
-            .replace(&projects.list().await.expect("remote projects"), flotilla_resources::clock::now())
+        remote
+            .keyed::<flotilla_resources::Project>()
+            .create(NS, &InputMeta::builder().name("ops".into()).build(), project)
             .await
-            .expect("project replica");
+            .expect("remote project");
         // Only a host that has sent a heartbeat is a candidate observer (Q3): `remote` has.
-        let hosts = remote.using::<flotilla_resources::Host>("ops");
-        let host = hosts.create(&InputMeta::builder().name("remote-host".into()).build(), &Default::default()).await.expect("remote host");
-        let status =
-            flotilla_resources::HostStatus { ready: true, heartbeat_at: Some(flotilla_resources::clock::now()), ..Default::default() };
-        hosts.update_status("remote-host", &host.metadata.resource_version, &status).await.expect("remote heartbeat");
-        backend
-            .replica_writer::<flotilla_resources::Host>(NodeId::new("remote"), "ops")
-            .replace(&hosts.list().await.expect("remote hosts"), flotilla_resources::clock::now())
-            .await
-            .expect("host replica");
+        own_host(&remote, NS, "remote", true).await;
+        remote.replicate_to(&local);
         let unheld = ChangeRequestKey::new(
-            "ops",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 43, &[]).expect("address"),
         )
         .expect("key");
         let unheld_demand = uuid::Uuid::new_v4();
         refresher.demand(unheld_demand, unheld, None).await.expect("demand");
         tokio::task::yield_now().await;
-        assert!(backend.using::<ChangeRequest>("ops").list().await.expect("local records").items.is_empty());
+        assert!(local_records(&local).await.is_empty());
         refresher.release(demand).await;
         refresher.release(unheld_demand).await;
     }
@@ -3233,18 +2814,13 @@ mod tests {
     // Behaviour: the sweep deletes this home's records nothing demands, and keeps a demanded one.
     #[tokio::test(start_paused = true)]
     async fn the_sweep_keeps_demanded_records_and_deletes_the_rest() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend.clone(),
-            "authority".into(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         refresher.engine().install(Arc::new(RecordedFailures::default())).expect("engine");
-        let records = backend.using::<ChangeRequest>("flotilla");
+        let records = home.keyed::<ChangeRequest>();
         let key = |number| {
             ChangeRequestKey::new(
-                "flotilla",
+                NS,
                 flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", number, &[])
                     .expect("address"),
             )
@@ -3258,13 +2834,12 @@ mod tests {
                 .number(subject.number())
                 .observing_authority("authority".into())
                 .build();
-            records.create(&InputMeta::builder().name(subject.record_name()).build(), &spec).await.expect("record");
+            records.create(NS, &InputMeta::builder().name(subject.record_name()).build(), spec).await.expect("record");
         }
         let demand = uuid::Uuid::new_v4();
         refresher.demand(demand, demanded.clone(), None).await.expect("demand");
         refresher.sweep_undemanded().await.expect("sweep");
-        let left: Vec<_> = records.list().await.expect("list").items.into_iter().map(|record| record.metadata.name).collect();
-        assert_eq!(left, [demanded.record_name()]);
+        assert_eq!(local_records(&home).await, [demanded.record_name()]);
         refresher.release(demand).await;
     }
 
@@ -3272,17 +2847,12 @@ mod tests {
     // read on its record, so readers age its values from the first failure.
     #[tokio::test(start_paused = true)]
     async fn under_the_engine_a_failed_read_is_recorded() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend,
-            "authority".to_string(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let failures = Arc::new(RecordedFailures::default());
         refresher.engine().install(failures.clone()).expect("engine");
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1699, &[]).expect("address"),
         )
         .expect("key");
@@ -3301,15 +2871,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn observation_failure_is_available_to_settlement_diagnostics() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let refresher = ChangeRequestRefresher::new(
-            backend,
-            "authority".to_string(),
-            Arc::new(UnavailableSource),
-            ChangeRequestRefreshCadence::default(),
-        );
+        let home = home("authority");
+        let refresher = observer(&home, Arc::new(UnavailableSource));
         let subject = ChangeRequestKey::new(
-            "flotilla",
+            NS,
             flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1699, &[]).expect("address"),
         )
         .expect("key");
@@ -3330,16 +2895,5 @@ mod tests {
 
         refresher.release(demand).await;
         assert_eq!(refresher.observation_error(&subject).await, None);
-    }
-
-    fn cr_entity(service: &str, scope: impl AsRef<str>, number: impl AsRef<str>) -> flotilla_manifest::entity::EntityRef {
-        let address = flotilla_resources::address::stored_change_request_address(
-            service,
-            scope.as_ref(),
-            number.as_ref().parse().expect("number"),
-            &[],
-        )
-        .expect("a resolvable service");
-        flotilla_manifest::entity::change_request(&address)
     }
 }

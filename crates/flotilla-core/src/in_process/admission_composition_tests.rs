@@ -5,7 +5,6 @@ use flotilla_charter::ops_entry::{
     MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
 };
 use flotilla_resources::{CapabilityNeed, CrewSource, CrewSpec, ProjectSpec, VesselRequirement};
-use flotilla_store_memory::engine_home_backend;
 
 // #2701: Projects with either retired builtin reference admit using the
 // current rules even when the stale builtin still exists, or has been deleted.
@@ -21,17 +20,17 @@ async fn retired_project_workflow_admits_current_turn_rules() {
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    let templates = daemon.resource_backend().definitions::<WorkflowTemplate>("flotilla");
+    let templates = daemon.resource_reads().listed::<WorkflowTemplate>();
     let current = flotilla_resources::single_agent_workflow_spec();
     for retired in ["single-agent-contained", "single-agent-trusted"] {
         let mut stale = current.clone();
         stale.turn_delivery.shift_remove("checks-settled");
-        templates.create(&InputMeta::builder().name(retired.into()).build(), &stale).await.expect("stale workflow");
+        templates.create("flotilla", &InputMeta::builder().name(retired.into()).build(), stale).await.expect("stale workflow");
         let project = ProjectSpec::builder().display_name("Flotilla".into()).default_workflow_ref(retired.into()).build();
         let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("flotilla".into()).build();
         for deleted in [false, true] {
             if deleted {
-                templates.delete(retired).await.expect("retire stored builtin");
+                templates.delete("flotilla", retired).await.expect("retire stored builtin");
             }
             let (name, frozen) = daemon
                 .admission
@@ -70,16 +69,15 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
     std::fs::write(temp.path().join(".flotilla-sources.json"), serde_json::json!({"schema_version":5,"sources":[{"name":"source", "repository":"https://github.com/owner/repo.git", "revision":"1".repeat(40)}]}).to_string()).expect("source manifest");
     let mut discovery = fake_discovery(false);
     discovery.env = Arc::new(TestEnvVars::new([("FLOTILLA_SKILLS_DIR", temp.path().display().to_string())]));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         discovery,
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let defaults = CrewDefaultsSpec {
         project_ref: None,
         default_workflow_ref: None,
@@ -92,7 +90,11 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
         image: None,
     };
     let meta = InputMeta::builder().name("fleet".to_string()).build();
-    backend.definitions::<CrewDefaults>("flotilla").apply(&meta, &defaults).await.expect("defaults");
+    resources
+        .keyed::<CrewDefaults>()
+        .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&meta), defaults)
+        .await
+        .expect("defaults");
     let crew = |role: &str| {
         CrewSpec::builder()
             .role(role.into())
@@ -102,9 +104,9 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
     let template = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder().name("work".into()).crew(vec![crew("coder"), crew("governor")]).build()])
         .build();
-    backend
-        .definitions::<WorkflowTemplate>("flotilla")
-        .apply(&InputMeta::builder().name("work".into()).build(), &template)
+    resources
+        .keyed::<WorkflowTemplate>()
+        .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("work".into()).build()), template)
         .await
         .expect("template");
     let project = ProjectSpec::builder()
@@ -122,7 +124,11 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
         frozen.vessels[0].crew[1].skills.selected.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
         ["research", "review", "wayfinder"]
     );
-    backend.definitions::<CrewDefaults>("flotilla").apply(&meta, &CrewDefaultsSpec::default()).await.expect("change defaults");
+    resources
+        .keyed::<CrewDefaults>()
+        .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&meta), CrewDefaultsSpec::default())
+        .await
+        .expect("change defaults");
     assert_eq!(frozen.vessels[0].crew[0].skills.selected.len(), 3);
     let mut invalid = intent;
     invalid.skills = vec!["missing".into()];
@@ -141,17 +147,16 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, RoleDefinition};
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"cascade-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("cascade"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    let projects = backend.definitions::<Project>("flotilla");
+    let resources = daemon.resource_reads();
+    let projects = resources.listed::<Project>();
     let shape = |model: &str| {
         BTreeMap::from([(
             "coder".into(),
@@ -163,16 +168,20 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
         .default_workflow_ref("shared-work".into())
         .role_definitions(shape("fleet"))
         .build();
-    projects.apply(&InputMeta::builder().name("fleet".into()).build(), &fleet).await.expect("fleet");
-    backend
-        .definitions::<FleetDesignation>("flotilla")
+    projects
+        .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("fleet".into()).build()), fleet)
+        .await
+        .expect("fleet");
+    resources
+        .keyed::<FleetDesignation>()
         .apply(
-            &InputMeta::builder().name("fleet".into()).build(),
-            &FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
+            "flotilla",
+            flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("fleet".into()).build()),
+            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("designation");
-    let templates = backend.definitions::<WorkflowTemplate>("flotilla");
+    let templates = resources.listed::<WorkflowTemplate>();
     let mut template = flotilla_resources::single_agent_workflow_spec();
     let meta = InputMeta::builder()
         .name("fleet--shared-work".into())
@@ -185,23 +194,29 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
             (SOURCE_ENTRY_PATH_ANNOTATION.into(), ".flotilla/workflows/shared-work.yaml".into()),
         ]))
         .build();
-    templates.apply(&meta, &template).await.expect("inherited workflow");
+    templates.apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&meta), template.clone()).await.expect("inherited workflow");
     for position in 0..5 {
         let parent = ProjectSpec::builder()
             .display_name("Parent".into())
             .role_definitions(if position >= 1 { shape("parent") } else { BTreeMap::new() })
             .build();
-        projects.apply(&InputMeta::builder().name("parent".into()).build(), &parent).await.expect("parent");
+        projects
+            .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("parent".into()).build()), parent)
+            .await
+            .expect("parent");
         let child = ProjectSpec::builder()
             .display_name("Child".into())
             .parent("parent".into())
             .role_definitions(if position >= 2 { shape("project") } else { BTreeMap::new() })
             .build();
-        projects.apply(&InputMeta::builder().name("child".into()).build(), &child).await.expect("child");
+        projects
+            .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("child".into()).build()), child.clone())
+            .await
+            .expect("child");
         if let CrewSource::Agent { selector, .. } = &mut template.vessels[0].crew[0].source {
             selector.model = (position >= 3).then(|| "convoy".into());
         }
-        templates.apply(&meta, &template).await.expect("convoy layer");
+        templates.apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&meta), template.clone()).await.expect("convoy layer");
         let intent = flotilla_protocol::ConvoyStartIntent::builder()
             .project_ref("child".into())
             .agent_overrides(if position == 4 { vec!["code=codex:dispatch".parse().expect("override")] } else { Vec::new() })
@@ -220,12 +235,11 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
 async fn need_composition_unites_project_role_and_dispatch_needs() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"admission-needs-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -249,12 +263,11 @@ async fn need_composition_unites_project_role_and_dispatch_needs() {
 async fn codex_adapter_floor_is_composed_without_a_model() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"codex-floor-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;

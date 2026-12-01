@@ -1,5 +1,3 @@
-#[cfg(test)]
-use flotilla_store_memory::InMemoryBackend;
 use std::collections::{BTreeMap, BTreeSet};
 
 use color_eyre::Result;
@@ -104,18 +102,41 @@ pub(super) fn preview(templates: &[Value], projects: &[Value], designations: &[V
 
 #[cfg(test)]
 mod tests {
-    use flotilla_resources::{InputMeta, ProjectSpec, WorkflowTemplateSpec};
-    use flotilla_store::ResourceBackend;
+    use flotilla_resources::{InputMeta, ObjectMeta, ProjectSpec, Resource, WorkflowTemplateSpec};
 
     use super::*;
 
+    fn document<T: Resource>(meta: InputMeta, spec: T::Spec) -> Value {
+        let object = ResourceObject::<T> {
+            metadata: ObjectMeta {
+                name: meta.name,
+                namespace: "fleet".to_owned(),
+                resource_version: "1".to_owned(),
+                labels: meta.labels,
+                annotations: meta.annotations,
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: Default::default(),
+                merge: None,
+            },
+            spec,
+            status: None,
+        };
+        serde_json::to_value(object.to_k8s_object()).expect("document")
+    }
+
     // The live orphan and both aliases retire; current builtins and user-owned
-    // definitions survive. Preview exports restorable specs without any writes.
-    #[tokio::test]
-    async fn retirement_preview_preserves_store_and_exports_definitions() {
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let templates = backend.clone().definitions::<WorkflowTemplate>("fleet");
-        let projects = backend.clone().using::<Project>("fleet");
+    // definitions survive. Preview exports restorable specs.
+    #[test]
+    fn retirement_preview_exports_definitions() {
+        // The templates a definitions listing holds: every code-backed builtin, then the stored ones.
+        let mut documents: Vec<_> = flotilla_store::builtin_objects::<WorkflowTemplate>(WorkflowTemplate::API_PATHS.kind, "fleet")
+            .expect("builtin templates")
+            .iter()
+            .map(|object| serde_json::to_value(object.to_k8s_object()).expect("document"))
+            .collect();
+        let mut projects = Vec::new();
         for (name, builtin) in
             [("orphan", true), ("scratch", true), ("user", false), ("single-agent-contained", true), ("single-agent-trusted", true)]
         {
@@ -125,26 +146,13 @@ mod tests {
             }
             // `scratch` is a current builtin: code-backed and always listed, never stored.
             if name != "scratch" {
-                templates.apply(&meta, &WorkflowTemplateSpec::builder().build()).await.expect("seed template");
+                documents.push(document::<WorkflowTemplate>(meta, WorkflowTemplateSpec::builder().build()));
             }
-            projects
-                .create(
-                    &InputMeta::builder().name(name.to_string()).build(),
-                    &ProjectSpec::builder().display_name(name.to_string()).default_workflow_ref(name.to_string()).build(),
-                )
-                .await
-                .expect("seed project");
+            projects.push(document::<Project>(
+                InputMeta::builder().name(name.to_string()).build(),
+                ProjectSpec::builder().display_name(name.to_string()).default_workflow_ref(name.to_string()).build(),
+            ));
         }
-        let before = templates.list().await.expect("templates");
-        let documents: Vec<_> = before.iter().map(|object| serde_json::to_value(object.to_k8s_object()).expect("document")).collect();
-        let projects: Vec<_> = projects
-            .list()
-            .await
-            .expect("projects")
-            .items
-            .iter()
-            .map(|object| serde_json::to_value(object.to_k8s_object()).expect("document"))
-            .collect();
         let report = preview(&documents, &projects, &[]).expect("preview");
         // Reserved aliases still resolve when no retired record is stored;
         // those references have no retirement effect to report.
@@ -184,19 +192,9 @@ mod tests {
             flotilla_store::validate_resource_document(definition).expect("restoration manifest");
             assert!(definition.get("status").is_none());
             assert!(definition["metadata"].get("uid").is_none());
-            let original = before.iter().find(|t| t.metadata.name == definition["metadata"]["name"]).expect("original");
-            assert_eq!(definition["spec"], serde_json::to_value(&original.spec).expect("spec"));
+            let original = documents.iter().find(|t| t["metadata"]["name"] == definition["metadata"]["name"]).expect("original");
+            assert_eq!(definition["spec"], original["spec"]);
         }
-        assert_eq!(
-            documents,
-            templates
-                .list()
-                .await
-                .expect("unchanged templates")
-                .iter()
-                .map(|object| serde_json::to_value(object.to_k8s_object()).expect("document"))
-                .collect::<Vec<_>>()
-        );
     }
 
     // Explicit generator spans empty inventories, repeats, namespaces, current

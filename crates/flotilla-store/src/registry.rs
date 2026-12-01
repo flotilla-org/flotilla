@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use flotilla_protocol::NodeId;
-use futures::{stream::BoxStream, StreamExt};
 use serde::{de::IntoDeserializer, Deserialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::{
     api_version,
@@ -11,12 +9,9 @@ use crate::{
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
     AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Checkout, Clone as CloneResource, Convoy, ConvoyEnsure,
     CredentialGrant, CredentialSpec, CrewDefaults, Environment, FleetDesignation, Forge, FulfilmentKind, Host, ImageBuild, ImageLayer,
-    InputMeta, Issue, ManifestRoot, Message, ObjectMeta, OwnerReference, Project, ReadWatchEvent, ReplicaCursor, ReplicationClass,
-    Repository, Resource, ResourceBackend, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel, WatchEvent,
-    WatchStart, WorkflowTemplate, WriterIdentity,
+    Issue, ManifestRoot, Message, OwnerReference, Project, ReplicationClass, Repository, Resource, ResourceError, ResourceObject,
+    ResourceProvenance, TerminalSession, Vessel, WorkflowTemplate,
 };
-
-pub const MANIFEST_WRITER_SOURCE: &str = "resource-manifest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegisteredResourceKind {
@@ -56,39 +51,6 @@ enum RegisteredResource {
     TerminalSession,
     Vessel,
     WorkflowTemplate,
-}
-
-#[derive(Debug, Clone)]
-pub struct DynamicResourceList {
-    pub kind: String,
-    pub plural: String,
-    pub namespace: String,
-    pub value: Value,
-}
-
-#[derive(Debug, Clone)]
-pub struct DynamicResourceObject {
-    pub kind: String,
-    pub plural: String,
-    pub namespace: String,
-    pub value: Value,
-}
-
-#[derive(Debug, Clone)]
-pub struct DynamicResourceDelete {
-    pub object: DynamicResourceObject,
-    pub already_deleted: bool,
-}
-
-#[derive(bon::Builder)]
-pub struct DynamicResourceWatch {
-    pub kind: String,
-    pub plural: String,
-    pub namespace: String,
-    pub resource_version: String,
-    pub generation: Option<String>,
-    pub initial: Vec<Value>,
-    pub stream: BoxStream<'static, Result<Value, ResourceError>>,
 }
 
 pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
@@ -146,46 +108,7 @@ const fn kind<T: Resource>(resource: RegisteredResource, aliases: &'static [&'st
     }
 }
 
-macro_rules! poll_typed_resource {
-    ($future:expr) => {
-        Box::pin(async { Box::pin($future).await }).await
-    };
-}
-
-// Isolate each typed future’s construction and poll frame. Resource additions
-// must not accumulate large debug frames on cross-host request stacks.
 macro_rules! dispatch_resource_kind {
-    ($resource:expr, $body:ident($($arg:expr),*).await) => {
-        match $resource {
-            RegisteredResource::Artifact => poll_typed_resource!($body::<Artifact>($($arg),*)),
-            RegisteredResource::ChangeRequest => poll_typed_resource!($body::<ChangeRequest>($($arg),*)),
-            RegisteredResource::Checkout => poll_typed_resource!($body::<Checkout>($($arg),*)),
-            RegisteredResource::Clone => poll_typed_resource!($body::<CloneResource>($($arg),*)),
-            RegisteredResource::Convoy => poll_typed_resource!($body::<Convoy>($($arg),*)),
-            RegisteredResource::ConvoyEnsure => poll_typed_resource!($body::<ConvoyEnsure>($($arg),*)),
-            RegisteredResource::CredentialGrant => poll_typed_resource!($body::<CredentialGrant>($($arg),*)),
-            RegisteredResource::CredentialSpec => poll_typed_resource!($body::<CredentialSpec>($($arg),*)),
-            RegisteredResource::CrewDefaults => poll_typed_resource!($body::<CrewDefaults>($($arg),*)),
-            RegisteredResource::AccountBinding => poll_typed_resource!($body::<AccountBinding>($($arg),*)),
-            RegisteredResource::AccountProvision => poll_typed_resource!($body::<AccountProvision>($($arg),*)),
-            RegisteredResource::AccessDelivery => poll_typed_resource!($body::<AccessDelivery>($($arg),*)),
-            RegisteredResource::Environment => poll_typed_resource!($body::<Environment>($($arg),*)),
-            RegisteredResource::FleetDesignation => poll_typed_resource!($body::<FleetDesignation>($($arg),*)),
-            RegisteredResource::Forge => poll_typed_resource!($body::<Forge>($($arg),*)),
-            RegisteredResource::FulfilmentKind => poll_typed_resource!($body::<FulfilmentKind>($($arg),*)),
-            RegisteredResource::Host => poll_typed_resource!($body::<Host>($($arg),*)),
-            RegisteredResource::ImageBuild => poll_typed_resource!($body::<ImageBuild>($($arg),*)),
-            RegisteredResource::ImageLayer => poll_typed_resource!($body::<ImageLayer>($($arg),*)),
-            RegisteredResource::Issue => poll_typed_resource!($body::<Issue>($($arg),*)),
-            RegisteredResource::ManifestRoot => poll_typed_resource!($body::<ManifestRoot>($($arg),*)),
-            RegisteredResource::Message => poll_typed_resource!($body::<Message>($($arg),*)),
-            RegisteredResource::Project => poll_typed_resource!($body::<Project>($($arg),*)),
-            RegisteredResource::Repository => poll_typed_resource!($body::<Repository>($($arg),*)),
-            RegisteredResource::TerminalSession => poll_typed_resource!($body::<TerminalSession>($($arg),*)),
-            RegisteredResource::Vessel => poll_typed_resource!($body::<Vessel>($($arg),*)),
-            RegisteredResource::WorkflowTemplate => poll_typed_resource!($body::<WorkflowTemplate>($($arg),*)),
-        }
-    };
     ($resource:expr, $body:ident()) => {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>(),
@@ -250,26 +173,6 @@ macro_rules! dispatch_resource_kind {
     };
 }
 
-/// Inventory every namespace with an authored or replicated record, by kind.
-pub async fn registered_resource_namespaces(backend: &ResourceBackend) -> Result<BTreeMap<String, Vec<String>>, ResourceError> {
-    backend.stored_namespace_inventory().await
-}
-
-/// Dynamic apply writes as `$writer`.
-macro_rules! dispatch_apply_resource_kind {
-    ($resource:expr, $backend:expr, $namespace:expr, $metadata:expr, $spec:expr, $writer:expr) => {
-        dispatch_resource_kind!($resource, apply_typed($backend, $namespace, $metadata, $spec, $writer).await)
-    };
-}
-
-/// Manifest reconciliation writes as the reconcile loop, sourced from the manifest.
-macro_rules! dispatch_manifest_apply_resource_kind {
-    ($resource:expr, $backend:expr, $namespace:expr, $metadata:expr, $spec:expr) => {{
-        let writer = WriterIdentity::reconcile_loop().with_source(MANIFEST_WRITER_SOURCE);
-        dispatch_resource_kind!($resource, apply_typed($backend, $namespace, $metadata, $spec, &writer).await)
-    }};
-}
-
 /// An action on one registered kind, by its resource type.
 pub trait RegisteredKindVisitor {
     fn visit<R: Resource>(&mut self);
@@ -318,150 +221,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
             RegisteredResource::WorkflowTemplate => crate::ResourceKind::of::<WorkflowTemplate>(),
         })
         .collect()
-}
-
-pub async fn list_resource_kind_including_replicas(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<DynamicResourceList, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, list_typed_including_replicas(backend, namespace).await)
-}
-
-pub async fn replica_cursor_for_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    origin_root: &NodeId,
-) -> Result<Option<ReplicaCursor>, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, replica_cursor_typed(backend, namespace, origin_root).await)
-}
-
-async fn replica_cursor_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    origin_root: &NodeId,
-) -> Result<Option<ReplicaCursor>, ResourceError> {
-    backend.replica_writer::<T>(origin_root.clone(), namespace).cursor().await
-}
-
-pub async fn get_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-) -> Result<DynamicResourceObject, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, get_typed(backend, namespace, name).await)
-}
-
-pub async fn delete_resource_kind(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-) -> Result<DynamicResourceDelete, ResourceError> {
-    dispatch_resource_kind!(lookup_resource_kind(requested_kind)?.resource, delete_typed(backend, namespace, name).await)
-}
-
-/// A merged-view bootstrap: register local and replica streams before reading
-/// the initial members. Consumers apply `initial` once, then every queued stream
-/// event in order (including deletions). Reconnect with a fresh snapshot.
-pub async fn watch_resource_kind_including_replicas(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    dispatch_resource_kind!(
-        lookup_resource_kind(requested_kind)?.resource,
-        watch_typed_including_replicas(backend, namespace, None, false).await
-    )
-}
-
-pub async fn apply_resource_document(
-    backend: &ResourceBackend,
-    default_namespace: &str,
-    document: Value,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let document: DynamicApplyDocument =
-        serde_json::from_value(document).map_err(|error| ResourceError::decode(format!("decode resource document: {error}")))?;
-    let namespace = document.metadata.namespace.clone().unwrap_or_else(|| default_namespace.to_string());
-    dispatch_apply_resource_kind!(
-        lookup_resource_kind(&document.kind)?.resource,
-        backend,
-        &namespace,
-        document.metadata,
-        document.spec,
-        &WriterIdentity::operator().with_source("resource-apply")
-    )
-}
-
-pub async fn patch_resource_annotation(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-    key: &str,
-    value: &str,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let annotations = BTreeMap::from([(key.to_string(), value.to_string())]);
-    patch_resource_annotations(backend, namespace, requested_kind, name, &annotations).await
-}
-
-pub async fn patch_resource_annotations(
-    backend: &ResourceBackend,
-    namespace: &str,
-    requested_kind: &str,
-    name: &str,
-    annotations: &BTreeMap<String, String>,
-) -> Result<DynamicResourceObject, ResourceError> {
-    dispatch_resource_kind!(
-        lookup_resource_kind(requested_kind)?.resource,
-        patch_annotations_typed(backend, namespace, name, annotations).await
-    )
-}
-
-async fn patch_annotations_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    name: &str,
-    annotations: &BTreeMap<String, String>,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let updated = if T::REPLICATION_CLASS == crate::ReplicationClass::Definitions {
-        let resolver = backend.definitions::<T>(namespace);
-        let existing = resolver.get(name).await?;
-        let mut meta = InputMeta::from(&existing.metadata);
-        meta.annotations.extend(annotations.clone());
-        resolver.update_metadata(&meta).await?
-    } else {
-        let resolver = backend.using::<T>(namespace);
-        let existing = resolver.get(name).await?;
-        let mut meta = InputMeta::from(&existing.metadata);
-        meta.annotations.extend(annotations.clone());
-        resolver.update(&meta, &existing.metadata.resource_version, &existing.spec).await?
-    };
-    Ok(DynamicResourceObject {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: object_value(&updated)?,
-    })
-}
-
-pub async fn apply_manifest_resource_document(
-    backend: &ResourceBackend,
-    default_namespace: &str,
-    document: Value,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let document: DynamicApplyDocument =
-        serde_json::from_value(document).map_err(|error| ResourceError::decode(format!("decode resource document: {error}")))?;
-    let namespace = document.metadata.namespace.clone().unwrap_or_else(|| default_namespace.to_string());
-    dispatch_manifest_apply_resource_kind!(
-        lookup_resource_kind(&document.kind)?.resource,
-        backend,
-        &namespace,
-        document.metadata,
-        document.spec
-    )
 }
 
 /// Hash a resource document's spec after its registered typed representation
@@ -525,7 +284,7 @@ pub fn decode_stored_resource_document(document: &Value) -> Result<(), ResourceE
 
 // New authoring must not use the deserialize-only compatibility default.
 // Persisted documents deliberately continue through decode_typed_status.
-fn validate_observation_decisions<T: Resource>(status: &Value) -> Result<(), ResourceError> {
+pub fn validate_observation_decisions<T: Resource>(status: &Value) -> Result<(), ResourceError> {
     if T::API_PATHS.kind == Host::API_PATHS.kind {
         if let Some(conditions) = status.get("conditions").and_then(Value::as_array) {
             for (index, condition) in conditions.iter().enumerate() {
@@ -580,11 +339,14 @@ fn lookup_resource_kind(kind: &str) -> Result<&'static RegisteredResourceKind, R
 #[derive(Debug, Deserialize)]
 struct DynamicApplyDocument {
     kind: String,
+    #[allow(dead_code)]
     metadata: DynamicApplyMetadata,
     spec: Value,
 }
 
+/// Decoded only so that a document with malformed metadata is refused.
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 struct DynamicApplyMetadata {
     name: String,
     #[serde(default)]
@@ -599,290 +361,19 @@ struct DynamicApplyMetadata {
     finalizers: Option<Vec<String>>,
 }
 
-impl DynamicApplyMetadata {
-    fn input_meta_for_create(&self) -> InputMeta {
-        InputMeta {
-            name: self.name.clone(),
-            labels: self.labels.clone().unwrap_or_default(),
-            annotations: self.annotations.clone().unwrap_or_default(),
-            owner_references: self.owner_references.clone().unwrap_or_default(),
-            finalizers: self.finalizers.clone().unwrap_or_default(),
-            deletion_timestamp: None,
-        }
-    }
-
-    fn input_meta_for_update(&self, existing: &ObjectMeta) -> InputMeta {
-        InputMeta {
-            name: self.name.clone(),
-            labels: self.labels.clone().unwrap_or_else(|| existing.labels.clone()),
-            annotations: self.annotations.clone().unwrap_or_else(|| existing.annotations.clone()),
-            owner_references: self.owner_references.clone().unwrap_or_else(|| existing.owner_references.clone()),
-            finalizers: self.finalizers.clone().unwrap_or_else(|| existing.finalizers.clone()),
-            deletion_timestamp: existing.deletion_timestamp,
-        }
-    }
-}
-
 fn unknown_kind(kind: &str) -> ResourceError {
     let supported = REGISTERED_RESOURCE_KINDS.iter().map(|entry| entry.plural).collect::<Vec<_>>().join(", ");
     ResourceError::invalid(format!("unknown resource kind '{kind}' (supported: {supported})"))
 }
 
-async fn list_typed_including_replicas<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-) -> Result<DynamicResourceList, ResourceError> {
-    let resource_version = replica_list_version::<T>(backend, namespace).await?;
-    let listed = backend.including_replicas::<T>(namespace).list().await?;
-    let items = listed.items.iter().map(read_object_value).collect::<Result<Vec<_>, _>>()?;
-    Ok(DynamicResourceList {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: json!({
-            "apiVersion": api_version(T::API_PATHS),
-            "kind": format!("{}List", T::API_PATHS.kind),
-            "metadata": {"resourceVersion": resource_version},
-            "items": items,
-        }),
-    })
-}
-
-async fn get_typed<T: Resource>(backend: &ResourceBackend, namespace: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
-    let object = if T::REPLICATION_CLASS == crate::ReplicationClass::Definitions {
-        backend.definitions::<T>(namespace).get(name).await?
-    } else {
-        backend.using::<T>(namespace).get(name).await?
-    };
-    Ok(DynamicResourceObject {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: object_value(&object)?,
-    })
-}
-
-async fn delete_typed<T: Resource>(backend: &ResourceBackend, namespace: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError> {
-    let resolver = backend.using::<T>(namespace);
-    if let Some(records) = backend.engine_records::<T>() {
-        backend.definitions::<T>(namespace).refuse_write_elsewhere()?;
-        // The engine keeps its own deletions: no old-store tombstone or decode quarantine. Its port
-        // answers a delete of a name it does not list too, refusing it when the kind takes no writes.
-        let object = match resolver.get(name).await {
-            Ok(object) => object,
-            Err(ResourceError::NotFound { .. }) => {
-                records.delete(name).await.map_err(ResourceError::invalid)?;
-                return Err(resolver.not_held_here(name, "delete").await?);
-            }
-            Err(error) => return Err(error),
-        };
-        resolver.delete(name).await?;
-        return Ok(DynamicResourceDelete {
-            object: DynamicResourceObject {
-                kind: T::API_PATHS.kind.to_string(),
-                plural: T::API_PATHS.plural.to_string(),
-                namespace: namespace.to_string(),
-                value: object_value(&object)?,
-            },
-            already_deleted: false,
-        });
-    }
-    let (value, already_deleted) = match resolver.get(name).await {
-        Ok(object) => {
-            resolver.delete(name).await?;
-            if T::REPLICATION_CLASS == crate::ReplicationClass::Definitions {
-                return Ok(DynamicResourceDelete {
-                    object: DynamicResourceObject {
-                        kind: T::API_PATHS.kind.to_string(),
-                        plural: T::API_PATHS.plural.to_string(),
-                        namespace: namespace.to_string(),
-                        value: object_value(&object)?,
-                    },
-                    already_deleted: false,
-                });
-            }
-            match resolver.get(name).await {
-                Err(ResourceError::NotFound { .. }) => {}
-                Ok(pending) if pending.metadata.deletion_timestamp.is_some() => {
-                    return Ok(DynamicResourceDelete {
-                        object: DynamicResourceObject {
-                            kind: T::API_PATHS.kind.to_string(),
-                            plural: T::API_PATHS.plural.to_string(),
-                            namespace: namespace.to_string(),
-                            value: object_value(&pending)?,
-                        },
-                        already_deleted: false,
-                    })
-                }
-                Ok(_) => return Err(ResourceError::conflict(name, "resource was recreated during deletion")),
-                Err(error) => return Err(error),
-            }
-            if T::REPLICATION_CLASS != crate::ReplicationClass::None {
-                retain_authoritative_name_tombstone::<T>(backend, namespace, name).await?;
-            }
-            (object_value(&object)?, false)
-        }
-        Err(not_found @ ResourceError::NotFound { .. }) => {
-            if backend.delete_decode_quarantine::<T>(namespace, name).await? {
-                if T::REPLICATION_CLASS != crate::ReplicationClass::None {
-                    let write = retain_authoritative_name_tombstone::<T>(backend, namespace, name).await?;
-                    (tombstone_value::<T>(&write.tombstone), !write.created)
-                } else {
-                    let tombstone = crate::ResourceTombstone {
-                        name: name.to_string(),
-                        namespace: namespace.to_string(),
-                        resource_version: String::new(),
-                        annotations: BTreeMap::new(),
-                    };
-                    (tombstone_value::<T>(&tombstone), false)
-                }
-            } else if T::REPLICATION_CLASS != crate::ReplicationClass::None {
-                let write = retain_authoritative_name_tombstone::<T>(backend, namespace, name).await?;
-                (tombstone_value::<T>(&write.tombstone), !write.created)
-            } else {
-                return Err(not_found);
-            }
-        }
-        Err(error) => return Err(error),
-    };
-    Ok(DynamicResourceDelete {
-        object: DynamicResourceObject {
-            kind: T::API_PATHS.kind.to_string(),
-            plural: T::API_PATHS.plural.to_string(),
-            namespace: namespace.to_string(),
-            value,
-        },
-        already_deleted,
-    })
-}
-
-async fn retain_authoritative_name_tombstone<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    name: &str,
-) -> Result<crate::watch::TombstoneWrite, ResourceError> {
-    let write = backend.using::<T>(namespace).tombstone(name).await?;
-    if write.created {
-        backend
-            .replica_writer::<T>(backend.local_root()?, namespace)
-            .apply(WatchEvent::DeletedByName(write.tombstone.clone()), flotilla_resources::clock::now())
-            .await?;
-    }
-    Ok(write)
-}
-
-async fn watch_typed_including_replicas<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    start: Option<WatchStart>,
-    bookmarks: bool,
-) -> Result<DynamicResourceWatch, ResourceError> {
-    let definitions = backend.definitions::<T>(namespace);
-    if let Some(WatchStart::FromVersion(resource_version) | WatchStart::FromVersionInGeneration { resource_version, .. }) = start {
-        let Some(stream) = definitions.engine_watch_from_fed(&resource_version).await else {
-            return Err(ResourceError::invalid("include-replicas watches do not support resourceVersion resume"));
-        };
-        let stream = fed_values(stream?, bookmarks, read_watch_event_value::<T>);
-        return Ok(DynamicResourceWatch {
-            kind: T::API_PATHS.kind.to_string(),
-            plural: T::API_PATHS.plural.to_string(),
-            namespace: namespace.to_string(),
-            resource_version,
-            generation: None,
-            initial: Vec::new(),
-            stream,
-        });
-    }
-    // Positioned before the stream and the members: a resume from it names again any change they hold.
-    let resource_version = replica_list_version::<T>(backend, namespace).await?;
-    let resolver = backend.including_replicas::<T>(namespace);
-    // Subscribe before listing to cover the handoff. WatchChannel is bounded
-    // (256 events); overflow reports WatchExpired rather than growing a queue.
-    let stream = match definitions.engine_watch_fed().await {
-        Some(fed) => fed_values(fed?.2, bookmarks, read_watch_event_value::<T>),
-        None => resolver.watch().await?.map(|event| event.and_then(|event| read_watch_event_value(&event))).boxed(),
-    };
-    let initial = resolver
-        .list()
-        .await?
-        .items
-        .iter()
-        .map(|object| Ok(json!({"type": "ADDED", "object": read_object_value(object)?})))
-        .collect::<Result<Vec<_>, ResourceError>>()?;
-    Ok(DynamicResourceWatch {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        resource_version,
-        generation: None,
-        initial,
-        stream,
-    })
-}
-
-/// The cursor an include-replicas read of `T` carries, taken before the read: an engine-served
-/// kind's position; for any other kind the local store's version, which an include-replicas watch
-/// refuses to resume from.
-async fn replica_list_version<T: Resource>(backend: &ResourceBackend, namespace: &str) -> Result<String, ResourceError> {
-    Ok(backend.using::<T>(namespace).current_position().await?.resource_version)
-}
-
-async fn apply_typed<T: Resource>(
-    backend: &ResourceBackend,
-    namespace: &str,
-    metadata: DynamicApplyMetadata,
-    spec: Value,
-    writer: &WriterIdentity,
-) -> Result<DynamicResourceObject, ResourceError> {
-    let spec = serde_json::from_value::<T::Spec>(spec)
-        .map_err(|error| ResourceError::decode(format!("decode {} spec: {error}", T::API_PATHS.kind)))?;
-    if T::REPLICATION_CLASS == crate::ReplicationClass::Definitions {
-        let meta = match backend.including_replicas::<T>(namespace).get(&metadata.name).await {
-            Ok(existing) if matches!(existing.provenance, ResourceProvenance::Local) => {
-                metadata.input_meta_for_update(&existing.object.metadata)
-            }
-            // A definition another home holds is that home's to write, not a new record here.
-            Ok(_) => return Err(backend.using::<T>(namespace).not_held_here(&metadata.name, "write").await?),
-            Err(ResourceError::NotFound { .. }) => metadata.input_meta_for_create(),
-            Err(error) => return Err(error),
-        };
-        let object = backend.definitions::<T>(namespace).apply_as(writer, &meta, &spec).await?;
-        return Ok(DynamicResourceObject {
-            kind: T::API_PATHS.kind.to_string(),
-            plural: T::API_PATHS.plural.to_string(),
-            namespace: namespace.to_string(),
-            value: object_value(&object)?,
-        });
-    }
-    let resolver = backend.using::<T>(namespace);
-    let object = match resolver.get(&metadata.name).await {
-        Ok(existing) => {
-            let meta = metadata.input_meta_for_update(&existing.metadata);
-            resolver.update(&meta, &existing.metadata.resource_version, &spec).await?
-        }
-        // A name another home holds is that home's to write, not a new record here.
-        Err(ResourceError::NotFound { .. }) => match resolver.not_held_here(&metadata.name, "write").await? {
-            ResourceError::NotFound { .. } => resolver.create(&metadata.input_meta_for_create(), &spec).await?,
-            held_elsewhere => return Err(held_elsewhere),
-        },
-        Err(error) => return Err(error),
-    };
-    Ok(DynamicResourceObject {
-        kind: T::API_PATHS.kind.to_string(),
-        plural: T::API_PATHS.plural.to_string(),
-        namespace: namespace.to_string(),
-        value: object_value(&object)?,
-    })
-}
-
-fn object_value<T: Resource>(object: &ResourceObject<T>) -> Result<Value, ResourceError> {
+pub fn object_value<T: Resource>(object: &ResourceObject<T>) -> Result<Value, ResourceError> {
     let mut value =
         serde_json::to_value(object.to_k8s_object()).map_err(|error| ResourceError::decode(format!("encode resource object: {error}")))?;
     apply_host_heartbeat_readiness::<T>(&mut value)?;
     Ok(value)
 }
 
-pub(crate) fn read_object_value<T: Resource>(object: &crate::ReadResourceObject<T>) -> Result<Value, ResourceError> {
+pub fn read_object_value<T: Resource>(object: &crate::ReadResourceObject<T>) -> Result<Value, ResourceError> {
     let mut value = object_value(&object.object)?;
     let annotations = value["metadata"]["annotations"]
         .as_object_mut()
@@ -897,68 +388,6 @@ pub(crate) fn read_object_value<T: Resource>(object: &crate::ReadResourceObject<
         annotations.insert(LAST_SYNCED_AT_ANNOTATION.to_string(), Value::String(last_synced_at.to_rfc3339()));
     }
     Ok(value)
-}
-
-/// An engine watch's events as `event_value` writes them, with its bookmarks where `bookmarks`.
-fn fed_values<T: Resource>(
-    stream: crate::definition::FedStream<T>,
-    bookmarks: bool,
-    event_value: fn(&ReadWatchEvent<T>) -> Result<Value, ResourceError>,
-) -> BoxStream<'static, Result<Value, ResourceError>> {
-    use crate::definition::Fed;
-    stream
-        .filter_map(move |fed| {
-            std::future::ready(match fed {
-                Ok(Fed::Event(event)) => Some(event_value(&event)),
-                Ok(Fed::Bookmark(position)) => bookmarks.then(|| Ok(bookmark_value::<T>(&position))),
-                Err(error) => Some(Err(error)),
-            })
-        })
-        .boxed()
-}
-
-/// A Kubernetes `BOOKMARK` event at `resource_version`.
-fn bookmark_value<T: Resource>(resource_version: &str) -> Value {
-    json!({
-        "type": "BOOKMARK",
-        "object": {
-            "apiVersion": api_version(T::API_PATHS),
-            "kind": T::API_PATHS.kind,
-            "metadata": {"resourceVersion": resource_version},
-        },
-    })
-}
-
-fn read_watch_event_value<T: Resource>(event: &ReadWatchEvent<T>) -> Result<Value, ResourceError> {
-    let (event_type, object) = match event {
-        ReadWatchEvent::Added(object) => ("ADDED", object),
-        ReadWatchEvent::Modified(object) => ("MODIFIED", object),
-        ReadWatchEvent::Deleted(object) => ("DELETED", object),
-        ReadWatchEvent::DeletedByName { tombstone, provenance } => {
-            let mut tombstone = tombstone.clone();
-            tombstone.annotations.remove(ORIGIN_ROOT_ANNOTATION);
-            tombstone.annotations.remove(LAST_SYNCED_AT_ANNOTATION);
-            if let ResourceProvenance::Replica { origin_root, last_synced_at } = provenance {
-                tombstone.annotations.insert(ORIGIN_ROOT_ANNOTATION.to_string(), origin_root.to_string());
-                tombstone.annotations.insert(LAST_SYNCED_AT_ANNOTATION.to_string(), last_synced_at.to_rfc3339());
-            }
-            return Ok(json!({"type": "DELETED", "object": tombstone_value::<T>(&tombstone)}));
-        }
-    };
-    Ok(json!({"type": event_type, "object": read_object_value(object)?}))
-}
-
-fn tombstone_value<T: Resource>(tombstone: &crate::ResourceTombstone) -> Value {
-    json!({
-        "apiVersion": api_version(T::API_PATHS),
-        "kind": T::API_PATHS.kind,
-        "metadata": {
-            "name": tombstone.name,
-            "namespace": tombstone.namespace,
-            "resourceVersion": tombstone.resource_version,
-            "annotations": tombstone.annotations,
-        },
-    })
 }
 
 fn apply_host_heartbeat_readiness<T: Resource>(value: &mut Value) -> Result<(), ResourceError> {
@@ -979,23 +408,15 @@ fn apply_host_heartbeat_readiness<T: Resource>(value: &mut Value) -> Result<(), 
     Ok(())
 }
 
-pub fn resource_list_api_version(kind: &str) -> Result<String, ResourceError> {
-    Ok(dispatch_resource_kind!(lookup_resource_kind(kind)?.resource, api_version_typed()))
-}
-
 fn api_version_typed<T: Resource>() -> String {
     api_version(T::API_PATHS)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use chrono::Duration;
-    use flotilla_protocol::NodeId;
+    use serde_json::json;
 
     use super::*;
-    use crate::{Convoy, ConvoySpec, HostSpec, InputMeta};
 
     // Finite authoring contract: missing, null and string decisions are invalid;
     // both boolean choices work. Stored legacy records remain readable.
@@ -1030,141 +451,10 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn dynamic_delete_emits_the_normal_event_and_drops_an_in_memory_peer_replica() {
-        let source = ResourceBackend::new(crate::test_store::memory_backend());
-        let peer = ResourceBackend::new(crate::test_store::memory_backend());
-        let convoys = source.using::<Convoy>("flotilla");
-        convoys
-            .create(
-                &InputMeta::builder().name("ghost".to_string()).build(),
-                &ConvoySpec::builder().workflow_ref("wf".to_string()).project_ref("flotilla".to_string()).build(),
-            )
-            .await
-            .expect("create source convoy");
-        let listed = convoys.list().await.expect("list source convoys");
-        let origin = NodeId::new("kiwi-root");
-        let replica = peer.replica_writer::<Convoy>(origin, "flotilla");
-        replica.replace(&listed, flotilla_resources::clock::now()).await.expect("seed peer replica");
-        let mut watch = convoys.watch(WatchStart::resuming_from(&listed)).await.expect("watch source");
-
-        let deleted = delete_resource_kind(&source, "flotilla", "convoys", "ghost").await.expect("delete exact convoy");
-        assert_eq!(deleted.object.value["metadata"]["name"], "ghost");
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), watch.next())
-            .await
-            .expect("delete watch event timeout")
-            .expect("delete watch ended")
-            .expect("delete watch event");
-        assert!(matches!(event, WatchEvent::Deleted(ref object) if object.metadata.name == "ghost"));
-        replica.apply(event, flotilla_resources::clock::now()).await.expect("apply delete to peer");
-
-        let replicas = peer.including_replicas::<Convoy>("flotilla").list().await.expect("list peer replicas");
-        assert!(replicas.items.is_empty(), "normal delete propagation must remove the peer replica");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn host_replica_resource_list_derives_ready_from_origin_heartbeat() {
-        let source = ResourceBackend::new(crate::test_store::memory_backend());
-        let source_hosts = source.using::<Host>("flotilla");
-        let host = source_hosts
-            .create(&InputMeta::builder().name("feta".to_string()).build(), &HostSpec::default())
-            .await
-            .expect("create source host");
-        source_hosts
-            .update_status(
-                "feta",
-                &host.metadata.resource_version,
-                &HostStatus {
-                    capabilities: BTreeMap::new(),
-                    heartbeat_at: Some(flotilla_resources::clock::now() - Duration::seconds(61)),
-                    ready: true,
-                    resource_store: None,
-                    ..HostStatus::default()
-                },
-            )
-            .await
-            .expect("write source stale heartbeat");
-        let source_list = source_hosts.list().await.expect("list source hosts");
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        backend
-            .replica_writer::<Host>(NodeId::new("feta-node"), "flotilla")
-            .replace(&source_list, flotilla_resources::clock::now())
-            .await
-            .expect("write host replica");
-
-        let listed = list_resource_kind_including_replicas(&backend, "flotilla", "hosts").await.expect("list host replicas");
-
-        assert_eq!(listed.value["items"][0]["status"]["ready"], false);
-        assert_eq!(listed.value["items"][0]["metadata"]["annotations"][ORIGIN_ROOT_ANNOTATION], "feta-node");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unknown_kind_reports_registered_plural_names() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let error = get_resource_kind(&backend, "flotilla", "nope", "any").await.expect_err("unknown kind should fail");
-        let message = error.to_string();
+    #[test]
+    fn unknown_kind_reports_registered_plural_names() {
+        let message = canonical_resource_kind("nope").expect_err("unknown kind should fail").to_string();
         assert!(message.contains("unknown resource kind 'nope'"));
         assert!(message.contains("convoys"));
-    }
-
-    /// A Convoy document named `demo` running `workflow`.
-    fn convoy_document(workflow: &str) -> Value {
-        json!({
-            "apiVersion": "flotilla.work/v1",
-            "kind": "Convoy",
-            "metadata": { "name": "demo" },
-            "spec": { "workflow_ref": workflow, "project_ref": "flotilla" }
-        })
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn apply_resource_document_creates_registered_resources() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let applied = apply_resource_document(&backend, "flotilla", convoy_document("review")).await.expect("apply convoy document");
-
-        assert_eq!(applied.kind, "Convoy");
-        assert_eq!(applied.value["metadata"]["name"], "demo");
-        assert_eq!(backend.using::<Convoy>("flotilla").get("demo").await.expect("stored convoy").spec.workflow_ref, "review");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn apply_resource_document_reapply_preserves_existing_metadata_when_omitted() {
-        let backend = ResourceBackend::new(crate::test_store::memory_backend());
-        let resolver = backend.using::<Convoy>("flotilla");
-        let owner_reference = OwnerReference {
-            api_version: "flotilla.work/v1".to_string(),
-            kind: "ConvoyEnsure".to_string(),
-            name: "standing".to_string(),
-            controller: true,
-        };
-        resolver
-            .create(
-                &InputMeta::builder()
-                    .name("demo".to_string())
-                    .labels(BTreeMap::from([("controller".to_string(), "standing".to_string())]))
-                    .owner_references(vec![owner_reference.clone()])
-                    .finalizers(vec!["standing.flotilla.work/finalizer".to_string()])
-                    .build(),
-                &ConvoySpec::builder().workflow_ref("implement".to_string()).project_ref("flotilla".to_string()).build(),
-            )
-            .await
-            .expect("create convoy with metadata");
-
-        apply_resource_document(&backend, "flotilla", convoy_document("review")).await.expect("reapply convoy document");
-
-        let updated = resolver.get("demo").await.expect("updated convoy");
-        assert_eq!(updated.spec.workflow_ref, "review");
-        assert_eq!(updated.metadata.owner_references, vec![owner_reference]);
-        assert_eq!(updated.metadata.labels.get("controller").map(String::as_str), Some("standing"));
-        assert_eq!(updated.metadata.finalizers, vec!["standing.flotilla.work/finalizer"]);
-
-        resolver.delete("demo").await.expect("mark convoy for deletion");
-        let deleting = resolver.get("demo").await.expect("deleting convoy");
-        let deletion_timestamp = deleting.metadata.deletion_timestamp.expect("deletion timestamp should be set");
-
-        apply_resource_document(&backend, "flotilla", convoy_document("review")).await.expect("reapply pending-delete convoy document");
-
-        let reapplied = resolver.get("demo").await.expect("reapplied pending-delete convoy");
-        assert_eq!(reapplied.metadata.deletion_timestamp, Some(deletion_timestamp));
     }
 }

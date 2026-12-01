@@ -68,6 +68,7 @@ use flotilla_provisioning::checkout_runtime::{
 };
 use flotilla_provisioning::engine::terminal_actuator::TerminalLiveness;
 use flotilla_provisioning::reconcilers::{CloneRuntime, EnvironmentRuntime};
+use flotilla_read_surface::ResourceReads;
 use flotilla_replay_testkit::Masks;
 use flotilla_replay_testkit::ReplayHttpClient;
 use flotilla_replay_testkit::Session;
@@ -83,7 +84,7 @@ use flotilla_resources::{
     Vessel, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec, ACTUATOR_HOST_REF_ANNOTATION, CREDENTIAL_REFS_ENV,
     CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
 };
-use flotilla_store::{watch_resource_kind_including_replicas, ResourceBackend};
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession as ProviderTerminalSession, TerminalSessionLiveness, TerminalSessionTag,
 };

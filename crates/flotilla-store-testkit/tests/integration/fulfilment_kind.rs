@@ -1,29 +1,4 @@
-use flotilla_store_memory::InMemoryBackend;
-use std::collections::BTreeSet;
-
-use flotilla_resources::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta};
-use flotilla_store::ResourceBackend;
-
-async fn contract(backend: ResourceBackend) {
-    let kinds = backend.using::<FulfilmentKind>("flotilla");
-    let spec = FulfilmentKindSpec::builder()
-        .host_ref("feta".to_string())
-        .pool("cleat".to_string())
-        .grants(BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::network("scoped".to_string())]))
-        .realisation(FulfilmentRealisation::DockerPerVessel { image: Some("crew:v1".into()) })
-        .build();
-    let created = kinds.create(&InputMeta::builder().name("docker-crew-image-feta".to_string()).build(), &spec).await.expect("create kind");
-    assert_eq!(created.spec, spec);
-    let fetched = kinds.get("docker-crew-image-feta").await.expect("get kind");
-    assert_eq!(fetched.spec, spec);
-    assert_eq!(kinds.list().await.expect("list kinds").items.len(), 1);
-    kinds.delete("docker-crew-image-feta").await.expect("delete kind");
-}
-
-#[tokio::test(start_paused = true)]
-async fn in_memory_contract() {
-    contract(ResourceBackend::new(InMemoryBackend::default())).await;
-}
+use flotilla_resources::FulfilmentCostClass;
 
 #[test]
 fn cost_class_names_match_their_serialized_form() {

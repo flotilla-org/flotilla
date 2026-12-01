@@ -180,7 +180,7 @@ async fn refresh(shared: Weak<Shared>, source: IssueSource, entry: SharedEntry) 
 }
 
 use flotilla_resources::{IssueSourceResolution, Project, Repository, ResourceObject};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 pub type DispatchBoardInputs = BTreeMap<
     String,
     Result<(Vec<flotilla_resources::ResolvedIssueSourceBinding>, Vec<(u64, Arc<flotilla_protocol::DispatchBoardRepository>)>), String>,
@@ -207,7 +207,9 @@ pub fn live_project_convoys_query(projects: impl IntoIterator<Item = String>) ->
 }
 
 pub struct DispatchBoard<'a> {
-    pub backend: &'a ResourceBackend,
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub convoys: Arc<dyn KindListed<flotilla_resources::Convoy>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
     pub cache: &'a DispatchBoardCache,
     pub resolver: std::sync::Weak<dyn crate::IssueMaterializationResolver>,
     pub namespace: String,
@@ -215,7 +217,7 @@ pub struct DispatchBoard<'a> {
 impl DispatchBoard<'_> {
     pub async fn dispatch_board_internal(&self, project_filter: Option<&str>) -> Result<flotilla_protocol::DispatchBoardResponse, String> {
         let readiness = crate::read_projections::ReadProjections::dispatch_queue(
-            self.backend,
+            &*self.projects,
             &self.namespace,
             project_filter,
             flotilla_resources::clock::now(),
@@ -229,7 +231,7 @@ impl DispatchBoard<'_> {
         project_filter: Option<&str>,
     ) -> Result<Vec<flotilla_protocol::DispatchBoardRepository>, String> {
         let namespace = self.namespace.clone();
-        let projects = self.backend.definitions::<Project>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let projects = self.projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         let projects =
             projects.into_iter().filter(|project| project_filter.is_none_or(|name| name == project.metadata.name)).collect::<Vec<_>>();
         let running = self.running_issues(&projects).await?;
@@ -274,14 +276,11 @@ impl DispatchBoard<'_> {
     /// fields from fallback observations and bias tier occupancy.
     pub async fn running_issues(&self, projects: &[ResourceObject<Project>]) -> Result<BTreeSet<flotilla_protocol::IssueRef>, String> {
         let live = self
-            .backend
-            .query_declared::<flotilla_resources::Convoy>(
-                &self.namespace,
-                &live_project_convoys_query(projects.iter().map(|project| project.metadata.name.clone())),
-            )
+            .convoys
+            .query(&self.namespace, &live_project_convoys_query(projects.iter().map(|project| project.metadata.name.clone())))
             .await
             .map_err(|e| e.to_string())?;
-        Ok(running_issues(live.items.iter().map(|record| &record.object)))
+        Ok(running_issues(live.iter().map(|record| &record.object)))
     }
 
     /// The boards and issue-source bindings of `projects`, with `running`, the issues their live
@@ -293,8 +292,8 @@ impl DispatchBoard<'_> {
         running: BTreeSet<flotilla_protocol::IssueRef>,
     ) -> Result<DispatchBoardInputs, String> {
         let namespace = self.namespace.clone();
-        let inventory = self.backend.including_replicas::<Repository>(&namespace).list().await.map_err(|error| error.to_string())?;
-        let inventory = inventory.items.into_iter().map(|record| (record.object.metadata.name.clone(), Ok(record.object))).collect();
+        let inventory = self.repositories.listed(&namespace).await.map_err(|error| error.to_string())?;
+        let inventory = inventory.into_iter().map(|record| (record.object.metadata.name.clone(), Ok(record.object))).collect();
         let mut bindings_by_project = BTreeMap::new();
         let mut sources = std::collections::BTreeSet::new();
         // Running tickets are observed whatever their labels; inactive backlog is not fetched.
@@ -735,56 +734,5 @@ pub mod tests {
         assert_eq!(cache.shared.entries.lock().await.len(), 1);
         cache.retain_sources(&BTreeSet::from([source.clone()])).await;
         assert_eq!(cached(&cache, &source).await.expect("retained").1.issues, snapshot.issues);
-    }
-}
-
-#[cfg(test)]
-mod query_contract {
-    use crate::dispatch_board::live_project_convoys_query;
-    // WORKLOAD.md: retained history must not multiply decoded live-accounting
-    // objects. Compare zero history to 1,000 terminal records using the real
-    // indexed store; unrelated projects and missing-status convoys are included.
-    #[tokio::test(start_paused = true)]
-    async fn live_inventory_reads_are_flat_with_terminal_history() {
-        use flotilla_resources::{Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, InputMeta};
-        use flotilla_store::ResourceBackend;
-        use flotilla_store_memory::InMemoryBackend;
-        use flotilla_store_testkit::{assert_flat_reads, measure_reads, ReadCountsBackendExt};
-        assert_flat_reads([0, 1000], |history| async move {
-            let backend = ResourceBackend::new(InMemoryBackend::default()).with_read_counts();
-            let convoys = backend.using::<Convoy>("ns");
-            for index in 0..history + 3 {
-                let record = convoys
-                    .create(
-                        &InputMeta::builder().name(format!("c-{index}")).build(),
-                        &ConvoySpec::builder()
-                            .workflow_ref("workflow".into())
-                            .project_ref(if index == history + 2 { "other" } else { "p" }.into())
-                            .build(),
-                    )
-                    .await
-                    .expect("convoy");
-                if index < history {
-                    convoys
-                        .update_status(
-                            &record.metadata.name,
-                            &record.metadata.resource_version,
-                            &ConvoyStatus { phase: ConvoyPhase::Landed, ..Default::default() },
-                        )
-                        .await
-                        .expect("terminal history");
-                }
-            }
-            let (rows, reads) = measure_reads(backend.query_declared::<Convoy>("ns", &live_project_convoys_query(["p".into()]))).await;
-            assert_eq!(rows.expect("live query").items.len(), 2);
-            assert!(backend
-                .query_declared::<Convoy>("ns", &live_project_convoys_query([]))
-                .await
-                .expect("empty projects")
-                .items
-                .is_empty());
-            reads.of(&backend)
-        })
-        .await;
     }
 }

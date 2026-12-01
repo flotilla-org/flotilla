@@ -126,13 +126,13 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
     fs::create_dir_all(config.base_path()).expect("config directory");
     fs::write(config.base_path().join("daemon.toml"), "machine_id = \"contained-claude-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let reads = daemon.resource_reads();
+    reads
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
                 source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -192,7 +192,7 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         .expect("register contained environment");
 
     let credential_store = Arc::new(CredentialStore::new(
-        backend,
+        crate::kind_reads::credential_reads(&reads),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_CLAUDE_TOKEN", "oauth-secret-material")])),
         bag,
@@ -254,7 +254,7 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         ]),
         pool: "fake-terminals".to_string(),
     };
-    let backend = daemon.resource_backend();
+    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let launch_name = match observation {
         LaunchObservationRecord::Present => request_session(&daemon, "terminal-demo-work-coder", &spec),
         _ => first_launch("terminal-demo-work-coder"),
@@ -284,7 +284,7 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
     match observation {
         LaunchObservationRecord::Present => {
             let expected = hooks
-                .vessel_claude_code_launch("http://127.0.0.1:15080", &backend, NAMESPACE, "terminal-demo-work-coder")
+                .vessel_claude_code_launch("http://127.0.0.1:15080", &*sessions, NAMESPACE, "terminal-demo-work-coder")
                 .await
                 .expect("token");
             assert_eq!(value(flotilla_agent::CLAUDE_CODE_HOOK_URL_ENV), Some(expected.base_url));

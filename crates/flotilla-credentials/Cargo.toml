@@ -17,7 +17,6 @@ flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 rigging-tls = { workspace = true }
 flotilla-store = { path = "../flotilla-store" }
 flotilla-capability-contract = { path = "../flotilla-capability-contract" }
-flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 async-trait = { workspace = true }
 bon = { workspace = true }
@@ -42,7 +41,7 @@ flate2 = "1"
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 
 [dev-dependencies]
-flotilla-store-memory = { path = "../flotilla-store-memory" }
+flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
 flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 flotilla-credentials-testkit = { path = "../flotilla-credentials-testkit" }

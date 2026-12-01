@@ -885,22 +885,27 @@ pub(super) async fn engine_provisioning(daemon: &Arc<InProcessDaemon>) -> flotil
 /// Designates the daemon's fleet, under project `fleet`, unless a FleetDesignation is held.
 pub(super) async fn designate_fleet(daemon: &InProcessDaemon) {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
-    let backend = daemon.resource_backend();
-    let designations = backend.definitions::<FleetDesignation>(NAMESPACE);
-    if designations.get(FLEET_DESIGNATION_NAME).await.is_ok() {
+    let reads = daemon.resource_reads();
+    let designations = reads.keyed::<FleetDesignation>();
+    if designations.get(NAMESPACE, FLEET_DESIGNATION_NAME).await.is_ok() {
         return;
     }
-    let projects = backend.definitions::<Project>(NAMESPACE);
-    if projects.get("fleet").await.is_err() {
+    let projects = reads.keyed::<Project>();
+    if projects.get(NAMESPACE, "fleet").await.is_err() {
         projects
-            .create(&InputMeta::builder().name("fleet".into()).build(), &ProjectSpec::builder().display_name("Fleet".into()).build())
+            .create(
+                NAMESPACE,
+                &InputMeta::builder().name("fleet".into()).build(),
+                ProjectSpec::builder().display_name("Fleet".into()).build(),
+            )
             .await
             .expect("fleet project");
     }
     designations
         .create(
+            NAMESPACE,
             &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-            &FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("fleet designation");

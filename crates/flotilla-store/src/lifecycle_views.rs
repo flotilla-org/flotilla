@@ -491,14 +491,7 @@ fn object<R: Resource>(
     Record { name, home, version: 0, created_at, labels: BTreeMap::new(), annotations: BTreeMap::new(), spec, status }
 }
 
-impl crate::EnginePort for LifecycleViews {
-    fn install(self: Arc<Self>, backend: &crate::ResourceBackend) {
-        backend.install_engine_kind::<flotilla_resources::Clone>(self.clone());
-        backend.install_engine_kind::<Environment>(self.clone());
-        backend.install_engine_kind::<Checkout>(self.clone());
-        backend.install_engine_kind::<ImageBuild>(self);
-    }
-
+impl crate::ServesKinds for LifecycleViews {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![
             flotilla_resources::engine_records::KindPort::of::<flotilla_resources::Clone>(self.clone()),

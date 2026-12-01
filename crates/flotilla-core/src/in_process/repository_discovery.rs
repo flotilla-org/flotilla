@@ -7,8 +7,24 @@ use flotilla_vcs::{
     forge_credentials::{GitHttpCredential, GitHttpCredentials, GitHttpIdentity, GitHttpRefusal},
     providers::detection::remote_assertion,
 };
+/// What a repository's provider bag reads: the declared forges, and the credential the daemon
+/// signs in to a Forgejo forge with.
+#[derive(Clone)]
+pub struct ProviderBagReads {
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub credentials: Arc<dyn KindKeyed<CredentialSpec>>,
+}
+
+impl ProviderBagReads {
+    pub fn of(reads: &flotilla_read_surface::ResourceReads) -> Self {
+        Self { forges: reads.listed::<Forge>(), credentials: reads.keyed::<CredentialSpec>() }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn discover_repository_change_request_with(
     forge_reads: &ForgeReads,
+    bag_reads: &ProviderBagReads,
     config: &ConfigStore,
     discovery: &DiscoveryRuntime,
     environment_manager: &EnvironmentManager,
@@ -17,8 +33,7 @@ pub(super) async fn discover_repository_change_request_with(
     repository: &RepositorySpec,
 ) -> Result<Arc<dyn ChangeRequestTracker>, String> {
     let identity = repository.forge().ok_or("no forge identity")?;
-    let bag =
-        repository_provider_bag(&forge_reads.backend, config, environment_manager, local_environment_id, namespace, repository).await?;
+    let bag = repository_provider_bag(bag_reads, config, environment_manager, local_environment_id, namespace, repository).await?;
     discovery.observation_credentials.require_for_bag(discovery.runner.as_ref(), &bag).await?;
     let probe_root = ExecutionEnvironmentPath::new(config.base_path().as_ref());
     let mut unmet = Vec::new();
@@ -42,7 +57,7 @@ pub(super) async fn discover_repository_change_request_with(
 }
 
 pub(super) async fn repository_provider_bag(
-    resource_backend: &ResourceBackend,
+    reads: &ProviderBagReads,
     config: &ConfigStore,
     environment_manager: &EnvironmentManager,
     local_environment_id: &EnvironmentId,
@@ -72,16 +87,10 @@ pub(super) async fn repository_provider_bag(
     };
     let remote = format!("{}/{}", identity.service_url.trim_end_matches('/'), identity.repository);
     let forge = match repository.identity() {
-        RepositoryIdentity::Forge { forge_ref, .. } => Some(
-            resource_backend
-                .including_replicas::<Forge>(namespace)
-                .get(forge_ref)
-                .await
-                .map_err(|error| format!("Forge {forge_ref}: {error}"))?
-                .object
-                .spec,
-        ),
-        _ => forge_for_remote(resource_backend, namespace, &remote).await?,
+        RepositoryIdentity::Forge { forge_ref, .. } => {
+            Some(reads.forges.get_read(namespace, forge_ref).await.map_err(|error| format!("Forge {forge_ref}: {error}"))?.object.spec)
+        }
+        _ => forge_for_remote(&*reads.forges, namespace, &remote).await?,
     };
     let remote_assertion = remote_assertion(&remote, "origin").ok_or_else(|| format!("invalid repository remote {remote}"))?;
     let mut bag = host_bag.with(remote_assertion);
@@ -97,7 +106,7 @@ pub(super) async fn repository_provider_bag(
     if let Some(forge) = &forge {
         // Read current intent on each request: provider leases compare the
         // resolved bag so a changed identity cannot reuse a stale credential.
-        if let Some(identity) = daemon_forgejo_identity(resource_backend, &daemon, namespace, forge).await? {
+        if let Some(identity) = daemon_forgejo_identity(&*reads.credentials, &daemon, namespace, forge).await? {
             bag = bag.with(EnvironmentAssertion::auth_file(FORGEJO_AUTH_PROVIDER, &identity.token_file));
         }
     }
@@ -107,7 +116,7 @@ pub(super) async fn repository_provider_bag(
 /// The daemon's own identity on a Forgejo `forge`: the file-sourced credential `[credentials.forgejo]`
 /// maps the forge to. GitHub forges and unmapped Forgejo forges have none.
 async fn daemon_forgejo_identity(
-    resource_backend: &ResourceBackend,
+    credentials: &dyn KindKeyed<CredentialSpec>,
     daemon: &flotilla_config::DaemonConfig,
     namespace: &str,
     forge: &flotilla_resources::ForgeSpec,
@@ -118,11 +127,7 @@ async fn daemon_forgejo_identity(
     let Some(name) = daemon.credentials.forgejo.get(&forge.forge_id) else {
         return Ok(None);
     };
-    let credential = resource_backend
-        .definitions::<CredentialSpec>(namespace)
-        .get(name)
-        .await
-        .map_err(|error| format!("daemon Forgejo credential {name}: {error}"))?;
+    let credential = credentials.get(namespace, name).await.map_err(|error| format!("daemon Forgejo credential {name}: {error}"))?;
     match (&credential.spec.consumer, &credential.spec.source) {
         (CredentialConsumer::Forgejo { forge_ref, username }, CredentialSource::File { path }) if forge_ref == &forge.forge_id => {
             Ok(Some(GitHttpCredential { url: forge.https_url.clone(), username: username.clone(), token_file: path.clone() }))
@@ -135,7 +140,7 @@ async fn daemon_forgejo_identity(
 /// invocation of the local environment's checkout providers carries. A mapping whose Forge is
 /// not declared yet contributes nothing; host health reports it.
 pub(super) struct DaemonForgeCredentials {
-    pub(super) resource_backend: ResourceBackend,
+    pub(super) reads: ProviderBagReads,
     pub(super) config: Arc<ConfigStore>,
     pub(super) provisioning_namespace: Arc<std::sync::RwLock<String>>,
 }
@@ -150,14 +155,14 @@ impl GitHttpCredentials for DaemonForgeCredentials {
         let namespace = self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone();
         let mut identities = Vec::new();
         for forge_id in daemon.credentials.forgejo.keys() {
-            let forge = match self.resource_backend.including_replicas::<Forge>(&namespace).get(forge_id).await {
+            let forge = match self.reads.forges.get_read(&namespace, forge_id).await {
                 Ok(forge) => forge.object.spec,
                 Err(ResourceError::NotFound { .. }) => continue,
                 Err(error) => return Err(format!("Forge {forge_id}: {error}")),
             };
             // A bad mapping fails only its own forge's Git, with the reason; it never runs without
             // the identity it is mapped to. Git elsewhere goes on.
-            match daemon_forgejo_identity(&self.resource_backend, &daemon, &namespace, &forge).await {
+            match daemon_forgejo_identity(&*self.reads.credentials, &daemon, &namespace, &forge).await {
                 Ok(identity) => identities.extend(identity.map(GitHttpIdentity::Usable)),
                 Err(error) => {
                     let reason = format!("forge {forge_id}: {error}");

@@ -339,13 +339,13 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
     let config = Arc::new(ConfigStore::with_base(config_dir));
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
     let local_host_id = daemon.local_host_id().expect("local host ID").to_string();
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".to_string() },
                 source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -388,14 +388,21 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
-    register_ssh_host_resources(&backend, engine_environments(&daemon).reads.clone(), NAMESPACE, &local_host_id, &profile)
-        .await
-        .expect("register SSH host resources");
+    register_ssh_host_resources(
+        &*surface.keyed::<Host>(),
+        &*surface.keyed::<FulfilmentKind>(),
+        engine_environments(&daemon).reads.clone(),
+        NAMESPACE,
+        &local_host_id,
+        &profile,
+    )
+    .await
+    .expect("register SSH host resources");
     let source = LocalSkillSource::new(temp.path(), "research");
     let skills = if skills { vec![source.selected.clone()] } else { Vec::new() };
     let (convoy, launch) = freeze_crew(&daemon, "demo", "coder", adapter, skills).await;
     let credential_store = Arc::new(CredentialStore::new(
-        backend,
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_CLAUDE_TOKEN", "oauth-secret-material")])),
         bag,
@@ -511,7 +518,7 @@ impl SshHostRuntime {
     /// What `convoy explain` shows the access layer delivered for the convoy.
     async fn deliveries(&self) -> Vec<flotilla_protocol::ExplainedAccessDelivery> {
         flotilla_projections::read_projections::access_delivery_evidence(
-            &self.daemon.resource_backend(),
+            &*self.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>(),
             self.daemon.lifecycle_reads().as_ref(),
             NAMESPACE,
             &self.convoy,
@@ -1074,13 +1081,13 @@ async fn bound_ssh_host_crew_with(
         "claude-code",
     )
     .await;
-    let backend = runtime.daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = runtime.daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("claude-box-a"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "box-a@example.com".to_string() },
                 source: CredentialSource::File { path: token.display().to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -1156,7 +1163,7 @@ fn rewrite(
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
 async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
-    let view = daemon.resource_backend().using::<Convoy>(NAMESPACE).get(convoy).await.expect("convoy");
+    let view = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, convoy).await.expect("convoy");
     let engine = daemon.convoy_engine_path();
     engine.abandon(&view, "operator", "ended").await.expect("convoy ended");
 }
@@ -1430,12 +1437,12 @@ async fn failed_delivery_waits_for_its_retry_and_is_cleared_once_delivered() {
     assert_eq!(retry(runtime.deliveries().await), Some(failed), "no attempt before the retry is due");
 
     // Time passes: the recorded retry falls due.
-    let records = runtime.daemon.resource_backend().using::<flotilla_resources::AccessDelivery>(NAMESPACE);
-    let [record] = records.list().await.expect("records").items.try_into().expect("one record");
+    let records = runtime.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>();
+    let [record] = records.local(NAMESPACE).await.expect("records").try_into().expect("one record");
     let mut due = record.spec.clone();
     due.retry.as_mut().expect("retry").next_at = flotilla_schema::Timestamp::from_datetime(&chrono::DateTime::UNIX_EPOCH);
     let meta = InputMeta::builder().name(record.metadata.name.clone()).labels(record.metadata.labels.clone()).build();
-    records.update(&meta, &record.metadata.resource_version, &due).await.expect("retry due");
+    records.update(NAMESPACE, &meta, &record.metadata.resource_version, due).await.expect("retry due");
     runtime.launch().await.expect("delivered once due");
     assert_eq!(retry(runtime.deliveries().await), None);
 }
@@ -1623,12 +1630,12 @@ async fn a_failed_login_push_is_explained_and_retried() {
 
     // The disk recovers and the recorded retry falls due.
     host.refused.lock().expect("refused").clear();
-    let records = runtime.daemon.resource_backend().using::<flotilla_resources::AccessDelivery>(NAMESPACE);
-    let [record] = records.list().await.expect("records").items.try_into().expect("one record");
+    let records = runtime.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>();
+    let [record] = records.local(NAMESPACE).await.expect("records").try_into().expect("one record");
     let mut due = record.spec.clone();
     due.retry.as_mut().expect("retry").next_at = flotilla_schema::Timestamp::from_datetime(&chrono::DateTime::UNIX_EPOCH);
     let meta = InputMeta::builder().name(record.metadata.name.clone()).labels(record.metadata.labels.clone()).build();
-    records.update(&meta, &record.metadata.resource_version, &due).await.expect("retry due");
+    records.update(NAMESPACE, &meta, &record.metadata.resource_version, due).await.expect("retry due");
     assert_eq!(redeliver(false).await.expect("redelivery pass"), None);
     assert_holds_central_copy(&host, &home, "access-two");
     assert_eq!(retry(runtime.deliveries().await), None);
@@ -1653,14 +1660,14 @@ async fn an_exhausted_login_push_waits_for_the_next_rotation() {
     redeliver(true).await.expect("redelivery pass");
 
     // The tenth failure, long due.
-    let records = runtime.daemon.resource_backend().using::<flotilla_resources::AccessDelivery>(NAMESPACE);
-    let [record] = records.list().await.expect("records").items.try_into().expect("one record");
+    let records = runtime.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>();
+    let [record] = records.local(NAMESPACE).await.expect("records").try_into().expect("one record");
     let mut exhausted = record.spec.clone();
     let retry = exhausted.retry.as_mut().expect("retry");
     retry.attempts = 10;
     retry.next_at = flotilla_schema::Timestamp::from_datetime(&chrono::DateTime::UNIX_EPOCH);
     let meta = InputMeta::builder().name(record.metadata.name.clone()).labels(record.metadata.labels.clone()).build();
-    records.update(&meta, &record.metadata.resource_version, &exhausted).await.expect("exhausted");
+    records.update(NAMESPACE, &meta, &record.metadata.resource_version, exhausted).await.expect("exhausted");
 
     assert_eq!(redeliver(false).await.expect("redelivery pass"), None, "nothing to wait for");
     assert_eq!(attempts().await, Some(10), "no attempt without a rotation");

@@ -54,7 +54,7 @@ pub(super) async fn docker_vessel_hooks(
     session_name: &str,
 ) -> Option<crate::server::HookLaunch> {
     let endpoint = state.hook_endpoint.as_ref()?;
-    let backend = state.daemon.resource_backend();
+    let sessions = state.daemon.resource_reads().keyed::<flotilla_resources::TerminalSession>();
     match state.environment(env_ref).await {
         Ok(Some(environment)) if environment.spec.docker.is_some() => {}
         Ok(_) => return None,
@@ -71,7 +71,7 @@ pub(super) async fn docker_vessel_hooks(
         warn!(environment = %env_ref, session = %session_name, %error, "no daemon forward in the vessel; Claude Code keeps command hooks");
         return None;
     }
-    endpoint.vessel_claude_code_launch(&format!("http://{CONTAINED_DAEMON_FORWARD_TCP}"), &backend, namespace, session_name).await
+    endpoint.vessel_claude_code_launch(&format!("http://{CONTAINED_DAEMON_FORWARD_TCP}"), &*sessions, namespace, session_name).await
 }
 
 pub(super) struct DockerControllerRuntime {
@@ -118,9 +118,9 @@ pub(super) async fn composed_image_pull_auth(
     let Some((repository, _)) = image.split_once('@') else { return Ok(None) };
     let fleet = match state
         .daemon
-        .resource_backend()
-        .definitions::<flotilla_resources::FleetDesignation>(&state.namespace)
-        .get(flotilla_resources::FLEET_DESIGNATION_NAME)
+        .resource_reads()
+        .keyed::<flotilla_resources::FleetDesignation>()
+        .get(&state.namespace, flotilla_resources::FLEET_DESIGNATION_NAME)
         .await
     {
         Ok(fleet) => fleet,
@@ -641,7 +641,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
             forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), environment_ref).await;
         if let Some(registry) = self.state.agent_material.as_deref() {
             let namespace = self.state.daemon.provisioning_namespace().await;
-            let backend = self.state.daemon.resource_backend();
+            let vessels = self.state.daemon.resource_reads().keyed::<Vessel>();
             // Forced deletion may already have removed the resource owners.
             // Admission names environments env-convoy-<32 hex UUID>-<vessel>.
             let mut convoy_ref = environment_ref
@@ -657,7 +657,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
             // the later-resolved convoy. Preserve the logs and continue cleanup.
             // The environment's holder is its vessel, whose convoy archives it.
             if let Some(vessel) = environment.as_ref().and_then(|environment| environment.vessel.as_ref()) {
-                match backend.using::<Vessel>(&namespace).get(vessel).await {
+                match vessels.get(&namespace, vessel).await {
                     Ok(vessel) => convoy_ref = vessel.spec.convoy_ref,
                     Err(ResourceError::NotFound { .. }) => {}
                     Err(error) => cleanup_errors.push(error.to_string()),

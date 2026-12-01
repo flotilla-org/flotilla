@@ -14,7 +14,10 @@ use flotilla_resources::{
     ImageLayer, ImageRequest, ImageSelection, ResolvedImage, ResourceError, ResourceObject, ResourceProvenance, VesselRequirement,
     FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    StoreQuery,
+};
 
 /// Builds on hosts that predate `image_build_capacity` reserve this much.
 const DEFAULT_BUILD_RESERVATION: ImageBuildReservation = ImageBuildReservation { cpu: 1, disk_bytes: 1024 * 1024 * 1024 };
@@ -56,15 +59,17 @@ pub fn vessel_image_request(
 /// Admission ([`read_image_catalogue`]) and `flotilla image check` both read
 /// the catalogue through this function, so a check of the default branch
 /// reproduces admission's identity.
-pub async fn declared_image_layers(backend: &ResourceBackend, namespace: &str) -> Result<Vec<ResourceObject<ImageLayer>>, String> {
-    Ok(backend
-        .query_declared::<ImageLayer>(
+pub async fn declared_image_layers(
+    layers: &dyn KindListed<ImageLayer>,
+    namespace: &str,
+) -> Result<Vec<ResourceObject<ImageLayer>>, String> {
+    Ok(layers
+        .query(
             namespace,
             &StoreQuery { include_replicas: true, suppress_self_origin: false, merged_definitions: true, ..Default::default() },
         )
         .await
         .map_err(|error| error.to_string())?
-        .items
         .into_iter()
         .map(|source| source.object)
         .filter(|layer| {
@@ -75,14 +80,14 @@ pub async fn declared_image_layers(backend: &ResourceBackend, namespace: &str) -
 
 /// Every current layer definition visible to this namespace, replicas
 /// included (see [`declared_image_layers`]).
-pub async fn read_image_catalogue(backend: &ResourceBackend, namespace: &str) -> Result<ImageCatalogue, String> {
-    Ok(ImageCatalogue::from_specs(declared_image_layers(backend, namespace).await?.iter().map(|layer| &layer.spec)))
+pub async fn read_image_catalogue(layers: &dyn KindListed<ImageLayer>, namespace: &str) -> Result<ImageCatalogue, String> {
+    Ok(ImageCatalogue::from_specs(declared_image_layers(layers, namespace).await?.iter().map(|layer| &layer.spec)))
 }
 
 /// One record per host name, preferring the authoritative local copy.
-async fn hosts(backend: &ResourceBackend, namespace: &str) -> Result<Vec<ResourceObject<Host>>, String> {
+async fn host_records(hosts: &dyn KindListed<Host>, namespace: &str) -> Result<Vec<ResourceObject<Host>>, String> {
     let mut resolved = BTreeMap::<String, (bool, ResourceObject<Host>)>::new();
-    for source in backend.including_replicas::<Host>(namespace).list().await.map_err(|error| error.to_string())?.items {
+    for source in hosts.listed(namespace).await.map_err(|error| error.to_string())? {
         let local = matches!(source.provenance, ResourceProvenance::Local);
         let name = source.object.metadata.name.clone();
         if resolved.get(&name).is_none_or(|(existing_local, _)| local && !existing_local) {
@@ -109,10 +114,10 @@ pub fn expected_build_name(
 
 /// The fleet image cache, if declared.
 pub async fn fleet_image_cache(
-    backend: &ResourceBackend,
+    designations: &dyn KindKeyed<FleetDesignation>,
     namespace: &str,
 ) -> Result<Option<flotilla_resources::ImageCacheBinding>, String> {
-    match backend.definitions::<FleetDesignation>(namespace).get(FLEET_DESIGNATION_NAME).await {
+    match designations.get(namespace, FLEET_DESIGNATION_NAME).await {
         Ok(fleet) => Ok(fleet.spec.image_cache),
         Err(ResourceError::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.to_string()),
@@ -206,27 +211,29 @@ pub struct PlannedImageBuild {
 
 /// Plan, without writing, the image build for `resolved` on the placement host's architecture.
 pub async fn plan_image_build(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<Host>,
+    designations: &dyn KindKeyed<FleetDesignation>,
     namespace: &str,
     resolved: &ResolvedImage,
     placement_host: &str,
 ) -> Result<PlannedImageBuild, String> {
-    plan_image_build_for(backend, namespace, resolved, placement_host, None).await
+    plan_image_build_for(hosts, designations, namespace, resolved, placement_host, None).await
 }
 
 /// [`plan_image_build`] for an explicit architecture (`flotilla image check
 /// --arch`). Another architecture than the placement host's needs the fleet
 /// image cache: local delivery builds on, and for, the placement host.
 pub async fn plan_image_build_for(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<Host>,
+    designations: &dyn KindKeyed<FleetDesignation>,
     namespace: &str,
     resolved: &ResolvedImage,
     placement_host: &str,
     architecture: Option<&str>,
 ) -> Result<PlannedImageBuild, String> {
-    let hosts = hosts(backend, namespace).await?;
+    let hosts = host_records(hosts, namespace).await?;
     let (placement, placement_architecture) = placement_architecture(&hosts, placement_host)?;
-    let image_cache = fleet_image_cache(backend, namespace).await?;
+    let image_cache = fleet_image_cache(designations, namespace).await?;
     let architecture = match architecture.map(canonical_image_architecture) {
         Some(requested) if requested != placement_architecture && image_cache.is_none() => {
             return Err(format!(
@@ -244,14 +251,15 @@ pub async fn plan_image_build_for(
 /// Plan, without writing, a cloud vessel's image build: built for the cloud platform and pushed
 /// to the fleet image cache, the only place a cloud provider reads it from.
 pub async fn plan_cloud_image_build(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<Host>,
+    designations: &dyn KindKeyed<FleetDesignation>,
     namespace: &str,
     resolved: &ResolvedImage,
 ) -> Result<PlannedImageBuild, String> {
-    let cache = fleet_image_cache(backend, namespace).await?.ok_or(CLOUD_IMAGE_CACHE_MISSING)?;
+    let cache = fleet_image_cache(designations, namespace).await?.ok_or(CLOUD_IMAGE_CACHE_MISSING)?;
     let architecture = flotilla_resources::realisation_settings::CLOUD_SANDBOX_ARCHITECTURE;
     let name = expected_build_name(&resolved.identity, architecture, Some(&cache), "");
-    let hosts = hosts(backend, namespace).await?;
+    let hosts = host_records(hosts, namespace).await?;
     planned_build(resolved, name, architecture, registry_builder(&hosts, architecture, &cache)?)
 }
 
@@ -375,7 +383,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn layer_stored_by_two_homes_reads_once() {
         use flotilla_resources::{ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier, InputMeta};
-        let backend = flotilla_provisioning_testkit::EngineBackend::open("kiwi");
+        let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi");
         let layer = ImageLayerSpec::builder()
             .name("wheelhouse".into())
             .version("1.1.0".into())
@@ -388,18 +396,18 @@ mod tests {
             .build();
         let name = layer.resource_name();
         let spec = ImageLayerResourceSpec::from(layer);
-        backend
-            .definitions::<ImageLayer>("flotilla")
-            .apply(&InputMeta::builder().name(name.clone()).build(), &spec)
+        engine
+            .keyed::<ImageLayer>()
+            .create("flotilla", &InputMeta::builder().name(name.clone()).build(), spec.clone())
             .await
             .expect("kiwi's copy");
-        let feta = backend.other_home("feta");
+        let feta = engine.other_home("feta");
         feta.definition::<ImageLayer>(&name, &spec).await;
-        backend.receive(&feta);
+        engine.receive(&feta);
 
-        let layers = declared_image_layers(&backend, "flotilla").await.expect("layers");
+        let layers = declared_image_layers(&*engine.listed(), "flotilla").await.expect("layers");
         assert_eq!(layers.iter().filter(|layer| layer.metadata.name == name).count(), 1, "one definition per name");
-        let catalogue = read_image_catalogue(&backend, "flotilla").await.expect("catalogue");
+        let catalogue = read_image_catalogue(&*engine.listed(), "flotilla").await.expect("catalogue");
         assert_eq!(catalogue.layers().iter().filter(|layer| layer.name == "wheelhouse").count(), 1);
         let clashes = catalogue.effective("wheelhouse").check().err().unwrap_or_default();
         assert!(

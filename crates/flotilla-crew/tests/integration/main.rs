@@ -5,7 +5,6 @@ mod common;
 mod convoy_engine_path;
 mod convoy_reconcile;
 mod environment_vessels;
-mod liveness_contract;
 mod message_reads;
 mod read_costs;
 mod review_bundle;

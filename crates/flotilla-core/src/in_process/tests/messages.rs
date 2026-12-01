@@ -1,4 +1,3 @@
-use flotilla_store_memory::engine_home_backend;
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
@@ -22,17 +21,16 @@ async fn resource_message_mutations_use_durable_inbox_admission() {
     use flotilla_state_machines::machines::message::{DropReason, MessageState};
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    designate_fleet(&backend).await;
+    let resources = daemon.resource_reads();
+    designate_fleet(&resources).await;
     let primitives = install_engine_messages(&daemon);
     let mut document = serde_json::json!({
         "apiVersion": "flotilla.work/v1", "kind": "Message", "metadata": {"name": "first"},
@@ -58,16 +56,15 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
     use crate::command_target::TargetHost;
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("sender"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let remote = flotilla_engine_convoys_testkit::EngineHome::open("receiver");
     let launch = remote
@@ -87,7 +84,7 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
     };
     let target = daemon.resolve_command_target(&action, Some(&NodeId::new("unrelated"))).await.expect("route");
     assert_eq!(target.host, TargetHost::Node(NodeId::new("receiver")));
-    assert!(backend.using::<flotilla_resources::Message>("flotilla").list().await.expect("sender messages").items.is_empty());
+    assert!(resources.listed::<flotilla_resources::Message>().local("flotilla").await.expect("sender messages").is_empty());
 }
 
 // Resource admission answers with the intent it admitted, and returns the canonical
@@ -96,21 +93,20 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
 async fn message_admission_exposes_canonical_suppression() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let mut document = serde_json::json!({
         "apiVersion":"flotilla.work/v1", "kind":"Message", "metadata":{"name":"first"},
         "spec":{"sender":"project:flotilla/convoy:convoy/role:reviewer","inbox":"project:flotilla/convoy:convoy/role:coder","relation":"peer","body":"reply please","expectation":{"kind":"reply"},"references":[{"address":"forge:github/repo:owner%2Frepo/cr:1","revision":"head","subject":true}]}
     });
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     let primitives = install_engine_messages(&daemon);
     let first = daemon.apply_intent_document("flotilla", document.clone()).await.unwrap();
     assert_eq!(first.value.pointer("/spec/inbox").and_then(serde_json::Value::as_str), Some("project:flotilla/convoy:convoy/role:coder"));
@@ -136,16 +132,15 @@ async fn message_admission_exposes_canonical_suppression() {
 async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let document =
         |inbox: &str| serde_json::json!({"spec":{"sender":"project:flotilla/role:checks","inbox":inbox,"relation":"system","body":"wake"}});
@@ -159,11 +154,12 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
         .await
         .unwrap_err()
         .contains("no admitted convoy"));
-    let declarations = backend.using::<flotilla_resources::ConvoyEnsure>("flotilla");
+    let declarations = resources.listed::<flotilla_resources::ConvoyEnsure>();
     declarations
         .create(
+            "flotilla",
             &test_meta("waiting-governor"),
-            &flotilla_resources::ConvoyEnsureSpec::builder()
+            flotilla_resources::ConvoyEnsureSpec::builder()
                 .project_ref("flotilla".into())
                 .role("governor".into())
                 .repositories(Vec::new())
@@ -202,13 +198,13 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
         flotilla_resources::MessageRelation::System,
         "request",
     );
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     install_engine_messages(&daemon).admit("system-request", &original).await.expect("original system request");
     let reply = serde_json::json!({"spec":{"sender":"project:flotilla/convoy:c/role:coder","inbox":"fleet:lab/role:turn-rules","relation":"peer","body":"answer","in_reply_to":"system-request"}});
     assert_eq!(daemon.message_creation_origin("flotilla", &reply).await.expect("system reply home"), Some(daemon.node_id().clone()));
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let finished = super::support::admit(&daemon, "finished", spec.clone(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
-    let convoy = backend.using::<ResourceConvoy>("flotilla").get(&finished).await.unwrap();
+    let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &finished).await.unwrap();
     flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &convoy).await;
     assert!(daemon.message_creation_origin("flotilla", &document(&coder_inbox(&finished))).await.unwrap_err().contains("terminal convoy"));
     // Its next launch is live, and crews no coder.
@@ -222,18 +218,17 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
 async fn explaining_a_standing_launch_lists_its_crews_messages() {
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"standing-explain-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     let snapshot = flotilla_engine_convoys_testkit::single_agent("coder").workflow_snapshot.expect("workflow");
     let launch = super::support::admit_standing(&daemon, "flotilla", "guide", snapshot).await;
     assert!(flotilla_resources::convoy::engine::split_launch(&launch).is_some(), "{launch} is a numbered launch");
@@ -251,18 +246,17 @@ async fn a_finite_launchs_seat_is_spelled_without_a_label_search() {
     use flotilla_store::load_metrics::measure;
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"finite-seat-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     super::test_engine(&daemon);
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let launch = super::support::admit(&daemon, "finite", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
     let seat = flotilla_resources::crew_role_address("flotilla", &launch, "work", "coder");
@@ -278,7 +272,7 @@ async fn a_finite_launchs_seat_is_spelled_without_a_label_search() {
 // #3045: sending a message is an interactive request: routing it to the
 // receiver's home and admitting it at that home read the same objects however
 // many unrelated convoys, holders and messages share the namespace. Daemon
-// background tasks share the counted backend, so only the request's own task
+// background tasks share the counted store, so only the request's own task
 // is measured. Routing reads an admitted message by its inbox and name, never
 // the Message table.
 #[tokio::test(start_paused = true)]
@@ -288,18 +282,17 @@ async fn message_send_reads_ignore_unrelated_history() {
     async fn send_reads(unrelated: usize) -> (ReadCounts, ReadCounts) {
         let temp = tempfile::tempdir().expect("config directory");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-budget-test\"\n").expect("machine identity");
-        let backend = engine_home_backend();
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             HostName::new("local"),
-            backend.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
+        let resources = daemon.resource_reads();
         super::test_engine(&daemon);
-        designate_fleet(&backend).await;
+        designate_fleet(&resources).await;
         let primitives = install_engine_messages(&daemon);
         let mut receiver = String::new();
         for index in 0..=unrelated {
@@ -347,18 +340,17 @@ async fn a_persons_message_traces_its_principal_and_records_its_role() {
     let _subscriber = tracing::dispatcher::set_default(&logging);
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"principal-trace-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     // With no project in the message's context, a person sends as the fleet's operator role.
     for (name, principal, traced) in [("from-nobody", "implicit", "none named"), ("from-alice", "alice", "alice")] {
         let mut intent = flotilla_engine_messages_testkit::intent(
@@ -384,22 +376,25 @@ async fn a_declared_principal_reads_back_under_its_own_name() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"declared-principal-test\"\n").expect("daemon config");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
-    designate_fleet(&backend).await;
+    designate_fleet(&resources).await;
     let owner = RoleDefinition { principal: Some("principal:alice".into()), ..Default::default() };
     let charter =
         ProjectSpec::builder().display_name("Flotilla".into()).role_definitions(BTreeMap::from([("owner".into(), owner)])).build();
-    backend.definitions::<Project>("flotilla").apply(&test_meta("flotilla"), &charter).await.expect("project");
+    resources
+        .keyed::<Project>()
+        .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&test_meta("flotilla")), charter)
+        .await
+        .expect("project");
     // Alice holds the owner role the charter declares for her in the receiver's project.
     let mut intent =
         flotilla_engine_messages_testkit::intent("project:flotilla/role:owner", "flotilla/gui-approver", MessageRelation::Peer, "approved");
@@ -424,31 +419,30 @@ async fn stored_sender(primitives: &flotilla_engine_messages::MessagePrimitives,
 }
 
 // A gate on the engine path reads this home's observed issue as fresh: its values are confirmed
-// when read, so the condition holds. It judges freshness by the issue observer's window, as the
-// old store's gates did.
+// when read, so the condition holds. It judges freshness by the issue observer's window.
 #[tokio::test(start_paused = true)]
 async fn engine_conditions_read_this_homes_observations_as_fresh() {
     use flotilla_resources::{Issue, IssueSpec, IssueStatus, Observation, ObservedIssueState, ThreeValue};
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"condition-test\"\n").expect("machine identity");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
     let address = flotilla_resources::address::stored_issue_address("github.com", "team/repo", 1, &[]).expect("issue address");
     let name = flotilla_resources::address::record_name(&address).expect("record name");
-    let issues = backend.using::<Issue>("flotilla");
+    let issues = resources.listed::<Issue>();
     let issue = issues
         .create(
+            "flotilla",
             &test_meta(&name),
-            &IssueSpec::builder()
+            IssueSpec::builder()
                 .service("github.com".into())
                 .scope("team/repo".into())
                 .number(1)
@@ -467,7 +461,7 @@ async fn engine_conditions_read_this_homes_observations_as_fresh() {
         labels: Observation::known(Vec::new(), observed),
         updated_at: Observation::known(observed, observed),
     };
-    issues.update_status(&name, &issue.metadata.resource_version, &status).await.expect("observed");
+    issues.set_status("flotilla", &name, &issue.metadata.resource_version, &status).await.expect("observed");
     assert_eq!(primitives.conditions().value("flotilla", &condition).await.expect("value"), ThreeValue::True);
     assert_eq!(primitives.observation_staleness(), daemon.crew.message_observation_staleness(), "the observers' windows");
 }

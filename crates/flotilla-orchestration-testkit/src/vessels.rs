@@ -5,11 +5,9 @@ use std::sync::Arc;
 
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning};
 use flotilla_provisioning::engine::{controller::Controller, vessel_actuator::VesselActuator, Lifecycles};
-use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::{account_access::AccountRecords, lifecycle_reads::LifecycleReads};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::vessel::VesselKind;
-use flotilla_store::ResourceBackend;
-use flotilla_store_testkit::OldStoreAccounts;
 use tokio::task::JoinHandle;
 
 /// The tasks running this home's vessels, stopped when dropped.
@@ -31,10 +29,10 @@ impl Drop for RunningVessels {
 }
 
 /// Runs the vessels of `lifecycles`, on `service`'s store, with `planning`: their controller, its
-/// rechecks from the vessels' convoys, their crews' bindings and briefs over `backend` in
+/// rechecks from the vessels' convoys, their crews' accounts read through `accounts` in
 /// `namespace`.
 pub fn run_vessels(
-    backend: &ResourceBackend,
+    accounts: Arc<dyn AccountRecords>,
     namespace: &str,
     planning: VesselPlanning,
     lifecycles: Arc<dyn Lifecycles<VesselKind>>,
@@ -43,7 +41,7 @@ pub fn run_vessels(
 ) -> RunningVessels {
     let planning = Arc::new(planning);
     let artifacts = Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(&service)));
-    let wake = ConvoyVesselWake::new(namespace, reads, artifacts, Arc::new(OldStoreAccounts::new(backend.clone())));
+    let wake = ConvoyVesselWake::new(namespace, reads, artifacts, accounts);
     let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
     let controller = Controller::start(
         lifecycles,

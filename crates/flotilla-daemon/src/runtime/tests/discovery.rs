@@ -99,14 +99,14 @@ async fn bad_ssh_host_does_not_block_daemon_startup_or_other_hosts() {
     .await
     .expect("bad SSH preflight must not abort daemon startup");
 
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    let local = hosts.get(&local_id).await.expect("local host remains registered");
+    let hosts = daemon.resource_reads().listed::<Host>();
+    let local = hosts.get(NAMESPACE, &local_id).await.expect("local host remains registered");
     assert!(local.spec.connection.is_daemon(), "colliding SSH host must not overwrite the daemon Host");
     assert!(local.status.expect("local heartbeat").ready);
-    assert!(hosts.get("bad-ssh-host").await.is_err(), "host without a persistent terminal pool must be skipped");
-    let good = hosts.get("good-ssh-host").await.expect("other SSH host remains registered");
+    assert!(hosts.get(NAMESPACE, "bad-ssh-host").await.is_err(), "host without a persistent terminal pool must be skipped");
+    let good = hosts.get(NAMESPACE, "good-ssh-host").await.expect("other SSH host remains registered");
     assert!(good.status.expect("other SSH observation").ready);
-    assert!(daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE).get("host-direct-good-ssh-host").await.is_ok());
+    assert!(daemon.resource_reads().keyed::<FulfilmentKind>().get(NAMESPACE, "host-direct-good-ssh-host").await.is_ok());
 
     runtime.shutdown().await;
 }
@@ -179,7 +179,8 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
-        &daemon.resource_backend(),
+        &*daemon.resource_reads().keyed::<Host>(),
+        &*daemon.resource_reads().keyed::<FulfilmentKind>(),
         engine_environments(&daemon).reads.clone(),
         NAMESPACE,
         &local_host_id,
@@ -196,7 +197,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     std::fs::write(claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"expiresAt":1756000000000}}"#)
         .expect("write remote credential metadata");
     apply_ssh_host_observation(&daemon, NAMESPACE, &profile, None, None).await.expect("publish SSH observation");
-    let host = daemon.resource_backend().using::<Host>(NAMESPACE).get(host_id).await.expect("SSH Host");
+    let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, host_id).await.expect("SSH Host");
     // #3793: the owning daemon declares the configured cap. Free slots are a judgement on the
     // engine, counted afresh by admission, so the Host carries none (`host_import.rs`).
     assert_eq!(host.spec.max_vessels, Some(2));
@@ -204,23 +205,23 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     assert!(status.fulfilment_facts.contains_key("host-direct-ssh-test-host"));
     assert!(status.ready);
     assert!(status.credential_expiry().expect("SSH credential expiry").contains_key(flotilla_resources::AMBIENT_CLAUDE_CREDENTIAL_SCOPE));
-    let kinds = daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    let kind = kinds.get("host-direct-ssh-test-host").await.expect("SSH kind");
+    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
+    let kind = kinds.get(NAMESPACE, "host-direct-ssh-test-host").await.expect("SSH kind");
     assert_eq!(kind.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some("seeding"));
     let mut changed = kind.spec.clone();
     changed.grants.insert(flotilla_resources::FulfilmentGrant::toolchain("rust".to_string()));
     kinds
-        .update(&InputMeta::from(&kind.metadata), &kind.metadata.resource_version, &changed)
+        .update(NAMESPACE, &InputMeta::from(&kind.metadata), &kind.metadata.resource_version, changed.clone())
         .await
         .expect("edit SSH kind while the daemon runs");
     apply_ssh_host_observation(&daemon, NAMESPACE, &profile, None, None).await.expect("refresh SSH observation");
-    let kind = kinds.get("host-direct-ssh-test-host").await.expect("refreshed SSH kind");
+    let kind = kinds.get(NAMESPACE, "host-direct-ssh-test-host").await.expect("refreshed SSH kind");
     assert_eq!(kind.spec, changed, "the operator's grant survives the SSH refresh");
     let mut unreachable = profile.clone();
     unreachable.runner = Arc::new(DiscoveryMockRunner::builder().on_run("rustc", &["--version"], Ok("rustc 9".into())).build());
     apply_ssh_host_observation(&daemon, NAMESPACE, &unreachable, None, None).await.expect("publish unreachable SSH observation");
     let unreachable_status =
-        daemon.resource_backend().using::<Host>(NAMESPACE).get(host_id).await.expect("SSH Host").status.expect("unreachable SSH status");
+        daemon.resource_reads().keyed::<Host>().get(NAMESPACE, host_id).await.expect("SSH Host").status.expect("unreachable SSH status");
     assert!(!unreachable_status.ready);
     assert!(unreachable_status.fulfilment_facts.is_empty(), "unreachable SSH host must not retain or probe facts");
     apply_ssh_host_observation(&daemon, NAMESPACE, &profile, None, None).await.expect("restore SSH observation");
@@ -305,7 +306,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     // #3804: a tool's identity label selects its vessel for launch, observation,
     // attach and teardown. Unlabelled or empty identities cannot use the host pool.
     let terminal = TerminalControllerRuntime { state: Arc::clone(&state) };
-    let sessions = daemon.resource_backend().using::<TerminalSession>(NAMESPACE);
+    let sessions = daemon.resource_reads().listed::<TerminalSession>();
     let identity = flotilla_resources::TerminalSessionIdentity::builder()
         .vessel_ref("ssh-crew-work".to_string())
         .convoy("ssh-crew".to_string())
@@ -325,7 +326,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     let mut request = session_request(&identity.name(), &spec);
     request.vessel = Some(identity.vessel_ref.clone());
     let launch = engine(&daemon).terminals.request(&request);
-    let session = sessions.get(&identity.name()).await.expect("tool session");
+    let session = sessions.get(NAMESPACE, &identity.name()).await.expect("tool session");
     for label in [None, Some("")] {
         let mut unowned = session.clone();
         unowned.metadata.labels.remove(flotilla_resources::VESSEL_REF_LABEL);

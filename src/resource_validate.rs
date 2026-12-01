@@ -834,7 +834,6 @@ fn validate_stored_record(item: &Value) -> Result<(), ResourceError> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use flotilla_store_memory::InMemoryBackend;
     // HTTP audit (#1512): inventory/resource validation speaks the owned daemon
     // API over a local Unix socket. The socket integration tests below exercise
     // its actual server; no external-service stand-in or recorded replay applies.
@@ -843,7 +842,7 @@ mod tests {
     use flotilla_config::ConfigStore;
     use flotilla_daemon::server::DaemonServer;
     use flotilla_discovery_testkit::fake_discovery;
-    use flotilla_resources::{ConvoySpec, ConvoyStatus, InputMeta, Project, ProjectSpec};
+    use flotilla_resources::{ConvoySpec, ConvoyStatus, InputMeta, ObjectMeta, Project, ProjectSpec, Resource, ResourceObject};
     use flotilla_store::validate_resource_document;
     use flotilla_test_support::TestSocketDir;
     use serde_json::Value;
@@ -852,6 +851,26 @@ mod tests {
         collect_files, inspect_validation_roots, ops_inventory_endpoint_absent, parse_documents, validate_daemon, validate_grant_documents,
         validate_path, validate_project_ops, VALIDATION_INSPECTION_HOST,
     };
+
+    /// Record `meta.name` in `namespace` as the daemon's resource API lists it.
+    fn object<T: Resource>(namespace: &str, meta: &InputMeta, spec: &T::Spec) -> ResourceObject<T> {
+        ResourceObject {
+            metadata: ObjectMeta {
+                name: meta.name.clone(),
+                namespace: namespace.to_owned(),
+                resource_version: "1".to_owned(),
+                labels: meta.labels.clone(),
+                annotations: meta.annotations.clone(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: Default::default(),
+                merge: None,
+            },
+            spec: spec.clone(),
+            status: T::initial_status(meta).expect("initial status"),
+        }
+    }
 
     // Owner ruling #2491: the actual offline manifest command catches the
     // mixed case across files, including a listed empty map, before admission.
@@ -997,21 +1016,17 @@ mod tests {
         };
         rigging_tls::install_default_provider();
         for legacy in [false, true] {
-            let backend = flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-            let record = backend
-                .using::<TerminalSession>("flotilla")
-                .create(
-                    &InputMeta::builder().name("queue".into()).build(),
-                    &TerminalSessionSpec::builder()
-                        .env_ref("env".into())
-                        .role("tool".into())
-                        .source(TerminalSessionSource::Tool { command: "true".into() })
-                        .cwd("/workspace".into())
-                        .pool("cleat".into())
-                        .build(),
-                )
-                .await
-                .unwrap();
+            let record = object::<TerminalSession>(
+                "flotilla",
+                &InputMeta::builder().name("queue".into()).build(),
+                &TerminalSessionSpec::builder()
+                    .env_ref("env".into())
+                    .role("tool".into())
+                    .source(TerminalSessionSource::Tool { command: "true".into() })
+                    .cwd("/workspace".into())
+                    .pool("cleat".into())
+                    .build(),
+            );
             let mut document = serde_json::to_value(record.to_k8s_object()).unwrap();
             document["status"] = serde_json::to_value(TerminalSessionStatus::default()).unwrap();
             let mut old = document.clone();
@@ -1069,23 +1084,15 @@ mod tests {
         };
         rigging_tls::install_default_provider();
         for mode in 0..6 {
-            let backend = flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-            let project = backend
-                .using::<Project>("flotilla")
-                .create(
-                    &InputMeta::builder().name("demo".into()).build(),
-                    &ProjectSpec::builder().display_name("Demo".into()).default_workflow_ref("orphan".into()).build(),
-                )
-                .await
-                .expect("project");
+            let project = object::<Project>(
+                "flotilla",
+                &InputMeta::builder().name("demo".into()).build(),
+                &ProjectSpec::builder().display_name("Demo".into()).default_workflow_ref("orphan".into()).build(),
+            );
             let project = serde_json::to_value(project.to_k8s_object()).expect("project document");
             let mut meta = InputMeta::builder().name("orphan".into()).build();
             meta.labels.insert(MANAGED_BY_LABEL.into(), "builtin".into());
-            let template = backend
-                .definitions::<WorkflowTemplate>("flotilla")
-                .apply(&meta, &WorkflowTemplateSpec::builder().build())
-                .await
-                .expect("template");
+            let template = object::<WorkflowTemplate>("flotilla", &meta, &WorkflowTemplateSpec::builder().build());
             let template = serde_json::to_value(template.to_k8s_object()).expect("template document");
             let socket_dir = TestSocketDir::new();
             let socket = socket_dir.socket_path("retirement.sock");
@@ -1200,21 +1207,21 @@ mod tests {
         let server = DaemonServer::new(vec![], config, fake_discovery(false), socket.clone(), Duration::from_secs(30))
             .await
             .expect("build in-process daemon server");
-        let other = flotilla_core::in_process::InProcessDaemon::new_with_resource_backend(
+        let other = flotilla_core::in_process::InProcessDaemon::new(
             vec![],
             Arc::new(ConfigStore::with_base(root.join("other"))),
             fake_discovery(false),
             flotilla_protocol::HostName::new("other"),
-            flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default()),
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         other
-            .resource_backend()
-            .using::<Project>("flotilla")
+            .resource_reads()
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("theirs".to_string()).build(),
-                &ProjectSpec::builder().display_name("Theirs".to_string()).default_workflow_ref("default".to_string()).build(),
+                ProjectSpec::builder().display_name("Theirs".to_string()).default_workflow_ref("default".to_string()).build(),
             )
             .await
             .expect("create Project on the other home");
@@ -1223,7 +1230,7 @@ mod tests {
             .await
             .expect("connect the other home");
         tokio::time::timeout(Duration::from_secs(5), async {
-            while served.resource_backend().definitions::<Project>("flotilla").get("theirs").await.is_err() {
+            while served.resource_reads().keyed::<Project>().get("flotilla", "theirs").await.is_err() {
                 tokio::task::yield_now().await;
             }
         })
@@ -1268,12 +1275,13 @@ mod tests {
             .expect("build in-process daemon server");
         // The ops inventory reads the engine's checkouts, as a composed daemon's does.
         flotilla_daemon_testkit::engine::engine(&server.daemon());
-        let backend = server.daemon().resource_backend().clone();
-        backend
-            .using::<Project>("flotilla")
+        let reads = server.daemon().resource_reads();
+        reads
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("sample-project".to_string()).build(),
-                &ProjectSpec::builder().display_name("Sample".to_string()).default_workflow_ref("default".to_string()).build(),
+                ProjectSpec::builder().display_name("Sample".to_string()).default_workflow_ref("default".to_string()).build(),
             )
             .await
             .expect("create project");
@@ -1288,11 +1296,12 @@ mod tests {
             ),
         )
         .await;
-        backend
-            .using::<Project>("flotilla")
+        reads
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("ops-project".to_string()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Ops".to_string())
                     .default_workflow_ref("default".to_string())
                     .skills(std::collections::BTreeMap::from([("governor".to_string(), vec!["missing".to_string()])]))
@@ -1302,10 +1311,13 @@ mod tests {
             .expect("create ops project");
         // The engine holds definitions in the daemon's one namespace, so a replicated convoy that
         // names one is in that namespace too.
-        backend
-            .clone()
-            .definitions::<flotilla_resources::WorkflowTemplate>("flotilla")
-            .apply(&InputMeta::builder().name("default".into()).build(), &flotilla_resources::WorkflowTemplateSpec::builder().build())
+        reads
+            .keyed::<flotilla_resources::WorkflowTemplate>()
+            .apply(
+                "flotilla",
+                flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("default".into()).build()),
+                flotilla_resources::WorkflowTemplateSpec::builder().build(),
+            )
             .await
             .expect("satisfiable pending workflow");
         // Validation over another home's launch is not covered: the engine's convoys come from
@@ -1371,11 +1383,12 @@ mod tests {
         let error =
             validate_daemon(&socket, Some(&[]), Some(&catalog)).await.expect_err("pre-roll checks registered projects in every namespace");
         assert!(error.to_string().contains("ops") && error.to_string().contains("missing"), "{error}");
-        backend
-            .using::<Project>("flotilla")
+        reads
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("unavailable".to_string()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("Unavailable".to_string())
                     .default_workflow_ref("default".to_string())
                     .repositories(vec![flotilla_resources::ProjectRepositorySpec {
@@ -1389,7 +1402,7 @@ mod tests {
                     .build(),
             )
             .await
-            .expect("project with missing ops source");
+            .expect("create unavailable project");
         let reported = client
             .get("http://flotilla.local/apis/flotilla.work/v1/namespaces/flotilla/operationalentries")
             .send()
@@ -1448,32 +1461,28 @@ mod tests {
         )
         .expect("uncommitted edit");
         let spec = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
-        let backend = flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let project = backend
-            .using::<Project>("flotilla")
-            .create(
-                &InputMeta::builder()
-                    .name("demo".to_string())
-                    .annotations(std::collections::BTreeMap::from([(
-                        flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION.into(),
-                        spec.key().to_string(),
-                    )]))
-                    .build(),
-                &ProjectSpec::builder()
-                    .display_name("Demo".to_string())
-                    .default_workflow_ref("govern".to_string())
-                    .repositories(vec![ProjectRepositorySpec {
-                        charter_store: None,
-                        repo: spec.key(),
-                        alias: Some("ops".into()),
-                        roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
-                        subpath: None,
-                        default_branch: None,
-                    }])
-                    .build(),
-            )
-            .await
-            .expect("registered project");
+        let project = object::<Project>(
+            "flotilla",
+            &InputMeta::builder()
+                .name("demo".to_string())
+                .annotations(std::collections::BTreeMap::from([(
+                    flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION.into(),
+                    spec.key().to_string(),
+                )]))
+                .build(),
+            &ProjectSpec::builder()
+                .display_name("Demo".to_string())
+                .default_workflow_ref("govern".to_string())
+                .repositories(vec![ProjectRepositorySpec {
+                    charter_store: None,
+                    repo: spec.key(),
+                    alias: Some("ops".into()),
+                    roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
+                    subpath: None,
+                    default_branch: None,
+                }])
+                .build(),
+        );
         let runner = Arc::new(ProcessCommandRunner);
         let vcs = FlotillaVcs::new(
             ExecutionEnvironmentPath::new(tmp.as_path()),
@@ -1528,32 +1537,28 @@ mod tests {
             .expect("commit fixture")
             .success());
         let spec = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
-        let backend = flotilla_store::ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
-        let project = backend
-            .using::<Project>("flotilla")
-            .create(
-                &InputMeta::builder()
-                    .name("demo".to_string())
-                    .annotations(std::collections::BTreeMap::from([(
-                        flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION.into(),
-                        spec.key().to_string(),
-                    )]))
-                    .build(),
-                &ProjectSpec::builder()
-                    .display_name("Demo".to_string())
-                    .default_workflow_ref("govern".to_string())
-                    .repositories(vec![ProjectRepositorySpec {
-                        charter_store: None,
-                        repo: spec.key(),
-                        alias: Some("ops".into()),
-                        roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
-                        subpath: None,
-                        default_branch: None,
-                    }])
-                    .build(),
-            )
-            .await
-            .expect("registered project");
+        let project = object::<Project>(
+            "flotilla",
+            &InputMeta::builder()
+                .name("demo".to_string())
+                .annotations(std::collections::BTreeMap::from([(
+                    flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION.into(),
+                    spec.key().to_string(),
+                )]))
+                .build(),
+            &ProjectSpec::builder()
+                .display_name("Demo".to_string())
+                .default_workflow_ref("govern".to_string())
+                .repositories(vec![ProjectRepositorySpec {
+                    charter_store: None,
+                    repo: spec.key(),
+                    alias: Some("ops".into()),
+                    roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
+                    subpath: None,
+                    default_branch: None,
+                }])
+                .build(),
+        );
         let runner = Arc::new(ProcessCommandRunner);
         let vcs = FlotillaVcs::new(
             ExecutionEnvironmentPath::new(tmp.as_path()),
@@ -1686,7 +1691,6 @@ mod tests {
         use std::collections::BTreeSet;
 
         use flotilla_resources::{ProjectRepositoryRole, ProjectRepositorySpec, RepositoryKey};
-        use flotilla_store::ResourceBackend;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::UnixListener,
@@ -1694,26 +1698,22 @@ mod tests {
         // A previous-generation daemon refuses its inventory under rules the
         // candidate fixes (#2579): on the daemon's own host the candidate's
         // inspection decides; validating a peer without local roots fails closed.
-        let backend = ResourceBackend::new(InMemoryBackend::default());
-        let project = backend
-            .using::<Project>("flotilla")
-            .create(
-                &InputMeta::builder().name("demo".to_string()).build(),
-                &ProjectSpec::builder()
-                    .display_name("Demo".to_string())
-                    .default_workflow_ref("default".to_string())
-                    .repositories(vec![ProjectRepositorySpec {
-                        charter_store: None,
-                        repo: RepositoryKey("ops-elsewhere".into()),
-                        alias: None,
-                        roles: BTreeSet::from([ProjectRepositoryRole::Ops]),
-                        subpath: None,
-                        default_branch: None,
-                    }])
-                    .build(),
-            )
-            .await
-            .expect("project with an ops member held elsewhere");
+        let project = object::<Project>(
+            "flotilla",
+            &InputMeta::builder().name("demo".to_string()).build(),
+            &ProjectSpec::builder()
+                .display_name("Demo".to_string())
+                .default_workflow_ref("default".to_string())
+                .repositories(vec![ProjectRepositorySpec {
+                    charter_store: None,
+                    repo: RepositoryKey("ops-elsewhere".into()),
+                    alias: None,
+                    roles: BTreeSet::from([ProjectRepositoryRole::Ops]),
+                    subpath: None,
+                    default_branch: None,
+                }])
+                .build(),
+        );
         let document = serde_json::to_value(project.to_k8s_object()).expect("project API record");
         let socket_dir = TestSocketDir::new();
         let socket = socket_dir.socket_path("refusing.sock");

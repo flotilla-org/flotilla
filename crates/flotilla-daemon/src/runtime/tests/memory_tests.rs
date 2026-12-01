@@ -51,7 +51,7 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     fs::write(config_base.join("daemon.toml"), "machine_id = \"memory-incident-test\"\n").expect("machine identity");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let daemon = in_memory_daemon(Vec::new(), config.clone()).await;
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let env_id = EnvironmentId::new("env-memory-incident");
     // The work's repository, whose retained checkout a loss names.
     let repo = RepositoryKey("test-repository".into());
@@ -154,10 +154,19 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     assert_eq!(observation.termination.as_ref().expect("termination").cause, EnvironmentExitCause::HostOomd);
     // The Vessel controller, the launch's single writer, adopts it and ends it Lost with the
     // backing's cause and where the work is.
+    let planning = flotilla_crew::reconcilers::vessel::VesselPlanningReads {
+        vessels: surface.keyed(),
+        convoys: surface.keyed(),
+        repositories: surface.keyed(),
+        kinds: surface.keyed(),
+        artifacts: surface.keyed(),
+        receivers: crate::kind_reads::receiver_reads(&surface),
+        cascade: crate::kind_reads::cascade_sources(&surface),
+    };
     let _running = flotilla_orchestration_testkit::run_vessels(
-        &backend,
+        daemon.account_records(),
         NAMESPACE,
-        VesselPlanning::new(backend.clone(), NAMESPACE, daemon.account_records(), daemon.repository_records())
+        VesselPlanning::new(planning, NAMESPACE, daemon.account_records(), daemon.repository_records())
             .with_lifecycle_reads(daemon.lifecycle_reads()),
         Arc::clone(&engine.vessels.lifecycles),
         daemon.lifecycle_reads(),
@@ -176,8 +185,8 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     };
     assert!(message.contains("host oomd") && message.contains("exit code 137") && message.contains("/hulls/work/flotilla"), "{message}");
     // The convoy's work and crew read interrupted from the lost launch.
-    let convoys = backend.using::<Convoy>(NAMESPACE);
-    let interrupted = convoys.get(&convoy).await.expect("convoy").status.expect("status");
+    let convoys = surface.listed::<Convoy>();
+    let interrupted = convoys.get(NAMESPACE, &convoy).await.expect("convoy").status.expect("status");
     assert_eq!(interrupted.phase, ConvoyPhase::Interrupted);
     assert_eq!(interrupted.work["work"].message.as_deref(), Some(message.as_str()));
     assert_eq!(interrupted.crew_work["work"]["shell"].phase, flotilla_resources::CrewWorkPhase::Interrupted);

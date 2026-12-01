@@ -24,16 +24,18 @@ use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispa
 /// starts, adds only what the start gave it.
 pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &EnvironmentId) -> Result<Vec<CallerCrew>, String> {
     let namespace = daemon.provisioning_namespace().await;
-    let backend = daemon.resource_backend();
-    let sessions = backend
-        .query_declared::<TerminalSession>(
+    let reads = daemon.resource_reads();
+    let vessels = reads.keyed::<Vessel>();
+    let sessions = reads
+        .listed::<TerminalSession>()
+        .query(
             &namespace,
             &StoreQuery { fields: BTreeMap::from([("spec.env_ref".into(), environment.as_str().into())]), ..Default::default() },
         )
         .await
         .map_err(|error| error.to_string())?;
     let mut crews = Vec::new();
-    for session in sessions.items {
+    for session in sessions {
         let session = session.object;
         let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { continue };
         let Some(status) = session.status.as_ref() else { continue };
@@ -45,7 +47,7 @@ pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &En
         let Some(crew_id) = status.crew.as_ref().map(|crew| crew.id.clone()).or_else(|| launch_of(&session).map(str::to_owned)) else {
             continue;
         };
-        let vessel = backend.using::<Vessel>(&namespace).get(&context.vessel_ref).await.map_err(|error| error.to_string())?;
+        let vessel = vessels.get(&namespace, &context.vessel_ref).await.map_err(|error| error.to_string())?;
         if vessel.spec.convoy_ref != context.convoy || context.namespace != namespace {
             return Err("EnvironmentIdentityInvalid: session ownership disagrees".into());
         }

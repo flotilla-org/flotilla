@@ -1,6 +1,6 @@
 //! Integration tests for ProjectAdd/ProjectApply and Project-backed convoy metadata.
 
-use flotilla_store_memory::engine_home_backend;
+use flotilla_store::kind_ports::ApplyMeta;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -34,11 +34,11 @@ use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, AgentOverride, Command, CommandAction, CommandValue, DaemonEvent, HostName, RepoSelector,
 };
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     CheckoutSpec, Convoy, ConvoyEnsure, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec,
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
-use flotilla_store::ResourceBackend;
 use tracing::instrument::WithSubscriber;
 
 #[derive(Clone)]
@@ -71,19 +71,18 @@ fn symlinked_fixture(tmp: &tempfile::TempDir) -> PathBuf {
     alias
 }
 
-async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceBackend, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
+async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery_on_host_os(false, "linux"),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
         heartbeat_interval: Duration::from_secs(300),
@@ -231,33 +230,33 @@ async fn replicated_remote_declaration_resolution_preserves_existing_mirror_proj
     let mirror_spec = RepositorySpec::remote(mirror).expect("provisional mirror repository");
     let mirror_key = mirror_spec.key();
 
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("feta"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     crate::engine(&daemon);
-    let feta = daemon.resource_backend();
+    let feta = daemon.resource_reads();
     // kiwi authors the declaration at its home; it reaches feta as kiwi's log does.
     let kiwi = flotilla_provisioning_testkit::other_home::OtherHome::open("kiwi-root");
     kiwi.repository(&canonical_key.to_string(), &declared).await;
     kiwi.replicate_to(&daemon.decided_store());
 
-    feta.using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(mirror_key.to_string()).build(), &mirror_spec)
+    feta.keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(mirror_key.to_string()).build(), mirror_spec.clone())
         .await
         .expect("seed provisional mirror repository");
-    feta.definitions::<Project>("flotilla")
+    feta.keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder()
                 .name("flotilla-lab".to_string())
                 .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), "whole-repository-project".to_string())]))
                 .build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("flotilla".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(mirror_key).build()])
@@ -271,9 +270,9 @@ async fn replicated_remote_declaration_resolution_preserves_existing_mirror_proj
     std::fs::create_dir(&checkout_path).expect("mirror checkout dir");
     daemon.add_repo(&checkout_path).await.expect("track mirror checkout on feta");
 
-    let repositories = feta.using::<Repository>("flotilla").list().await.expect("list feta repositories");
-    assert_eq!(repositories.items.len(), 2);
-    let projects = feta.definitions::<Project>("flotilla").list().await.expect("list feta Projects");
+    let repositories = feta.listed::<Repository>().local("flotilla").await.expect("list feta repositories");
+    assert_eq!(repositories.len(), 2);
+    let projects = feta.listed::<Project>().definitions("flotilla").await.expect("list feta Projects");
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].metadata.name, "flotilla-lab");
     assert_ne!(projects[0].spec.repositories[0].repo, canonical_key);
@@ -287,31 +286,30 @@ async fn independently_observed_same_repository_remains_resolvable_after_replica
     let repository_key = repository_spec.key();
     let meta = InputMeta::builder().name(repository_key.to_string()).build();
 
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("feta"),
-        engine_home_backend(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     crate::engine(&daemon);
-    let feta = daemon.resource_backend();
+    let feta = daemon.resource_reads();
     // kiwi observes the same repository at its home; it reaches feta as kiwi's log does.
     let kiwi = flotilla_provisioning_testkit::other_home::OtherHome::open("kiwi-root");
     kiwi.repository(&repository_key.to_string(), &repository_spec).await;
     kiwi.replicate_to(&daemon.decided_store());
-    feta.using::<Repository>("flotilla").create(&meta, &repository_spec).await.expect("observe repository on feta");
+    feta.keyed::<Repository>().create("flotilla", &meta, repository_spec.clone()).await.expect("observe repository on feta");
 
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "feta".to_string() })).await;
     let checkout_path = tmp.path().join("canonical-checkout");
     std::fs::create_dir(&checkout_path).expect("canonical checkout dir");
     daemon.add_repo(&checkout_path).await.expect("refresh independently observed repository on feta");
 
-    let repositories = feta.using::<Repository>("flotilla").list().await.expect("list feta repositories");
-    assert_eq!(repositories.items.len(), 1);
-    assert_eq!(repositories.items[0].metadata.name, repository_key.to_string());
+    let repositories = feta.listed::<Repository>().local("flotilla").await.expect("list feta repositories");
+    assert_eq!(repositories.len(), 1);
+    assert_eq!(repositories[0].metadata.name, repository_key.to_string());
 }
 
 async fn await_command_result(rx: &mut tokio::sync::broadcast::Receiver<DaemonEvent>, command_id: u64) -> CommandValue {
@@ -383,7 +381,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
             .await,
         CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
     );
-    let flotilla = backend.using::<Project>("flotilla").get("flotilla").await.expect("flotilla project");
+    let flotilla = backend.keyed::<Project>().get("flotilla", "flotilla").await.expect("flotilla project");
     // Issue #2484: only portable provenance may be replicated.
     assert!(!flotilla.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
     // The host-local observation root survives restart even when the bootstrap
@@ -411,7 +409,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
             .await,
         CommandValue::ProjectRegistered { name: "split".to_string(), members: 2 }
     );
-    let split = backend.using::<Project>("flotilla").get("split").await.expect("split project");
+    let split = backend.keyed::<Project>().get("flotilla", "split").await.expect("split project");
     assert_eq!(split.spec.default_workflow_ref, "single-agent");
     assert_eq!(
         split.spec.repositories.iter().map(|member| member.alias.as_deref()).collect::<Vec<_>>(),
@@ -419,7 +417,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     );
     for member in &split.spec.repositories {
         // A Repository keeps no bootstrap stamps on the engine: nothing reads them from it.
-        let repository = backend.using::<Repository>("flotilla").get(&member.repo.to_string()).await.expect("member repository");
+        let repository = backend.keyed::<Repository>().get("flotilla", &member.repo.to_string()).await.expect("member repository");
         assert!(!repository.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
     }
 }
@@ -433,17 +431,20 @@ async fn legacy_project_without_local_bootstrap_requires_reregistration() {
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
     let key = RepositorySpec::remote("https://github.com/example/bootstrap").expect("repository").key();
     backend
-        .definitions::<Project>("flotilla")
+        .keyed::<Project>()
         .apply(
-            &InputMeta::builder()
-                .name("legacy".to_string())
-                .annotations(BTreeMap::from([
-                    (BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), key.to_string()),
-                    (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "legacy-commit".to_string()),
-                    (BOOTSTRAP_PATH_ANNOTATION.to_string(), "/another-host/bootstrap".to_string()),
-                ]))
-                .build(),
-            &ProjectSpec::builder().display_name("Legacy".to_string()).default_workflow_ref("single-agent".to_string()).build(),
+            "flotilla",
+            ApplyMeta::of(
+                &InputMeta::builder()
+                    .name("legacy".to_string())
+                    .annotations(BTreeMap::from([
+                        (BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), key.to_string()),
+                        (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "legacy-commit".to_string()),
+                        (BOOTSTRAP_PATH_ANNOTATION.to_string(), "/another-host/bootstrap".to_string()),
+                    ]))
+                    .build(),
+            ),
+            ProjectSpec::builder().display_name("Legacy".to_string()).default_workflow_ref("single-agent".to_string()).build(),
         )
         .await
         .expect("legacy Project");
@@ -474,14 +475,12 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
         .expect("ops entry");
     git(&ops, &["add", "verify.md"]);
     git(&ops, &["commit", "-m", "declare verification"]);
-    let backend = engine_home_backend();
     let daemon = Arc::new(
-        InProcessDaemon::new_with_resource_backend(
+        InProcessDaemon::new(
             vec![ops.clone()],
             test_config(tmp.path().join("config")),
             git_process_discovery(false),
             HostName::new("local"),
-            backend.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await,
@@ -494,9 +493,10 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
     let result =
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: bootstrap.to_string_lossy().into_owned() })
             .await;
+    let backend = daemon.resource_reads();
     assert_eq!(result, CommandValue::ProjectRegistered { name: "detached-ops".into(), members: 2 });
     let key = RepositorySpec::remote("https://github.com/example/bootstrap").expect("repository").key();
-    let repository = backend.using::<Repository>("flotilla").get(&key.to_string()).await.expect("code repository");
+    let repository = backend.keyed::<Repository>().get("flotilla", &key.to_string()).await.expect("code repository");
     assert_eq!(repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
 }
 
@@ -525,8 +525,8 @@ async fn declaration_adoption_survives_whole_repository_project_reconciliation()
             .await,
         CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
     );
-    let projects = backend.definitions::<Project>("flotilla");
-    let registered = projects.get("flotilla").await.expect("registered project");
+    let projects = backend.listed::<Project>();
+    let registered = projects.get("flotilla", "flotilla").await.expect("registered project");
     let registered_repo = &registered.spec.repositories[0].repo;
 
     for result in [
@@ -549,7 +549,7 @@ async fn declaration_adoption_survives_whole_repository_project_reconciliation()
         );
     }
 
-    let reconciled = projects.get("flotilla").await.expect("reconciled project");
+    let reconciled = projects.get("flotilla", "flotilla").await.expect("reconciled project");
     assert_eq!(reconciled.metadata.resource_version, registered.metadata.resource_version);
     assert_eq!(reconciled.spec.repositories[0].alias.as_deref(), Some("flotilla"));
     assert_eq!(reconciled.spec.repositories[0].roles.len(), 3);
@@ -557,7 +557,7 @@ async fn declaration_adoption_survives_whole_repository_project_reconciliation()
 
 /// Writes Project `name` as manifest root `ops`'s reconciler applies it once it has taken the
 /// project over: the manifest is its one origin, so it holds no bootstrap repository.
-async fn manifest_project(daemon: &InProcessDaemon, backend: &ResourceBackend, name: &str, charter: bool) -> ProjectSpec {
+async fn manifest_project(daemon: &InProcessDaemon, backend: &ResourceReads, name: &str, charter: bool) -> ProjectSpec {
     use flotilla_resources::definitions::{stamp, DefinitionOrigin};
     use flotilla_resources::manifest_roots::RootDeclaration;
     let root = RootDeclaration { host: "local".into(), path: "/ops".into(), source: "ops".into(), binding: None, ops: false };
@@ -577,8 +577,8 @@ async fn manifest_project(daemon: &InProcessDaemon, backend: &ResourceBackend, n
         .maybe_charter(charter)
         .build();
     backend
-        .definitions::<Project>("flotilla")
-        .create(&InputMeta::builder().name(name.to_string()).labels(labels).annotations(annotations).build(), &spec)
+        .keyed::<Project>()
+        .create("flotilla", &InputMeta::builder().name(name.to_string()).labels(labels).annotations(annotations).build(), spec)
         .await
         .expect("the manifest's Project")
         .spec
@@ -607,7 +607,7 @@ async fn project_apply_refuses_a_project_a_manifest_declares() {
         matches!(&result, CommandValue::Error { message } if message.contains("managed by a declaration")),
         "unexpected command result: {result:?}"
     );
-    assert_eq!(backend.definitions::<Project>("flotilla").get("app").await.expect("project").spec, declared);
+    assert_eq!(backend.keyed::<Project>().get("flotilla", "app").await.expect("project").spec, declared);
 }
 
 // Refreshing a project a manifest took over reports it as its charter's, as before the takeover,
@@ -648,8 +648,8 @@ async fn project_refresh_accepts_every_declared_lab_forge_url_for_an_observed_ch
         .git_ssh_host("manchego.lab.flotilla.work".to_string())
         .build();
     backend
-        .definitions::<Forge>("flotilla")
-        .create(&InputMeta::builder().name("flotilla-lab".to_string()).build(), &forge)
+        .keyed::<Forge>()
+        .create("flotilla", &InputMeta::builder().name("flotilla-lab".to_string()).build(), forge)
         .await
         .expect("declare lab forge");
     // Registration through a filesystem alias must retain one bootstrap checkout.
@@ -695,7 +695,7 @@ async fn project_refresh_accepts_every_declared_lab_forge_url_for_an_observed_ch
         let observed = &checkouts[0].spec;
         assert_eq!(Path::new(&observed.path), checkout.canonicalize().expect("physical checkout"));
         assert!(observed.is_main);
-        let project = backend.definitions::<Project>("flotilla").get("ghostty").await.expect("project");
+        let project = backend.keyed::<Project>().get("flotilla", "ghostty").await.expect("project");
         assert_eq!(project.spec.repositories.len(), 1);
         assert_eq!(project.spec.repositories[0].repo, observed_key);
         assert!(project.status.as_ref().and_then(|status| status.operational_entries.as_ref()).is_none_or(|condition| condition.ready));
@@ -721,8 +721,8 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     .expect("write declaration");
     let mut rx = daemon.subscribe();
     execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() }).await;
-    let projects = backend.definitions::<Project>("flotilla");
-    let original = projects.get("demo").await.expect("project");
+    let projects = backend.listed::<Project>();
+    let original = projects.get("flotilla", "demo").await.expect("project");
     let old_app_key =
         original.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app member").repo.clone();
     let mut drifted = original.spec.clone();
@@ -731,7 +731,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     // refresh must use this host's observations and retire that annotation.
     let mut old_meta = InputMeta::from(&original.metadata);
     old_meta.annotations.insert(BOOTSTRAP_PATH_ANNOTATION.to_string(), "/another-host/bootstrap".to_string());
-    projects.apply(&old_meta, &drifted).await.expect("introduce drift");
+    projects.apply("flotilla", ApplyMeta::of(&old_meta), drifted.clone()).await.expect("introduce drift");
 
     *commit.write().expect("commit lock should not be poisoned") = "commit-two".to_string();
     std::fs::write(
@@ -749,7 +749,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
             operational_entries: vec!["operational entries refused: an ops member has no local checkout on this host".to_string()],
         }
     );
-    let refreshed = projects.get("demo").await.expect("refreshed project");
+    let refreshed = projects.get("flotilla", "demo").await.expect("refreshed project");
     assert!(!refreshed.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
     assert_eq!(refreshed.spec.display_name, "demo");
     assert_eq!(refreshed.spec.default_workflow_ref, "single-agent");
@@ -758,7 +758,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     assert_eq!(app.repo, renamed.key(), "the current declaration is authoritative for its alias binding");
     assert_ne!(app.repo, old_app_key, "the superseded draft binding must not survive re-registration");
     assert!(app.roles.contains(&ProjectRepositoryRole::Knowledge));
-    let app_repository = backend.using::<Repository>("flotilla").get(&app.repo.to_string()).await.expect("renamed app repository");
+    let app_repository = backend.keyed::<Repository>().get("flotilla", &app.repo.to_string()).await.expect("renamed app repository");
     assert_eq!(app_repository.spec.live_remote(), Some("https://github.com/example/app-renamed"));
     assert_eq!(app_repository.spec.forge().expect("live forge").repository, "example/app-renamed");
     assert_eq!(refreshed.metadata.annotations.get(BOOTSTRAP_COMMIT_ANNOTATION).map(String::as_str), Some("commit-two"));
@@ -830,27 +830,28 @@ async fn ops_entries_materialization_scenario() {
             .await,
         CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3 }
     );
-    let project = backend.using::<Project>("flotilla").get("demo").await.expect("project");
+    let project = backend.keyed::<Project>().get("flotilla", "demo").await.expect("project");
     let app = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app");
     let docs = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("docs")).expect("docs");
     let operations = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("operations")).expect("operations");
-    let workflows = backend.using::<WorkflowTemplate>("flotilla");
+    let workflows = backend.listed::<WorkflowTemplate>();
     let scoped_name = materialized_workflow_name("demo", "scoped");
     let all_code_name = materialized_workflow_name("demo", "all-code");
-    let scoped = workflows.get(&scoped_name).await.expect("scoped workflow");
+    let scoped = workflows.get("flotilla", &scoped_name).await.expect("scoped workflow");
     assert_eq!(scoped.spec.repository_refs.as_deref(), Some(std::slice::from_ref(&app.repo)));
     assert!(scoped.spec.vessels.is_empty());
     assert_eq!(scoped.metadata.annotations.get(SOURCE_REPOSITORY_ANNOTATION), Some(&ops_spec.key().to_string()));
     // Its change names the ops repository at its commit; the entry's path is not kept (#4024).
     assert_eq!(scoped.metadata.annotations.get(SOURCE_COMMIT_ANNOTATION).map(String::as_str), Some("ops-commit"));
-    let all_code = workflows.get(&all_code_name).await.expect("default-scoped workflow");
+    let all_code = workflows.get("flotilla", &all_code_name).await.expect("default-scoped workflow");
     assert_eq!(all_code.spec.vessels[0].repository_refs.as_deref(), Some([app.repo.clone(), docs.repo.clone()].as_slice()));
-    let app_repository = backend.using::<Repository>("flotilla").get(&app.repo.to_string()).await.expect("app repository");
-    let docs_repository = backend.using::<Repository>("flotilla").get(&docs.repo.to_string()).await.expect("docs repository");
+    let app_repository = backend.keyed::<Repository>().get("flotilla", &app.repo.to_string()).await.expect("app repository");
+    let docs_repository = backend.keyed::<Repository>().get("flotilla", &docs.repo.to_string()).await.expect("docs repository");
     assert_eq!(app_repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
     assert!(docs_repository.spec.verification_commands().is_empty());
-    let ensures = backend.definitions::<ConvoyEnsure>("flotilla");
-    let ensure = ensures.list().await.expect("list ensures").into_iter().next().expect("materialized standing convoy ensure");
+    let ensures = backend.listed::<ConvoyEnsure>();
+    let ensure =
+        ensures.definitions("flotilla").await.expect("list ensures").into_iter().next().expect("materialized standing convoy ensure");
     let ensure_name = ensure.metadata.name.clone();
     assert_eq!(ensure.spec.project_ref, "demo");
     assert_eq!(ensure.spec.role, "quartermaster");
@@ -860,10 +861,11 @@ async fn ops_entries_materialization_scenario() {
     assert_eq!(ensure.metadata.annotations.get(SOURCE_COMMIT_ANNOTATION).map(String::as_str), Some("ops-commit"));
     assert_eq!(ensure.spec.presents_as.as_deref(), Some("fleet"));
 
-    let repositories = backend.using::<flotilla_resources::Repository>("flotilla");
-    for source in repositories.list().await.expect("list repositories").items {
+    let repositories = backend.listed::<flotilla_resources::Repository>();
+    for source in repositories.local("flotilla").await.expect("list repositories") {
         repositories
-            .update_status(
+            .set_status(
+                "flotilla",
                 &source.metadata.name,
                 &source.metadata.resource_version,
                 &flotilla_resources::RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
@@ -873,11 +875,11 @@ async fn ops_entries_materialization_scenario() {
     }
     // Message delivery reads the fleet roles from the FleetDesignation record.
     backend
-        .clone()
-        .using::<flotilla_resources::FleetDesignation>("flotilla")
+        .keyed::<flotilla_resources::FleetDesignation>()
         .create(
+            "flotilla",
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
-            &flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
         )
         .await
         .expect("designate the fleet");
@@ -887,14 +889,15 @@ async fn ops_entries_materialization_scenario() {
         .expect("the standing role reads")
         .convoy_ref
         .expect("ensured convoy ref");
-    let convoys = backend.using::<flotilla_resources::Convoy>("flotilla");
-    convoys.get(&ensured_convoy_ref).await.expect("ensured standing convoy record");
+    let convoys = backend.listed::<flotilla_resources::Convoy>();
+    convoys.get("flotilla", &ensured_convoy_ref).await.expect("ensured standing convoy record");
 
     workflows
         .update(
+            "flotilla",
             &InputMeta::from(&scoped.metadata),
             &scoped.metadata.resource_version,
-            &WorkflowTemplateSpec::builder().vessels(Vec::new()).build(),
+            WorkflowTemplateSpec::builder().vessels(Vec::new()).build(),
         )
         .await
         .expect("drift workflow");
@@ -918,24 +921,24 @@ async fn ops_entries_materialization_scenario() {
             ],
         }
     );
-    assert_eq!(workflows.get(&scoped_name).await.expect("converged workflow").spec, scoped.spec);
+    assert_eq!(workflows.get("flotilla", &scoped_name).await.expect("converged workflow").spec, scoped.spec);
     let expected_override = AgentOverride {
         capability: "quartermaster".to_string(),
         adapter: "claude-code".to_string(),
         model: Some("claude-fable-5-1".to_string()),
         shape: None,
     };
-    assert_eq!(ensures.get(&ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
+    assert_eq!(ensures.get("flotilla", &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
 
     std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nunknown_option: true\n")
         .expect("declare invalid ensure");
     let refused = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refused, CommandValue::Error { .. }));
-    let project = backend.using::<Project>("flotilla").get("demo").await.expect("project");
+    let project = backend.keyed::<Project>().get("flotilla", "demo").await.expect("project");
     let refusal = project.status.expect("status").declaration_refused.expect("visible refusal condition");
     assert!(refusal.message.contains("unknown_option"));
     assert_eq!(refusal.entry_path, "quartermaster: named.entry");
-    ensures.get(&ensure_name).await.expect("last accepted ensure remains");
+    ensures.get("flotilla", &ensure_name).await.expect("last accepted ensure remains");
     // The standing role shows its project's refusal, read from the Project.
     let role =
         flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster").await.expect("the role reads");
@@ -956,15 +959,15 @@ async fn ops_entries_materialization_scenario() {
         CommandValue::ProjectRefreshed { .. }
     ));
     assert!(backend
-        .using::<Project>("flotilla")
-        .get("demo")
+        .keyed::<Project>()
+        .get("flotilla", "demo")
         .await
         .expect("repaired project")
         .status
         .expect("status")
         .declaration_refused
         .is_none());
-    ensures.get(&ensure_name).await.expect("retained ensure");
+    ensures.get("flotilla", &ensure_name).await.expect("retained ensure");
     let role =
         flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster").await.expect("the role reads");
     assert!(!role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:")), "the repair clears the role's refusal");
@@ -985,9 +988,9 @@ async fn ops_entries_materialization_scenario() {
             ],
         }
     );
-    assert!(matches!(ensures.get(&ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
+    assert!(matches!(ensures.get("flotilla", &ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
     // A convoy ends on the engine and is never deleted: the torn-down standing convoy reads Abandoned.
-    let ended = convoys.get(&ensured_convoy_ref).await.expect("the ended standing convoy");
+    let ended = convoys.get("flotilla", &ensured_convoy_ref).await.expect("the ended standing convoy");
     assert_eq!(
         ended.status.map(|status| status.phase),
         Some(flotilla_resources::ConvoyPhase::Abandoned),
@@ -1009,7 +1012,7 @@ async fn ops_entries_materialization_scenario() {
         }
     );
     assert!(matches!(
-        backend.definitions::<WorkflowTemplate>("flotilla").get(&scoped_name).await,
+        backend.keyed::<WorkflowTemplate>().get("flotilla", &scoped_name).await,
         Err(flotilla_resources::ResourceError::NotFound { .. })
     ));
 
@@ -1025,7 +1028,7 @@ async fn ops_entries_materialization_scenario() {
             if changes.iter().any(|change| change == &format!("Repository/{} verification commands", app.repo))),
         "unexpected command result: {result:?}"
     );
-    let released = backend.using::<Repository>("flotilla").get(&app.repo.to_string()).await.expect("released repository");
+    let released = backend.keyed::<Repository>().get("flotilla", &app.repo.to_string()).await.expect("released repository");
     assert!(released.spec.verification_commands().is_empty());
     assert!(!released.metadata.annotations.contains_key(VERIFICATION_PROJECT_ANNOTATION));
 }
@@ -1111,14 +1114,17 @@ async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
         }
     );
     assert!(
-        matches!(backend.using::<Project>("flotilla").get("replicated").await, Err(flotilla_resources::ResourceError::NotFound { .. })),
+        matches!(
+            backend.keyed::<Project>().get_read("flotilla", "replicated").await,
+            Ok(flotilla_resources::ReadResourceObject { provenance: flotilla_resources::ResourceProvenance::Replica { .. }, .. })
+        ),
         "refreshing a replica must not establish local Project authorship"
     );
     assert!(matches!(
-        backend.using::<WorkflowTemplate>("flotilla").get("replica-authored").await,
+        backend.keyed::<WorkflowTemplate>().get("flotilla", "replica-authored").await,
         Err(flotilla_resources::ResourceError::NotFound { .. })
     ));
-    assert!(backend.using::<ConvoyEnsure>("flotilla").list().await.expect("list ensures").items.is_empty());
+    assert!(backend.listed::<ConvoyEnsure>().local("flotilla").await.expect("list ensures").is_empty());
     let logs = String::from_utf8(log_output.lock().expect("log capture lock should be healthy").clone()).expect("logs should be utf-8");
     assert!(logs.contains("skipping project materialization away from its home"), "captured logs: {logs:?}");
     assert!(logs.contains("replicated"), "skip log should identify the Project: {logs:?}");
@@ -1131,7 +1137,10 @@ async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
         "replica-only registration should identify the Project's remote home: {register:?}"
     );
     assert!(
-        matches!(backend.using::<Project>("flotilla").get("replicated").await, Err(flotilla_resources::ResourceError::NotFound { .. })),
+        matches!(
+            backend.keyed::<Project>().get_read("flotilla", "replicated").await,
+            Ok(flotilla_resources::ReadResourceObject { provenance: flotilla_resources::ResourceProvenance::Replica { .. }, .. })
+        ),
         "registration at a replica root must not establish local Project authorship"
     );
 }
@@ -1158,18 +1167,21 @@ async fn project_materialized_workflow_coexists_with_a_global_template_of_the_sa
     )
     .expect("write workflow entry");
     let hand_applied = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
-    let workflows = backend.using::<WorkflowTemplate>("flotilla");
-    workflows.create(&InputMeta::builder().name("existing".to_string()).build(), &hand_applied).await.expect("hand apply workflow");
+    let workflows = backend.listed::<WorkflowTemplate>();
+    workflows
+        .create("flotilla", &InputMeta::builder().name("existing".to_string()).build(), hand_applied.clone())
+        .await
+        .expect("hand apply workflow");
 
     let mut rx = daemon.subscribe();
     let result =
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
             .await;
     assert!(matches!(&result, CommandValue::ProjectRegistered { name, .. } if name == "demo"), "unexpected command result: {result:?}");
-    let preserved = workflows.get("existing").await.expect("hand-applied workflow remains");
+    let preserved = workflows.get("flotilla", "existing").await.expect("hand-applied workflow remains");
     assert_eq!(preserved.spec, hand_applied);
     assert!(!preserved.metadata.annotations.contains_key(MATERIALIZED_PROJECT_ANNOTATION));
-    let materialized = workflows.get(&materialized_workflow_name("demo", "existing")).await.expect("project workflow");
+    let materialized = workflows.get("flotilla", &materialized_workflow_name("demo", "existing")).await.expect("project workflow");
     assert_eq!(materialized.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str), Some("demo"));
 }
 
@@ -1206,7 +1218,7 @@ async fn ops_entry_rejects_a_verification_command_targeting_a_non_code_member() 
                 && message.contains("without the code role")),
         "unexpected command result: {result:?}"
     );
-    let project = backend.definitions::<Project>("flotilla").get("demo").await.expect("project remains inspectable after refusal");
+    let project = backend.keyed::<Project>().get("flotilla", "demo").await.expect("project remains inspectable after refusal");
     let condition = project.status.expect("project status").operational_entries.expect("operational entry condition");
     assert!(!condition.ready);
     assert!(condition.message.contains("invalid-command.entry"));
@@ -1252,7 +1264,7 @@ async fn ops_entry_rejects_an_ensure_whose_workflow_has_an_exit() {
 async fn tracking_repo_does_not_materialize_whole_repo_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     track_repository(&daemon, &tmp, "tracked", "https://github.com/org/tracked.git").await;
-    assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
+    assert!(backend.listed::<Project>().local("flotilla").await.expect("project list").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1263,20 +1275,19 @@ async fn tracked_repo_labels_materialized_project_without_overwriting_user_field
     init_git_repo_with_remote(&checkout_path, "https://github.com/org/tracked.git");
     let repository_spec = RepositorySpec::remote("https://github.com/org/tracked.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path.clone()],
         config,
         git_process_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     crate::engine(&daemon);
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
 
-    let projects = backend.definitions::<Project>("flotilla");
+    let projects = backend.listed::<Project>();
     let user_spec = ProjectSpec::builder()
         .display_name("My Tracked Repository".to_string())
         .default_workflow_ref("single-agent".to_string())
@@ -1292,18 +1303,21 @@ async fn tracked_repo_labels_materialized_project_without_overwriting_user_field
         .build();
     projects
         .apply(
-            &InputMeta::builder()
-                .name("tracked".to_string())
-                .labels(BTreeMap::from([("example.com/preserved".to_string(), "true".to_string())]))
-                .build(),
-            &user_spec,
+            "flotilla",
+            ApplyMeta::of(
+                &InputMeta::builder()
+                    .name("tracked".to_string())
+                    .labels(BTreeMap::from([("example.com/preserved".to_string(), "true".to_string())]))
+                    .build(),
+            ),
+            user_spec.clone(),
         )
         .await
         .expect("stale whole-repository Project should be created");
 
-    let reconciled = projects.get("tracked").await.expect("tracked Project should remain");
+    let reconciled = projects.get("flotilla", "tracked").await.expect("tracked Project should remain");
     daemon.add_repo(&checkout_path).await.expect("track repository");
-    let unchanged = projects.get("tracked").await.expect("tracked Project should remain");
+    let unchanged = projects.get("flotilla", "tracked").await.expect("tracked Project should remain");
     assert_eq!(unchanged.metadata.resource_version, reconciled.metadata.resource_version);
     assert_eq!(unchanged.spec, user_spec);
 }
@@ -1318,17 +1332,16 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
     let mirror_url = "https://forgejo.lab/lab/flotilla";
     init_git_repo_with_remote(&mirror_root, mirror_url);
     init_git_repo_with_remote(&github_root, canonical_url);
-    let backend = engine_home_backend();
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         git_process_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     // The engine's readings, which a running daemon always has: they hold no clone here.
     crate::engine(&daemon);
 
@@ -1341,19 +1354,22 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
         .expect("fork repository")
         .with_upstream("https://github.com/zellij-org/zellij", flotilla_resources::RepositoryRelation::Fork)
         .expect("fork provenance");
-    let repositories = backend.clone().using::<Repository>("flotilla");
+    let repositories = backend.listed::<Repository>();
     for spec in [&canonical, &mirror, &fork] {
-        repositories.create(&InputMeta::builder().name(spec.key().to_string()).build(), spec).await.expect("seed repository");
+        repositories
+            .create("flotilla", &InputMeta::builder().name(spec.key().to_string()).build(), spec.clone())
+            .await
+            .expect("seed repository");
     }
     backend
-        .clone()
-        .definitions::<Project>("flotilla")
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder()
                 .name("flotilla-lab".to_string())
                 .labels(BTreeMap::from([(MANAGED_BY_LABEL.to_string(), "whole-repository-project".to_string())]))
                 .build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("flotilla-lab".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(mirror.key()).build()])
@@ -1378,7 +1394,7 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
         );
     }
 
-    let projects = backend.clone().definitions::<Project>("flotilla").list().await.expect("project list");
+    let projects = backend.listed::<Project>().definitions("flotilla").await.expect("project list");
     assert_eq!(
         projects.len(),
         1,
@@ -1387,10 +1403,10 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
     );
     assert_eq!(projects[0].spec.repositories[0].repo, mirror.key());
     assert_eq!(projects[0].metadata.name, "flotilla-lab");
-    let repository_items = repositories.list().await.expect("repository list");
-    assert_eq!(repository_items.items.len(), 3, "existing repository records remain durable");
-    assert!(repositories.get(&mirror.key().to_string()).await.is_ok(), "provisional mirror repository remains referenced");
-    assert!(repositories.get(&fork.key().to_string()).await.expect("fork remains").spec.is_fork());
+    let repository_items = repositories.local("flotilla").await.expect("repository list");
+    assert_eq!(repository_items.len(), 3, "existing repository records remain durable");
+    assert!(repositories.get("flotilla", &mirror.key().to_string()).await.is_ok(), "provisional mirror repository remains referenced");
+    assert!(repositories.get("flotilla", &fork.key().to_string()).await.expect("fork remains").spec.is_fork());
     assert_eq!(daemon.repository_key_for_path(&mirror_root).await, Some(canonical.key()));
     assert_eq!(daemon.repository_key_for_path(&github_root).await, Some(canonical.key()));
 
@@ -1407,24 +1423,24 @@ async fn tracked_repo_labels_matching_unlabelled_project_once() {
     std::fs::create_dir(&checkout_path).expect("checkout dir");
     let repository_spec = RepositorySpec::remote("https://github.com/org/tracked.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path.clone()],
         config,
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     crate::engine(&daemon);
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec.clone(), host_ref: "host-01".to_string() })).await;
 
-    let projects = backend.definitions::<Project>("flotilla");
+    let projects = backend.listed::<Project>();
     projects
         .create(
+            "flotilla",
             &InputMeta::builder().name("tracked".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("tracked".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec {
@@ -1439,10 +1455,10 @@ async fn tracked_repo_labels_matching_unlabelled_project_once() {
         )
         .await
         .expect("matching unlabelled Project should be created");
-    let unlabelled = projects.get("tracked").await.expect("Project should exist");
+    let unlabelled = projects.get("flotilla", "tracked").await.expect("Project should exist");
 
     daemon.add_repo(&checkout_path).await.expect("track repository");
-    let unchanged = projects.get("tracked").await.expect("Project should remain");
+    let unchanged = projects.get("flotilla", "tracked").await.expect("Project should remain");
     assert_eq!(unchanged.metadata.resource_version, unlabelled.metadata.resource_version);
     assert!(!unchanged.metadata.labels.contains_key(MANAGED_BY_LABEL));
 }
@@ -1473,17 +1489,16 @@ async fn retracking_path_after_remote_appears_does_not_materialize_a_project() {
     let remote_spec = RepositorySpec::remote("https://github.com/flotilla-org/andamento").expect("remote repository spec");
     let remote_key = remote_spec.key();
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(remote_key.to_string()).build(), &remote_spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(remote_key.to_string()).build(), remote_spec.clone())
         .await
         .expect("stale remote repository generation");
     backend
-        .clone()
-        .using::<Project>("flotilla")
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("github-com-flotilla-org-andamento".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("andamento".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(remote_key.clone()).build()])
@@ -1508,20 +1523,20 @@ async fn retracking_path_after_remote_appears_does_not_materialize_a_project() {
         }
     );
 
-    let projects = backend.definitions::<Project>("flotilla").list().await.expect("project list");
+    let projects = backend.listed::<Project>().definitions("flotilla").await.expect("project list");
     assert_eq!(projects.len(), 1, "identity refresh must not create another Project");
     assert_eq!(projects[0].metadata.name, "github-com-flotilla-org-andamento");
     assert_eq!(projects[0].spec.repositories[0].repo, remote_key);
-    let repositories = backend.using::<Repository>("flotilla").list().await.expect("repository list");
-    assert_eq!(repositories.items.len(), 1, "superseded repository identities should be garbage-collected");
-    assert_eq!(repositories.items[0].metadata.name, remote_key.to_string());
-    assert!(backend.using::<Repository>("flotilla").get(&local_key.to_string()).await.is_err());
+    let repositories = backend.listed::<Repository>().local("flotilla").await.expect("repository list");
+    assert_eq!(repositories.len(), 1, "superseded repository identities should be garbage-collected");
+    assert_eq!(repositories[0].metadata.name, remote_key.to_string());
+    assert!(backend.keyed::<Repository>().get("flotilla", &local_key.to_string()).await.is_err());
 
-    let repository = backend.clone().using::<Repository>("flotilla").get(&remote_key.to_string()).await.expect("remote repository");
+    let repository = backend.keyed::<Repository>().get("flotilla", &remote_key.to_string()).await.expect("remote repository");
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .update_status(
+        .keyed::<Repository>()
+        .set_status(
+            "flotilla",
             &repository.metadata.name,
             &repository.metadata.resource_version,
             &RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
@@ -1589,11 +1604,11 @@ async fn tracking_after_custom_project_identity_change_does_not_modify_the_expli
         .expect("track repo after remote appears");
     assert!(matches!(await_command_result(&mut rx, track_id).await, CommandValue::RepoTracked { .. }));
 
-    let projects = backend.using::<Project>("flotilla").list().await.expect("project list");
-    assert_eq!(projects.items.len(), 1, "identity migration must not create a generated twin for a custom-named project");
-    assert_eq!(projects.items[0].metadata.name, "my-custom-project");
-    assert_eq!(projects.items[0].spec.display_name, "My Custom Project");
-    assert_ne!(projects.items[0].spec.repositories[0].repo, remote_key);
+    let projects = backend.listed::<Project>().local("flotilla").await.expect("project list");
+    assert_eq!(projects.len(), 1, "identity migration must not create a generated twin for a custom-named project");
+    assert_eq!(projects[0].metadata.name, "my-custom-project");
+    assert_eq!(projects[0].spec.display_name, "My Custom Project");
+    assert_ne!(projects[0].spec.repositories[0].repo, remote_key);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1619,17 +1634,16 @@ async fn identity_change_preserves_existing_project_without_ambient_migration() 
     let remote_spec = RepositorySpec::remote("https://github.com/flotilla-org/a-remote-name").expect("remote repository spec");
     let remote_key = remote_spec.key();
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(remote_key.to_string()).build(), &remote_spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(remote_key.to_string()).build(), remote_spec.clone())
         .await
         .expect("pre-existing remote repository");
     backend
-        .clone()
-        .using::<Project>("flotilla")
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("a-remote-name".to_string()).build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("a-remote-name".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(remote_key.clone()).build()])
@@ -1645,7 +1659,7 @@ async fn identity_change_preserves_existing_project_without_ambient_migration() 
         .expect("repo add after remote appears");
     assert!(matches!(await_command_result(&mut rx, second_id).await, CommandValue::RepoTracked { .. }));
 
-    let projects = backend.definitions::<Project>("flotilla").list().await.expect("project list");
+    let projects = backend.listed::<Project>().definitions("flotilla").await.expect("project list");
     assert_eq!(projects.len(), 1, "identity refresh must not create or remove Projects");
     assert_eq!(projects[0].metadata.name, "a-remote-name");
     assert_eq!(projects[0].spec.display_name, "a-remote-name");
@@ -1693,8 +1707,8 @@ async fn refresh_surfaces_repository_identity_change_without_materializing_a_pro
             }],
         }
     );
-    assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
-    assert!(backend.using::<Repository>("flotilla").get(&remote_key.to_string()).await.is_ok());
+    assert!(backend.listed::<Project>().local("flotilla").await.expect("project list").is_empty());
+    assert!(backend.keyed::<Repository>().get("flotilla", &remote_key.to_string()).await.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1739,7 +1753,7 @@ async fn identity_migration_marks_repository_retained_by_engine_checkout() {
         .expect("repo add after remote appears");
     assert!(matches!(await_command_result(&mut rx, second_id).await, CommandValue::RepoTracked { .. }));
 
-    let retained = backend.using::<Repository>("flotilla").get(&local_key.to_string()).await.expect("retained old repository");
+    let retained = backend.keyed::<Repository>().get("flotilla", &local_key.to_string()).await.expect("retained old repository");
     assert_eq!(retained.metadata.annotations.get("flotilla.work/superseded-by"), Some(&remote_key.to_string()));
 }
 
@@ -1754,7 +1768,7 @@ async fn tracking_repo_fails_when_its_project_cannot_be_materialized() {
 
     assert!(error.contains("cannot inspect"));
     assert!(!daemon.tracked_repo_paths().await.contains(&checkout_path));
-    assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
+    assert!(backend.listed::<Project>().local("flotilla").await.expect("project list").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1763,16 +1777,15 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("backfilled");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let repository_spec = RepositorySpec::remote("https://github.com/org/backfilled.git").expect("repository spec");
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
     let options = RuntimeOptions {
@@ -1786,18 +1799,17 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     let runtime =
         DaemonRuntime::start_with_options(Arc::clone(&daemon), Arc::clone(&config), None, options.clone()).await.expect("runtime start");
 
-    let projects = backend.clone().using::<Project>("flotilla");
-    assert!(projects.list().await.expect("project list").items.is_empty());
+    let projects = backend.listed::<Project>();
+    assert!(projects.local("flotilla").await.expect("project list").is_empty());
     drop(runtime);
     drop(daemon);
 
     // A restart composes a new daemon over the same stores, as a restarted flotillad does.
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![tmp.path().join("backfilled")],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1805,8 +1817,8 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
     let _restarted = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime restart");
 
-    let projects = daemon.resource_backend().using::<Project>("flotilla");
-    assert!(projects.list().await.expect("project list").items.is_empty());
+    let projects = daemon.resource_reads().listed::<Project>();
+    assert!(projects.local("flotilla").await.expect("project list").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1815,16 +1827,15 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("flotilla");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path.clone()],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let local_spec = RepositorySpec::local("host-01", checkout_path.join(".git").to_string_lossy()).expect("local repository spec");
     let local_key = local_spec.key();
     let inspected_spec = Arc::new(RwLock::new(local_spec));
@@ -1844,8 +1855,8 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     let runtime =
         DaemonRuntime::start_with_options(Arc::clone(&daemon), Arc::clone(&config), None, options.clone()).await.expect("runtime start");
 
-    let projects = backend.clone().using::<Project>("flotilla");
-    assert!(projects.list().await.expect("project list").items.is_empty());
+    let projects = backend.listed::<Project>();
+    assert!(projects.local("flotilla").await.expect("project list").is_empty());
     let second_key = RepositoryKey("second-repository".to_string());
     let mut rx = daemon.subscribe();
     let apply_id = daemon
@@ -1869,12 +1880,11 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     drop(daemon);
 
     // A restart composes a new daemon over the same stores, as a restarted flotillad does.
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1882,9 +1892,9 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     let _restarted = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options)
         .await
         .expect("runtime should restart after project overlap");
-    let projects = daemon.resource_backend().using::<Project>("flotilla");
+    let projects = daemon.resource_reads().listed::<Project>();
 
-    let presentation = projects.get("presentation").await.expect("overlapping applied project should survive restart");
+    let presentation = projects.get("flotilla", "presentation").await.expect("overlapping applied project should survive restart");
     assert_eq!(
         presentation.spec.repositories.iter().map(|repository| &repository.repo).collect::<BTreeSet<_>>(),
         BTreeSet::from([&local_key, &second_key])
@@ -1898,16 +1908,15 @@ async fn daemon_start_skips_a_tracked_repo_that_cannot_be_backfilled() {
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("uninspectable");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![checkout_path],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
 
     let _runtime =
@@ -1915,13 +1924,13 @@ async fn daemon_start_skips_a_tracked_repo_that_cannot_be_backfilled() {
             .await
             .expect("runtime should skip the uninspectable repository");
 
-    assert!(backend.using::<Project>("flotilla").list().await.expect("project list").items.is_empty());
+    assert!(backend.listed::<Project>().local("flotilla").await.expect("project list").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
-    let projects = backend.clone().using::<Project>("flotilla");
+    let projects = backend.listed::<Project>();
     let custom_spec = flotilla_resources::ProjectSpec {
         image: None,
         charter: None,
@@ -1945,22 +1954,26 @@ async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project()
             default_branch: None,
         }],
     };
-    projects.create(&InputMeta::builder().name("shared".to_string()).build(), &custom_spec).await.expect("custom project create");
+    projects
+        .create("flotilla", &InputMeta::builder().name("shared".to_string()).build(), custom_spec.clone())
+        .await
+        .expect("custom project create");
     track_repository(&daemon, &tmp, "shared", "https://github.com/org-b/shared.git").await;
 
-    assert_eq!(projects.get("shared").await.expect("custom project").spec, custom_spec);
-    assert_eq!(projects.list().await.expect("project list").items.len(), 1);
+    assert_eq!(projects.get("flotilla", "shared").await.expect("custom project").spec, custom_spec);
+    assert_eq!(projects.local("flotilla").await.expect("project list").len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
 async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
-    let projects = backend.clone().using::<Project>("flotilla");
+    let projects = backend.listed::<Project>();
     for (name, repo_ref) in [("shared", "first-repository"), ("github-com-org-b-shared", "second-repository")] {
         projects
             .create(
+                "flotilla",
                 &InputMeta::builder().name(name.to_string()).build(),
-                &flotilla_resources::ProjectSpec {
+                flotilla_resources::ProjectSpec {
                     image: None,
                     charter: None,
                     role_definitions: BTreeMap::new(),
@@ -1988,7 +2001,7 @@ async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide(
             .expect("occupied project create");
     }
     track_repository(&daemon, &tmp, "shared", "https://github.com/org-b/shared.git").await;
-    assert_eq!(projects.list().await.expect("project list").items.len(), 2);
+    assert_eq!(projects.local("flotilla").await.expect("project list").len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2005,12 +2018,11 @@ async fn project_add_untracked_path_ensures_repository_checkout_and_whole_repo_p
         execute_project_add(&daemon, &mut rx, checkout_path.to_string_lossy().into_owned(), Some("my-project"), Some("My Project")).await;
 
     assert_eq!(result, CommandValue::ProjectAdded { name: "my-project".into() });
-    let repository =
-        backend.clone().using::<Repository>("flotilla").get(&repository_key.to_string()).await.expect("repository should exist");
+    let repository = backend.keyed::<Repository>().get("flotilla", &repository_key.to_string()).await.expect("repository should exist");
     assert_eq!(repository.spec, repository_spec);
     repository.spec.verify_key(&repository_key).expect("repository key should verify");
     assert_eq!(daemon.discovered_checkouts().all().len(), 1);
-    let project = backend.using::<Project>("flotilla").get("my-project").await.expect("project should exist");
+    let project = backend.keyed::<Project>().get("flotilla", "my-project").await.expect("project should exist");
     assert_eq!(project.spec.display_name, "My Project");
     // #2719: generated Projects leave workflow choice to the cascade.
     assert!(project.spec.default_workflow_ref.is_empty());
@@ -2029,16 +2041,15 @@ async fn project_add_untracked_path_ensures_repository_checkout_and_whole_repo_p
 
 async fn project_checkout_set_with_store_history(tmp: &tempfile::TempDir, with_history: bool) -> Vec<CheckoutSpec> {
     let config = test_config(tmp.path().join(if with_history { "history-config" } else { "cold-config" }));
-    let backend = engine_home_backend();
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::clone(&config),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
+    let backend = daemon.resource_reads();
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
         heartbeat_interval: Duration::from_secs(300),
@@ -2061,17 +2072,16 @@ async fn project_checkout_set_with_store_history(tmp: &tempfile::TempDir, with_h
 
     if with_history {
         backend
-            .clone()
-            .using::<Repository>("flotilla")
-            .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
             .await
             .expect("historical repository");
         backend
-            .clone()
-            .using::<Project>("flotilla")
+            .keyed::<Project>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name("view-only".to_string()).build(),
-                &ProjectSpec::builder()
+                ProjectSpec::builder()
                     .display_name("view-only".to_string())
                     .default_workflow_ref("single-agent".to_string())
                     .repositories(vec![flotilla_resources::ProjectRepositorySpec::builder().repo(key).build()])
@@ -2148,9 +2158,8 @@ async fn project_add_catalog_slug_needs_no_local_checkout() {
     let spec = RepositorySpec::remote("https://github.com/org/catalog-only.git").expect("repository spec");
     let key = spec.key();
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
         .await
         .expect("repository create");
     let mut rx = daemon.subscribe();
@@ -2159,7 +2168,7 @@ async fn project_add_catalog_slug_needs_no_local_checkout() {
 
     assert_eq!(result, CommandValue::ProjectAdded { name: "catalog-only".into() });
     assert!(daemon.discovered_checkouts().all().is_empty());
-    let project = backend.using::<Project>("flotilla").get("catalog-only").await.expect("project should exist");
+    let project = backend.keyed::<Project>().get("flotilla", "catalog-only").await.expect("project should exist");
     assert_eq!(project.spec.repositories[0].repo, key);
 }
 
@@ -2192,9 +2201,9 @@ async fn concurrent_project_adds_of_one_identity_converge_on_one_verified_reposi
 
     assert_eq!(await_command_result(&mut first_rx, first_id).await, CommandValue::ProjectAdded { name: "first".into() });
     assert_eq!(await_command_result(&mut second_rx, second_id).await, CommandValue::ProjectAdded { name: "second".into() });
-    let repositories = backend.using::<Repository>("flotilla").list().await.expect("repository list");
-    assert_eq!(repositories.items.len(), 1);
-    repositories.items[0].spec.verify_key(&key).expect("repository identity should verify");
+    let repositories = backend.listed::<Repository>().local("flotilla").await.expect("repository list");
+    assert_eq!(repositories.len(), 1);
+    repositories[0].spec.verify_key(&key).expect("repository identity should verify");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2203,9 +2212,8 @@ async fn repeated_project_add_preserves_user_edits_to_materialized_project() {
     let spec = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository spec");
     let key = spec.key();
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(key.to_string()).build(), &spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
         .await
         .expect("repository create");
     let mut rx = daemon.subscribe();
@@ -2213,14 +2221,14 @@ async fn repeated_project_add_preserves_user_edits_to_materialized_project() {
         execute_project_add(&daemon, &mut rx, "repo".to_string(), Some("core"), None).await,
         CommandValue::ProjectAdded { name: "core".into() }
     );
-    let projects = backend.clone().using::<Project>("flotilla");
-    let original = projects.get("core").await.expect("project");
+    let projects = backend.listed::<Project>();
+    let original = projects.get("flotilla", "core").await.expect("project");
     let mut evolved = original.spec.clone();
     evolved.display_name = "Evolved".to_string();
     evolved.default_workflow_ref = "governor-refined".to_string();
     evolved.issue_source_bindings = vec![IssueSource { service: "linear".to_string(), scope: "FLOT".to_string() }.into()];
     projects
-        .update(&InputMeta::builder().name("core".to_string()).build(), &original.metadata.resource_version, &evolved)
+        .update("flotilla", &InputMeta::builder().name("core".to_string()).build(), &original.metadata.resource_version, evolved.clone())
         .await
         .expect("evolve project");
 
@@ -2228,7 +2236,7 @@ async fn repeated_project_add_preserves_user_edits_to_materialized_project() {
         execute_project_add(&daemon, &mut rx, "repo".to_string(), Some("core"), None).await,
         CommandValue::ProjectAdded { name: "core".into() }
     );
-    let reconciled = projects.get("core").await.expect("project");
+    let reconciled = projects.get("flotilla", "core").await.expect("project");
     assert_eq!(reconciled.spec, evolved);
     assert_eq!(reconciled.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some("whole-repository-project"));
     assert!(matches!(
@@ -2256,7 +2264,7 @@ repositories:
         .expect("execute");
 
     assert_eq!(await_command_result(&mut rx, id).await, CommandValue::ProjectApplied { name: "cross".into() });
-    let project = backend.using::<Project>("flotilla").get("cross").await.expect("project should exist");
+    let project = backend.keyed::<Project>().get("flotilla", "cross").await.expect("project should exist");
     assert_eq!(project.spec.repositories[0].repo, RepositoryKey("a".to_string()));
     assert_eq!(project.spec.repositories[1].subpath.as_deref(), Some("services/api"));
 }
@@ -2264,9 +2272,10 @@ repositories:
 #[tokio::test(start_paused = true)]
 async fn project_apply_preserves_existing_metadata() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
-    let projects = backend.definitions::<Project>("flotilla");
+    let projects = backend.listed::<Project>();
     projects
         .create(
+            "flotilla",
             &InputMeta::builder()
                 .name("labelled".to_string())
                 .labels(BTreeMap::from([
@@ -2275,7 +2284,7 @@ async fn project_apply_preserves_existing_metadata() {
                 ]))
                 .annotations(BTreeMap::from([("example.com/note".to_string(), "keep".to_string())]))
                 .build(),
-            &ProjectSpec::builder()
+            ProjectSpec::builder()
                 .display_name("Before".to_string())
                 .default_workflow_ref("single-agent".to_string())
                 .repositories(vec![flotilla_resources::ProjectRepositorySpec {
@@ -2309,7 +2318,7 @@ repositories:
         .expect("execute");
 
     assert_eq!(await_command_result(&mut rx, id).await, CommandValue::ProjectApplied { name: "labelled".into() });
-    let project = projects.get("labelled").await.expect("Project should remain");
+    let project = projects.get("flotilla", "labelled").await.expect("Project should remain");
     assert_eq!(project.spec.display_name, "After");
     // The writer's provenance is kept; other labels and annotations are not stamps a Project keeps.
     assert_eq!(project.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str), Some("whole-repository-project"));
@@ -2322,15 +2331,14 @@ async fn convoy_create_carries_project_ref() {
     let repository_spec = RepositorySpec::remote("https://github.com/org/linked-repo.git").expect("repository spec");
     let repository_key = repository_spec.key();
     let repository = backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository_key.to_string()).build(), &repository_spec)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
         .await
         .expect("repository create");
     backend
-        .clone()
-        .using::<Repository>("flotilla")
-        .update_status(
+        .keyed::<Repository>()
+        .set_status(
+            "flotilla",
             &repository.metadata.name,
             &repository.metadata.resource_version,
             &RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
@@ -2360,14 +2368,12 @@ async fn convoy_create_carries_project_ref() {
         .expect("execute");
     let created = await_command_result(&mut rx, id).await;
     let convoy = backend
-        .using::<Convoy>("flotilla")
-        .list_matching_labels(&BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), "linked".to_string())]))
+        .listed::<Convoy>()
+        .newest_labelled("flotilla", &BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), "linked".to_string())]))
         .await
-        .expect("list convoys")
-        .items
-        .into_iter()
-        .next()
-        .expect("convoy");
+        .expect("read convoys")
+        .expect("convoy")
+        .object;
     // Creation reports the launch it admitted, by its address in the linked project.
     let address =
         flotilla_resources::convoy::engine::launch_address(&"project:my-project".parse().expect("project"), &convoy.metadata.name)
@@ -2395,7 +2401,7 @@ async fn unresolved_replicated_project_refs_store_but_block_convoy_admission() {
         .await
         .expect("apply execute");
     assert_eq!(await_command_result(&mut rx, apply_id).await, CommandValue::ProjectApplied { name: "waiting".into() });
-    assert!(backend.using::<Project>("flotilla").get("waiting").await.is_ok(), "definition should persist before its referent");
+    assert!(backend.keyed::<Project>().get("flotilla", "waiting").await.is_ok(), "definition should persist before its referent");
 
     let convoy_id = daemon
         .execute(
@@ -2498,8 +2504,8 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
 
     let repository = RepositorySpec::remote("https://github.com/example/demo").expect("repository");
     backend
-        .using::<Repository>("flotilla")
-        .create(&InputMeta::builder().name(repository.key().0.clone()).build(), &repository)
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(repository.key().0.clone()).build(), repository.clone())
         .await
         .expect("repo");
     let mut project = ProjectSpec::builder().display_name("Demo".into()).build();
@@ -2518,7 +2524,7 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
             (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "demo-commit".to_string()),
         ]))
         .build();
-    backend.using::<Project>("flotilla").create(&meta, &project).await.expect("project");
+    backend.keyed::<Project>().create("flotilla", &meta, project).await.expect("project");
     let layer = |name: &str, tier: ImageLayerTier, provides: &[&str]| {
         ImageLayerSpec::builder()
             .name(name.into())
@@ -2538,8 +2544,8 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
         layer("harness-claude", ImageLayerTier::AgentRuntime, &["harness:claude"]),
     ] {
         backend
-            .definitions::<ImageLayer>("flotilla")
-            .apply(&InputMeta::builder().name(spec.resource_name()).build(), &spec.into())
+            .keyed::<ImageLayer>()
+            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name(spec.resource_name()).build()), spec.into())
             .await
             .expect("layer");
     }

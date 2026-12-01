@@ -1,4 +1,3 @@
-use flotilla_store_memory::InMemoryBackend;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -910,12 +909,26 @@ async fn connector_bootstraps_replicated_subjects_and_publishes_watch_updates() 
 #[tokio::test(start_paused = true)]
 async fn connector_refreshes_configuration_and_retires_source_aliases() {
     use flotilla_resources::{
-        Forge, ForgeKind, ForgeSpec, InputMeta, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, Repository,
-        RepositorySpec, Resource,
+        Forge, ForgeKind, ForgeSpec, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec,
+        Resource,
     };
-    use flotilla_store::ResourceBackend;
-    async fn envelope<T: Resource>(backend: &ResourceBackend, name: &str, spec: &T::Spec) -> flotilla_protocol::ResourceReadEnvelope {
-        let object = backend.using::<T>("flotilla").create(&InputMeta::builder().name(name.into()).build(), spec).await.expect("resource");
+    fn envelope<T: Resource>(name: &str, spec: &T::Spec) -> flotilla_protocol::ResourceReadEnvelope {
+        let object = flotilla_resources::ResourceObject::<T> {
+            metadata: flotilla_resources::ObjectMeta {
+                name: name.to_owned(),
+                namespace: "flotilla".to_owned(),
+                resource_version: "1".to_owned(),
+                labels: Default::default(),
+                annotations: Default::default(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: Default::default(),
+                merge: None,
+            },
+            spec: spec.clone(),
+            status: None,
+        };
         flotilla_protocol::ResourceReadEnvelope::builder()
             .api_version("flotilla.work/v1".into())
             .resource_kind(T::API_PATHS.kind.into())
@@ -929,11 +942,9 @@ async fn connector_refreshes_configuration_and_retires_source_aliases() {
             }])
             .build()
     }
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let spec = RepositorySpec::remote("https://github.com/org/flotilla").expect("remote repository");
-    let repository = envelope::<Repository>(&backend, &spec.key().0, &spec).await;
+    let repository = envelope::<Repository>(&spec.key().0, &spec);
     let forge = envelope::<Forge>(
-        &backend,
         "github",
         &ForgeSpec::builder()
             .forge_id("github".into())
@@ -942,10 +953,8 @@ async fn connector_refreshes_configuration_and_retires_source_aliases() {
             .https_url("https://github.com".into())
             .git_ssh_host("github.com".into())
             .build(),
-    )
-    .await;
+    );
     let project = envelope::<Project>(
-        &backend,
         "flotilla",
         &ProjectSpec::builder()
             .display_name("Flotilla".into())
@@ -956,8 +965,7 @@ async fn connector_refreshes_configuration_and_retires_source_aliases() {
                 .roles([ProjectRepositoryRole::Code].into_iter().collect())
                 .build()])
             .build(),
-    )
-    .await;
+    );
     let mut state = ConnectorState::default();
     state.apply_event(&DaemonEvent::ResultSet(Box::new(ResultSet {
         seq: 1,
@@ -1179,16 +1187,13 @@ fn connector_clock_expires_landed_subjects_without_resource_updates() {
 async fn connector_real_daemon_stays_subscribed() {
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
-
-    use flotilla_store::ResourceBackend;
     let tmp = tempfile::tempdir().expect("config directory");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-2523\"\n").expect("machine id");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(tmp.path().to_path_buf())),
         fake_discovery(false),
         HostName::new("local"),
-        ResourceBackend::new(InMemoryBackend::default()),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1217,16 +1222,13 @@ async fn reconnect_loop_bounds_real_unsupported_watch_errors() {
     use flotilla_client::resource::{ResourceClient, ResourceWatchRequest};
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
-
-    use flotilla_store::ResourceBackend;
     let tmp = tempfile::tempdir().expect("config directory");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-refusal-2523\"\n").expect("machine id");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(tmp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        ResourceBackend::new(InMemoryBackend::default()),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1265,19 +1267,17 @@ async fn reconnect_resumes_an_include_replicas_watch_from_its_cursor() {
     use flotilla_discovery_testkit::fake_discovery;
     use flotilla_protocol::ResourceRecordType;
     use flotilla_resources::{ChangeRequest, InputMeta, K8sResourceObject, ResourceObject};
-    use flotilla_store::ResourceBackend;
     let tmp = tempfile::tempdir().expect("config directory");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-resume-3108\"\n").expect("machine id");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(tmp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        ResourceBackend::new(InMemoryBackend::default()),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    let observations = daemon.resource_backend().using::<ChangeRequest>("flotilla");
+    let observations = daemon.resource_reads().keyed::<ChangeRequest>();
     let json = subject_envelope().records[0].object.clone().expect("fixture observation");
     let object = ResourceObject::<ChangeRequest>::from_k8s_object(
         serde_json::from_value::<K8sResourceObject<ChangeRequest>>(json).expect("typed observation"),
@@ -1314,7 +1314,7 @@ async fn reconnect_resumes_an_include_replicas_watch_from_its_cursor() {
                             }
                         }
                         observations
-                            .create(&InputMeta::builder().name(object.metadata.name.clone()).build(), &object.spec)
+                            .create("flotilla", &InputMeta::builder().name(object.metadata.name.clone()).build(), object.spec.clone())
                             .await
                             .map_err(|error| error.to_string())?;
                         return Err(SessionFailure::Daemon("connection reset".into()));
@@ -1363,19 +1363,17 @@ async fn a_watch_dropped_after_a_batch_resumes_from_its_bookmark() {
     use flotilla_discovery_testkit::fake_discovery;
     use flotilla_protocol::{ResourceReadEnvelope, ResourceRecordType};
     use flotilla_resources::{ChangeRequest, InputMeta, K8sResourceObject, ResourceObject};
-    use flotilla_store::ResourceBackend;
     let tmp = tempfile::tempdir().expect("config directory");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-bookmark-3108\"\n").expect("machine id");
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(tmp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        ResourceBackend::new(InMemoryBackend::default()),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
-    let observations = daemon.resource_backend().using::<ChangeRequest>("flotilla");
+    let observations = daemon.resource_reads().keyed::<ChangeRequest>();
     // The fixture's change request, and the next one by number, each named for its subject.
     let observation = |number: u64| {
         let mut json = subject_envelope().records[0].object.clone().expect("fixture observation");
@@ -1389,7 +1387,12 @@ async fn a_watch_dropped_after_a_batch_resumes_from_its_bookmark() {
     };
     let create = |object: ResourceObject<ChangeRequest>| {
         let observations = &observations;
-        async move { observations.create(&InputMeta::builder().name(object.metadata.name.clone()).build(), &object.spec).await.expect("create") }
+        async move {
+            observations
+                .create("flotilla", &InputMeta::builder().name(object.metadata.name.clone()).build(), object.spec.clone())
+                .await
+                .expect("create")
+        }
     };
     let (before, after) = (observation(42), observation(43));
     let records = |envelope: &ResourceReadEnvelope| -> Vec<_> {
@@ -1446,16 +1449,13 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;
     use flotilla_resources::{ChangeRequest, InputMeta, K8sResourceObject, ResourceObject};
-    use flotilla_store::ResourceBackend;
     let tmp = tempfile::tempdir().expect("config");
     std::fs::write(tmp.path().join("daemon.toml"), "machine_id = \"pm-namespace-2523\"\n").expect("config");
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let daemon = InProcessDaemon::new_with_resource_backend(
+    let daemon = InProcessDaemon::new(
         vec![],
         Arc::new(ConfigStore::with_base(tmp.path())),
         fake_discovery(false),
         HostName::new("local"),
-        backend.clone(),
         std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
@@ -1463,7 +1463,7 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     let engine = flotilla_provisioning_testkit::EngineFixture::default();
     daemon.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
     // ChangeRequest is served by the engine, whose records are all in its one namespace.
-    let observations = daemon.resource_backend().using::<ChangeRequest>("flotilla");
+    let observations = daemon.resource_reads().keyed::<ChangeRequest>();
     let daemon: Arc<dyn DaemonHandle> = daemon;
     let mut state = ConnectorState::default();
     let mut watched = BTreeSet::new();
@@ -1478,11 +1478,11 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     )
     .expect("observation");
     let created = observations
-        .create(&InputMeta::builder().name(object.metadata.name.clone()).build(), &object.spec)
+        .create("flotilla", &InputMeta::builder().name(object.metadata.name.clone()).build(), object.spec.clone())
         .await
         .expect("pre-existing observation");
     observations
-        .update_status(&object.metadata.name, &created.metadata.resource_version, object.status.as_ref().expect("status"))
+        .set_status("flotilla", &object.metadata.name, &created.metadata.resource_version, object.status.as_ref().expect("status"))
         .await
         .expect("pre-existing observation status");
     let mut row = linked_subject_convoy();
@@ -1512,9 +1512,9 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     };
     held_once(&state);
     object.status.as_mut().expect("status").state.value = Some(flotilla_resources::ObservedChangeRequestState::Merged);
-    let current = observations.get(&object.metadata.name).await.expect("observation");
+    let current = observations.get("flotilla", &object.metadata.name).await.expect("observation");
     observations
-        .update_status(&object.metadata.name, &current.metadata.resource_version, object.status.as_ref().expect("status"))
+        .set_status("flotilla", &object.metadata.name, &current.metadata.resource_version, object.status.as_ref().expect("status"))
         .await
         .expect("update");
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -1530,7 +1530,7 @@ async fn newly_discovered_namespace_uses_real_watch_snapshot_and_updates() {
     })
     .await
     .expect("update not lost");
-    observations.delete(&object.metadata.name).await.expect("deletion");
+    observations.delete("flotilla", &object.metadata.name).await.expect("deletion");
     tokio::time::timeout(Duration::from_secs(2), async {
         while !state.resources.projection().change_requests.is_empty() {
             rx.recv().await.expect("update channel").expect("watch event").apply(&mut state).expect("apply");

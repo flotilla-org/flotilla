@@ -624,11 +624,7 @@ impl EngineManifestRoots {
     }
 }
 
-impl flotilla_store::EnginePort for EngineManifestRoots {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<flotilla_resources::ManifestRoot>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineManifestRoots {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<flotilla_resources::ManifestRoot>(self.clone())]
     }

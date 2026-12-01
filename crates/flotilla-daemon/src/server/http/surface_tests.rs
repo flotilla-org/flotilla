@@ -16,9 +16,8 @@ use flotilla_protocol::{
     AgentHookTerminalRef, Command, CommandAction, EnvironmentId, HostName, QueryCursor, QueryId, Request as RpcRequest,
     Response as RpcResponse,
 };
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{AccessDelivery, Convoy, ConvoySpec, InputMeta, Project};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::engine_home_backend;
 use futures::{SinkExt, StreamExt};
 use rigging_http_serve::{Authentication, Caller, TcpPolicy};
 use serde_json::{json, Value};
@@ -31,7 +30,7 @@ use tower::ServiceExt;
 
 use super::{
     surface,
-    table_tests::{delivery, engine_backend, project, EngineStore},
+    table_tests::{delivery, engine_reads, project, EngineStore},
     CallerAuth, HttpRouter, ListenerOrigin, LoginStore,
 };
 use crate::testkits::engine::admit_convoy;
@@ -39,10 +38,9 @@ use crate::testkits::engine::admit_convoy;
 const HOST: &str = "surface.test";
 const WAIT: Duration = Duration::from_secs(10);
 
-fn router(backend: ResourceBackend, store: &EngineStore) -> Router {
+fn router(reads: ResourceReads, store: &EngineStore) -> Router {
     HttpRouter::builder()
-        .reads(super::reads_over(&backend))
-        .backend(backend)
+        .reads(reads)
         .table_store(Arc::clone(&store.service))
         .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .build()
@@ -167,13 +165,13 @@ fn subscribe(id: &str) -> Value {
 }
 
 // The table subscriptions follow Project, which the engine's home takes creates and deletes of
-// through the backend (see `engine_backend`).
-async fn create(backend: &ResourceBackend, name: &str) {
-    backend.using::<Project>("test").create(&InputMeta::builder().name(name.into()).build(), &project("demo")).await.unwrap();
+// through its port (see `engine_reads`).
+async fn create(reads: &ResourceReads, name: &str) {
+    reads.keyed::<Project>().create("test", &InputMeta::builder().name(name.into()).build(), project("demo")).await.unwrap();
 }
 
-async fn delete(backend: &ResourceBackend, name: &str) {
-    backend.using::<Project>("test").delete(name).await.unwrap();
+async fn delete(reads: &ResourceReads, name: &str) {
+    reads.keyed::<Project>().delete("test", name).await.unwrap();
 }
 
 /// A subscriber's copy of its table, built only from the messages it received.
@@ -236,17 +234,17 @@ impl Mirror {
 // subprotocols carry equal content. Two clients on one router see the same source changes.
 #[tokio::test]
 async fn subscriptions_stream_snapshot_then_changes_alike_on_both_subprotocols() {
-    let (backend, store) = engine_backend();
-    create(&backend, "a").await;
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    create(&reads, "a").await;
+    let router = router(reads.clone(), &store);
     let mut clients = [user(&router, surface::CBOR).await, user(&router, surface::JSON).await];
     let mut received = Vec::new();
     for client in &mut clients {
         client.send(subscribe("s")).await;
         received.push(client.until(|message| message["type"] == "synced").await);
     }
-    create(&backend, "b").await;
-    delete(&backend, "a").await;
+    create(&reads, "b").await;
+    delete(&reads, "a").await;
     for (client, received) in clients.iter_mut().zip(&mut received) {
         received.extend(client.until(|message| message["type"] == "delete").await);
     }
@@ -265,14 +263,14 @@ async fn subscriptions_stream_snapshot_then_changes_alike_on_both_subprotocols()
 // with `synced` alone.
 #[tokio::test]
 async fn a_current_cursor_resumes_with_synced_alone() {
-    let (backend, store) = engine_backend();
-    create(&backend, "a").await;
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    create(&reads, "a").await;
+    let router = router(reads.clone(), &store);
     let mut client = user(&router, surface::CBOR).await;
     client.send(subscribe("first")).await;
     let snapshot = client.until(|message| message["type"] == "synced").await;
     let incarnation = snapshot[0]["incarnation"].clone();
-    create(&backend, "b").await;
+    create(&reads, "b").await;
     let current = client.until(|message| message["type"] == "upsert").await.pop().unwrap()["sequence"].clone();
     let mut request = subscribe("current");
     request["cursor"] = json!({"incarnation": incarnation, "sequence": current});
@@ -285,15 +283,15 @@ async fn a_current_cursor_resumes_with_synced_alone() {
 // of a subscription with other parameters gets `resync` and a fresh `table`, `rows`, `synced`.
 #[tokio::test]
 async fn cursors_resume_only_their_own_current_position() {
-    let (backend, store) = engine_backend();
-    create(&backend, "a").await;
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    create(&reads, "a").await;
+    let router = router(reads.clone(), &store);
     let mut client = user(&router, surface::CBOR).await;
     client.send(subscribe("first")).await;
     let snapshot = client.until(|message| message["type"] == "synced").await;
     let incarnation = snapshot[0]["incarnation"].clone();
     let stale = snapshot.last().unwrap()["sequence"].clone();
-    create(&backend, "b").await;
+    create(&reads, "b").await;
     let current = client.until(|message| message["type"] == "upsert").await.pop().unwrap()["sequence"].clone();
     let fresh = vec!["resync", "table", "rows", "synced"];
     for (id, incarnation, sequence, columns, expected) in [
@@ -317,14 +315,14 @@ async fn cursors_resume_only_their_own_current_position() {
 async fn a_cursor_moves_only_with_its_tables_kinds_at_any_home() {
     use flotilla_provisioning_testkit::other_home::{replicate_home_tail, OtherHome};
     use flotilla_resources::engine_records::KindRecords as _;
-    let (backend, store) = engine_backend();
+    let (reads, store) = engine_reads();
     let other = OtherHome::open("other");
     let repository = |name: &str| flotilla_resources::RepositorySpec::remote(format!("https://forge.example/o/{name}")).unwrap();
     let seen = repository("seen");
     other.repository(&seen.key().0, &seen).await;
     other.replicate_to(&store.service);
-    create(&backend, "a").await;
-    let router = router(backend.clone(), &store);
+    create(&reads, "a").await;
+    let router = router(reads.clone(), &store);
     let mut client = user(&router, surface::CBOR).await;
     client.send(subscribe("first")).await;
     let snapshot = client.until(|message| message["type"] == "synced").await;
@@ -348,10 +346,10 @@ async fn a_cursor_moves_only_with_its_tables_kinds_at_any_home() {
 // each daemon run.
 #[tokio::test]
 async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_the_log() {
-    let (backend, store) = engine_backend();
-    create(&backend, "a").await;
-    backend.using::<AccessDelivery>("test").create(&InputMeta::builder().name("a".into()).build(), &delivery("demo")).await.unwrap();
-    let served = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    create(&reads, "a").await;
+    reads.keyed::<AccessDelivery>().create("test", &InputMeta::builder().name("a".into()).build(), delivery("demo")).await.unwrap();
+    let served = router(reads.clone(), &store);
     let mut client = user(&served, surface::CBOR).await;
     let tables = [("logged", "access_delivery"), ("held", "projects")];
     let mut cursors = Vec::new();
@@ -361,9 +359,9 @@ async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_th
         let snapshot = of(&snapshot, id);
         cursors.push(json!({"incarnation": snapshot[0]["incarnation"], "sequence": snapshot.last().unwrap()["sequence"]}));
     }
-    drop((client, served, backend));
-    let (backend, store) = store.restart("test");
-    let restarted = router(backend, &store);
+    drop((client, served, reads));
+    let (reads, store) = store.restart("test");
+    let restarted = router(reads, &store);
     let mut client = user(&restarted, surface::CBOR).await;
     let mut resumed = Vec::new();
     for ((id, table), cursor) in tables.into_iter().zip(cursors) {
@@ -388,8 +386,8 @@ async fn resumed(client: &mut Client, id: &str, cursor: &Value) -> Vec<String> {
 // open cannot be reused.
 #[tokio::test]
 async fn unsubscribe_and_cancel_end_requests_by_id() {
-    let (backend, store) = engine_backend();
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads.clone(), &store);
     let mut client = user(&router, surface::JSON).await;
     for id in ["kept", "unsubscribed", "cancelled"] {
         client.send(subscribe(id)).await;
@@ -402,7 +400,7 @@ async fn unsubscribe_and_cancel_end_requests_by_id() {
     let answered = client.fence().await;
     assert_eq!(of(&answered, "kept")[0]["code"], "duplicate_id");
     assert_eq!(of(&answered, "never")[0]["code"], "not_found");
-    create(&backend, "a").await;
+    create(&reads, "a").await;
     let changes = client.until(|message| message["id"] == "kept" && message["type"] == "upsert").await;
     client.send(json!({"type": "unsubscribe", "id": "unsubscribed"})).await;
     let after = client.fence().await;
@@ -415,8 +413,8 @@ async fn unsubscribe_and_cancel_end_requests_by_id() {
 // upgrade, and one offering both gets CBOR.
 #[tokio::test]
 async fn the_upgrade_admits_users_offering_a_surface_subprotocol() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let status = |result: Result<Client, tungstenite::Error>| match result {
         Err(tungstenite::Error::Http(response)) => response.status(),
         Err(other) => panic!("{other}"),
@@ -446,8 +444,8 @@ async fn the_upgrade_admits_users_offering_a_surface_subprotocol() {
 // cookie-authenticated upgrade with no `Origin`; a same-origin one is admitted.
 #[tokio::test]
 async fn the_upgrade_refuses_foreign_and_missing_origins() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let logins = LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()));
     let (session, _) = logins.redeem(&logins.mint_code().unwrap().code).unwrap().unwrap();
     let session = CallerAuth::Session(session);
@@ -473,8 +471,8 @@ async fn the_upgrade_refuses_foreign_and_missing_origins() {
 // oversized frame closes it.
 #[tokio::test]
 async fn malformed_frames_get_errors_and_oversized_frames_close() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let mut client = user(&router, surface::CBOR).await;
     let valid = flotilla_cbor::to_vec(&json!({"type": "cancel", "id": "x"}), &Default::default()).unwrap();
     let duplicate = vec![0xa2, 0x64, b't', b'y', b'p', b'e', 0x61, b'a', 0x64, b't', b'y', b'p', b'e', 0x61, b'b'];
@@ -523,9 +521,10 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async move {
-        let (backend, store) = engine_backend();
-        let projects = backend.using::<Project>("test");
-        let router = router(backend.clone(), &store);
+        let (reads, store) = engine_reads();
+        let projects = reads.keyed::<Project>();
+        let listed = reads.listed::<Project>();
+        let router = router(reads.clone(), &store);
         let mut client = user(&router, surface::CBOR).await;
         let mut mirrors: BTreeMap<String, Mirror> = BTreeMap::new();
         let mut live = Vec::new();
@@ -543,21 +542,21 @@ fn interleaved_subscriptions_and_changes_keep_each_channel_ordered(tc: hegel::Te
                     client.send(json!({"type": "unsubscribe", "id": id})).await;
                 }
                 Op::Unsubscribe(_) => {}
-                Op::Toggle(name) => match projects.get(&name).await {
-                    Ok(_) => projects.delete(&name).await.unwrap(),
-                    Err(_) => create(&backend, &name).await,
+                Op::Toggle(name) => match projects.get("test", &name).await {
+                    Ok(_) => drop(projects.delete("test", &name).await.unwrap()),
+                    Err(_) => create(&reads, &name).await,
                 },
                 Op::Edit(name) => {
-                    if let Ok(current) = projects.get(&name).await {
+                    if let Ok(current) = projects.get("test", &name).await {
                         let meta = InputMeta::builder().name(name.clone()).build();
-                        projects.update(&meta, &current.metadata.resource_version, &project(&format!("demo-{step}"))).await.unwrap();
+                        projects.update("test", &meta, &current.metadata.resource_version, project(&format!("demo-{step}"))).await.unwrap();
                     }
                 }
             }
             received.extend(client.fence().await);
         }
-        create(&backend, "fence").await;
-        let expected: BTreeSet<String> = projects.list().await.unwrap().items.into_iter().map(|project| project.metadata.name).collect();
+        create(&reads, "fence").await;
+        let expected: BTreeSet<String> = listed.local("test").await.unwrap().into_iter().map(|project| project.metadata.name).collect();
         let converged = |mirrors: &BTreeMap<String, Mirror>| live.iter().all(|id| mirrors[id].names() == expected);
         let mut applied = 0;
         loop {
@@ -588,14 +587,11 @@ impl Daemon {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"surface-test\"\n").unwrap();
         let config = Arc::new(flotilla_config::ConfigStore::with_base(temp.path()));
-        // The engine's home, as the daemon composes its backend.
-        let backend = engine_home_backend();
-        let daemon = InProcessDaemon::new_with_resource_backend(
+        let daemon = InProcessDaemon::new(
             vec![],
             Arc::clone(&config),
             flotilla_discovery_testkit::fake_discovery(false),
             HostName::new("surface-test"),
-            backend,
             Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
@@ -804,8 +800,7 @@ async fn waits_fire_once_and_cancelled_waits_do_not() {
     }
     client.send(json!({"type": "cancel", "id": "cancelled"})).await;
     assert!(client.fence().await.is_empty());
-    let convoys = daemon.daemon.resource_backend().using::<Convoy>("flotilla");
-    let current = convoys.get(&watched).await.unwrap();
+    let current = daemon.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &watched).await.unwrap();
     let engine = daemon.daemon.convoy_engine_path();
     engine.fail(&current, "operator", "failed").await.unwrap();
     let mut received = client.until(|message| message["type"] == "wait_fired").await;
@@ -827,8 +822,8 @@ async fn waits_fire_once_and_cancelled_waits_do_not() {
 // run out while a loaded test host is slow to get there.
 #[tokio::test(start_paused = true)]
 async fn a_consumer_that_falls_behind_is_closed_with_1013() {
-    let (backend, store) = engine_backend();
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads.clone(), &store);
     let mut client = user(&router, surface::CBOR).await;
     for index in 0..200 {
         client.send(subscribe(&format!("s{index}"))).await;
@@ -838,7 +833,7 @@ async fn a_consumer_that_falls_behind_is_closed_with_1013() {
         synced += usize::from(client.next().await["type"] == "synced");
     }
     for index in 0..30 {
-        create(&backend, &format!("c{index}")).await;
+        create(&reads, &format!("c{index}")).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     assert_eq!(client.close_code().await, Some(CloseCode::Again));
@@ -848,11 +843,11 @@ async fn a_consumer_that_falls_behind_is_closed_with_1013() {
 // cannot be written within the write limit closes it, releasing what it holds; under paused time.
 #[tokio::test(start_paused = true)]
 async fn a_client_that_never_reads_is_dropped() {
-    let (backend, store) = engine_backend();
-    let router = router(backend.clone(), &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads.clone(), &store);
     // Few, large frames: the socket's buffer fills long before the send queue would overflow.
     for index in 0..300 {
-        create(&backend, &format!("c{index}")).await;
+        create(&reads, &format!("c{index}")).await;
     }
     let mut client = user(&router, surface::CBOR).await;
     for index in 0..10 {
@@ -867,8 +862,8 @@ async fn a_client_that_never_reads_is_dropped() {
 // seconds, under paused time.
 #[tokio::test(start_paused = true)]
 async fn quiet_subscriptions_send_progress_at_least_every_15_seconds() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let mut client = user(&router, surface::CBOR).await;
     client.send(subscribe("quiet")).await;
     client.until(|message| message["type"] == "synced").await;
@@ -918,8 +913,8 @@ async fn commands_started_over_http_report_progress_on_the_socket() {
 // refused with `too_many_requests` while the connection stays up.
 #[tokio::test]
 async fn ended_requests_free_their_ids_and_open_requests_are_bounded() {
-    let (backend, store) = engine_backend();
-    let router = router(backend, &store);
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
     let mut client = user(&router, surface::CBOR).await;
     let query = QueryId::Convoys { scope: None };
     for round in 0..surface::OPEN_LIMIT + 8 {

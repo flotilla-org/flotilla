@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use flotilla_address::{Address, Kind};
 use flotilla_resources::{convoy::engine::role_inbox, FleetDesignation, FleetDesignationSpec, ResourceError, FLEET_DESIGNATION_NAME};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 
 /// A declared fleet role: its name under the fleet, and what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,8 +217,8 @@ impl FleetRoles {
 }
 
 /// The fleet identity comes only from the replicated designation.
-pub async fn designated_fleet_roles(backend: &ResourceBackend, namespace: &str) -> Result<FleetRoles, ResourceError> {
-    let designation = backend.definitions::<FleetDesignation>(namespace).get(FLEET_DESIGNATION_NAME).await?;
+pub async fn designated_fleet_roles(designations: &dyn KindKeyed<FleetDesignation>, namespace: &str) -> Result<FleetRoles, ResourceError> {
+    let designation = designations.get(namespace, FLEET_DESIGNATION_NAME).await?;
     FleetRoles::from_designation(&designation.spec).map_err(ResourceError::invalid)
 }
 

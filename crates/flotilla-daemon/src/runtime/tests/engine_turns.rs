@@ -533,8 +533,13 @@ async fn a_session_that_ends_after_a_restart_leaves_no_live_agent_session() {
     // The restarted daemon opens the Message path over the same store.
     let service = crew.daemon.decided_store();
     let reopened = Arc::new(
-        MessagePrimitives::open(crew.daemon.node_id().as_str(), service, crew.daemon.resource_backend(), crew.daemon.clock_for_scenarios())
-            .expect("reopen the Message path"),
+        MessagePrimitives::open(
+            crew.daemon.node_id().as_str(),
+            service,
+            flotilla_engine_messages_testkit::message_kinds(&crew.daemon.resource_reads()),
+            crew.daemon.clock_for_scenarios(),
+        )
+        .expect("reopen the Message path"),
     );
     reopened.install_lifecycle_reads(crew.daemon.lifecycle_reads()).expect("lifecycle reads");
     engine(&crew.daemon).terminals.exited(&crew.launch, "the agent exited");
@@ -778,8 +783,8 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         assert_eq!(probe.retries.load(Ordering::SeqCst), 0, "no harness restart");
         assert_eq!(probe.draft.lock().expect("composer").as_deref(), abandoned.then_some(DRAFT), "the draft is typed back");
         assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
-        let sessions = crew.daemon.resource_backend().using::<TerminalSession>(NAMESPACE);
-        assert_eq!(sessions.get("agent").await.expect("session").status.expect("status").crew.expect("crew").id, crew.launch);
+        let sessions = crew.daemon.resource_reads().listed::<TerminalSession>();
+        assert_eq!(sessions.get(NAMESPACE, "agent").await.expect("session").status.expect("status").crew.expect("crew").id, crew.launch);
     }
 }
 

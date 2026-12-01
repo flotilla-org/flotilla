@@ -732,12 +732,7 @@ fn resolved<R: flotilla_resources::Resource>(objects: Vec<Record<R>>, home: &str
     by_name.into_values().collect()
 }
 
-impl flotilla_store::EnginePort for EngineAccounts {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<BindingResource>(self.clone());
-        backend.install_engine_kind::<ProvisionResource>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineAccounts {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![
             flotilla_resources::engine_records::KindPort::of::<BindingResource>(self.clone()),

@@ -11,7 +11,7 @@ use flotilla_resources::{
     active_change_request_subjects, select_change_requests, ChangeRequest, Convoy as ResourceConvoy, CredentialConsumer, CredentialSpec,
     Forge, ObservedChangeRequestState, Repository, RepositorySpec, ResourceObject,
 };
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::{kind_ports::KindListed, live_convoys_query, StoreQuery};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
@@ -101,9 +101,19 @@ fn observation_during_cooldown(
     Err(controlling.clone())
 }
 
+/// The records a change request observation reads to resolve what it observes.
+#[derive(Clone)]
+pub struct ChangeRequestSourceReads {
+    pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub credentials: Arc<dyn KindListed<CredentialSpec>>,
+}
+
 /// Cached change-request observations resolved through a host query port.
 pub struct ProviderChangeRequestObservationSource {
-    backend: ResourceBackend,
+    reads: ChangeRequestSourceReads,
     query_port: Arc<dyn ChangeRequestQueryPort>,
     cache: Mutex<HashMap<ObservationScope, Arc<Mutex<Option<CachedObservation>>>>>,
     warned_missing_identity: Mutex<HashSet<(String, String)>>,
@@ -127,7 +137,8 @@ pub trait ChangeRequestQueryPort: Send + Sync {
 
 /// Issue observations resolved from declared forge identities and convoy references.
 pub struct ProviderIssueObservationSource {
-    pub backend: ResourceBackend,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
     pub query_port: Arc<dyn IssueQueryPort>,
 }
 
@@ -159,9 +170,8 @@ fn issue_source_for_subject(
 impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationSource {
     async fn observe(&self, subject: &crate::issue_observer::IssueKey) -> Result<flotilla_resources::IssueStatus, String> {
         let forges = self
-            .backend
-            .definitions::<Forge>(subject.namespace())
-            .list()
+            .forges
+            .definitions(subject.namespace())
             .await
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -170,12 +180,10 @@ impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationS
         let fallback =
             flotilla_protocol::IssueRef { source: issue_source_for_subject(subject, &forges)?, id: subject.number().to_string() };
         let reference = self
-            .backend
-            .including_replicas::<ResourceConvoy>(subject.namespace())
-            .list()
+            .convoys
+            .listed(subject.namespace())
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .flat_map(|convoy| convoy.object.spec.issues)
             .map(|issue| issue.reference)
@@ -234,9 +242,9 @@ fn convoy_change_request_credential_refs(
 }
 
 impl ProviderChangeRequestObservationSource {
-    pub fn new(backend: ResourceBackend, query_port: Arc<dyn ChangeRequestQueryPort>) -> Self {
+    pub fn new(reads: ChangeRequestSourceReads, query_port: Arc<dyn ChangeRequestQueryPort>) -> Self {
         Self {
-            backend,
+            reads,
             query_port,
             cache: Mutex::new(HashMap::new()),
             warned_missing_identity: Mutex::new(HashSet::new()),
@@ -256,8 +264,9 @@ impl ProviderChangeRequestObservationSource {
         let mut numbers = subjects.iter().map(ChangeRequestKey::number).collect::<BTreeSet<_>>();
         numbers.insert(subject.number());
         let records = self
-            .backend
-            .query_declared::<ChangeRequest>(
+            .reads
+            .change_requests
+            .query(
                 subject.namespace(),
                 &StoreQuery {
                     fields: BTreeMap::from([
@@ -271,7 +280,7 @@ impl ProviderChangeRequestObservationSource {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let selected = select_change_requests(records.items.iter().map(|source| &source.object));
+        let selected = select_change_requests(records.iter().map(|source| &source.object));
         let mut merged_numbers = BTreeSet::new();
         for record in selected.values().filter(|record| record.spec.service == service && record.spec.scope == scope) {
             if let Some(status) = record.status.as_ref().filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged)) {
@@ -296,17 +305,14 @@ impl ProviderChangeRequestObservationSource {
             }
         }
 
-        let repositories =
-            self.backend.including_replicas::<Repository>(subject.namespace()).list().await.map_err(|error| error.to_string())?;
+        let repositories = self.reads.repositories.listed(subject.namespace()).await.map_err(|error| error.to_string())?;
         let repository = repositories
-            .items
             .into_iter()
             .find(|repository| repository_observes_subject(&repository.object.spec, &service, &scope))
             .ok_or_else(|| format!("repository {} has no discovered change request provider", subject.repository()))?;
         let mut credential_refs_by_number = BTreeMap::<u64, BTreeSet<String>>::new();
-        let convoys =
-            self.backend.including_replicas::<ResourceConvoy>(subject.namespace()).list().await.map_err(|error| error.to_string())?.items;
-        let forges = self.backend.definitions::<Forge>(subject.namespace()).list().await.map_err(|error| error.to_string())?;
+        let convoys = self.reads.convoys.query(subject.namespace(), &live_convoys_query()).await.map_err(|error| error.to_string())?;
+        let forges = self.reads.forges.definitions(subject.namespace()).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         let missing_snapshots = convoys
             .iter()
@@ -355,8 +361,9 @@ impl ProviderChangeRequestObservationSource {
             }
         }
         let records = self
-            .backend
-            .query_declared::<ChangeRequest>(
+            .reads
+            .change_requests
+            .query(
                 subject.namespace(),
                 &StoreQuery {
                     fields: BTreeMap::from([("spec.service".into(), service.clone()), ("spec.scope".into(), scope.clone())]),
@@ -367,7 +374,7 @@ impl ProviderChangeRequestObservationSource {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let selected = select_change_requests(records.items.iter().map(|source| &source.object));
+        let selected = select_change_requests(records.iter().map(|source| &source.object));
         merged_numbers.extend(
             selected
                 .values()
@@ -400,8 +407,8 @@ impl ProviderChangeRequestObservationSource {
         let credentials = if credential_refs_by_number.is_empty() {
             Vec::new()
         } else {
-            match self.backend.including_replicas::<CredentialSpec>(subject.namespace()).list().await {
-                Ok(credentials) => credentials.items,
+            match self.reads.credentials.listed(subject.namespace()).await {
+                Ok(credentials) => credentials,
                 Err(error) => {
                     tracing::warn!(%error, "could not list crew credential declarations; change request markers remain unverified");
                     Vec::new()

@@ -2,7 +2,7 @@ use super::*;
 use crate::runtime::health::{HeartbeatPublish, HostStatusPublish};
 use crate::runtime::tasks::LocalFulfilmentProbe;
 use crate::testkits::engine::{admit_convoy, engine};
-use flotilla_provisioning_testkit::EngineBackend;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::FulfilmentGrant;
 
 #[tokio::test(start_paused = true)]
@@ -22,7 +22,7 @@ async fn heartbeat_publishes_ambient_claude_expiry_metadata_without_material() {
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let credential_store = CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("HOME", home.display().to_string())])),
         EnvironmentBag::new(),
@@ -41,7 +41,7 @@ async fn heartbeat_publishes_ambient_claude_expiry_metadata_without_material() {
     .await
     .expect("publish heartbeat");
 
-    let host = daemon.resource_backend().using::<Host>(NAMESPACE).get(&host_id).await.expect("host resource");
+    let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host resource");
     let status = host.status.expect("host status");
     let expiry = status.credential_expiry().expect("decode credential expiry capability");
     let ambient = expiry.get(flotilla_resources::AMBIENT_CLAUDE_CREDENTIAL_SCOPE).expect("ambient claude entry");
@@ -58,14 +58,15 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = manual_profile(&host_id, false);
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
     let kind_name = "host-direct-probe-task";
     daemon
-        .resource_backend()
-        .using::<FulfilmentKind>(NAMESPACE)
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            NAMESPACE,
             &empty_meta(kind_name),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_id.clone())
                 .pool("passthrough".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
@@ -77,8 +78,8 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &test_health_identity(), &runtime_health)
         .await
         .expect("first heartbeat");
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    assert!(hosts.get(&host_id).await.expect("host").status.expect("status").fulfilment_facts.is_empty());
+    let hosts = daemon.resource_reads().listed::<Host>();
+    assert!(hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status").fulfilment_facts.is_empty());
 
     let task = spawn_local_fulfilment_probe_task(
         Arc::clone(&daemon),
@@ -94,7 +95,7 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
         let host_id = host_id.clone();
         async move {
             hosts
-                .get(&host_id)
+                .get(NAMESPACE, &host_id)
                 .await
                 .ok()
                 .and_then(|host| host.status)
@@ -141,13 +142,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = manual_profile(&host_id, false);
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
     daemon
-        .resource_backend()
-        .using::<FulfilmentKind>(NAMESPACE)
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            NAMESPACE,
             &empty_meta("host-direct-async-facts-test"),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_id.clone())
                 .pool("passthrough".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
@@ -159,14 +161,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     let runtime_health = RuntimeHealth::default();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let backend = daemon.resource_backend();
+    let surface = daemon.resource_reads();
     let probe_host = host_id.clone();
     let probe_pools = profile.available_pools.clone();
     let probe_runner = Arc::new(GatedProbeRunner { entered: Arc::clone(&entered), release: Arc::clone(&release) });
     let cache_runner = probe_runner.clone();
     let probe = tokio::spawn(async move {
         observe_fulfilment_facts(
-            &backend,
+            &FulfilmentReads::of(&surface),
             NAMESPACE,
             &probe_host,
             &probe_pools,
@@ -194,8 +196,8 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     .await
     .expect("heartbeat must not wait for probe")
     .expect("publish heartbeat");
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    let status = hosts.get(&host_id).await.expect("host").status.expect("status");
+    let hosts = daemon.resource_reads().listed::<Host>();
+    let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     assert!(status.ready);
     assert_eq!(status.daemon_generation, health.generation);
     assert!(status.fulfilment_facts.is_empty());
@@ -203,7 +205,8 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     release.notify_one();
     let observed_facts = probe.await.expect("probe task");
     flotilla_store::apply_status_patch(
-        &hosts,
+        &*hosts,
+        NAMESPACE,
         &host_id,
         &HostStatusPatch::FulfilmentFacts { facts: observed_facts, model_probes: ModelProbeState::default() },
     )
@@ -212,7 +215,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &health, &runtime_health)
         .await
         .expect("heartbeat preserves independently observed facts");
-    let status = hosts.get(&host_id).await.expect("host").status.expect("status");
+    let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     assert_eq!(status.fulfilment_facts["host-direct-async-facts-test"].toolchains["rustc"], "rustc 1.94.1");
 
     // The engine Host keeps no model probe state (`host_import.rs`); the probe's own count is
@@ -245,7 +248,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         );
     }
     let cached_facts = observe_fulfilment_facts(
-        &daemon.resource_backend(),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -276,7 +279,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         flotilla_resources::clock::now() - chrono::Duration::minutes(10);
     let failing_runner = Arc::new(DiscoveryMockRunner::builder().build());
     let after_failure = observe_fulfilment_facts(
-        &daemon.resource_backend(),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -324,7 +327,7 @@ async fn host_description_watch_publishes_offline_replica_updates() {
     };
     remote.host("remote-host", &HostSpec::default(), Some(&described("amd64"))).await;
     let mut events = daemon.subscribe();
-    let projection = spawn_host_description_projection_task(Arc::clone(&daemon), NAMESPACE.to_string());
+    let projection = spawn_host_description_projection_task(Arc::clone(&daemon));
     remote.replicate_to(&target);
     let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -369,12 +372,13 @@ async fn heartbeat_task_updates_host_status_without_socket_server() {
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = own_host_profile(&daemon, false);
 
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, &profile.display_name, None)
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &profile.display_name, None)
         .await
         .expect("host registration should succeed");
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
+    let hosts = daemon.resource_reads().listed::<Host>();
     flotilla_store::apply_status_patch(
-        &hosts,
+        &*hosts,
+        NAMESPACE,
         &host_id,
         &flotilla_resources::HostStatusPatch::SleepInhibition {
             health: flotilla_protocol::SleepInhibitionHealth::Failed { consecutive_failures: 3, message: "polkit denied".to_string() },
@@ -401,7 +405,7 @@ async fn heartbeat_task_updates_host_status_without_socket_server() {
         let host_id = host_id.clone();
         async move {
             hosts
-                .get(&host_id)
+                .get(NAMESPACE, &host_id)
                 .await
                 .ok()
                 .and_then(|host| host.status)
@@ -409,7 +413,7 @@ async fn heartbeat_task_updates_host_status_without_socket_server() {
         }
     })
     .await;
-    let status = hosts.get(&host_id).await.expect("get host").status.expect("host status");
+    let status = hosts.get(NAMESPACE, &host_id).await.expect("get host").status.expect("host status");
     assert!(!status.ready, "sleep inhibition failure should keep the host degraded");
     assert_eq!(status.agent_adapters().expect("valid agent adapter capability"), BTreeSet::new());
     assert_eq!(status.daemon_generation.as_deref(), Some("test-generation"));
@@ -440,7 +444,7 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = own_host_profile(&daemon, false);
     let credential_store = Arc::new(CredentialStore::new(
-        daemon.resource_backend(),
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_FORGE_TOKEN", "token".to_string())])),
         EnvironmentBag::new(),
@@ -457,9 +461,9 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
         RuntimeHealth::default(),
         Duration::from_secs(3600),
     );
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    let held = |hosts: flotilla_store::TypedResolver<Host>, host_id: String| async move {
-        hosts.get(&host_id).await.ok().and_then(|host| host.status).and_then(|status| status.held_credentials().ok())
+    let hosts = daemon.resource_reads().listed::<Host>();
+    let held = |hosts: Arc<dyn KindListed<Host>>, host_id: String| async move {
+        hosts.get(NAMESPACE, &host_id).await.ok().and_then(|host| host.status).and_then(|status| status.held_credentials().ok())
     };
     wait_until_with_timeout(Duration::from_secs(30), || {
         let reading = held(hosts.clone(), host_id.clone());
@@ -469,11 +473,12 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
     assert_eq!(held(hosts.clone(), host_id.clone()).await, Some(BTreeSet::new()), "nothing is declared at the first heartbeat");
 
     daemon
-        .resource_backend()
-        .definitions::<CredentialSpec>(NAMESPACE)
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("lab-forge"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::GitHttpToken { host: "forge.test".to_string(), username: "crew".to_string() },
                 source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -520,10 +525,10 @@ async fn peer_summary_does_not_author_transitional_host_or_policy_rows() {
         .await;
     daemon.publish_peer_connection_status(&peer_node, flotilla_protocol::PeerConnectionState::Connected).await;
 
-    let hosts = daemon.resource_backend().using::<Host>(NAMESPACE);
-    assert!(matches!(hosts.get("feta-host").await, Err(ResourceError::NotFound { .. })));
-    let kinds = daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    assert!(matches!(kinds.get("host-direct-feta-host").await, Err(ResourceError::NotFound { .. })));
+    let hosts = daemon.resource_reads().listed::<Host>();
+    assert!(matches!(hosts.get(NAMESPACE, "feta-host").await, Err(ResourceError::NotFound { .. })));
+    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
+    assert!(matches!(kinds.get(NAMESPACE, "host-direct-feta-host").await, Err(ResourceError::NotFound { .. })));
 }
 
 // Subprocess boundary stand-in: unresolved provider selection must not invoke a
@@ -554,20 +559,19 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
         for ambiguous in [false, true] {
             for prior in [false, true] {
                 for pool in [false, true] {
-                    let home = EngineBackend::open_in("host", NAMESPACE);
-                    let backend = home.backend.clone();
-                    ensure_host_exists(&backend, NAMESPACE, "host", "test", None).await.expect("host");
+                    let surface = EngineReads::open_in("host", NAMESPACE);
+                    ensure_host_exists(&*surface.keyed::<Host>(), NAMESPACE, "host", "test", None).await.expect("host");
                     let realisation = if docker {
                         FulfilmentRealisation::DockerPerVessel { image: Some("crew:test".into()) }
                     } else {
                         FulfilmentRealisation::HostDirect
                     };
-                    backend
-                        .clone()
-                        .using::<FulfilmentKind>(NAMESPACE)
+                    surface
+                        .keyed::<FulfilmentKind>()
                         .create(
+                            NAMESPACE,
                             &empty_meta("kind"),
-                            &FulfilmentKindSpec::builder().host_ref("host".into()).pool("pool".into()).realisation(realisation).build(),
+                            FulfilmentKindSpec::builder().host_ref("host".into()).pool("pool".into()).realisation(realisation).build(),
                         )
                         .await
                         .expect("kind");
@@ -600,7 +604,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                     let pools = if pool { vec!["pool".into()] } else { Vec::new() };
                     let mut model_probes = ModelProbeState::default();
                     let observed = observe_fulfilment_facts(
-                        &backend,
+                        &FulfilmentReads::of(&surface),
                         NAMESPACE,
                         "host",
                         &pools,
@@ -642,16 +646,16 @@ async fn headless_host_is_not_granted_a_gui_session() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"headless-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
     let mut stored = host_direct_kind_spec(&host_id, "linux");
     stored.grants.insert(FulfilmentGrant::gui_session());
-    let kinds = daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    kinds.create(&empty_meta("host-direct-b1"), &stored).await.expect("stored kind");
+    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
+    kinds.create(NAMESPACE, &empty_meta("host-direct-b1"), stored).await.expect("stored kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     for (display, granted) in [(None, false), (Some(":0"), true)] {
         let env = TestEnvVars::new(display.map(|display| ("DISPLAY", display.to_string())));
         observe_fulfilment_facts(
-            &daemon.resource_backend(),
+            &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
             &["passthrough".to_string()],
@@ -670,7 +674,7 @@ async fn headless_host_is_not_granted_a_gui_session() {
         )
         .await
         .expect("observe the host");
-        let kind = kinds.get("host-direct-b1").await.expect("kind");
+        let kind = kinds.get(NAMESPACE, "host-direct-b1").await.expect("kind");
         assert_eq!(kind.spec.grants.contains(&FulfilmentGrant::gui_session()), granted, "display {display:?}: {:?}", kind.spec.grants);
         assert!(kind.spec.grants.contains(&FulfilmentGrant::host_account_reach()));
     }
@@ -684,15 +688,15 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"pinned-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
-    let kinds = daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    kinds.create(&empty_meta("host-direct-b1"), &host_direct_kind_spec(&host_id, "linux")).await.expect("stored kind");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
+    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
+    kinds.create(NAMESPACE, &empty_meta("host-direct-b1"), host_direct_kind_spec(&host_id, "linux")).await.expect("stored kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let pins = flotilla_resources::stdlib::stdlib_harness_pins().clone();
     assert!(pins.contains_key("claude-code") && pins.contains_key("codex"), "{pins:?}");
     for (pinned, expected) in [(BTreeMap::new(), BTreeMap::new()), (pins.clone(), pins.clone())] {
         let facts = observe_fulfilment_facts(
-            &daemon.resource_backend(),
+            &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
             &["passthrough".to_string()],
@@ -731,13 +735,14 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     // The host's vessels are counted from the engine's convoys.
     engine(&daemon);
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "feta", Some(2)).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", Some(2)).await.expect("host registration");
     daemon
-        .resource_backend()
-        .using::<FulfilmentKind>(NAMESPACE)
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
         .create(
+            NAMESPACE,
             &empty_meta("docker-feta"),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref(host_id.clone())
                 .pool("cleat".to_string())
                 .grants(BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::network("scoped".to_string())]))
@@ -750,12 +755,12 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         .expect("Docker kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let observe = |previous: BTreeMap<String, FulfilmentFacts>| {
-        let backend = daemon.resource_backend();
+        let surface = daemon.resource_reads();
         let host_id = host_id.clone();
         let runner = runner.clone();
         async move {
             observe_fulfilment_facts(
-                &backend,
+                &FulfilmentReads::of(&surface),
                 NAMESPACE,
                 &host_id,
                 &["cleat".to_string()],
@@ -813,8 +818,8 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
 
     // Removing the cap from daemon.toml clears it from the Host on the next
     // registration, and the kind is unbounded again.
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "feta", None).await.expect("host re-registration");
-    let host = daemon.resource_backend().using::<Host>(NAMESPACE).get(&host_id).await.expect("host");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", None).await.expect("host re-registration");
+    let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host");
     assert_eq!(host.spec.max_vessels, None);
     assert_eq!(observe(reused).await["docker-feta"].free_vessel_slots, None);
 }
@@ -827,14 +832,14 @@ async fn unknown_observation_keeps_a_gui_grant() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"unknown-gui-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&daemon.resource_backend(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
     let mut observed = host_direct_kind_spec(&host_id, "macos");
     observed.grants.insert(FulfilmentGrant::gui_session());
-    let kinds = daemon.resource_backend().using::<FulfilmentKind>(NAMESPACE);
-    kinds.create(&empty_meta("host-direct-kiwi"), &observed).await.expect("kind with an observed GUI");
+    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
+    kinds.create(NAMESPACE, &empty_meta("host-direct-kiwi"), observed).await.expect("kind with an observed GUI");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let facts = observe_fulfilment_facts(
-        &daemon.resource_backend(),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &["passthrough".to_string()],
@@ -854,7 +859,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
     .await
     .expect("observe without a provider");
     assert!(!facts["host-direct-kiwi"].gui_session_logged_in, "the published fact is unknown");
-    let kind = kinds.get("host-direct-kiwi").await.expect("kind");
+    let kind = kinds.get(NAMESPACE, "host-direct-kiwi").await.expect("kind");
     assert!(kind.spec.grants.contains(&FulfilmentGrant::gui_session()), "{:?}", kind.spec.grants);
 }
 
@@ -865,7 +870,7 @@ async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: 
     let logged = || store.last_sequence(store.home()).expect("this home's sequence");
     let before = logged();
     // The Hosts' resident records read every earlier write first, so their catching up is not counted.
-    daemon.resource_backend().using::<Host>(NAMESPACE).list().await.expect("hosts");
+    daemon.resource_reads().listed::<Host>().local(NAMESPACE).await.expect("hosts");
     let (output, reads) = flotilla_store::load_metrics::measure(tick).await;
     let host_reads = reads
         .into_iter()
@@ -913,12 +918,13 @@ struct CountedPublish(std::sync::atomic::AtomicUsize);
 impl HostStatusPublish for CountedPublish {
     async fn publish(
         &self,
-        hosts: &flotilla_store::TypedResolver<Host>,
+        hosts: &dyn KindKeyed<Host>,
+        namespace: &str,
         name: &str,
         patch: &flotilla_resources::HostStatusPatch,
     ) -> Result<(), flotilla_resources::ResourceError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        flotilla_store::observe_status(hosts, name, patch).await
+        flotilla_store::observe_status(hosts, namespace, name, patch).await
     }
 }
 
@@ -930,14 +936,15 @@ struct RecordedPublish(std::sync::Mutex<Vec<std::collections::BTreeMap<String, s
 impl HostStatusPublish for RecordedPublish {
     async fn publish(
         &self,
-        hosts: &flotilla_store::TypedResolver<Host>,
+        hosts: &dyn KindKeyed<Host>,
+        namespace: &str,
         name: &str,
         patch: &flotilla_resources::HostStatusPatch,
     ) -> Result<(), flotilla_resources::ResourceError> {
         if let flotilla_resources::HostStatusPatch::Heartbeat { capabilities, .. } = patch {
             self.0.lock().expect("published").push(capabilities.clone());
         }
-        flotilla_store::observe_status(hosts, name, patch).await
+        flotilla_store::observe_status(hosts, namespace, name, patch).await
     }
 }
 
@@ -1001,7 +1008,7 @@ async fn a_floor_crossing_publishes_once() {
     let (health, runtime_health) = (test_health_identity(), RuntimeHealth::default());
     let heartbeat = || apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &health, &runtime_health);
     let below = || async {
-        daemon.resource_backend().using::<Host>(NAMESPACE).get(&host_id).await.expect("host").status.expect("status").below_free_space_floor
+        daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status").below_free_space_floor
     };
     // The discovery fixture reads 100 GiB free, above the default 20 GiB floor.
     heartbeat().await.expect("first heartbeat");
@@ -1102,9 +1109,9 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
         .await
         .expect("heartbeat");
     daemon
-        .resource_backend()
-        .using::<FulfilmentKind>(NAMESPACE)
-        .create(&empty_meta("host-direct-idle-probe"), &host_direct_kind_spec(&host_id, "linux"))
+        .resource_reads()
+        .keyed::<FulfilmentKind>()
+        .create(NAMESPACE, &empty_meta("host-direct-idle-probe"), host_direct_kind_spec(&host_id, "linux"))
         .await
         .expect("fulfilment kind");
     let probe = LocalFulfilmentProbe::new(
@@ -1117,7 +1124,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     );
     let ((), _, written) = host_tick_cost(&daemon, probe.tick()).await;
     assert!(written > 0, "the first probe publishes the kind's facts");
-    let status = daemon.resource_backend().using::<Host>(NAMESPACE).get(&host_id).await.expect("host").status.expect("status");
+    let status = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     assert!(status.fulfilment_facts.contains_key("host-direct-idle-probe"), "{:?}", status.fulfilment_facts);
 
     let ((), reads, written) = host_tick_cost(&daemon, probe.tick()).await;

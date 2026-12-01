@@ -13,7 +13,7 @@ use flotilla_resources::{
     FulfilmentKindSpec, FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource, Platform,
     Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL,
 };
-use flotilla_store::{ResourceBackend, TypedResolver};
+use flotilla_store::kind_ports::KindKeyed;
 use tracing::warn;
 
 use super::discovery::{LocalProvisioningProfile, DEFAULT_DOCKER_IMAGE};
@@ -23,40 +23,42 @@ pub(super) async fn register_startup_resources(
     namespace: &str,
     profile: &LocalProvisioningProfile,
 ) -> Result<(), String> {
-    let backend = daemon.resource_backend();
-    ensure_host_exists(&backend, namespace, &profile.host_id, &profile.display_name, profile.max_vessels)
+    let reads = daemon.resource_reads();
+    ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, profile.max_vessels)
         .await
         .map_err(|error| format!("ensure_host_exists: {error}"))?;
     ensure_host_direct_environment_exists(daemon.lifecycle_reads(), profile)
         .await
         .map_err(|error| format!("ensure_host_direct_environment_exists: {error}"))?;
-    discover_local_clones(daemon, &backend, namespace, profile).await.map_err(|error| format!("discover_local_clones: {error}"))?;
-    ensure_default_kinds(&backend, namespace, profile, std::env::consts::OS)
+    discover_local_clones(daemon, &*reads.keyed::<Repository>(), namespace, profile)
+        .await
+        .map_err(|error| format!("discover_local_clones: {error}"))?;
+    ensure_default_kinds(&*reads.keyed::<FulfilmentKind>(), namespace, profile, std::env::consts::OS)
         .await
         .map_err(|error| format!("ensure_default_kinds: {error}"))?;
     Ok(())
 }
 
 pub(super) async fn ensure_host_exists(
-    backend: &ResourceBackend,
+    hosts: &dyn KindKeyed<Host>,
     namespace: &str,
     host_name: &str,
     display_name: &str,
     max_vessels: Option<u32>,
 ) -> Result<(), String> {
-    let hosts = backend.clone().using::<Host>(namespace);
-    let existing = match hosts.get(host_name).await {
+    let existing = match hosts.get(namespace, host_name).await {
         Ok(existing) => Some(existing),
         Err(ResourceError::NotFound { .. }) => None,
         Err(err) => return Err(format!("check host {host_name}: {err}")),
     };
-    ensure_host_matches(&hosts, existing.as_ref(), host_name, display_name, max_vessels).await.map(|_| ())
+    ensure_host_matches(hosts, namespace, existing.as_ref(), host_name, display_name, max_vessels).await.map(|_| ())
 }
 
 /// Brings this daemon's Host, `existing` as its caller last read it, in line with its profile;
 /// whether it wrote.
 pub(super) async fn ensure_host_matches(
-    hosts: &TypedResolver<Host>,
+    hosts: &dyn KindKeyed<Host>,
+    namespace: &str,
     existing: Option<&ResourceObject<Host>>,
     host_name: &str,
     display_name: &str,
@@ -66,9 +68,10 @@ pub(super) async fn ensure_host_matches(
         Some(existing) if existing.spec.display_name == display_name && existing.spec.max_vessels == max_vessels => Ok(false),
         Some(existing) => hosts
             .update(
+                namespace,
                 &InputMeta::from(&existing.metadata),
                 &existing.metadata.resource_version,
-                &HostSpec {
+                HostSpec {
                     display_name: display_name.to_string(),
                     connection: Default::default(),
                     expected_concurrent_rust_crews: existing.spec.expected_concurrent_rust_crews,
@@ -87,8 +90,9 @@ pub(super) async fn ensure_host_matches(
             .map_err(|err| err.to_string()),
         None => hosts
             .create(
+                namespace,
                 &empty_meta(host_name),
-                &HostSpec { display_name: display_name.to_string(), connection: Default::default(), max_vessels, ..HostSpec::default() },
+                HostSpec { display_name: display_name.to_string(), connection: Default::default(), max_vessels, ..HostSpec::default() },
             )
             .await
             .map(|_| true)
@@ -122,7 +126,7 @@ pub(super) async fn ensure_host_direct_environment_exists(
 
 pub(super) async fn discover_local_clones(
     daemon: &Arc<InProcessDaemon>,
-    backend: &ResourceBackend,
+    repositories: &dyn KindKeyed<Repository>,
     namespace: &str,
     profile: &LocalProvisioningProfile,
 ) -> Result<(), String> {
@@ -149,7 +153,7 @@ pub(super) async fn discover_local_clones(
         };
         let repository_spec = inspection.spec;
         let repository_key = repository_spec.key();
-        flotilla_store::ensure_repository(&backend.clone().using::<Repository>(namespace), &repository_key, &repository_spec)
+        flotilla_store::ensure_repository(repositories, namespace, &repository_key, &repository_spec)
             .await
             .map_err(|error| error.to_string())?;
         let expected_spec = CloneSpec {
@@ -182,7 +186,7 @@ pub(super) async fn discover_local_clones(
 /// their topology; grants others refine are kept, and the platform, and whether host-direct
 /// vessels have `fearnought`, are the host's.
 pub(super) async fn ensure_default_kinds(
-    backend: &ResourceBackend,
+    kinds: &dyn KindKeyed<FulfilmentKind>,
     namespace: &str,
     profile: &LocalProvisioningProfile,
     platform: &str,
@@ -201,7 +205,7 @@ pub(super) async fn ensure_default_kinds(
         .collect(),
         realisation: FulfilmentRealisation::HostDirect,
     };
-    seed_kind(backend, namespace, &profile.host_direct_policy_name(), host_direct).await?;
+    seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await?;
     if profile.docker_available {
         let docker = FulfilmentKindSpec {
             host_ref: profile.host_id.clone(),
@@ -210,15 +214,14 @@ pub(super) async fn ensure_default_kinds(
             grants: BTreeSet::from([FulfilmentGrant::platform(Platform::Linux.to_string()), FulfilmentGrant::network("scoped".to_owned())]),
             realisation: FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Literal(DEFAULT_DOCKER_IMAGE.into())) },
         };
-        seed_kind(backend, namespace, &profile.docker_policy_name(), docker).await?;
+        seed_kind(kinds, namespace, &profile.docker_policy_name(), docker).await?;
     }
     Ok(())
 }
 
-async fn seed_kind(backend: &ResourceBackend, namespace: &str, name: &str, desired: FulfilmentKindSpec) -> Result<(), String> {
-    let kinds = backend.clone().using::<FulfilmentKind>(namespace);
+async fn seed_kind(kinds: &dyn KindKeyed<FulfilmentKind>, namespace: &str, name: &str, desired: FulfilmentKindSpec) -> Result<(), String> {
     let seeded = BTreeMap::from([(MANAGED_BY_LABEL.to_owned(), SEEDING_MANAGER.to_owned())]);
-    match kinds.get(name).await {
+    match kinds.get(namespace, name).await {
         Ok(existing) if existing.metadata.deletion_timestamp.is_some() => Ok(()),
         Ok(existing) if existing.metadata.labels.get(MANAGED_BY_LABEL).is_some_and(|manager| manager != SEEDING_MANAGER) => {
             warn!(kind = %name, "leaving a managed fulfilment kind untouched during seeding");
@@ -235,13 +238,13 @@ async fn seed_kind(backend: &ResourceBackend, namespace: &str, name: &str, desir
             }
             let labels = merged_labels(&existing.metadata.labels, &seeded);
             kinds
-                .update(&meta_from_existing(&existing, labels), &existing.metadata.resource_version, &spec)
+                .update(namespace, &meta_from_existing(&existing, labels), &existing.metadata.resource_version, spec)
                 .await
                 .map(|_| ())
                 .map_err(|error| format!("seed fulfilment kind {name}: {error}"))
         }
         Err(ResourceError::NotFound { .. }) => kinds
-            .create(&empty_meta_with_labels(name, seeded), &desired)
+            .create(namespace, &empty_meta_with_labels(name, seeded), desired)
             .await
             .map(|_| ())
             .map_err(|error| format!("seed fulfilment kind {name}: {error}")),

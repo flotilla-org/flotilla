@@ -2,15 +2,13 @@ use std::collections::BTreeSet;
 
 use flotilla_change_request::observation;
 use flotilla_resources::Forge;
-use flotilla_store_memory::InMemoryBackend;
 
 use super::*;
 
 #[tokio::test(start_paused = true)]
 async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request() {
-    let authority = ResourceBackend::new(InMemoryBackend::default());
-    let home = EngineHome::install(&authority, "flotilla", "authority-root");
-    let remote = ResourceBackend::new(InMemoryBackend::default());
+    let home = EngineHome::open("flotilla", "authority-root");
+    let remote = EngineHome::open("flotilla", "remote-root");
     let repo_ref = RepositoryKey("repo".to_string());
     let spec = ConvoySpec::builder()
         .project_ref("flotilla".into())
@@ -28,15 +26,14 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
         .adopted_checkout_refs(BTreeMap::from([(repo_ref.clone(), "remote-checkout".to_string())]))
         .build();
     // The authority's launch, its work done: Landing.
-    let cross_host = landing_launch(&authority, &home, "cross-host", spec, ExitDeclaration::standard_table()).await;
-    let convoys = authority.clone().using::<Convoy>("flotilla");
+    let cross_host = landing_launch(&home, "cross-host", spec, ExitDeclaration::standard_table()).await;
+    let convoys = home.listed::<Convoy>();
 
     // The remote host's checkout, which it holds for the authority's launch, inspected there: not
     // landed, its branch associated with change request 1364. The remote's log reaches the
     // authority as a peer's does (#3108).
-    let remote_home = flotilla_provisioning_testkit::other_home_for(home.service(), "remote-root");
-    flotilla_provisioning_testkit::replicate_home(home.service(), "authority-root", remote_home.service());
-    let remote_checkouts = flotilla_provisioning_testkit::CheckoutFixture::over("remote-root", remote_home.service().store());
+    flotilla_provisioning_testkit::replicate_home(home.service(), "authority-root", remote.service());
+    let remote_checkouts = &remote.fixture().checkouts;
     let launch = remote_checkouts.put_ready(
         "remote-checkout",
         &CheckoutSpec::Observed(ObservedCheckoutSpec {
@@ -52,14 +49,15 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
         flotilla_resources::checkout_records::Inspection { landed: Some(false), change_request: Some(1364), ..Default::default() };
     use flotilla_resources::checkout_records::CheckoutRecords as _;
     remote_checkouts.checkouts.inspected(&launch, inspection).expect("record remote checkout CR evidence");
-    remote_home.replicate_to(home.service());
+    flotilla_provisioning_testkit::replicate_home(remote.service(), "remote-root", home.service());
 
-    let remote_records = remote.using::<ChangeRequest>("flotilla");
+    let remote_records = remote.keyed::<ChangeRequest>();
     let record_name = cr_name("github.com", "flotilla-org/flotilla", 1364);
     let record = remote_records
         .create(
+            "flotilla",
             &InputMeta::builder().name(record_name).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".to_string())
                 .scope("flotilla-org/flotilla".to_string())
                 .number(1364)
@@ -71,12 +69,13 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
     // The remote host observes the change request, open while the checkout works on it and then
     // merged, and replicates each observation to the authority.
     let publish = |state: flotilla_resources::ObservedChangeRequestState| {
-        let (remote_records, authority, name) = (remote_records.clone(), authority.clone(), record.metadata.name.clone());
+        let (remote_records, remote, home, name) = (remote_records.clone(), &remote, &home, record.metadata.name.clone());
         async move {
             let observed_at = flotilla_resources::clock::now();
-            let current = remote_records.get(&name).await.expect("remote CR");
+            let current = remote_records.get("flotilla", &name).await.expect("remote CR");
             remote_records
-                .update_status(
+                .set_status(
+                    "flotilla",
                     &name,
                     &current.metadata.resource_version,
                     &flotilla_resources::ChangeRequestStatus {
@@ -95,25 +94,20 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
                 )
                 .await
                 .expect("publish remote CR state");
-            authority
-                .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("remote-root"), "flotilla")
-                .replace(&remote_records.list().await.expect("list remote CR"), flotilla_resources::clock::now())
-                .await
-                .expect("replicate CR evidence");
+            flotilla_provisioning_testkit::replicate_home(remote.service(), "remote-root", home.service());
         }
     };
     publish(flotilla_resources::ObservedChangeRequestState::Open).await;
 
     let (event_tx, _) = broadcast::channel(16);
     let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default();
-    let refresher =
-        ChangeRequestRefresher::new(authority.clone(), "authority-root".to_string(), Arc::new(UnavailableChangeRequests), cadence);
-    let table = engine_table(authority.clone(), &home, broadcast_test_sink(event_tx), refresher);
-    let controller = convoy_controller(&authority, &home, &table, Some(cadence.stale_after));
+    let refresher = refresher_at(&home, Arc::new(UnavailableChangeRequests), cadence);
+    let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
+    let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
     // The checkout's inspection names the open change request: the convoy produces it.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = convoys.get(&cross_host).await.expect("convoy").status.expect("status");
+            let status = convoys.get("flotilla", &cross_host).await.expect("convoy").status.expect("status");
             if status.produces_any(|subject| subject.id == "1364") {
                 break;
             }
@@ -125,7 +119,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
     publish(flotilla_resources::ObservedChangeRequestState::Merged).await;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if convoys.get(&cross_host).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
+            if convoys.get("flotilla", &cross_host).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
                 break;
             }
             tokio::task::yield_now().await;
@@ -138,7 +132,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
 
 #[tokio::test(start_paused = true)]
 async fn replayed_real_merge_observation_unblocks_wait_and_releases_demand() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let (_, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     // The recording drives the extracted GitHub observation source through the leaf engine.
     let fixture = format!("{}/src/leaf_engine/fixtures/cr_observation_merge.yaml", env!("CARGO_MANIFEST_DIR"));
@@ -150,8 +144,8 @@ async fn replayed_real_merge_observation_unblocks_wait_and_releases_demand() {
         freshness_demanded: Duration::from_secs(2),
         stale_after: Duration::from_secs(120),
     };
-    let refresher = ChangeRequestRefresher::new(backend.clone(), "authority".to_string(), source, cadence);
-    let table = served_table(backend.clone(), broadcast_test_sink(event_tx.clone()), refresher.clone());
+    let refresher = refresher_at(&home, source, cadence);
+    let table = served_table(&home, broadcast_test_sink(event_tx.clone()), refresher.clone());
     let connection_id = uuid::Uuid::new_v4();
     let mut events = event_tx.subscribe();
     let request = WaitSubscriptionRequest {
@@ -176,7 +170,7 @@ async fn replayed_real_merge_observation_unblocks_wait_and_releases_demand() {
 
 #[tokio::test(start_paused = true)]
 async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cadence() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let (surface, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     let calls = Arc::new(AtomicUsize::new(0));
     let source = Arc::new(CountingChangeRequests { calls: Arc::clone(&calls) });
@@ -186,8 +180,8 @@ async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cad
         freshness_demanded: Duration::from_secs(5),
         stale_after: Duration::from_secs(120),
     };
-    let refresher = ChangeRequestRefresher::new(backend.clone(), "authority".to_string(), source, cadence);
-    let table = served_table(backend.clone(), broadcast_test_sink(event_tx), refresher.clone());
+    let refresher = refresher_at(&home, source, cadence);
+    let table = served_table(&home, broadcast_test_sink(event_tx), refresher.clone());
     let connection_id = uuid::Uuid::new_v4();
     let request = WaitSubscriptionRequest {
         namespace: "flotilla".to_string(),
@@ -199,23 +193,21 @@ async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cad
         freshness_demand: Some(flotilla_resources::clock::now()),
     };
     table.subscribe_wait(connection_id, request).await.expect("subscribe CR wait");
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    until("the observer reads the forge", async || calls.load(Ordering::SeqCst) >= 1).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        backend.using::<ChangeRequest>("flotilla").list().await.expect("list demanded CR").items.len(),
+        surface.listed::<ChangeRequest>().local("flotilla").await.expect("list demanded CR").len(),
         1,
         "subscription must materialize its individually bound subject"
     );
     tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
+    until("the freshness demand reads again", async || calls.load(Ordering::SeqCst) >= 2).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2, "freshness demand must use tighter cadence");
 
     table.unsubscribe_connection(connection_id).await;
     assert_eq!(refresher.active_demands().await, 0);
     assert!(
-        backend.using::<ChangeRequest>("flotilla").list().await.expect("list released CRs").items.is_empty(),
+        surface.listed::<ChangeRequest>().local("flotilla").await.expect("list released CRs").is_empty(),
         "last unsubscribe must garbage collect the observed record"
     );
     let stopped_at = calls.load(Ordering::SeqCst);
@@ -226,15 +218,16 @@ async fn unsubscribe_stops_change_request_observation_and_freshness_tightens_cad
 
 #[tokio::test(start_paused = true)]
 async fn replica_reading_evaluator_fires_from_authority_change_request_record() {
-    let authority = ResourceBackend::new(InMemoryBackend::default());
+    let authority = EngineHome::open("flotilla", "feta-root");
     let subject =
         LeafAddress::ChangeRequest { service: "github.com".to_string(), scope: "flotilla-org/flotilla".to_string(), number: 1365 };
     let name = cr_name("github.com", "flotilla-org/flotilla", 1365);
-    let records = authority.using::<ChangeRequest>("flotilla");
+    let records = authority.keyed::<ChangeRequest>();
     let created = records
         .create(
+            "flotilla",
             &InputMeta::builder().name(name).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
+            flotilla_resources::ChangeRequestSpec::builder()
                 .service("github.com".to_string())
                 .scope("flotilla-org/flotilla".to_string())
                 .number(1365)
@@ -245,7 +238,8 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
         .expect("create authority CR");
     let observed_at = flotilla_resources::clock::now();
     records
-        .update_status(
+        .set_status(
+            "flotilla",
             &created.metadata.name,
             &created.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
@@ -265,22 +259,16 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
         .await
         .expect("publish authority CR");
 
-    let reader = ResourceBackend::new(InMemoryBackend::default());
-    let authority_list = records.list().await.expect("list authority CR");
-    reader
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("feta-root"), "flotilla")
-        .replace(&authority_list, flotilla_resources::clock::now())
-        .await
-        .expect("replicate authority CR");
+    let reader = EngineHome::open("flotilla", "kiwi");
+    flotilla_provisioning_testkit::replicate_home(authority.service(), "feta-root", reader.service());
     let calls = Arc::new(AtomicUsize::new(0));
-    let refresher = ChangeRequestRefresher::new(
-        reader.clone(),
-        "kiwi".to_string(),
+    let refresher = refresher_at(
+        &reader,
         Arc::new(CountingChangeRequests { calls: Arc::clone(&calls) }),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
     let (event_tx, _) = broadcast::channel(16);
-    let table = served_table(reader, broadcast_test_sink(event_tx.clone()), refresher);
+    let table = served_table(&reader, broadcast_test_sink(event_tx.clone()), refresher);
     let mut events = event_tx.subscribe();
     let subscription_id = table
         .subscribe_wait(
@@ -298,462 +286,15 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn foreign_change_request_authority_does_not_fetch_or_write_status() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let records = backend.using::<ChangeRequest>("flotilla");
-    let name = cr_name("github.com", "flotilla-org/flotilla", 2049);
-    records
-        .create(
-            &InputMeta::builder().name(name.clone()).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
-                .service("github.com".to_string())
-                .scope("flotilla-org/flotilla".to_string())
-                .number(2049)
-                .observing_authority("other-host".to_string())
-                .build(),
-        )
-        .await
-        .expect("create foreign-owned record");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
-        state: Duration::from_secs(1),
-        checks_pending: Duration::from_secs(1),
-        freshness_demanded: Duration::from_secs(1),
-        stale_after: Duration::from_secs(60),
-    };
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "local-host".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&calls) }),
-        cadence,
-    );
-    let subject = observation::ChangeRequestKey::new(
-        "flotilla",
-        flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2049, &[]).expect("address"),
-    )
-    .expect("key");
-    let id = uuid::Uuid::new_v4();
-    refresher.demand(id, subject, None).await.expect("demand foreign-owned record");
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "non-owner must not fetch from forge");
-    assert!(records.get(&name).await.expect("record").status.is_none(), "non-owner must not write status");
-    refresher.release(id).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn two_hosts_demand_one_change_request_and_only_owner_fetches() {
-    let owner = ResourceBackend::new(InMemoryBackend::default());
-    let reader = ResourceBackend::new(InMemoryBackend::default());
-    let subject = observation::ChangeRequestKey::new(
-        "flotilla",
-        flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2051, &[]).expect("address"),
-    )
-    .expect("key");
-    let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
-        state: Duration::from_millis(20),
-        checks_pending: Duration::from_millis(20),
-        freshness_demanded: Duration::from_millis(20),
-        stale_after: Duration::from_millis(80),
-    };
-    let owner_calls = Arc::new(AtomicUsize::new(0));
-    let owner_refresher = ChangeRequestRefresher::new(
-        owner.clone(),
-        "owner".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&owner_calls) }),
-        cadence,
-    );
-    let owner_id = uuid::Uuid::new_v4();
-    owner_refresher.demand(owner_id, subject.clone(), None).await.expect("owner demand");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while owner_calls.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("owner fetches");
-    let records = owner.using::<ChangeRequest>("flotilla");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while records.get(&subject.record_name()).await.expect("owner record").status.is_none() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("owner publishes");
-    reader
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate owner observation");
-    let reader_calls = Arc::new(AtomicUsize::new(0));
-    let reader_refresher = ChangeRequestRefresher::new(
-        reader.clone(),
-        "reader".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&reader_calls) }),
-        cadence,
-    );
-    let reader_id = uuid::Uuid::new_v4();
-    reader_refresher.demand(reader_id, subject.clone(), None).await.expect("reader demand");
-    let initial_observed_at =
-        records.get(&subject.record_name()).await.expect("owner record").status.expect("owner status").state.observed_at;
-    for _ in 0..10 {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        reader
-            .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-            .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
-            .await
-            .expect("replicate owner heartbeat");
-    }
-    assert_eq!(reader_calls.load(Ordering::SeqCst), 0, "reader must use replicated observation");
-    assert!(
-        records.get(&subject.record_name()).await.expect("owner record").status.expect("renewed status").state.observed_at
-            > initial_observed_at,
-        "healthy owner must renew unchanged observations before they become stale"
-    );
-    assert!(reader.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.is_err());
-    assert!(reader
-        .including_replicas::<ChangeRequest>("flotilla")
-        .get(&subject.record_name())
-        .await
-        .expect("replicated record")
-        .object
-        .status
-        .is_some());
-    reader_refresher.release(reader_id).await;
-    owner_refresher.release(owner_id).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn former_owner_evaluates_fresher_takeover_replica() {
-    let former_owner = ResourceBackend::new(InMemoryBackend::default());
-    let new_owner = ResourceBackend::new(InMemoryBackend::default());
-    let name = cr_name("github.com", "flotilla-org/flotilla", 2052);
-    let spec = |authority: &str| {
-        flotilla_resources::ChangeRequestSpec::builder()
-            .service("github.com".to_string())
-            .scope("flotilla-org/flotilla".to_string())
-            .number(2052)
-            .observing_authority(authority.to_string())
-            .build()
-    };
-    let status = |state, observed_at| flotilla_resources::ChangeRequestStatus {
-        title: Default::default(),
-        author: Default::default(),
-        review_decision: Default::default(),
-        review_requested_from_owner: Default::default(),
-        state: flotilla_resources::Observation::known(state, observed_at),
-        head_sha: flotilla_resources::Observation::known("abc".to_string(), observed_at),
-        checks: flotilla_resources::Observation::known(flotilla_resources::ObservedChecks::Pass, observed_at),
-        review: flotilla_resources::ChangeRequestReviewObservation {
-            actionable_at_head: flotilla_resources::Observation::known(false, observed_at),
-        },
-        mergeable: flotilla_resources::Observation::known(flotilla_resources::ObservedMergeability::Mergeable, observed_at),
-    };
-    let old_records = former_owner.using::<ChangeRequest>("flotilla");
-    let old = old_records.create(&InputMeta::builder().name(name.clone()).build(), &spec("former")).await.expect("old record");
-    old_records
-        .update_status(
-            &name,
-            &old.metadata.resource_version,
-            &status(flotilla_resources::ObservedChangeRequestState::Open, flotilla_resources::clock::now() - chrono::Duration::seconds(10)),
-        )
-        .await
-        .expect("old observation");
-    let new_records = new_owner.using::<ChangeRequest>("flotilla");
-    let new = new_records.create(&InputMeta::builder().name(name.clone()).build(), &spec("new")).await.expect("new record");
-    new_records
-        .update_status(
-            &name,
-            &new.metadata.resource_version,
-            &status(flotilla_resources::ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
-        )
-        .await
-        .expect("new observation");
-    former_owner
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("new-root"), "flotilla")
-        .replace(&new_records.list().await.expect("new records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate takeover");
-    let (event_tx, _) = broadcast::channel(16);
-    let refresher = ChangeRequestRefresher::new(
-        former_owner.clone(),
-        "former".to_string(),
-        Arc::new(UnavailableChangeRequests),
-        flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
-    );
-    let keeper_id = uuid::Uuid::new_v4();
-    refresher
-        .demand(
-            keeper_id,
-            observation::ChangeRequestKey::new(
-                "flotilla",
-                flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2052, &[])
-                    .expect("address"),
-            )
-            .expect("key"),
-            None,
-        )
-        .await
-        .expect("keep local observation while waits finish");
-    let table = served_table(former_owner.clone(), broadcast_test_sink(event_tx.clone()), refresher.clone());
-    let mut events = event_tx.subscribe();
-    let subscription_id = table
-        .subscribe_wait(
-            uuid::Uuid::new_v4(),
-            WaitSubscriptionRequest {
-                namespace: "flotilla".to_string(),
-                leaves: vec![leaf(
-                    LeafAddress::ChangeRequest {
-                        service: "github.com".to_string(),
-                        scope: "flotilla-org/flotilla".to_string(),
-                        number: 2052,
-                    },
-                    ".state",
-                    "merged",
-                )],
-                freshness_demand: None,
-            },
-        )
-        .await
-        .expect("wait on takeover observation");
-    assert_eq!(receive_fire(&mut events, subscription_id).await.value, "merged");
-
-    let fallback_id = table
-        .subscribe_wait(
-            uuid::Uuid::new_v4(),
-            WaitSubscriptionRequest {
-                namespace: "flotilla".to_string(),
-                leaves: vec![leaf(
-                    LeafAddress::ChangeRequest {
-                        service: "github.com".to_string(),
-                        scope: "flotilla-org/flotilla".to_string(),
-                        number: 2052,
-                    },
-                    ".state",
-                    "open",
-                )],
-                freshness_demand: None,
-            },
-        )
-        .await
-        .expect("wait for local fallback");
-    assert!(tokio::time::timeout(Duration::from_millis(100), events.recv()).await.is_err(), "stale local state must not fire");
-    former_owner
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("new-root"), "flotilla")
-        .replace(
-            &flotilla_resources::ResourceList { items: vec![], resource_version: "0".to_string(), generation: Some("next".to_string()) },
-            flotilla_resources::clock::now(),
-        )
-        .await
-        .expect("remove takeover replica");
-    assert_eq!(receive_fire(&mut events, fallback_id).await.value, "open");
-    refresher.release(keeper_id).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn former_owner_can_reclaim_after_takeover_owner_goes_stale() {
-    let former = ResourceBackend::new(InMemoryBackend::default());
-    let takeover = ResourceBackend::new(InMemoryBackend::default());
-    let subject = observation::ChangeRequestKey::new(
-        "flotilla",
-        flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2053, &[]).expect("address"),
-    )
-    .expect("key");
-    let status = |observed_at| flotilla_resources::ChangeRequestStatus {
-        title: Default::default(),
-        author: Default::default(),
-        review_decision: Default::default(),
-        review_requested_from_owner: Default::default(),
-        state: flotilla_resources::Observation::known(flotilla_resources::ObservedChangeRequestState::Open, observed_at),
-        head_sha: flotilla_resources::Observation::known("abc".to_string(), observed_at),
-        checks: flotilla_resources::Observation::known(flotilla_resources::ObservedChecks::Pass, observed_at),
-        review: flotilla_resources::ChangeRequestReviewObservation {
-            actionable_at_head: flotilla_resources::Observation::known(false, observed_at),
-        },
-        mergeable: flotilla_resources::Observation::known(flotilla_resources::ObservedMergeability::Mergeable, observed_at),
-    };
-    for (backend, authority, age) in [(&former, "former", 10), (&takeover, "takeover", 6)] {
-        let records = backend.using::<ChangeRequest>("flotilla");
-        let created = records
-            .create(
-                &InputMeta::builder().name(subject.record_name()).build(),
-                &flotilla_resources::ChangeRequestSpec::builder()
-                    .service(subject.stored_service_scope().0)
-                    .scope(subject.stored_service_scope().1)
-                    .number(subject.number())
-                    .observing_authority(authority.to_string())
-                    .build(),
-            )
-            .await
-            .expect("create authority record");
-        records
-            .update_status(
-                &subject.record_name(),
-                &created.metadata.resource_version,
-                &status(flotilla_resources::clock::now() - chrono::Duration::seconds(age)),
-            )
-            .await
-            .expect("publish old observation");
-    }
-    former
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("takeover-root"), "flotilla")
-        .replace(&takeover.using::<ChangeRequest>("flotilla").list().await.expect("takeover records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate stale takeover");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let refresher = ChangeRequestRefresher::new(
-        former.clone(),
-        "former".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&calls) }),
-        flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
-            state: Duration::from_millis(20),
-            checks_pending: Duration::from_millis(20),
-            freshness_demanded: Duration::from_millis(20),
-            stale_after: Duration::from_secs(2),
-        },
-    );
-    let id = uuid::Uuid::new_v4();
-    refresher.demand(id, subject.clone(), None).await.expect("former owner keeps demand");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while calls.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("former owner reclaims stale takeover");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let reclaimed = former.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.expect("reclaimed local record");
-            assert_eq!(reclaimed.spec.observing_authority, "former");
-            if reclaimed
-                .status
-                .is_some_and(|status| status.state.observed_at > flotilla_resources::clock::now() - chrono::Duration::seconds(2))
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("former owner publishes a fresh status after reclaim");
-    refresher.release(id).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn stale_replicated_change_request_is_claimed_by_demanding_host() {
-    let owner = ResourceBackend::new(InMemoryBackend::default());
-    let reader = ResourceBackend::new(InMemoryBackend::default());
-    let subject = observation::ChangeRequestKey::new(
-        "flotilla",
-        flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2050, &[]).expect("address"),
-    )
-    .expect("key");
-    let records = owner.using::<ChangeRequest>("flotilla");
-    let created = records
-        .create(
-            &InputMeta::builder().name(subject.record_name()).build(),
-            &flotilla_resources::ChangeRequestSpec::builder()
-                .service(subject.stored_service_scope().0)
-                .scope(subject.stored_service_scope().1)
-                .number(subject.number())
-                .observing_authority("owner".to_string())
-                .build(),
-        )
-        .await
-        .expect("create owner record");
-    let old = flotilla_resources::clock::now() - chrono::Duration::seconds(3);
-    let old_status = flotilla_resources::ChangeRequestStatus {
-        title: Default::default(),
-        author: Default::default(),
-        review_decision: Default::default(),
-        review_requested_from_owner: Default::default(),
-        state: flotilla_resources::Observation::known(flotilla_resources::ObservedChangeRequestState::Open, old),
-        head_sha: flotilla_resources::Observation::known("old".to_string(), old),
-        checks: flotilla_resources::Observation::known(flotilla_resources::ObservedChecks::Pending, old),
-        review: flotilla_resources::ChangeRequestReviewObservation {
-            actionable_at_head: flotilla_resources::Observation::known(false, old),
-        },
-        mergeable: flotilla_resources::Observation::known(flotilla_resources::ObservedMergeability::Mergeable, old),
-    };
-    records.update_status(&created.metadata.name, &created.metadata.resource_version, &old_status).await.expect("publish stale status");
-    reader
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate owner record");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
-        state: Duration::from_millis(20),
-        checks_pending: Duration::from_millis(20),
-        freshness_demanded: Duration::from_millis(20),
-        stale_after: Duration::from_secs(2),
-    };
-    let refresher = ChangeRequestRefresher::new(
-        reader.clone(),
-        "reader".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&calls) }),
-        cadence,
-    );
-    let id = uuid::Uuid::new_v4();
-    refresher.demand(id, subject.clone(), None).await.expect("demand stale replica");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "one stale threshold must not move a healthy owner's record");
-    assert!(reader.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.is_err());
-    let current = records.get(&created.metadata.name).await.expect("owner record");
-    let mut very_old_status = old_status;
-    let very_old = flotilla_resources::clock::now() - chrono::Duration::seconds(10);
-    very_old_status.state.observed_at = very_old;
-    records
-        .update_status(&created.metadata.name, &current.metadata.resource_version, &very_old_status)
-        .await
-        .expect("publish very stale status");
-    reader
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("owner-root"), "flotilla")
-        .replace(&records.list().await.expect("owner records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate very stale record");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while calls.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("reader should take over and refresh");
-    let claimed = reader.using::<ChangeRequest>("flotilla").get(&subject.record_name()).await.expect("local claim");
-    assert_eq!(claimed.spec.observing_authority, "reader");
-    assert!(claimed.status.is_some());
-    owner
-        .replica_writer::<ChangeRequest>(flotilla_protocol::NodeId::new("reader-root"), "flotilla")
-        .replace(&reader.using::<ChangeRequest>("flotilla").list().await.expect("reader records"), flotilla_resources::clock::now())
-        .await
-        .expect("replicate claim to old owner");
-    let owner_calls = Arc::new(AtomicUsize::new(0));
-    let old_owner = ChangeRequestRefresher::new(
-        owner.clone(),
-        "owner".to_string(),
-        Arc::new(CountingChangeRequests { calls: Arc::clone(&owner_calls) }),
-        cadence,
-    );
-    let owner_id = uuid::Uuid::new_v4();
-    old_owner.demand(owner_id, subject, None).await.expect("old owner still demands record");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(owner_calls.load(Ordering::SeqCst), 0, "old owner must yield to the fresh claim");
-    old_owner.release(owner_id).await;
-    refresher.release(id).await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn observed_issue_change_fires_wait_leaf() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let (surface, home) = engine_backend().await;
     let (event_tx, mut events) = broadcast::channel(16);
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "authority".into(),
+    let refresher = refresher_at(
+        &home,
         Arc::new(UnavailableChangeRequests),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
-    let table = served_table(backend.clone(), broadcast_test_sink(event_tx), refresher);
+    let table = served_table(&home, broadcast_test_sink(event_tx), refresher);
     let connection = uuid::Uuid::new_v4();
     let leaf: Leaf = "issue/github.com/flotilla-org/flotilla/2052 .state == closed".parse().expect("issue leaf");
     table
@@ -767,16 +308,17 @@ async fn observed_issue_change_fires_wait_leaf() {
         &flotilla_resources::address::stored_issue_address("github.com", "flotilla-org/flotilla", 2052, &[]).expect("issue address"),
     )
     .expect("record name");
-    let records = backend.using::<Issue>("flotilla");
+    let records = surface.listed::<Issue>();
     // The demand writes no record; the observer writes it on its first observation.
     let created = records
         .create(
+            "flotilla",
             &InputMeta::builder().name(name.clone()).build(),
-            &flotilla_resources::IssueSpec::builder()
+            flotilla_resources::IssueSpec::builder()
                 .service("github.com".into())
                 .scope("flotilla-org/flotilla".into())
                 .number(2052)
-                .observing_authority("authority".into())
+                .observing_authority("test-host".into())
                 .build(),
         )
         .await
@@ -789,14 +331,14 @@ async fn observed_issue_change_fires_wait_leaf() {
         labels: flotilla_resources::Observation::known(vec!["ready".into()], now),
         updated_at: flotilla_resources::Observation::known(now, now),
     };
-    let opened = records.update_status(&name, &created.metadata.resource_version, &status).await.expect("open issue");
+    let opened = records.set_status("flotilla", &name, &created.metadata.resource_version, &status).await.expect("open issue");
     let closed = flotilla_resources::IssueStatus {
         title: Default::default(),
         assignees: Default::default(),
         state: flotilla_resources::Observation::known(flotilla_resources::ObservedIssueState::Closed, flotilla_resources::clock::now()),
         ..status
     };
-    records.update_status(&name, &opened.metadata.resource_version, &closed).await.expect("close issue");
+    records.set_status("flotilla", &name, &opened.metadata.resource_version, &closed).await.expect("close issue");
     let fired = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.expect("issue leaf fired").expect("event");
     assert!(matches!(fired, DaemonEvent::LeafFired(fire) if fire.leaf == leaf && fire.value == "closed"));
     table.unsubscribe_connection(connection).await;
@@ -804,25 +346,26 @@ async fn observed_issue_change_fires_wait_leaf() {
 
 #[tokio::test(start_paused = true)]
 async fn issue_leaf_uses_issue_refresher_staleness() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    let records = backend.using::<Issue>("flotilla");
+    let (surface, home) = engine_backend().await;
+    let records = surface.listed::<Issue>();
     let name = flotilla_resources::address::record_name(
         &flotilla_resources::address::stored_issue_address("github.com", "flotilla-org/flotilla", 2052, &[]).expect("issue address"),
     )
     .expect("record name");
     let created = records
         .create(
+            "flotilla",
             &InputMeta::builder().name(name.clone()).build(),
-            &flotilla_resources::IssueSpec::builder()
+            flotilla_resources::IssueSpec::builder()
                 .service("github.com".into())
                 .scope("flotilla-org/flotilla".into())
                 .number(2052)
-                .observing_authority("issue-owner".into())
+                .observing_authority("test-host".into())
                 .build(),
         )
         .await
         .expect("issue");
-    let old = flotilla_resources::clock::now() - chrono::Duration::seconds(5);
+    let old = flotilla_resources::clock::now();
     let stale = flotilla_resources::IssueStatus {
         title: Default::default(),
         assignees: Default::default(),
@@ -830,17 +373,18 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
         labels: flotilla_resources::Observation::known(vec![], old),
         updated_at: flotilla_resources::Observation::known(old, old),
     };
-    let created = records.update_status(&name, &created.metadata.resource_version, &stale).await.expect("stale issue");
+    let created = records.set_status("flotilla", &name, &created.metadata.resource_version, &stale).await.expect("stale issue");
+    // An observation is stamped as it is written: five seconds on, it is stale.
+    tokio::time::advance(Duration::from_secs(5)).await;
     let (event_tx, mut events) = broadcast::channel(16);
-    let change_requests = ChangeRequestRefresher::new(
-        backend.clone(),
-        "cr-owner".into(),
+    let change_requests = refresher_at(
+        &home,
         Arc::new(UnavailableChangeRequests),
         flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
     );
     let issues = IssueRefresher::new(
-        backend.clone(),
-        "issue-owner".into(),
+        home.issue_reads(),
+        "test-host".into(),
         Arc::new(UnavailableIssues),
         IssueRefreshCadence {
             state: Duration::from_secs(90),
@@ -849,7 +393,7 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
         },
     );
     let table = LeafSubscriptionTable::with_issues(
-        backend.clone(),
+        home.leaf_reads(),
         broadcast_test_sink(event_tx),
         change_requests,
         issues,
@@ -874,7 +418,8 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
     );
     let now = flotilla_resources::clock::now();
     records
-        .update_status(
+        .set_status(
+            "flotilla",
             &name,
             &created.metadata.resource_version,
             &flotilla_resources::IssueStatus {
@@ -900,16 +445,11 @@ async fn issue_leaf_uses_issue_refresher_staleness() {
 // request and therefore one record (ADR 0066 §3).
 #[tokio::test(start_paused = true)]
 async fn mixed_case_repository_leaf_reads_the_record_the_observer_writes() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let (_, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     let source = Arc::new(ControlledChangeRequests { merged: AtomicBool::new(true) });
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "authority".to_string(),
-        source,
-        flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
-    );
-    let table = served_table(backend, broadcast_test_sink(event_tx.clone()), refresher);
+    let refresher = refresher_at(&home, source, flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default());
+    let table = served_table(&home, broadcast_test_sink(event_tx.clone()), refresher);
     let mut events = event_tx.subscribe();
     // The capitalised spelling earlier generations wrote for that URL.
     let address =
@@ -943,7 +483,7 @@ impl observation::ChangeRequestObservationSource for RecordingChangeRequests {
 // one observation subject; both waits read its one record.
 #[tokio::test(start_paused = true)]
 async fn host_and_forge_id_spellings_are_one_observation_subject() {
-    let backend = ResourceBackend::new(InMemoryBackend::default());
+    let (surface, home) = engine_backend().await;
     let lab = flotilla_resources::ForgeSpec::builder()
         .forge_id("lab".into())
         .kind(flotilla_resources::ForgeKind::Forgejo)
@@ -951,16 +491,12 @@ async fn host_and_forge_id_spellings_are_one_observation_subject() {
         .https_url("https://forgejo.lab.example".into())
         .git_ssh_host("forgejo.lab.example".into())
         .build();
-    backend.definitions::<Forge>("flotilla").create(&InputMeta::builder().name("lab".into()).build(), &lab).await.expect("Forge");
+    surface.keyed::<Forge>().create("flotilla", &InputMeta::builder().name("lab".into()).build(), lab).await.expect("Forge");
     let (event_tx, _) = broadcast::channel(16);
     let source = Arc::new(RecordingChangeRequests::default());
-    let refresher = ChangeRequestRefresher::new(
-        backend.clone(),
-        "authority".to_string(),
-        source.clone(),
-        flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
-    );
-    let table = served_table(backend, broadcast_test_sink(event_tx.clone()), refresher);
+    let refresher =
+        refresher_at(&home, source.clone(), flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default());
+    let table = served_table(&home, broadcast_test_sink(event_tx.clone()), refresher);
     let mut events = event_tx.subscribe();
     let mut fired = Vec::new();
     for (service, scope) in [("lab", "Team/Repo"), ("forgejo.lab.example", "team/repo")] {

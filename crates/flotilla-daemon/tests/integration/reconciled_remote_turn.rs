@@ -11,17 +11,19 @@ use std::{
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_crew::leaf_engine::CrewTurnIntent;
-use flotilla_crew::reconcilers::vessel::VesselPlanning;
+use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads};
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task;
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task_with_watches;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_discovery_testkit::fake_discovery;
-use flotilla_protocol::{HostName, NodeId};
+use flotilla_messaging::ReceiverReads;
+use flotilla_protocol::HostName;
 use flotilla_resources::{
     ClaimExit, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
     FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector,
     TerminalSession, Vessel, VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
 };
+use flotilla_store::CascadeSources;
 use futures::StreamExt;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -50,17 +52,14 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
 }
 
 async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
-    let home = flotilla_store_memory::engine_home_backend().with_local_root(NodeId::new("home"));
-    let placement = flotilla_store_memory::engine_home_backend().with_local_root(NodeId::new("placement"));
     let home_dir = tempfile::tempdir().expect("home config");
     std::fs::write(home_dir.path().join("daemon.toml"), "machine_id = \"home\"\n").expect("home identity");
     let home_daemon = Arc::new(
-        InProcessDaemon::new_with_resource_backend(
+        InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(home_dir.path())),
             fake_discovery(false),
             HostName::local(),
-            home.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await,
@@ -68,19 +67,18 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
     let placement_dir = tempfile::tempdir().expect("placement config");
     std::fs::write(placement_dir.path().join("daemon.toml"), "machine_id = \"placement\"\n").expect("placement identity");
     let placement_daemon = Arc::new(
-        InProcessDaemon::new_with_resource_backend(
+        InProcessDaemon::new(
             Vec::new(),
             Arc::new(ConfigStore::with_base(placement_dir.path())),
             fake_discovery(false),
             HostName::local(),
-            placement.clone(),
             std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await,
     );
 
-    let home = home_daemon.resource_backend();
-    let placement = placement_daemon.resource_backend();
+    let home = home_daemon.resource_reads();
+    let placement = placement_daemon.resource_reads();
     // The runtime opens each daemon's Message path at startup.
     flotilla_engine_messages_testkit::designate_fleet(&home, "flotilla").await;
     flotilla_engine_messages_testkit::designate_fleet(&placement, "flotilla").await;
@@ -128,10 +126,11 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
         ),
     )
     .await;
-    home.using::<FulfilmentKind>("flotilla")
+    home.keyed::<FulfilmentKind>()
         .create(
+            "flotilla",
             &meta("placement-policy"),
-            &FulfilmentKindSpec::builder()
+            FulfilmentKindSpec::builder()
                 .host_ref("placement-host".to_string())
                 .pool("cleat".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
@@ -165,15 +164,32 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
         work: "work".to_string(),
         host: "placement-host".to_string(),
     });
-    placement.using::<Vessel>("flotilla").get(&held).await.expect("placement vessel");
+    placement.keyed::<Vessel>().get("flotilla", &held).await.expect("placement vessel");
     // The vessel is realised and its crew seated; its session's launch runs the crew's agent at
     // the placement.
     let _vessels = flotilla_orchestration_testkit::run_vessels(
-        &placement,
+        placement_daemon.account_records(),
         "flotilla",
-        VesselPlanning::new(placement.clone(), "flotilla", placement_daemon.account_records(), placement_daemon.repository_records())
-            .with_lifecycle_reads(placement_daemon.lifecycle_reads())
-            .with_federated_dependencies(&placement, flotilla_protocol::CanonicalHostId::resolved("placement-host")),
+        VesselPlanning::new(
+            VesselPlanningReads {
+                vessels: placement.keyed(),
+                convoys: placement.keyed(),
+                repositories: placement.keyed(),
+                kinds: placement.keyed(),
+                artifacts: placement.keyed(),
+                receivers: ReceiverReads { convoys: placement.listed(), terminals: placement.listed() },
+                cascade: CascadeSources {
+                    projects: placement.listed(),
+                    designations: placement.keyed(),
+                    crew_defaults: placement.listed(),
+                },
+            },
+            "flotilla",
+            placement_daemon.account_records(),
+            placement_daemon.repository_records(),
+        )
+        .with_lifecycle_reads(placement_daemon.lifecycle_reads())
+        .with_federated_dependencies(flotilla_protocol::CanonicalHostId::resolved("placement-host")),
         Arc::clone(&crate::engine(&placement_daemon).vessels.lifecycles),
         placement_daemon.lifecycle_reads(),
         placement_daemon.decided_store(),
@@ -216,12 +232,11 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
                 if attempt == 1 {
                     // Capture the real store before replacing the failed watch.
                     // Assert from the test body so failures do not hide in the spawned task.
-                    let stored = backend.clone().using::<TerminalSession>("flotilla").list().await?;
-                    *before_retry.lock().expect("retry observation lock") = Some(stored.items);
+                    let stored = backend.listed::<TerminalSession>().local("flotilla").await?;
+                    *before_retry.lock().expect("retry observation lock") = Some(stored);
                 }
-                let convoys = backend.including_replicas::<Convoy>("flotilla").watch().await?.map(|event| event.map(|_| ())).boxed();
-                let sessions =
-                    backend.including_replicas::<TerminalSession>("flotilla").watch().await?.map(|event| event.map(|_| ())).boxed();
+                let convoys = backend.listed::<Convoy>().watch("flotilla").await?.map(|event| event.map(|_| ())).boxed();
+                let sessions = backend.listed::<TerminalSession>().watch("flotilla").await?.map(|event| event.map(|_| ())).boxed();
                 // Stand in only for a failed resource-notification stream;
                 // both stores and the delivery/acknowledgment pass remain real.
                 Ok(if attempt == 0 {
@@ -284,7 +299,7 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
     }
     // The receiver's Messages as the crew reads them.
     let records =
-        flotilla_engine_messages_testkit::views(&placement_daemon.message_primitives(), &placement_daemon.resource_backend(), "flotilla")
+        flotilla_engine_messages_testkit::views(&placement_daemon.message_primitives(), &placement_daemon.resource_reads(), "flotilla")
             .await
             .expect("receiver inbox");
     assert_eq!(records.len(), 1);
@@ -293,5 +308,5 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
     assert_eq!(nudge.spec.receiver, format!("flotilla/{convoy}/work/coder"));
     assert!(nudge.spec.body.contains("Please continue"));
     assert!(matches!(nudge.spec.expectation, MessageExpectation::Outcome { .. }));
-    assert!(home.using::<Message>("flotilla").list().await.expect("sender-local inbox").items.is_empty());
+    assert!(home.listed::<Message>().local("flotilla").await.expect("sender-local inbox").is_empty());
 }

@@ -246,14 +246,13 @@ async fn requester_sessions(
     let Some((convoy, role)) = flotilla_resources::account_access::requester_parts(&binding.spec.requester) else { return Ok(Vec::new()) };
     let sessions = state
         .daemon
-        .resource_backend()
-        .using::<TerminalSession>(namespace)
-        .list()
+        .resource_reads()
+        .listed::<TerminalSession>()
+        .local(namespace)
         .await
         .map_err(|error| format!("list terminal sessions: {error}"))?;
     let requester = binding_name(&convoy, &role, access);
     Ok(sessions
-        .items
         .into_iter()
         .filter(|session| {
             session.spec.env_ref == place

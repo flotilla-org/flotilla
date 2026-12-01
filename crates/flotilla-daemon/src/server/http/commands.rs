@@ -757,12 +757,11 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"http-command-test\"\n").unwrap();
             let config = Arc::new(ConfigStore::with_base(temp.path()));
-            let daemon = InProcessDaemon::new_with_resource_backend(
+            let daemon = InProcessDaemon::new(
                 vec![],
                 config,
                 discovery,
                 HostName::new("http-test"),
-                flotilla_store_memory::engine_home_backend(),
                 Arc::new(crate::peer::HostPeerOverlay::default()),
             )
             .await;

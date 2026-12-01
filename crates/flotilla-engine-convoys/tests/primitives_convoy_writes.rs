@@ -9,18 +9,18 @@ use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_map, convoy_re
 use flotilla_engine_messages::awaiting::OpenAwaiting;
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
 use flotilla_provisioning::stored::checkout::CheckoutIntegration;
+use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     convoy::engine::{Actor, Delivery, EngineConvoys, SettlementEvidence, VerdictScope},
     convoy_records::{ConvoyEnd, ConvoyRecords},
     promises::{self, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict},
-    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, MessageRelation,
-    ResourceObject, VesselRequirement, WorkflowSnapshot,
+    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, Forge, MessageRelation,
+    ObjectMeta, ReadResourceList, ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema::{NewChange, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::convoy::{ConvoyLabel, Progress, SeatName};
-use flotilla_store::ResourceBackend;
-use flotilla_store_memory::InMemoryBackend;
+use flotilla_store::ViewSnapshot;
 use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const NAMESPACE: &str = "flotilla";
@@ -28,11 +28,18 @@ const PR: &str = "cr/github.com/org/repo/5";
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    backend: ResourceBackend,
     service: Arc<Service>,
     convoys: Arc<Convoys>,
     engine: ConvoyEngine,
     clock: Arc<VirtualClock>,
+    /// Each convoy as admission handed it to the engine, by name.
+    handed: std::sync::Mutex<BTreeMap<String, ResourceObject<Convoy>>>,
+}
+
+impl Fixture {
+    fn handed(&self, name: &str) -> ResourceObject<Convoy> {
+        self.handed.lock().expect("handed").get(name).cloned().expect("handed to the engine")
+    }
 }
 
 fn fixture() -> Fixture {
@@ -52,11 +59,13 @@ fn decided_fixture() -> Fixture {
 fn fixture_over(home: &str, registry: flotilla_schema::KindRegistry) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("store"));
-    let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoys = Arc::new(Convoys::open(home, &service).expect("convoys"));
+    // The built-in forges alone.
+    let mut forges = ViewSnapshot::new(None);
+    forges.insert::<Forge>(NAMESPACE, ReadResourceList { items: Vec::new() }).expect("forges");
     let clock = Arc::new(VirtualClock::new(fixed_now()));
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), clock.clone());
-    Fixture { _dir: dir, backend, service, convoys, engine, clock }
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), clock.clone());
+    Fixture { _dir: dir, service, convoys, engine, clock, handed: Default::default() }
 }
 
 /// What settlement read when it judged a convoy landed: nothing yet, from the log as it is now.
@@ -101,22 +110,30 @@ fn bootstrapped(vessels: Vec<(&str, Vec<CrewSpec>)>) -> ConvoyStatus {
     status
 }
 
-async fn old_convoy(backend: &ResourceBackend, name: &str, status: ConvoyStatus) -> ResourceObject<Convoy> {
-    let convoys = backend.clone().using::<Convoy>(NAMESPACE);
-    let created = convoys
-        .create(
-            &InputMeta::builder().name(name.to_string()).build(),
-            &ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("fleet".to_string()).build(),
-        )
-        .await
-        .expect("convoy");
-    convoys.update_status(name, &created.metadata.resource_version, &status).await.expect("status")
+/// Convoy `name` with `status`, as admission hands it to the engine.
+fn convoy_of(name: &str, status: ConvoyStatus) -> ResourceObject<Convoy> {
+    ResourceObject {
+        metadata: ObjectMeta {
+            name: name.to_owned(),
+            namespace: NAMESPACE.to_owned(),
+            resource_version: "1".to_owned(),
+            labels: Default::default(),
+            annotations: Default::default(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: fixed_now(),
+            merge: None,
+        },
+        spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("fleet".to_string()).build(),
+        status: Some(status),
+    }
 }
 
-/// The convoy as readers see it: the stored record with the engine's promises
-/// in place (#3587 layer 8).
+/// The convoy as readers see it: the convoy admitted with the engine's promises in place
+/// (#3587 layer 8).
 async fn reread(fixture: &Fixture, name: &str) -> ResourceObject<Convoy> {
-    let stored = fixture.backend.clone().using::<Convoy>(NAMESPACE).get(name).await.expect("convoy");
+    let stored = fixture.handed(name);
     let promises = fixture.engine.promises(&stored, None).expect("read").expect("the engine holds it");
     let mut viewed = stored;
     viewed.status.get_or_insert_with(Default::default).promises = promises;
@@ -155,8 +172,9 @@ async fn admit(fixture: &Fixture, convoy: &ResourceObject<Convoy>) -> Result<Res
 }
 
 async fn admitted(fixture: &Fixture, name: &str, status: ConvoyStatus) -> ResourceObject<Convoy> {
-    let convoy = old_convoy(&fixture.backend, name, status).await;
+    let convoy = convoy_of(name, status);
     admit(fixture, &convoy).await.expect("admit");
+    fixture.handed.lock().expect("handed").insert(name.to_owned(), convoy);
     reread(fixture, name).await
 }
 
@@ -189,9 +207,10 @@ async fn delivery_is_refused_when_what_settlement_read_was_written_since() {
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
     fixture.engine.promise(&convoy, "work", "coder", &merged("template/pr"), Actor::Observer).await.expect("kept");
     let convoy = reread(&fixture, "c").await;
-    let backend = ResourceBackend::new(InMemoryBackend::default());
-    designate_fleet(&backend, NAMESPACE).await;
-    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &backend);
+    // The fleet the messages' delivery reads, declared in a store of its own.
+    let definitions = EngineReads::open_in("home-a", NAMESPACE);
+    designate_fleet(&definitions, NAMESPACE).await;
+    let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
     let (crew, other) = ("fleet/c/work/coder", "fleet/other/work/coder");
     let inbox = messages.primitives().inbox_for(NAMESPACE, crew).await.expect("inbox").to_string();
     let judged =
@@ -313,7 +332,7 @@ async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
     };
     fixture.engine.promise(&convoy, "work", "coder", &closed, Actor::Observer).await.expect("rejected");
     fixture.engine.verdict(&convoy, "template/coder/pr", false, "alice", "closed unmerged; retraction accepted").await.expect("retracted");
-    let stored = fixture.backend.clone().using::<Convoy>(NAMESPACE).get("c").await.expect("convoy");
+    let stored = fixture.handed("c");
 
     let recorded = fixture.engine.recorded_promises(&stored, None).expect("read").expect("held");
     let promise = recorded["work"]["coder"].iter().find(|promise| promise.id == "template/pr").expect("promise");
@@ -449,7 +468,7 @@ async fn operator_verdicts_keep_and_retract() {
 #[tokio::test]
 async fn admission_refuses_no_obligations() {
     let fixture = fixture();
-    let convoy = old_convoy(&fixture.backend, "idle", bootstrapped(vec![("work", vec![crew("reviewer", false)])])).await;
+    let convoy = convoy_of("idle", bootstrapped(vec![("work", vec![crew("reviewer", false)])]));
     let refused = admit(&fixture, &convoy).await.expect_err("refused");
     assert!(refused.contains("NoObligations"), "{refused}");
     assert!(!fixture.engine.holds(&convoy));
@@ -580,23 +599,20 @@ async fn an_admission_with_a_label_clash_is_refused() {
     let api = PromiseOperation::Declare { id: "api-split".into(), kind: PromiseKind::Pr, source: OldSource::Dispatch };
     promises::apply(&mut status, "work", "coder", &api);
     promises::apply(&mut status, "work", "reviewer", &api);
-    let convoy = old_convoy(&fixture.backend, "c", status).await;
+    let convoy = convoy_of("c", status);
     let reason = admit(&fixture, &convoy).await.expect_err("a clash is refused");
     assert!(reason.contains("`api-split`") && reason.contains("coder, reviewer"), "{reason}");
     assert!(!fixture.engine.holds(&convoy));
 }
 
-// Behaviour (#3587 layer 8): the engine decides and readers read it; no engine edge writes the
-// old status, so the stored promises stay as admission found them.
+// Behaviour (#3587 layer 8): the engine decides and readers read it, and followers hear of each
+// engine edge.
 #[tokio::test]
-async fn engine_edges_write_no_old_status() {
+async fn followers_hear_of_an_engine_edge() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    let before = fixture.backend.clone().using::<Convoy>(NAMESPACE).get("c").await.expect("stored");
     let mut changes = fixture.engine.changes();
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
-    let after = fixture.backend.clone().using::<Convoy>(NAMESPACE).get("c").await.expect("stored");
-    assert_eq!(before.metadata.resource_version, after.metadata.resource_version, "the old record is untouched");
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Submitted);
     assert_eq!(changes.try_recv().expect("a change"), "c", "followers hear of the engine edge");
 }
@@ -689,9 +705,7 @@ fn a_partial_edit_reports_what_applied() {
         Ref, Source,
     };
     let fixture = fixture();
-    let request =
-        convoy_map::request(&tokio_block(old_convoy(&fixture.backend, "c", bootstrapped(vec![("work", vec![crew("coder", true)])]))))
-            .expect("request");
+    let request = convoy_map::request(&convoy_of("c", bootstrapped(vec![("work", vec![crew("coder", true)])]))).expect("request");
     fixture.convoys.world(|world| world.projects.put(&Ref::new(request.project.as_str()), ()));
     let launch = fixture.convoys.reserve("c", flotilla_schema::Timestamp(1)).expect("reserved");
     fixture.convoys.create_reserved(&launch, request, flotilla_schema::Timestamp(1)).expect("admitted");
@@ -719,10 +733,6 @@ fn a_partial_edit_reports_what_applied() {
     assert!(fixture.convoys.world(|world| world.durable.lookup(&Ref::new("other")).is_none()), "inputs cleared");
 }
 
-fn tokio_block<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(future)
-}
-
 // Behaviour: a standing generation is a launch of its role's address, with the role's duty; an
 // edge keeps its duties; the next generation is a launch of its own, and ending one leaves the
 // other as it was.
@@ -736,7 +746,7 @@ async fn standing_admission_uses_the_ensure_role_identity() {
         .role("governor".to_string())
         .source(CrewSource::Agent { selector: Selector::for_capability("code"), prompt: None, brief_template: None })
         .build();
-    let mut old = old_convoy(&fixture.backend, "old-generation-id", bootstrapped(vec![("work", vec![governor])])).await;
+    let mut old = convoy_of("old-generation-id", bootstrapped(vec![("work", vec![governor])]));
     old.spec.role = "governor".into();
     old.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
     let name = "project:fleet/convoy:governor";
@@ -783,7 +793,7 @@ async fn standing_admission_uses_the_ensure_role_identity() {
 #[tokio::test]
 async fn invalid_standing_identity_refuses_admission_and_reads_without_legacy_fallback() {
     let fixture = fixture();
-    let mut old = old_convoy(&fixture.backend, "invalid-standing", bootstrapped(vec![])).await;
+    let mut old = convoy_of("invalid-standing", bootstrapped(vec![]));
     old.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure".into());
     old.spec.role.clear();
     assert!(fixture.engine.holds(&old), "invalid identity must stay on the error-returning engine path");

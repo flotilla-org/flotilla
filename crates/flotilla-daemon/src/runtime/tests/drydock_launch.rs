@@ -158,7 +158,7 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     assert!(fs::symlink_metadata(home.join("skills")).expect("skills link").file_type().is_symlink());
     assert!(fs::read_to_string(home.join("skills/research/SKILL.md")).expect("pushed skill").contains("name: research"));
     let deliveries = flotilla_projections::read_projections::access_delivery_evidence(
-        &stand_in.backend,
+        &*stand_in.surface.listed::<flotilla_resources::AccessDelivery>(),
         stand_in.state.daemon.lifecycle_reads().as_ref(),
         NAMESPACE,
         &stand_in.convoy,
@@ -368,7 +368,7 @@ struct StandIn {
     env_id: EnvironmentId,
     spec: EnvironmentSpec,
     state: Arc<ControllerRuntimeState>,
-    backend: ResourceBackend,
+    surface: ResourceReads,
     pool: Arc<FakeTerminalPool>,
     /// Held for its lifetime: dropping the gateway stops the vessel's agent.
     _gateway: Arc<Gateway>,
@@ -510,13 +510,13 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
         Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
-    let backend = daemon.resource_backend();
-    backend
-        .clone()
-        .definitions::<CredentialSpec>(NAMESPACE)
+    let surface = daemon.resource_reads();
+    surface
+        .keyed::<CredentialSpec>()
         .create(
+            NAMESPACE,
             &empty_meta("claude-max"),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
                 source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
                 lifecycle: CredentialLifecycle::Static,
@@ -549,7 +549,7 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     let adapters: Arc<dyn CommandRunner> =
         Arc::new(CredentialInteriorRunner(DiscoveryMockRunner::builder().tool_exists("claude", true).build()));
     let credential_store = Arc::new(CredentialStore::new_with_http(
-        backend.clone(),
+        crate::kind_reads::credential_reads(&surface),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_CLAUDE_TOKEN", "oauth-secret-material")])),
         EnvironmentBag::new(),
@@ -591,7 +591,7 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     let tools = GenerationCli { root: root.to_path_buf(), refused: Arc::clone(&refuse_tools) };
     state.environment_tools = EnvironmentToolProvisioner::new(vec![Arc::new(tools)]);
     let state = Arc::new(state);
-    StandIn { temp, convoy, vessel, env_id, spec, state, backend, pool, _gateway: gateway, host, crew_connections, refuse_tools }
+    StandIn { temp, convoy, vessel, env_id, spec, state, surface, pool, _gateway: gateway, host, crew_connections, refuse_tools }
 }
 
 /// The vessel's image, as interior discovery finds it: with its harness, or without one.

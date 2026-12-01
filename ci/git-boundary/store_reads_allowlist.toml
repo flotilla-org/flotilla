@@ -43,3 +43,8 @@ reason = "Local watch-view protocol: retry the snapshot/watch handoff with backo
 path = "crates/flotilla-daemon/src/runtime/credential_delivery.rs"
 function = "watch_fulfilment_kinds"
 reason = "List-then-watch subscription: the FulfilmentKind list runs once each time the watch (re)opens, to diff against the grants last seen; changes are then taken from the watch."
+
+[[allow]]
+path = "crates/flotilla-schema-derive/src/enums.rs"
+function = "construct_arms"
+reason = "Not a store read: `datum.local(index)` names the generated code's local binding for one field of a variant."

@@ -31,7 +31,7 @@ use flotilla_protocol::{
 use flotilla_resources::{
     Convoy, ConvoySpec, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec, HarnessFacts, HostSpec, HostStatus, InputMeta,
     ObservedCheckoutSpec as ResourceObservedCheckoutSpec, ResourceError, Selector, TerminalAttentionState, TerminalBrief,
-    TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec, Vessel,
+    TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec,
 };
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{message_session_pair, MessageSession};
@@ -225,7 +225,7 @@ async fn resource_http_lists_and_watches_over_a_unix_socket() {
     let spec = || ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref("flotilla".to_string()).build();
     // One convoy admitted here, and one admitted at another home and received here.
     let home = EngineHome::open_in("source-root", "flotilla");
-    let source = home.backend().clone();
+    let source = home.reads().clone();
     home.admit("before-watch", spec(), single_agent("coder")).await;
     let remote_home = EngineHome::open_in("remote-root", "flotilla");
     let replica_row = remote_home.admit("replica-row", spec(), single_agent("coder")).await;
@@ -233,13 +233,13 @@ async fn resource_http_lists_and_watches_over_a_unix_socket() {
 
     let socket_path = PathBuf::from(format!("/tmp/flotilla-resource-http-{}.sock", uuid::Uuid::new_v4()));
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind resource HTTP socket");
-    let server_backend = source.clone();
+    let server_reads = source.clone();
     let server = tokio::spawn(async move {
         // The router keeps connections alive, so serve each one until the test ends.
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept resource HTTP request");
             let first_byte = tokio::io::AsyncReadExt::read_u8(&mut stream).await.expect("read HTTP preface");
-            tokio::spawn(serve_test_connection(stream, first_byte, server_backend.clone(), None));
+            tokio::spawn(serve_test_connection(stream, first_byte, server_reads.clone(), None));
         }
     });
 
@@ -521,7 +521,6 @@ pub(super) async fn daemon_with_decided_store(
         config,
         fake_discovery(false),
         HostName::new(host_name),
-        flotilla_store_memory::engine_home_backend(),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         engine,
@@ -529,6 +528,19 @@ pub(super) async fn daemon_with_decided_store(
     .await
     .expect("compose the daemon with the test's decided store");
     (tmp, daemon)
+}
+
+/// A vessel planner's ports over `reads`, as the runtime hands them.
+fn vessel_planning_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::reconcilers::vessel::VesselPlanningReads {
+    flotilla_crew::reconcilers::vessel::VesselPlanningReads {
+        vessels: reads.keyed(),
+        convoys: reads.keyed(),
+        repositories: reads.keyed(),
+        kinds: reads.keyed(),
+        artifacts: reads.keyed(),
+        receivers: crate::kind_reads::receiver_reads(reads),
+        cascade: crate::kind_reads::cascade_sources(reads),
+    }
 }
 
 /// The decided store's kinds, to which a test adds its own.
@@ -758,35 +770,31 @@ async fn dispatch_add_list_remove_repo_round_trip() {
     assert!(matches!(ok_response(remove, 12), Response::RemoveRepo));
 }
 
-/// A dropped daemon releases its resource backend and its decided store, so a daemon
-/// restarted in the same process over the same state directory does not find them held.
+/// A dropped daemon releases its decided store, so a daemon restarted in the same process over
+/// the same state directory does not find it held.
 #[test]
-fn dropped_daemon_releases_its_stores() {
+fn dropped_daemon_releases_its_decided_store() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = test_config_store(tmp.path().join("config"));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
-    let (backend, decided) = runtime.block_on(async {
-        let backend = super::build_embedded_resource_backend();
+    let decided = runtime.block_on(async {
         let daemon = InProcessDaemon::new_composed(
             Vec::new(),
             Arc::clone(&config),
             fake_discovery(false),
             HostName::local(),
-            backend,
             Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::new(crate::peer::HostPeerOverlay::default()),
             crate::runtime::engine_opener(&config),
         )
         .await
         .expect("daemon should compose");
-        let backend = daemon.resource_backend().downgrade();
         let decided = Arc::downgrade(&daemon.decided_store());
         drop(daemon);
-        (backend, decided)
+        decided
     });
     drop(runtime);
 
-    assert!(backend.upgrade().is_none(), "the dropped daemon's resource backend is still held");
     assert!(decided.upgrade().is_none(), "the dropped daemon's decided store is still held");
 }
 
@@ -825,17 +833,18 @@ async fn daemon_server_keeps_resources_across_restart() {
     let server = DaemonServer::new(Vec::new(), Arc::clone(&config), fake_discovery(false), socket_path.clone(), StdDuration::from_secs(30))
         .await
         .expect("server should start");
-    let backend = server.daemon().resource_backend();
+    let reads = server.daemon().resource_reads();
 
     use flotilla_resources::{
         CredentialConsumer, CredentialLifecycle, CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec,
     };
 
-    backend
-        .definitions::<CredentialSpec>("flotilla")
+    reads
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("persisted".to_string()).build(),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Claude,
                 source: CredentialSource::Env { name: "PERSISTED_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Issued,
@@ -845,16 +854,16 @@ async fn daemon_server_keeps_resources_across_restart() {
         )
         .await
         .expect("credential declaration should succeed");
-    drop(server);
+    drop((reads, server));
 
     let restarted = DaemonServer::new(Vec::new(), config, fake_discovery(false), socket_path, StdDuration::from_secs(30))
         .await
         .expect("server should restart");
     let fetched = restarted
         .daemon()
-        .resource_backend()
-        .definitions::<CredentialSpec>("flotilla")
-        .get("persisted")
+        .resource_reads()
+        .keyed::<CredentialSpec>()
+        .get("flotilla", "persisted")
         .await
         .expect("credential declaration should survive restart");
 
@@ -1009,7 +1018,7 @@ async fn dispatch_agent_hook_started_updates_existing_session_entry() {
 #[tokio::test]
 async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
     let (_tmp, daemon) = empty_daemon().await;
-    let sessions = daemon.resource_backend().using::<TerminalSession>("flotilla");
+    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let spec = TerminalSessionSpec {
         env_ref: "host-direct".into(),
         role: "coder".into(),
@@ -1042,7 +1051,7 @@ async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
     .await;
 
     assert!(matches!(ok_response(response, 8), Response::AgentHook));
-    let observed = sessions.get("terminal-demo-coder").await.expect("observed terminal");
+    let observed = sessions.get("flotilla", "terminal-demo-coder").await.expect("observed terminal");
     assert_eq!(
         observed.status.and_then(|status| status.attention).map(|attention| attention.state),
         Some(TerminalAttentionState::NeedsInput)
@@ -1056,22 +1065,27 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
     // delivery, and the stall judging after it, wait for a designated fleet.
     {
         use flotilla_resources::{FleetDesignation, FleetDesignationSpec, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
-        let backend = daemon.resource_backend();
-        backend
-            .definitions::<Project>("flotilla")
-            .create(&InputMeta::builder().name("fleet".into()).build(), &ProjectSpec::builder().display_name("Fleet".into()).build())
+        let reads = daemon.resource_reads();
+        reads
+            .keyed::<Project>()
+            .create(
+                "flotilla",
+                &InputMeta::builder().name("fleet".into()).build(),
+                ProjectSpec::builder().display_name("Fleet".into()).build(),
+            )
             .await
             .expect("fleet project");
-        backend
-            .definitions::<FleetDesignation>("flotilla")
+        reads
+            .keyed::<FleetDesignation>()
             .create(
+                "flotilla",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                &FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
+                FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
             )
             .await
             .expect("fleet designation");
     }
-    let sessions = daemon.resource_backend().using::<TerminalSession>("flotilla");
+    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     for (harness_name, harness, active_event, active_payload, idle_event, idle_payload) in [
         (
             "claude-code",
@@ -1092,7 +1106,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
     ] {
         // #2634: delivered notify/Stop hooks must reach the actor obligation,
         // not just transient terminal attention.
-        let convoys = daemon.resource_backend().using::<Convoy>("flotilla");
+        let convoys = daemon.resource_reads().keyed::<Convoy>();
         let workflow = flotilla_resources::single_agent_workflow_spec();
         let status = flotilla_resources::ConvoyStatus {
             workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
@@ -1233,7 +1247,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 );
                 assert_eq!(agents.list_agents().len(), 1, "repeated notify events must not orphan identities");
             }
-            let observed = sessions.get(&name).await.expect("observed terminal");
+            let observed = sessions.get("flotilla", &name).await.expect("observed terminal");
             let attention = observed.status.and_then(|status| status.attention).expect("attention");
             assert_eq!(attention.state, expected);
             let source = if harness_name == "codex" && expected == TerminalAttentionState::Working {
@@ -1248,7 +1262,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
             let convoy_status = loop {
                 daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
-                let status = convoys.get(&convoy_name).await.expect("convoy").status.expect("status");
+                let status = convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status");
                 if !screen || status.attention.is_some() || tokio::time::Instant::now() > deadline {
                     break status;
                 }
@@ -1541,7 +1555,7 @@ async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause
     let feta_convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
         feta.service(),
         "flotilla",
-        &flotilla_store_memory::engine_home_backend(),
+        &flotilla_read_surface::ResourceReads::new(),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         daemon.lifecycle_reads(),
     );
@@ -1555,7 +1569,7 @@ async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause
         .await;
     feta.replicate_to(&decided);
     apply_convoy_replica_feed(&daemon, "flotilla", &stranded, home.clone()).await;
-    let replica = daemon.resource_backend().including_replicas::<Convoy>("flotilla").get(&stranded).await.expect("feta's launch");
+    let replica = daemon.resource_reads().keyed::<Convoy>().get_read("flotilla", &stranded).await.expect("feta's launch");
     let flotilla_resources::ResourceProvenance::Replica { last_synced_at: last_seen_at, .. } = replica.provenance else {
         panic!("feta's launch is a replica here")
     };
@@ -1810,13 +1824,13 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
         assert!(matches!(command.action, CommandAction::ConvoyStart { .. }));
         command.clone()
     };
-    let origin_convoys = daemon
-        .resource_backend()
-        .using::<Convoy>("flotilla")
-        .list_matching_labels(&BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), "remote-work".to_string())]))
-        .await
-        .expect("list origin convoys");
-    assert!(origin_convoys.items.is_empty(), "the origin must not half-admit a routed convoy");
+    let origin_convoys = daemon.resource_reads().listed::<Convoy>().local("flotilla").await.expect("list origin convoys");
+    assert!(
+        origin_convoys
+            .iter()
+            .all(|convoy| convoy.metadata.labels.get(flotilla_resources::ROLE_LABEL).map(String::as_str) != Some("remote-work")),
+        "the origin must not half-admit a routed convoy"
+    );
 
     seed_trusted_remote_convoy_project(&remote_daemon, "flotilla").await;
     let mut placed_events = remote_daemon.subscribe();
@@ -1835,20 +1849,19 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
     .await
     .expect("placement admission finishes");
     assert!(matches!(placed_result, CommandValue::ConvoyStarted { .. }), "placement admission failed: {placed_result:?}");
-    let placed = remote_daemon.resource_backend();
-    let placed_convoys = placed.using::<Convoy>("flotilla").list().await.expect("placed convoys");
-    assert_eq!(placed_convoys.items.len(), 1, "convoy is homed on the placement host");
-    let convoy = &placed_convoys.items[0];
+    let placed = remote_daemon.resource_reads();
+    let placed_convoys = placed.listed::<Convoy>().local("flotilla").await.expect("placed convoys");
+    assert_eq!(placed_convoys.len(), 1, "convoy is homed on the placement host");
+    let convoy = &placed_convoys[0];
     let snapshot = &convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION];
-    placed.using::<FulfilmentKind>("flotilla").get(snapshot).await.expect("actuator owns its frozen placement");
+    placed.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("actuator owns its frozen placement");
     assert!(
         daemon
-            .resource_backend()
-            .using::<FulfilmentKind>("flotilla")
-            .list()
+            .resource_reads()
+            .listed::<FulfilmentKind>()
+            .local("flotilla")
             .await
             .expect("origin placements")
-            .items
             .iter()
             .all(|policy| !policy.metadata.name.starts_with("placement-snapshot-")),
         "routing must not leave a dispatcher-owned snapshot with an in-flight remote reference"
@@ -1862,12 +1875,12 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
         remote_daemon.convoy_engine_path(),
         remote_daemon.crew_message_path(),
     )
-    .with_vessels(placed.including_replicas::<Vessel>("flotilla"));
-    let convoys = placed.using::<Convoy>("flotilla");
+    .with_occupancy(crate::kind_reads::occupancy_reads(&placed), "flotilla");
+    let convoys = placed.listed::<Convoy>();
     // Passes each placed convoy again and again, as the daemon's Convoy controller passes it on its changes.
     let controller_task = tokio::spawn(async move {
         loop {
-            for convoy in convoys.list().await.map(|listed| listed.items).unwrap_or_default() {
+            for convoy in convoys.local("flotilla").await.unwrap_or_default() {
                 let _ = reconciler.pass(&convoy).await;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1919,10 +1932,10 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
         Default::default(),
     );
     let vessels = flotilla_orchestration_testkit::run_vessels(
-        &placed,
+        remote_daemon.account_records(),
         "flotilla",
         flotilla_crew::reconcilers::vessel::VesselPlanning::new(
-            placed.clone(),
+            vessel_planning_reads(&placed),
             "flotilla",
             remote_daemon.account_records(),
             remote_daemon.repository_records(),
@@ -1943,11 +1956,11 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
                     terminals.ready(&record.name, &format!("session-{}", record.session_name()), &Default::default());
                 }
             }
-            let sessions = placed.using::<TerminalSession>("flotilla").list().await.expect("placement sessions");
-            if sessions.items.iter().any(|session| {
+            let sessions = placed.listed::<TerminalSession>().local("flotilla").await.expect("placement sessions");
+            if sessions.iter().any(|session| {
                 session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Running)
             }) {
-                assert_eq!(sessions.items.len(), 1, "one running session is authored at the actuation host");
+                assert_eq!(sessions.len(), 1, "one running session is authored at the actuation host");
                 break;
             }
             tokio::task::yield_now().await;
@@ -1956,7 +1969,7 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
     .await
     .expect("placement session reaches Running");
     drop(vessels);
-    assert!(daemon.resource_backend().using::<TerminalSession>("flotilla").list().await.expect("dispatcher sessions").items.is_empty());
+    assert!(daemon.resource_reads().listed::<TerminalSession>().local("flotilla").await.expect("dispatcher sessions").is_empty());
 
     let disconnected_peers = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     disconnected_peers.lock().await.store_host_identity(remote_summary);
@@ -1988,7 +2001,7 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
         .expect_err("an unreachable placement host must refuse admission");
     assert_eq!(error, "peer host feta is not connected");
     assert!(
-        matches!(daemon.resource_backend().using::<Convoy>("flotilla").get("unreachable-work").await, Err(ResourceError::NotFound { .. })),
+        matches!(daemon.resource_reads().keyed::<Convoy>().get("flotilla", "unreachable-work").await, Err(ResourceError::NotFound { .. })),
         "unreachable placement must not leave a half-admitted record"
     );
 }
@@ -3711,7 +3724,6 @@ async fn handle_client_session_dispatches_request_messages() {
     let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
 }
 
-// The subject is how long real CPU work starves the runtime, so it is measured on the real clock.
 #[tokio::test]
 async fn hello_and_shutdown_remain_responsive_under_scoped_convoy_load() {
     let (_tmp, daemon) = empty_daemon().await;
@@ -4830,13 +4842,14 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
         convoy.metadata.name = flotilla_engine_convoys_testkit::launch(&path, convoy.clone()).await;
         flotilla_engine_convoys_testkit::land(&path, &convoy).await;
     }
-    let backend = daemon.resource_backend();
     let env_ref = format!("host-direct-{}", daemon.local_host_id().expect("local host"));
-    backend
-        .definitions::<CredentialSpec>("flotilla")
+    daemon
+        .resource_reads()
+        .keyed::<CredentialSpec>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("work-token".into()).build(),
-            &CredentialSpecSpec {
+            CredentialSpecSpec {
                 consumer: CredentialConsumer::Claude,
                 source: CredentialSource::Env { name: "TEST_WORK_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Issued,
@@ -5351,8 +5364,7 @@ mod ssh_host_forward;
 #[tokio::test]
 async fn environment_transport_refuses_other_convoy_and_host_commands() {
     let (_tmp, daemon) = placed_crew_daemon("placed-environment").await;
-    let backend = daemon.resource_backend();
-    let convoys = backend.using::<Convoy>("flotilla");
+    let convoys = daemon.resource_reads().keyed::<Convoy>();
     let own = current_launch(&daemon, "own");
     let pm = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
     // CallerCrew.vessel is the resource reference used by artifact attribution,
@@ -5508,7 +5520,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     };
     assert!(matches!(read_session_message(&client).await, Message::Event { event }
         if matches!(event.as_ref(), DaemonEvent::CommandFinished { command_id: finished, result: CommandValue::Ok, .. } if *finished == command_id)));
-    let convoy = convoys.get(&own).await.expect("updated convoy");
+    let convoy = convoys.get("flotilla", &own).await.expect("updated convoy");
     assert!(flotilla_resources::promises::owned(convoy.status.as_ref().expect("status"), "work", "coder")
         .iter()
         .any(|promise| promise.id == "relay-proof"));
@@ -5537,12 +5549,13 @@ async fn environment_client_lease_releases_idle_accounting() {
 pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaemon>) {
     use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Project, ProjectSpec};
     let (_tmp, daemon) = empty_daemon().await;
-    let backend = daemon.resource_backend();
-    backend
-        .using::<Project>("flotilla")
+    let reads = daemon.resource_reads();
+    reads
+        .keyed::<Project>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("project-a".into()).build(),
-            &serde_json::from_value::<ProjectSpec>(
+            serde_json::from_value::<ProjectSpec>(
                 serde_json::json!({"display_name": "A", "role_definitions": {"lead": {"subscriptions": [{"topic": "supervision"}]}}}),
             )
             .unwrap(),
@@ -5584,11 +5597,12 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
     };
     let launch = request_session(&daemon, "supervisor-session", &spec);
     install_engine(&daemon).terminals.ready(&launch, "supervisor-session", &codex_crew_facts());
-    backend
-        .using::<ConvoyEnsure>("flotilla")
+    reads
+        .keyed::<ConvoyEnsure>()
         .create(
+            "flotilla",
             &InputMeta::builder().name("holder".into()).build(),
-            &ConvoyEnsureSpec::builder().project_ref("project-a".into()).role("lead".into()).repositories(Vec::new()).build(),
+            ConvoyEnsureSpec::builder().project_ref("project-a".into()).role("lead".into()).repositories(Vec::new()).build(),
         )
         .await
         .unwrap();
@@ -5600,7 +5614,7 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
 #[tokio::test]
 async fn environment_supervisor_authority_is_project_bound_and_revocable() {
     let (_tmp, daemon) = supervisor_daemon().await;
-    let backend = daemon.resource_backend();
+    let reads = daemon.resource_reads();
     let crew =
         super::environment_connection::environment_crews(&daemon, &EnvironmentId::new("supervisor-environment")).await.unwrap().remove(0);
     let mut ordinary = crew.clone();
@@ -5749,12 +5763,13 @@ async fn environment_supervisor_authority_is_project_bound_and_revocable() {
     assert!(super::environment_supervision::authorize(&daemon, &mut read, &ordinary).await.is_err());
     // Authority follows supervision routing: once the Project no longer routes supervision to
     // the role, its holder is no longer the Project's supervisor.
-    let projects = backend.using::<flotilla_resources::Project>("flotilla");
-    projects.delete("project-a").await.unwrap();
+    let projects = reads.keyed::<flotilla_resources::Project>();
+    projects.delete("flotilla", "project-a").await.unwrap();
     projects
         .create(
+            "flotilla",
             &InputMeta::builder().name("project-a".into()).build(),
-            &serde_json::from_value::<flotilla_resources::ProjectSpec>(serde_json::json!({"display_name": "A"})).unwrap(),
+            serde_json::from_value::<flotilla_resources::ProjectSpec>(serde_json::json!({"display_name": "A"})).unwrap(),
         )
         .await
         .unwrap();
@@ -5790,8 +5805,7 @@ fn placed_caller_claims(daemon: &InProcessDaemon) -> HashMap<String, String> {
 }
 
 async fn caller_can_stall_and_promise(daemon: &InProcessDaemon, caller: flotilla_protocol::CommandCaller) {
-    let backend = daemon.resource_backend();
-    let convoys = backend.using::<Convoy>("flotilla");
+    let convoys = daemon.resource_reads().keyed::<Convoy>();
     let own = current_launch(daemon, "own");
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
     for action in [
@@ -5811,7 +5825,7 @@ async fn caller_can_stall_and_promise(daemon: &InProcessDaemon, caller: flotilla
         let id = daemon.execute_for_caller(Command::builder().action(action).build(), Some(caller.clone())).await.unwrap();
         let event = super::environment_connection::command_completion(completion, id).await.unwrap();
         assert!(matches!(&event, DaemonEvent::CommandFinished { result: CommandValue::Ok, .. }), "{event:?}");
-        let status = convoys.get(&own).await.unwrap().status.unwrap();
+        let status = convoys.get("flotilla", &own).await.unwrap().status.unwrap();
         // The crew's stall is the home's stall judgement, made by the coder; the seat reads
         // Stalled once its supervision opens a stall record about it.
         let maker = status.stalled.as_ref().and_then(|stall| stall.maker.clone());
@@ -5904,7 +5918,7 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
         "{refused:?}"
     );
     let own = current_launch(&daemon, "own");
-    let status = daemon.resource_backend().using::<Convoy>("flotilla").get(&own).await.unwrap().status.unwrap();
+    let status = daemon.resource_reads().keyed::<Convoy>().get("flotilla", &own).await.unwrap().status.unwrap();
     assert_eq!(flotilla_resources::promises::owned(&status, "work", "coder").iter().filter(|promise| promise.id == "once").count(), 1);
 }
 
@@ -6009,7 +6023,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
         for http in [false, true] {
             let name = format!("{harness_name}-{http}");
             let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() };
-            let terminals = daemon.resource_backend().using::<TerminalSession>("flotilla");
+            let terminals = daemon.resource_reads().keyed::<TerminalSession>();
             let spec = TerminalSessionSpec {
                 env_ref: "host-direct".into(),
                 role: "coder".into(),
@@ -6028,7 +6042,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
             .into_router()
             .layer(Extension(CallerAuth::Hook {
                 terminal: terminal.clone(),
-                generation: super::http::hooks::launch_generation(&terminals.get(&name).await.expect("terminal")),
+                generation: super::http::hooks::launch_generation(&terminals.get("flotilla", &name).await.expect("terminal")),
             }));
             let (harness, parser) = flotilla_agent::parser_for_harness(harness_name).unwrap();
             let interrupt =
@@ -6100,7 +6114,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
     let reopened = flotilla_engine_messages::MessagePrimitives::open(
         &home,
         service,
-        daemon.resource_backend(),
+        flotilla_engine_messages_testkit::message_kinds(&daemon.resource_reads()),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .unwrap();
@@ -6176,7 +6190,7 @@ async fn agent_activity_store_failure_preserves_legacy_attention() {
             .build();
         let response = dispatch_request_with_state(&daemon, daemon.agent_state_store(), 1, Request::AgentHook { event }).await;
         assert!(matches!(ok_response(response, 1), Response::AgentHook));
-        let terminal = daemon.resource_backend().using::<TerminalSession>("flotilla").get("agent").await.unwrap();
+        let terminal = daemon.resource_reads().keyed::<TerminalSession>().get("flotilla", "agent").await.unwrap();
         assert_eq!(terminal.status.unwrap().attention.unwrap().state, TerminalAttentionState::Working);
         assert!(
             primitives.sessions().get(&launch).unwrap().state().observation().is_none(),
@@ -6304,8 +6318,7 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     engine(&local);
     // The home's own tasks poll its decided store, which this test later holds locked from a
     // writer while the follower waits out its frame deadline: they run on a runtime of their
-    // own, so they wait without stalling the test's current-thread runtime. The lock's holder and
-    // the follower's deadline are real threads and real time, which paused time cannot cover.
+    // own, so they wait without stalling the test's current-thread runtime.
     let home_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (_home_dir, home) = home_runtime.spawn(daemon_with_decided_store("home", Arc::clone(&source))).await.unwrap();
     let seed = |name: &str| {

@@ -49,7 +49,7 @@ struct Root {
 
 /// The fleet's name, from the replicated designation; unnamed until that record exists.
 async fn fleet(state: &HttpRouter) -> Option<String> {
-    match state.backend.definitions::<FleetDesignation>(DEFAULT_PROVISIONING_NAMESPACE).get(FLEET_DESIGNATION_NAME).await {
+    match state.reads.keyed::<FleetDesignation>().get(DEFAULT_PROVISIONING_NAMESPACE, FLEET_DESIGNATION_NAME).await {
         Ok(designation) => designation.spec.fleet.filter(|fleet| !fleet.trim().is_empty()),
         Err(ResourceError::NotFound { .. }) => None,
         Err(error) => {

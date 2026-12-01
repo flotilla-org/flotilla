@@ -1,12 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_resources::*;
 
-use crate::ResourceBackend;
+use crate::kind_ports::KindListed;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PreparedSnapshotGarbageCollector {
-    backend: ResourceBackend,
+    convoys: Arc<dyn KindListed<Convoy>>,
+    workflows: Arc<dyn KindListed<WorkflowTemplate>>,
+    placements: Arc<dyn KindListed<FulfilmentKind>>,
     namespace: String,
 }
 
@@ -17,8 +22,13 @@ pub struct PreparedSnapshotGcResult {
 }
 
 impl PreparedSnapshotGarbageCollector {
-    pub fn new(backend: ResourceBackend, namespace: impl Into<String>) -> Self {
-        Self { backend, namespace: namespace.into() }
+    pub fn new(
+        convoys: Arc<dyn KindListed<Convoy>>,
+        workflows: Arc<dyn KindListed<WorkflowTemplate>>,
+        placements: Arc<dyn KindListed<FulfilmentKind>>,
+        namespace: impl Into<String>,
+    ) -> Self {
+        Self { convoys, workflows, placements, namespace: namespace.into() }
     }
 
     /// Release `releasing`'s own prepared snapshots, workflow and placement, that no other convoy
@@ -29,10 +39,10 @@ impl PreparedSnapshotGarbageCollector {
     /// The releasing convoy may still be listed: a refused admission's launch or an ended convoy
     /// retains no claim on its snapshots.
     pub async fn collect(&self, releasing: &str) -> Result<PreparedSnapshotGcResult, ResourceError> {
-        let convoys = self.backend.including_replicas::<Convoy>(&self.namespace).list_sources().await?;
+        let convoys = self.convoys.sources(&self.namespace).await?;
         let mut workflow_refs = BTreeSet::new();
         let mut placement_refs = BTreeSet::new();
-        for source in convoys.items {
+        for source in convoys {
             if matches!(source.provenance, ResourceProvenance::Local) && source.object.metadata.name == releasing {
                 continue;
             }
@@ -54,22 +64,27 @@ impl PreparedSnapshotGarbageCollector {
             }
         }
         Ok(PreparedSnapshotGcResult {
-            workflows_deleted: self.release::<WorkflowTemplate>(WORKFLOW_SNAPSHOT_KIND, &workflow_refs, releasing).await?,
-            placements_deleted: self.release::<FulfilmentKind>(PLACEMENT_SNAPSHOT_KIND, &placement_refs, releasing).await?,
+            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, releasing).await?,
+            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, releasing).await?,
         })
     }
 
-    /// Deletes `releasing`'s prepared snapshots of `kind`, stored as `R`, that are not `referenced`.
-    async fn release<R: Resource>(&self, kind: &str, referenced: &BTreeSet<String>, releasing: &str) -> Result<usize, ResourceError> {
-        let snapshots = self.backend.clone().using::<R>(&self.namespace);
+    /// Deletes `releasing`'s prepared snapshots of `kind` among `snapshots` that are not `referenced`.
+    async fn release<R: Resource>(
+        &self,
+        snapshots: &dyn KindListed<R>,
+        kind: &str,
+        referenced: &BTreeSet<String>,
+        releasing: &str,
+    ) -> Result<usize, ResourceError> {
         let mut deleted = 0;
-        for snapshot in snapshots.list().await?.items {
+        for snapshot in snapshots.local(&self.namespace).await? {
             if is_prepared_snapshot(&snapshot.metadata.labels, kind)
                 && snapshot.metadata.labels.get(CONVOY_LABEL).is_some_and(|owner| owner == releasing)
                 && !referenced.contains(&snapshot.metadata.name)
             {
-                match snapshots.delete(&snapshot.metadata.name).await {
-                    Ok(()) => deleted += 1,
+                match snapshots.delete(&self.namespace, &snapshot.metadata.name).await {
+                    Ok(_) => deleted += 1,
                     Err(ResourceError::NotFound { .. }) => {}
                     Err(error) => return Err(error),
                 }

@@ -10,7 +10,6 @@ default = []
 skip-no-sandbox-tests = []
 
 [dependencies]
-flotilla-store-memory = { path = "../flotilla-store-memory" }
 flotilla-store = { path = "../flotilla-store" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 serde = { workspace = true, features = ["derive"] }
@@ -20,7 +19,6 @@ async-trait = { workspace = true }
 bon = { workspace = true }
 futures = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-uuid = { workspace = true, features = ["v4"] }
 
 flotilla-resources = { path = "../flotilla-resources" }
 
@@ -28,12 +26,13 @@ flotilla-resources = { path = "../flotilla-resources" }
 workspace = true
 
 [dev-dependencies]
-flotilla-kind-records-testkit = { path = "../flotilla-kind-records-testkit" }
+flotilla-provisioning = { path = "../flotilla-provisioning" }
+flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
+flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 tracing.workspace = true
 serde_yml = "0.0.12"
 hegeltest = "=0.48.1"
-rstest.workspace = true
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
