@@ -965,11 +965,11 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     for task in table.inner.tasks.lock().await.drain().map(|(_, task)| task) {
         task.abort();
     }
-    let record = match records.get("flotilla", &name).await {
+    // The armed rows demand the PR, so its observer's refresh loop creates the record when it
+    // first runs, in no order against this test: whichever creates it first wins.
+    let record = match records.create("flotilla", &InputMeta::builder().name(name.clone()).build(), spec.clone()).await {
         Ok(record) => record,
-        Err(ResourceError::NotFound { .. }) => {
-            records.create("flotilla", &InputMeta::builder().name(name.clone()).build(), spec.clone()).await.expect("observed PR record")
-        }
+        Err(ResourceError::Conflict { .. }) => records.get("flotilla", &name).await.expect("observed PR record"),
         Err(error) => panic!("record: {error}"),
     };
     let record = records.set_status("flotilla", &name, &record.metadata.resource_version, &observed).await.expect("merged observation");
