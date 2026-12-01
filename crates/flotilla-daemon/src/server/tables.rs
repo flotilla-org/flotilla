@@ -35,8 +35,6 @@ const PROGRESS: Duration = Duration::from_secs(15);
 const KEY: &str = "metadata.name";
 /// The derived field holding a subject row's address (#4199).
 pub(crate) const ADDRESS: &str = "address";
-/// Every subject opens by attaching to its address (#4438).
-const ATTACH: Described = Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"] };
 
 /// The subject tables the kinds' owning crates register (#4355): which table serves each subject
 /// kind, and how its rows find their address. The daemon names no kind.
@@ -837,10 +835,7 @@ impl TableSource {
     pub(crate) fn describe_stored(&self) -> Result<Description, Failure> {
         match self {
             Self::Resource { name, subject, .. } => {
-                let mut table = descriptor(name, subject.as_ref());
-                if subject.is_some() {
-                    table.described.push(ATTACH);
-                }
+                let table = descriptor(name, subject.as_ref());
                 Ok(Description { schema: table.frictionless(), markdown: flotilla_schema::render_table_view(&table), table })
             }
             Self::Decided { service, name, subject } => {
@@ -877,7 +872,6 @@ impl TableSource {
                     address.properties.insert("title".into(), json!("Address"));
                     table.columns.push(address);
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
-                    table.described.push(ATTACH);
                 }
                 mark_scalar_columns(&mut table);
                 Ok(Description { schema: set.frictionless(&table), table, markdown })

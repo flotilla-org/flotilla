@@ -177,6 +177,11 @@ pub enum Part {
         field: &'static str,
         text: &'static str,
     },
+    /// The forge reference the address in `field` names, as a forge writes it: `owner/repo!N` for
+    /// a change request (`forge:<id>/repo:<owner>%2F<repo>/cr:N`), `owner/repo#N` for an issue
+    /// (`…/issue:N`); any other address as it is. A forge repository's path is unreserved bytes
+    /// and `/`, so only `%2F` is decoded.
+    Reference(&'static str),
 }
 
 /// The subject of a table's rows (#4182 ruling 1): the ADR 0066 address kind of each row's
