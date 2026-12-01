@@ -4,7 +4,10 @@
 //! module, whose vessels declare an agent reached over SSH, and drydock's
 //! in-process gateway, which serves a real agent under that reach's forwarding
 //! rules. The stand-in vessel is this host, so guest paths land here.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use super::*;
 use ::drydock::{
@@ -35,7 +38,7 @@ const BUILD: &[u8] = b"drydock launch scenario agent";
 // environment's own socket here. A crew aboard then launches through the real
 // launch path with its home and skills from the access layer, and explain shows
 // how the agent is reached: through drydock's exposure, over the link drydock chose.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cloud_vessel_reaches_launch_through_the_generic_provider_path() {
     // The provider declares the vessel's PATH, or the image keeps its own (here, this host's).
     for declared_path in [Some("/opt/image/bin:/usr/bin:/bin"), None] {
@@ -46,7 +49,7 @@ async fn cloud_vessel_reaches_launch_through_the_generic_provider_path() {
 // #3909: an operator's cloud image need not carry a harness. Where the vessel's
 // interior discovery finds none, the access layer delivers the pinned harness
 // through the vessel's agent, and the crew launches that one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cloud_image_without_a_harness_launches_the_pinned_one() {
     launch_through_the_provider_path(None, false).await;
 }
@@ -57,10 +60,10 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     let root = stand_in.root().to_path_buf();
     // #4163: provisioned through the environment runtime the Environment controller realises
     // launches with; the launch is then recorded Ready with the facts it reported.
-    let provisioning = DockerControllerRuntime { state: Arc::clone(&stand_in.state) }
-        .provision_environment(env_id.as_str(), &stand_in.spec)
-        .await
-        .expect("a drydock vessel is provisioned");
+    let provisioning =
+        held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(env_id.as_str(), &stand_in.spec))
+            .await
+            .expect("a drydock vessel is provisioned");
     let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioning else {
         panic!("a cloud sandbox is provisioned as one")
     };
@@ -84,7 +87,7 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     let commands = handle.agent().commands();
     let shell = |script: String| {
         let commands = Arc::clone(&commands);
-        async move { commands.run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default).await.expect("vessel command") }
+        async move { held(commands.run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default)).await.expect("vessel command") }
     };
     let tools = root.join("vessel/opt/flotilla/bin");
     let own_path = declared_path.map(str::to_string).unwrap_or_else(|| std::env::var("PATH").expect("host PATH"));
@@ -92,13 +95,16 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     assert_eq!(shell("printf %s \"$LANG\"".into()).await, "C.UTF-8", "the provider's environment is kept");
     assert_eq!(shell("command -v flotilla".into()).await.trim(), tools.join("flotilla").display().to_string());
     let guest_socket = PathBuf::from(shell(format!("printf %s \"${DAEMON_SOCKET_ENV}\"")).await);
-    let mut guest = tokio::net::UnixStream::connect(&guest_socket).await.expect("guest crew socket");
-    guest.write_all(b"crew").await.expect("guest write");
-    let (environment, reach, mut controller) =
-        tokio::time::timeout(Duration::from_secs(5), stand_in.crew_connections.recv()).await.expect("accept").expect("crew connection");
+    let (environment, reach, received) = held(async {
+        let mut guest = tokio::net::UnixStream::connect(&guest_socket).await.expect("guest crew socket");
+        guest.write_all(b"crew").await.expect("guest write");
+        let (environment, reach, mut controller) = stand_in.crew_connections.recv().await.expect("crew connection");
+        let mut received = [0; 4];
+        controller.read_exact(&mut received).await.expect("controller read");
+        (environment, reach, received)
+    })
+    .await;
     assert_eq!((environment, reach), (env_id.clone(), SocketReach::Forwarded), "the vessel's own forwarded socket");
-    let mut received = [0; 4];
-    controller.read_exact(&mut received).await.expect("controller read");
     assert_eq!(&received, b"crew");
 
     let session = flotilla_resources::TerminalSessionSpec {
@@ -125,10 +131,14 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     if !harness_in_image {
         seed_pinned_harness(&root.join("vessel"), "claude-code");
     }
-    TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }
-        .ensure_session("terminal-demo-work-coder", &first_launch("terminal-demo-work-coder"), (&session).into(), &[])
-        .await
-        .expect("launch");
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
+        "terminal-demo-work-coder",
+        &first_launch("terminal-demo-work-coder"),
+        (&session).into(),
+        &[],
+    ))
+    .await
+    .expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -184,7 +194,7 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     let connection = delivery.agent_connection.as_ref().expect("explain shows drydock's report");
     assert_eq!((connection.provider.as_str(), connection.mode.as_str()), ("stand-in", "inward_exposure"));
     assert_eq!(connection.vessel, handle.backing_id());
-    handle.destroy().await.expect("destroy");
+    held(handle.destroy()).await.expect("destroy");
     let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
     stand_in.clean_up();
 }
@@ -193,19 +203,19 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
 // `local` module) cannot take a container's fixed `/opt/flotilla`: the vessel
 // layer lands below the vessel's own writable prefix, with its cleat state, and
 // the vessel's environment names them and the crew socket.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() {
     let stand_in = stand_in_with(None, true, true).await;
     let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
-    runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec).await.expect("provision");
+    held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provision");
     let handle = stand_in.handle().await.expect("provisioned handle");
     let agent = handle.agent();
     let digest = format!("{:x}", sha2::Sha256::digest(stand_in.env_id.as_str().as_bytes()));
-    let prefix = agent.writable_base().await.expect("writable base").join("vessel-layers").join(&digest[..16]);
+    let prefix = held(agent.writable_base()).await.expect("writable base").join("vessel-layers").join(&digest[..16]);
     let commands = agent.commands();
     let shell = |script: &str| {
         let (commands, script) = (Arc::clone(&commands), script.to_string());
-        async move { commands.run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default).await.expect("vessel command") }
+        async move { held(commands.run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default)).await.expect("vessel command") }
     };
     let own_path = std::env::var("PATH").expect("host PATH");
     let path = shell("printf %s \"$PATH\"").await;
@@ -216,43 +226,43 @@ async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() 
     assert!(!stand_in.root().join("vessel/opt/flotilla").exists(), "nothing at the container layout");
     let guest_socket = PathBuf::from(shell(&format!("printf %s \"${DAEMON_SOCKET_ENV}\"")).await);
     tokio::net::UnixStream::connect(&guest_socket).await.expect("guest crew socket");
-    handle.destroy().await.expect("destroy");
+    held(handle.destroy()).await.expect("destroy");
     stand_in.clean_up();
 }
 
 // #3981: a vessel layer that fails discards a vessel this provision created,
 // with its crew socket, and retains a vessel it adopted, with its socket, for
 // the retry.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_vessel_layer_discards_only_a_vessel_it_created() {
     let stand_in = stand_in(None, true).await;
     let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
     let name = stand_in.env_id.as_str();
-    let provider = stand_in.state.provider_for_environment(name).await.expect("provider");
+    let provider = held(stand_in.state.provider_for_environment(name)).await.expect("provider");
     let socket = stand_in.root().join("sockets").join(directory_name(&stand_in.env_id));
 
     stand_in.refuse_tools.store(true, Ordering::SeqCst);
-    let created = runtime.provision_environment(name, &stand_in.spec).await.expect_err("tools refused");
+    let created = held(runtime.provision_environment(name, &stand_in.spec)).await.expect_err("tools refused");
     assert!(matches!(created, EnvironmentProvisionError::Failed(_)), "{created:?}");
-    assert!(provider.list().await.expect("vessels").is_empty(), "the vessel it created is destroyed");
+    assert!(held(provider.list()).await.expect("vessels").is_empty(), "the vessel it created is destroyed");
     assert!(!socket.exists(), "with its crew socket");
 
     stand_in.refuse_tools.store(false, Ordering::SeqCst);
-    runtime.provision_environment(name, &stand_in.spec).await.expect("provision");
+    held(runtime.provision_environment(name, &stand_in.spec)).await.expect("provision");
     stand_in.refuse_tools.store(true, Ordering::SeqCst);
-    let adopted = runtime.provision_environment(name, &stand_in.spec).await.expect_err("tools refused");
+    let adopted = held(runtime.provision_environment(name, &stand_in.spec)).await.expect_err("tools refused");
     assert!(matches!(adopted, EnvironmentProvisionError::RetryAdoption(_)), "{adopted:?}");
-    assert_eq!(provider.list().await.expect("vessels").len(), 1, "the vessel it adopted is retained");
+    assert_eq!(held(provider.list()).await.expect("vessels").len(), 1, "the vessel it adopted is retained");
     assert!(socket.exists(), "with its crew socket");
 
-    stand_in.handle().await.expect("provisioned handle").destroy().await.expect("destroy");
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     stand_in.clean_up();
 }
 
 // #4401: a provisioned vessel's Cleat daemon is published from the inward exposure drydock keeps
 // for it on this machine, and the Binding computed from its identity reaches the daemon inside
 // the vessel.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() {
     use super::cleat_publications::{cleat_daemon, greets, launch, publication, TestTender};
     use crate::runtime::{
@@ -261,8 +271,7 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     };
 
     let stand_in = stand_in(None, true).await;
-    DockerControllerRuntime { state: Arc::clone(&stand_in.state) }
-        .provision_environment(stand_in.env_id.as_str(), &stand_in.spec)
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
         .await
         .expect("provision");
     // The stand-in vessel is this host, so the daemon's guest socket is a path here.
@@ -272,16 +281,37 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     let mut tender = TestTender::start(&stand_in.root().join("t")).await;
     let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", RuntimeHealth::default());
 
-    publisher.pass(&carried([launch(1, stand_in.env_id.as_str(), &guest_root, "default@1")], "kiwi"), &stand_in.state).await;
+    held(publisher.pass(&carried([launch(1, stand_in.env_id.as_str(), &guest_root, "default@1")], "kiwi"), &stand_in.state)).await;
     let (_, entry) = tender.listed(&publication()).await;
     let endpoint = entry.expect("published").endpoint.expect("its own socket");
     assert_ne!(endpoint, guest, "published from drydock's exposure, not the guest path");
     assert_eq!(endpoint.file_name().and_then(|name| name.to_str()), Some("cleat-default.sock"), "the exposure named for the daemon");
-    greets(&tender.paths.runtime, &tender_types::paths::binding_path(&tender.paths.runtime, &publication()), b"cleat in the vessel").await;
+    held(greets(&tender.paths.runtime, &tender_types::paths::binding_path(&tender.paths.runtime, &publication()), b"cleat in the vessel"))
+        .await;
 
     tender.stop().await;
-    stand_in.handle().await.expect("provisioned handle").destroy().await.expect("destroy");
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     stand_in.clean_up();
+}
+
+/// Drydock's sockets (its reqwest client, its host server and its agent) are not tracked
+/// streams, and its callers' own timers are not due while it works: the paused clock must not
+/// move while one of its calls is in flight.
+async fn held<T>(work: impl Future<Output = T>) -> T {
+    let _busy = rigging_process::busy::busy();
+    work.await
+}
+
+/// Polls `probe`, a drydock call, until it holds. Drydock announces neither of these, so the
+/// wait is a virtual-time poll, bounded.
+async fn settled<F: Future<Output = bool>>(what: &str, mut probe: impl FnMut() -> F) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !held(probe()).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(what);
 }
 
 /// The drydock stand-in, the provider instance flotilla composes for it, and
@@ -367,13 +397,10 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     let host = tokio::spawn(async move {
         drydock_host::Host::new(drydock_host::reference::registry()).serve_unix(serving, std::future::pending()).await.expect("host");
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while ::drydock::api::ProviderApi::hello(&::drydock::client::Client::unix(&socket).expect("client")).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    settled("reference host", || async {
+        ::drydock::api::ProviderApi::hello(&::drydock::client::Client::unix(&socket).expect("client")).await.is_ok()
     })
-    .await
-    .expect("reference host");
+    .await;
     fs::write(root.join("credential"), "stand-in-key").expect("credential");
     fs::write(root.join("hosts"), "127.0.0.1 localhost\n").expect("hosts file");
     let text = format!(
@@ -395,20 +422,22 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     };
     let option = HostOption { optional: false, name: "rust".into(), connection: ::drydock::HostConnection::ExternalUnix { path: socket } };
     let run = root.join("run");
-    let drydock =
-        Daemon::start_with_seams(::drydock::config::Config::parse(&text).expect("config"), &run, run.join("keys"), vec![option], seams)
-            .await
-            .expect("drydock");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !matches!(
+    let drydock = held(Daemon::start_with_seams(
+        ::drydock::config::Config::parse(&text).expect("config"),
+        &run,
+        run.join("keys"),
+        vec![option],
+        seams,
+    ))
+    .await
+    .expect("drydock");
+    settled("stand-in ready", || async {
+        matches!(
             ::drydock::api::ProviderApi::provider(&*drydock, "stand-in").await.map(|p| p.readiness),
             Ok(drydock_protocol::Readiness::Ready)
-        ) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        )
     })
-    .await
-    .expect("stand-in ready");
+    .await;
     let provider = DrydockEnvironmentProvider::new(
         flotilla_drydock::api::provider_api(drydock),
         flotilla_drydock::agent::link(),
@@ -620,7 +649,7 @@ fn drydock_sockets_fit_sun_path_for_any_state_directory(tc: hegel::TestCase) {
 // Review of #4119: the run directory's name can be guessed, so drydock must
 // refuse one another user could have made for it: one open to others, or a
 // symbolic link in its place.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drydock_refuses_a_run_directory_it_cannot_trust() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir_in("/tmp").expect("tempdir");

@@ -31,10 +31,11 @@ use flotilla_provisioning_testkit::environments::EnvironmentFixture;
 use flotilla_resources::{
     clone_records::{clone_name, launched, CloneRecords, CloneRenewal},
     environment_records::LaunchFacts,
-    remote_condition_type, CloneSpec, EnvironmentSpec, HostDirectEnvironmentSpec, RepositoryKey, RepositorySpec, SystemClock,
+    remote_condition_type, CloneSpec, EnvironmentSpec, HostDirectEnvironmentSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{NewChange, Timestamp};
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
+use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
 
 const HOME: &str = "alpha";
@@ -116,7 +117,7 @@ struct World {
 }
 
 fn now() -> Timestamp {
-    Timestamp::from_datetime(&chrono::Utc::now())
+    Timestamp::from_datetime(&flotilla_resources::clock::now())
 }
 
 fn host_direct() -> EnvironmentSpec {
@@ -170,7 +171,7 @@ impl World {
             Arc::clone(&remotes) as Arc<dyn RemoteReachability>,
         ));
         let controller =
-            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(SystemClock), Arc::clone(&service)).expect("controller");
+            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&service)).expect("controller");
         let (_backing, receiver) = tokio::sync::mpsc::channel(1);
         // The sender is kept by the controller's task: a clone's backing is never pushed.
         tokio::spawn(async move {
@@ -294,7 +295,7 @@ impl World {
 // Behaviour: a clone waits, untried, while its environment is not realised; once it is, the clone
 // is made at its path and realised under it, with the default branch it found, and is found
 // among its repository's clones.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_clone_waits_for_its_environment_then_clones_once() {
     let world = World::start(RecordingRuntime::default());
     let launch = world.clones.request(&repository(), &spec(), false).expect("request");
@@ -316,7 +317,7 @@ async fn a_clone_waits_for_its_environment_then_clones_once() {
 }
 
 // Behaviour: a clone startup discovery found is inspected where it is, never cloned over.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_discovered_clone_is_inspected_not_cloned() {
     let world = World::start(RecordingRuntime::default());
     world.environment_ready();
@@ -329,7 +330,7 @@ async fn a_discovered_clone_is_inspected_not_cloned() {
 
 // Behaviour: a misconfiguration gives up at once. A new request starts the next launch, which is
 // tried afresh; renewing a live clone starts nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_misconfigured_clone_gives_up_at_once_and_a_new_request_launches_again() {
     let world =
         World::start(RecordingRuntime::answering([Err("clone target /work/widgets already exists with origin x, expected y".into())]));
@@ -349,7 +350,7 @@ async fn a_misconfigured_clone_gives_up_at_once_and_a_new_request_launches_again
 
 // Behaviour: a transport failure records the remote unreachable at once, and the clone waits,
 // untried, while the host's observation says so; the probe reaching the remote again wakes it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_transport_failure_waits_for_the_remote_to_be_reached_again() {
     let world = World::start(RecordingRuntime::answering([Err(
         "fatal: unable to access 'https://forge.example/o/widgets.git/': Could not resolve host: forge.example".into(),
@@ -369,7 +370,7 @@ async fn a_transport_failure_waits_for_the_remote_to_be_reached_again() {
 
 // Behaviour: a full disk waits for the host's free-space fact, below the floor or unknown alike,
 // and is tried again once the host is known to be back above its floor.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_full_disk_waits_for_free_space() {
     let world = World::start(RecordingRuntime::answering([Err("error: could not write: No space left on device".into())]));
     world.observe(Some(false), None);
@@ -387,7 +388,7 @@ async fn a_full_disk_waits_for_free_space() {
 }
 
 // Behaviour: a clone gives up after its third failed try; renewing it starts its next launch.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_clone_gives_up_after_three_tries_and_is_renewed() {
     let world = World::start(RecordingRuntime::answering((0..3).map(|_| Err("fatal: early EOF".to_owned()))));
     world.observe(Some(false), None);
@@ -410,7 +411,7 @@ async fn a_clone_gives_up_after_three_tries_and_is_renewed() {
 
 // Behaviour: a clone is named for its repository's identity in its environment, whatever
 // transport it is cloned over, so two transports of one repository share one clone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_clone_is_named_for_its_repository_not_its_transport() {
     let world = World::start(RecordingRuntime::default());
     let alias = CloneSpec { url: "git@forge-alias:o/widgets.git".into(), ..spec() };
@@ -421,7 +422,7 @@ async fn a_clone_is_named_for_its_repository_not_its_transport() {
 
 // Behaviour: a request whose spec names another repository than the one it is for is refused,
 // and nothing is requested.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_spec_for_another_repository_is_refused() {
     let world = World::start(RecordingRuntime::default());
     let other = CloneSpec { repo_ref: RepositoryKey("gadgets".into()), ..spec() };

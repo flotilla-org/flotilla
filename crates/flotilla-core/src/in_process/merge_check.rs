@@ -163,7 +163,7 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
             },
             discovered: false,
-            requested_at: chrono::Utc::now(),
+            requested_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp"),
             reading,
             default_branch: Some("main".into()),
         }

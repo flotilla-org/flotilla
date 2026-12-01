@@ -1,9 +1,6 @@
-use std::{
-    collections::HashMap,
-    mem,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, mem, sync::Arc, time::Duration};
+
+use tokio::time::Instant;
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{

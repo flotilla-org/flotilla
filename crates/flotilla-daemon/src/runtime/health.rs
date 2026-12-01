@@ -315,7 +315,7 @@ pub(super) fn test_health_identity() -> DaemonHealthIdentity {
     DaemonHealthIdentity {
         generation: Some("test-generation".to_string()),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        started_at: Utc::now(),
+        started_at: flotilla_resources::clock::now(),
     }
 }
 

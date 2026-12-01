@@ -23,7 +23,7 @@ use flotilla_store_testkit::fixtures::{
     convoy_meta, convoy_spec,
 };
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn local_authority_shadows_self_origin_replica() {
     assert_local_authority_shadows_self_origin_replica_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
@@ -124,32 +124,32 @@ macro_rules! resource_contract_tests {
 
 resource_contract_tests!(convoy_contract, ConvoyFixture);
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_read_view_contract() {
     assert_replica_read_view_contract(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn get_all_provenances_contract() {
     assert_get_all_provenances_contract(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_keeps_newer_resource_version() {
     assert_replica_keeps_newer_resource_version_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_events_ignore_stale_writes_and_deletes() {
     assert_replica_events_ignore_stale_writes_and_deletes_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_authority_delete_tombstones_replica() {
     assert_missing_authority_delete_tombstones_replica_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watch_rejects_version_ahead_of_stream() {
     flotilla_store_testkit::fixtures::contract::assert_watch_rejects_version_ahead_of_stream_with_backend(ResourceBackend::new(
         InMemoryBackend::default(),
@@ -157,37 +157,37 @@ async fn watch_rejects_version_ahead_of_stream() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_edit_converges() {
     assert_project_definition_edit_converges_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_metadata_edit_converges() {
     assert_project_definition_metadata_edit_converges_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_causal_merge() {
     assert_project_definition_causal_merge_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_optional_field_can_be_cleared() {
     assert_project_definition_optional_field_can_be_cleared_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_edit_preserves_unrelated_conflict() {
     assert_project_definition_edit_preserves_unrelated_conflict_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_definition_delete_conflicts_with_concurrent_edit() {
     assert_project_definition_delete_conflicts_with_concurrent_edit_with_backend(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn list_matching_labels_returns_only_exact_matches() {
     let resolver = resolver("flotilla");
 
@@ -216,7 +216,7 @@ async fn list_matching_labels_returns_only_exact_matches() {
     assert_eq!(listed.items[0].metadata.name, "alpha");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_session_label_lookup_contract() {
     flotilla_store_testkit::fixtures::contract::assert_terminal_session_label_lookup_with_backend(ResourceBackend::new(
         InMemoryBackend::default(),
@@ -224,7 +224,7 @@ async fn terminal_session_label_lookup_contract() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_backend_surfaces_generation_on_list_and_watch() {
     let backend = ResourceBackend::new(InMemoryBackend::observed());
     let resolver = backend.using::<Convoy>("flotilla");
@@ -247,7 +247,7 @@ async fn observed_backend_surfaces_generation_on_list_and_watch() {
     assert_eq!(watch.generation(), Some(generation.as_str()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_backend_rejects_watch_resume_from_previous_generation() {
     let first_backend = ResourceBackend::new(InMemoryBackend::observed());
     let first = first_backend.using::<Convoy>("flotilla");
@@ -268,7 +268,7 @@ async fn observed_backend_rejects_watch_resume_from_previous_generation() {
     assert!(matches!(err, flotilla_resources::ResourceError::Invalid { .. }));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_backend_rejects_bare_watch_resume_without_generation() {
     let backend = ResourceBackend::new(InMemoryBackend::observed());
     let resolver = backend.using::<Convoy>("flotilla");
@@ -282,7 +282,7 @@ async fn observed_backend_rejects_bare_watch_resume_without_generation() {
     assert!(matches!(err, flotilla_resources::ResourceError::Invalid { .. }));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_backend_expires_compacted_version_within_current_generation() {
     let retention = EventRetention::new(2).expect("valid retention");
     let backend = ResourceBackend::new(InMemoryBackend::observed_with_event_retention(retention));
@@ -313,12 +313,12 @@ async fn observed_backend_expires_compacted_version_within_current_generation() 
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slow_convoy_watch_is_bounded() {
     flotilla_store_testkit::fixtures::contract::assert_slow_convoy_watch_is_bounded(ResourceBackend::new(InMemoryBackend::default())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slow_replica_watch_is_bounded() {
     flotilla_store_testkit::fixtures::contract::assert_slow_replica_watch_is_bounded(ResourceBackend::new(InMemoryBackend::default()))
         .await;
@@ -364,7 +364,7 @@ fn current_position_tracks_mutation_sequences(tc: hegel::TestCase) {
     });
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_snapshots_reconcile_without_relay_resurrection() {
     flotilla_store_testkit::fixtures::contract::assert_replica_snapshot_reconciliation(ResourceBackend::new(InMemoryBackend::default()))
         .await;

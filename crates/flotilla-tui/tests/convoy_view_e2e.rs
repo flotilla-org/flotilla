@@ -10,7 +10,7 @@ use flotilla_store_memory::InMemoryBackend;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use flotilla_config::ConfigStore;
@@ -63,7 +63,26 @@ fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
     }
 }
 
-#[tokio::test]
+/// Feeds the app daemon events until `done` holds, failing at a virtual-time bound.
+async fn wait_for(
+    app: &mut App,
+    daemon_rx: &mut tokio::sync::broadcast::Receiver<flotilla_protocol::DaemonEvent>,
+    mut done: impl FnMut(&App) -> bool,
+    what: &str,
+) {
+    let waited = tokio::time::timeout(Duration::from_secs(5), async {
+        while !done(app) {
+            match daemon_rx.recv().await {
+                Ok(event) => app.handle_daemon_event(event),
+                Err(error) => panic!("daemon events ended: {error}"),
+            }
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "timed out waiting for {what}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn tui_shows_convoys_from_daemon() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
@@ -109,38 +128,14 @@ async fn tui_shows_convoys_from_daemon() {
     )
     .await;
 
-    // Poll until App.convoys("flotilla") is non-empty or we time out.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        // Drain any pending broadcast events into the App.
-        loop {
-            match daemon_rx.try_recv() {
-                Ok(event) => app.handle_daemon_event(event),
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => {
-                    panic!("broadcast lagged by {n} events");
-                }
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => panic!("broadcast closed"),
-            }
-        }
-
-        if !app.convoys("flotilla").is_empty() {
-            break;
-        }
-
-        if Instant::now() >= deadline {
-            panic!("timed out: app.convoys(\"flotilla\") still empty after 5s");
-        }
-
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for(&mut app, &mut daemon_rx, |app| !app.convoys("flotilla").is_empty(), "a convoy in the app").await;
 
     let convoy_list = app.convoys("flotilla");
     assert_eq!(convoy_list.len(), 1, "expected exactly one convoy; got {convoy_list:?}");
     assert_eq!(convoy_list[0].name, "my-convoy", "convoy name mismatch");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn generated_table_action_completes_work() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -203,27 +198,8 @@ async fn generated_table_action_completes_work() {
     flotilla_daemon_testkit::engine::admit_convoy(&daemon, convoy("fix-bug-123", convoy_spec("review-and-fix", "fix-bug-123"), status))
         .await;
 
-    // Drain events until the convoy's vessel appears in the App.
-    let drain = |app: &mut App, daemon_rx: &mut tokio::sync::broadcast::Receiver<flotilla_protocol::DaemonEvent>| loop {
-        match daemon_rx.try_recv() {
-            Ok(event) => app.handle_daemon_event(event),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => panic!("lagged by {n}"),
-            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => panic!("closed"),
-        }
-    };
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        drain(&mut app, &mut daemon_rx);
-        if app.convoys("flotilla").iter().any(|convoy| !convoy.vessels.is_empty()) {
-            break;
-        }
-        if Instant::now() >= deadline {
-            panic!("timed out waiting for convoy vessel to appear in app: {:?}", app.convoys("flotilla"));
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for(&mut app, &mut daemon_rx, |app| app.convoys("flotilla").iter().any(|convoy| !convoy.vessels.is_empty()), "the convoy vessel")
+        .await;
 
     // Switch the TUI into the Convoys tab and drive the keybinding flow.
     app.open_view(flotilla_protocol::ViewAddress::Convoys { namespace: "flotilla".to_string(), scope: None });
@@ -249,19 +225,16 @@ async fn generated_table_action_completes_work() {
     assert!(took_one, "expected at least one command to be dispatched after Enter");
 
     // Wait for completion to land back in the app via PanelDelta.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        drain(&mut app, &mut daemon_rx);
-        if let Some(c) = app.convoys("flotilla").first() {
-            if let Some(vessel) = c.vessels.iter().find(|vessel| vessel.name == "implement") {
-                if vessel.phase == flotilla_tui::convoy_model::WorkPhase::Complete {
-                    break;
-                }
-            }
-        }
-        if Instant::now() >= deadline {
-            panic!("timed out: work did not transition to Complete in app: {:?}", app.convoys("flotilla"));
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for(
+        &mut app,
+        &mut daemon_rx,
+        |app| {
+            app.convoys("flotilla")
+                .first()
+                .and_then(|convoy| convoy.vessels.iter().find(|vessel| vessel.name == "implement"))
+                .is_some_and(|vessel| vessel.phase == flotilla_tui::convoy_model::WorkPhase::Complete)
+        },
+        "the work to complete",
+    )
+    .await;
 }

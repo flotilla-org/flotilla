@@ -191,7 +191,7 @@ async fn assert_host_stream_keeps_one_event(backend: ResourceBackend) {
     hosts.watch(WatchStart::FromVersion(listed.resource_version)).await.expect("resume from the relisted version");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn in_memory_host_stream_keeps_one_event() {
     assert_host_stream_keeps_one_event(flotilla_store_testkit::memory_backend()).await;
 }

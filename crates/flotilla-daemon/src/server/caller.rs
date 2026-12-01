@@ -559,6 +559,7 @@ mod tests {
             .spawn()
             .expect("spawn crew child");
         let (stream, _) = listener.accept().expect("accept crew child");
+        // The child is a real process, alive in real time: it must outlast this wait.
         thread::sleep(Duration::from_millis(650));
         assert!(child.try_wait().expect("check crew child").is_none(), "crew child must remain alive until identity is read");
         stream.set_nonblocking(true).expect("set nonblocking");

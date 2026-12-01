@@ -3,6 +3,8 @@ use std::time::Duration;
 // A TCC-style blocking file read times out while the current-thread runtime
 // continues serving the resource store. Release the OS boundary afterwards
 // because spawn_blocking itself cannot be cancelled.
+// Real time: the probe's thread is blocked in the OS, which the runtime cannot see, so virtual
+// time would fire the timeouts before the thread is released.
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_probe_does_not_block_resource_store() {
     use flotilla_provisioning_testkit::{EngineBackend, ENGINE_NAMESPACE};

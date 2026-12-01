@@ -1,5 +1,4 @@
 use super::*;
-use chrono::Utc;
 use flotilla_protocol::CrewCommandContext;
 use flotilla_resources::checkout_records::{CheckoutHolder, CheckoutRecord, CheckoutRecords as _, Inspection, Landed};
 use flotilla_resources::{ChangeRequest, ChangeRequestSpec, MessageRelation};
@@ -19,7 +18,7 @@ fn command_context(held: &Held) -> CrewCommandContext {
 // #3042: unrelated convoy/message/PR rows must not change either decoded-object
 // counts or store operations for a request. Empty and populated stores run the
 // same real service scenarios, rather than measuring execution time.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interactive_crew_reads_ignore_unrelated_resources() {
     use flotilla_store_testkit::{assert_flat_reads, ReadBudget, ReadOperation, ReadSnapshot};
     async fn request_reads(request: &str, unrelated: u64) -> ReadSnapshot {
@@ -63,7 +62,7 @@ async fn interactive_crew_reads_ignore_unrelated_resources() {
                         .digest(flotilla_resources::artifact::blob_digest_of(b"unrelated"))
                         .size(0)
                         .media_type("text/markdown".into())
-                        .expires_at(chrono::Utc::now() + chrono::Duration::days(1))
+                        .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                         .build(),
                 )
                 .await
@@ -159,7 +158,7 @@ async fn interactive_crew_reads_ignore_unrelated_resources() {
 
 // Completion evidence prefers a local Artifact over the same name from any
 // replica origin. Query ordering must not change the durable ledger digest.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completion_advisory_does_not_write_claim_evidence() {
     let (crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
     let launch = held.launch.as_str();
@@ -179,7 +178,7 @@ async fn completion_advisory_does_not_write_claim_evidence() {
                 .digest(flotilla_resources::artifact::blob_digest_of(b"local"))
                 .size(0)
                 .media_type("text/markdown".into())
-                .expires_at(chrono::Utc::now() + chrono::Duration::days(1))
+                .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(1))
                 .build(),
         )
         .await
@@ -191,7 +190,7 @@ async fn completion_advisory_does_not_write_claim_evidence() {
             &flotilla_protocol::NodeId::new("remote"),
             "flotilla",
             &flotilla_resources::ResourceList { items: vec![replica], resource_version: "1".into(), generation: None },
-            chrono::Utc::now(),
+            flotilla_resources::clock::now(),
             None,
         )
         .await
@@ -218,7 +217,7 @@ impl crate::ports::CheckoutIntegrationInspector for FreshDeleteInspection {
         // A later inspection that cannot judge the landing keeps the earlier evidence.
         let landed_evidence = (inspection == 0).then(|| Landed {
             change_request: 42,
-            merged_at: Some(Utc::now()),
+            merged_at: Some(flotilla_resources::clock::now()),
             target_ref: Some("main".into()),
             head_in_merged_head: true,
         });
@@ -266,7 +265,7 @@ impl crate::ports::CheckoutIntegrationInspector for FailedDeleteInspection {
 }
 // An Active checkout requires a wired inspector; transient inspection failure
 // refuses deletion and leaves its prior observation untouched.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_teardown_refuses_unset_or_failing_inspector() {
     for configured in [false, true] {
         let (crew, _backend, launch, held) = active_delete_fixture().await;
@@ -294,7 +293,7 @@ async fn active_teardown_refuses_unset_or_failing_inspector() {
 // The gate passes evidence inspected long ago and confirmed since, and refuses evidence not
 // confirmed within its lifetime; an operator's delete of an ended convoy asks for such a checkout
 // afresh, once, and reads fresh evidence as it is.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landing_evidence_is_as_old_as_its_confirmation() {
     let (crew, backend, launch, held) = active_delete_fixture().await;
     let inspector = Arc::new(FreshDeleteInspection(0.into(), Arc::clone(&held.engine.engine.checkouts.checkouts)));
@@ -309,7 +308,7 @@ async fn landing_evidence_is_as_old_as_its_confirmation() {
                 landed: Some(true),
                 landed_evidence: Some(Landed {
                     change_request: 42,
-                    merged_at: Some(Utc::now()),
+                    merged_at: Some(flotilla_resources::clock::now()),
                     target_ref: None,
                     head_in_merged_head: true,
                 }),
@@ -343,7 +342,7 @@ async fn landing_evidence_is_as_old_as_its_confirmation() {
 // A convoy that expects no change request judges its checkouts without reading a forge, so a
 // repository whose remote no Forge declares (the fleet canary's `file://` upstream) still has its
 // teardown sanctioned once its checkout is released.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_forge_free_repository_needs_no_forge_to_tear_down() {
     let spec = ConvoySpec::builder()
         .project_ref("flotilla".into())
@@ -383,7 +382,7 @@ async fn a_forge_free_repository_needs_no_forge_to_tear_down() {
 
 // #3710: each manual Active-convoy delete forces one fresh checkout inspection,
 // including a second request inside the normal evidence freshness horizon.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn manual_active_convoy_delete_inspects_checkout_once_per_request() {
     let (crew, _backend, launch, held) = active_delete_fixture().await;
     let convoy = held.launch.as_str();

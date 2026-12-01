@@ -2855,6 +2855,7 @@ dependencies = [
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-memory",
+ "flotilla-store-testkit",
  "hegeltest",
  "rusqlite",
  "serde",
@@ -2880,6 +2881,7 @@ dependencies = [
  "flotilla-resources",
  "flotilla-schema-sqlite",
  "flotilla-store",
+ "flotilla-store-testkit",
  "tempfile",
  "tokio",
 ]
@@ -2931,6 +2933,7 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-state-machines",
  "flotilla-store",
+ "flotilla-store-testkit",
  "tempfile",
  "tokio",
 ]
@@ -3246,6 +3249,7 @@ dependencies = [
  "futures",
  "hegeltest",
  "rusqlite",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -3692,6 +3696,7 @@ dependencies = [
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-memory",
+ "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
  "reqwest 0.13.2",
@@ -4156,6 +4161,7 @@ dependencies = [
  "flotilla-schema-sqlite",
  "flotilla-store",
  "flotilla-store-memory",
+ "flotilla-store-testkit",
  "flotilla-vcs",
  "futures",
  "humantime",

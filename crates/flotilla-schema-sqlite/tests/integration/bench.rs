@@ -101,6 +101,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
+// A benchmark measures real throughput, so it reads the real clock.
 fn run(batch: usize, events: usize, count: usize) -> String {
     let (_database, mut store) = open(batch);
     let mut messages = seed(&mut store, count);

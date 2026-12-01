@@ -5,7 +5,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
 use common::{
     admit_on_engine, create_convoy_with_single_task, create_docker_kind, create_host_direct_kind, create_kind, create_ready_checkout,
     create_ready_clone, create_ready_docker_environment, create_ready_host_direct_environment, meta, DockerKindFixture,
@@ -186,7 +185,7 @@ fn test_vessel_reconciler<'a>(backend: ResourceBackend, namespace: &str, engine:
     TestVessels { planning, engine }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn landed_convoy_does_not_recreate_a_missing_checkout() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -212,7 +211,7 @@ async fn landed_convoy_does_not_recreate_a_missing_checkout() {
 // A convoy the engine ends while its vessel is provisioning, before its old record says so, holds
 // no new checkout: the vessel waits to be released by its requester and never fails, so it fails
 // no work.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_ending_during_provisioning_leaves_its_vessel_unfailed() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -229,7 +228,7 @@ async fn a_convoy_ending_during_provisioning_leaves_its_vessel_unfailed() {
     assert_eq!(reading(lease_engine, &vessel.metadata.name), LifecycleReading::InProgress, "the vessel waits for its release");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -306,7 +305,7 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
     }));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn host_direct_placement_is_not_refused_by_template_stance() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -325,7 +324,7 @@ async fn host_direct_placement_is_not_refused_by_template_stance() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ready_vessel_records_requested_and_effective_stance() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -362,7 +361,7 @@ async fn ready_vessel_records_requested_and_effective_stance() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -429,7 +428,7 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
 
 // Deleted stuck_provisioning_vessel_surfaces_the_statusless_checkout_it_is_retrying: the "provisioning is stalled" status message and its requeue timer are gone (#3108).
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unrelated_convoys_with_the_same_branch_use_distinct_worktree_paths() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -463,7 +462,7 @@ async fn unrelated_convoys_with_the_same_branch_use_distinct_worktree_paths() {
     assert_ne!(first_path, second_path);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_workspace_root() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -652,7 +651,7 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
     assert_eq!(status.checkout_refs.len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -893,7 +892,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
     assert_eq!(failure(mixed_engine, &mixed.metadata.name), "adopted checkouts are not supported for multi-repository vessel workspaces");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1019,7 +1018,7 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
     assert!(matches!(reading(adopted_engine, &adopted_vessel.metadata.name), LifecycleReading::Ready { .. }));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn contained_requirement_runs_in_contained_docker_placement() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1062,7 +1061,7 @@ async fn contained_requirement_runs_in_contained_docker_placement() {
 
 // The created environment takes the constant pull policy and is pinned to the
 // provider instance admission froze into the placement decision.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1108,7 +1107,7 @@ async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance(
 // share that root. One already cloned at the root itself keeps its checkout
 // there, and its crew runs where the checkout is recorded. Its checkout carries
 // the grants covering its repository (#4218).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_recorded_checkout() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1218,7 +1217,7 @@ async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_rec
 #[rstest]
 #[case::canary("fleet-canary", Some("1"))]
 #[case::ordinary("claude-code", None)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_environment_enables_the_adapters_its_crew_requires(#[case] adapter: &str, #[case] enabled: Option<&str>) {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1274,7 +1273,7 @@ async fn created_docker_environment(
     (instance, docker.image, docker.pull_policy)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_fulfilment_kind_marks_workspace_failed() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1287,7 +1286,7 @@ async fn missing_fulfilment_kind_marks_workspace_failed() {
     assert!(failure(lease_engine, &workspace.metadata.name).contains("fulfilment kind kind-missing not found"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reuses_existing_clone_by_deterministic_name() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1312,7 +1311,7 @@ async fn reuses_existing_clone_by_deterministic_name() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 // Contained worktrees receive tracking defaults while the shared config and hooks stay read-only.
 async fn docker_worktree_waits_for_checkout_before_creating_environment() {
     let lease_engine = &EngineFixture::default();
@@ -1506,7 +1505,7 @@ fn assert_contained_tracking(env: &BTreeMap<String, String>) {
     assert_eq!(fs::read_to_string(&hook).expect("read protected hook"), "host hook");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_worktree_rejects_an_adopted_checkout_without_shared_clone_metadata() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1536,7 +1535,7 @@ async fn docker_worktree_rejects_an_adopted_checkout_without_shared_clone_metada
         .contains("requires checkout adopted-checkout-convoy-adopted-docker to be a managed worktree"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn docker_worktree_reports_missing_shared_clone_metadata_as_a_vessel_failure() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1590,7 +1589,7 @@ async fn docker_worktree_reports_missing_shared_clone_metadata_as_a_vessel_failu
     "/workspace",
     Some(docker_worktree_environment("workspace-docker-worktree", BTreeSet::from(["codex".to_string()]))),
 )]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_sessions_use_strategy_specific_cwd(
     #[case] realisation: FulfilmentRealisation,
     #[case] checkout_path: &str,
@@ -1653,7 +1652,7 @@ fn docker_worktree_environment(workspace_name: &str, required_agent_adapters: BT
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn child_failure_propagates_to_workspace_failure() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1704,7 +1703,7 @@ async fn child_failure_propagates_to_workspace_failure() {
 #[rstest]
 #[case(WorkPhase::Running, CrewWorkPhase::Working)]
 #[case(WorkPhase::Launching, CrewWorkPhase::Pending)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn disappeared_live_agent_session_interrupts_the_vessel_and_requests_a_restart(
     #[case] work_phase: WorkPhase,
     #[case] crew_phase: CrewWorkPhase,
@@ -1785,7 +1784,7 @@ async fn disappeared_live_agent_session_interrupts_the_vessel_and_requests_a_res
     assert_eq!(newest.reading, flotilla_protocol::LifecycleReading::InProgress);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn adopted_checkout_ref_reuses_checkout_without_creating_clone_or_checkout() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1813,7 +1812,7 @@ async fn adopted_checkout_ref_reuses_checkout_without_creating_clone_or_checkout
     assert!(reading.reason().is_some_and(|reason| reason.contains("adopted checkout") && reason.contains("gone")), "{reading:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents_remain_latent() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1890,7 +1889,7 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
         &flotilla_resources::external_patches::resume_crew_work(
             "implement".into(),
             "reviewer".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             "review carried revision".into(),
             Some("handoff-message".into()),
             ResumeIntent::Reopen,
@@ -1906,7 +1905,7 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
     assert!(brief.content.contains("- `reviewer`: active"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -1951,7 +1950,7 @@ async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
                 .digest(digest.clone())
                 .size(12)
                 .media_type("text/markdown".to_string())
-                .expires_at(Utc::now() + chrono::Duration::days(3650))
+                .expires_at(flotilla_resources::clock::now() + chrono::Duration::days(3650))
                 .build(),
         )
         .await
@@ -1964,7 +1963,7 @@ async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
     assert!(brief.content.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repo_level_brief_template_override_changes_one_block_for_that_repo_convoy() {
     let lease_engine = &EngineFixture::default();
     let temp = tempfile::tempdir().expect("tempdir");
@@ -2015,7 +2014,7 @@ async fn repo_level_brief_template_override_changes_one_block_for_that_repo_conv
     assert!(!brief.content.contains("For assignments that change a repository"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -2108,7 +2107,7 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
     assert!(!brief.content.contains("No assignment was provided"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observed_checkout_at_managed_name_marks_workspace_failed() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -2132,7 +2131,7 @@ async fn observed_checkout_at_managed_name_marks_workspace_failed() {
 // run_finalizer_ignores_missing_children_and_cleans_partial_workspace: a vessel is now a read view with no finalizer (#3108).
 // Deleted completed_convoy_does_not_repeat_vessel_delete_while_its_finalizer_is_pending: a convoy no longer deletes its vessels; their launches are released at their home (#3108).
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_session_request_names_its_vessel_and_credential_scopes() {
     let lease_engine = &EngineFixture::default();
     let backend = ResourceBackend::new(flotilla_store_memory::InMemoryBackend::default());
@@ -2399,7 +2398,7 @@ fn create_ready_adopted_checkout(engine: &EngineFixture, name: &str, path: &str)
 // ImageBuild (the Environment reconciler supplies the digest) and declares the
 // harnesses its roles use; the vessel reads the digest from its Environment once Ready.
 // The composed identity is no longer recorded in the vessel's status (#3108).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn composed_placement_names_its_image_build_then_reads_its_digest() {
     let lease_engine = &EngineFixture::default();
     use flotilla_resources::PlacementImageSource;
@@ -2459,7 +2458,7 @@ async fn composed_placement_names_its_image_build_then_reads_its_digest() {
 #[rstest]
 #[case::local(false)]
 #[case::placed_remotely(true)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
     use flotilla_protocol::NodeId;
     use flotilla_resources::vessel_records::VesselLaunchRequest;
@@ -2487,11 +2486,15 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
     let replicate = || async {
         if remote {
             let convoys = admitting.clone().using::<Convoy>(NAMESPACE).list().await.expect("convoys");
-            backend.replica_writer::<Convoy>(admitting_root.clone(), NAMESPACE).replace(&convoys, Utc::now()).await.expect("replicate");
+            backend
+                .replica_writer::<Convoy>(admitting_root.clone(), NAMESPACE)
+                .replace(&convoys, flotilla_resources::clock::now())
+                .await
+                .expect("replicate");
             let kinds = admitting.clone().using::<flotilla_resources::FulfilmentKind>(NAMESPACE).list().await.expect("kinds");
             backend
                 .replica_writer::<flotilla_resources::FulfilmentKind>(admitting_root.clone(), NAMESPACE)
-                .replace(&kinds, Utc::now())
+                .replace(&kinds, flotilla_resources::clock::now())
                 .await
                 .expect("replicate");
         }
@@ -2545,7 +2548,7 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
     let controller = flotilla_provisioning::engine::controller::Controller::start(
         Arc::clone(&lease_engine.vessels.lifecycles),
         Arc::new(flotilla_provisioning::engine::vessel_actuator::VesselActuator::new(Arc::clone(&planning) as _)),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         Arc::clone(service),
     )
     .expect("vessel controller");

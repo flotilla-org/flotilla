@@ -103,7 +103,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: chrono::Utc::now(),
+                creation_timestamp: crate::clock::fixed(),
                 merge: None,
             },
             spec: CheckoutSpec::Observed(crate::ObservedCheckoutSpec {

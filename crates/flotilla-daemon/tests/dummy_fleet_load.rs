@@ -36,6 +36,9 @@
 //!
 //! This is its own test target: it reads the process's resident memory, which
 //! other tests in a shared binary would distort.
+//!
+//! It measures real throughput, latency and memory on a multi-thread runtime, so every
+//! wait, deadline and timestamp in it reads the real clock by design.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

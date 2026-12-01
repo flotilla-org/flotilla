@@ -11,6 +11,10 @@ use flotilla_terminal::generation::{DrainAttempt, Turnover};
 
 use super::*;
 
+fn at() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid timestamp")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Advanced {
     environment: String,
@@ -199,7 +203,7 @@ async fn a_pool_without_turnover_is_skipped_informationally() {
             report.information,
             ["local: terminal pool plain offers no generation turnover; 1 running sessions keep their generation"]
         );
-        let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, None, chrono::Utc::now()).await;
+        let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, None, at()).await;
         assert!(conditions.is_empty());
     }
 }
@@ -223,7 +227,7 @@ async fn failed_turnover_is_reported_and_unavailable_runners_stay_with_their_poo
     assert_eq!(report.errors, ["session inventory unavailable", "work: relay environment runner unavailable: gone"]);
     assert!(report.attempts.iter().all(|attempt| attempt.error.as_deref() == Some("sessions stayed on the old generation")));
 
-    let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, Some(&report), chrono::Utc::now()).await;
+    let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, Some(&report), at()).await;
     assert_eq!(conditions.len(), 1);
     assert_eq!(conditions[0].condition_type, "RelayGenerationSkew");
     assert_eq!(conditions[0].value, ConditionValue::False);
@@ -268,7 +272,7 @@ async fn independent_pools_receive_only_their_own_endpoints_and_inventory_errors
     assert_eq!(endpoints(&mux), ["bare"]);
     assert_eq!(report.errors, ["session inventory unavailable", "gone: mux environment runner unavailable: gone"]);
 
-    let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, None, chrono::Utc::now()).await;
+    let conditions = GenerationTurnovers::new(&manager, &pools).conditions(&sessions, None, at()).await;
     assert_eq!(
         conditions.iter().map(|condition| condition.condition_type.as_str()).collect::<Vec<_>>(),
         ["RelayGenerationSkew", "MuxGenerationSkew"]
@@ -286,7 +290,7 @@ fn condition_degrades_only_on_actionable_skew(tc: hegel::TestCase) {
         actionable: (0..actionable).map(|index| format!("skew {index}")).collect(),
         information: (0..information).map(|index| format!("note {index}")).collect(),
     };
-    match condition(assessment, "AnyBuildSkew", chrono::Utc::now()) {
+    match condition(assessment, "AnyBuildSkew", at()) {
         None => assert_eq!(actionable + information, 0),
         Some(condition) => {
             assert_eq!(condition.condition_type, "AnyBuildSkew");

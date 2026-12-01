@@ -1257,14 +1257,19 @@ mod tests {
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "Org/repo".into() },
             id: "1".into(),
         };
-        status.discover_subject(old, flotilla_protocol::Relationship::Produces, super::super::SubjectDiscoverySource::Branch, Utc::now());
-        let operation =
-            discovered_submission(&status, "work", "coder", &status.subjects[0].subject.clone(), &[], Utc::now()).expect("submission");
+        status.discover_subject(
+            old,
+            flotilla_protocol::Relationship::Produces,
+            super::super::SubjectDiscoverySource::Branch,
+            crate::clock::fixed(),
+        );
+        let operation = discovered_submission(&status, "work", "coder", &status.subjects[0].subject.clone(), &[], crate::clock::fixed())
+            .expect("submission");
         apply(&mut status, "work", "coder", &operation);
         assert_eq!(status.subjects.len(), 1, "one subject per change request");
         let old = status.subjects[0].subject.clone();
-        assert!(discovered_submission(&status, "work", "coder", &old, &[], Utc::now()).is_none());
-        assert!(discovered_submission(&status, "work", "coder", &pr_subject(1), &[], Utc::now()).is_none());
+        assert!(discovered_submission(&status, "work", "coder", &old, &[], crate::clock::fixed()).is_none());
+        assert!(discovered_submission(&status, "work", "coder", &pr_subject(1), &[], crate::clock::fixed()).is_none());
     }
 
     // ADR 0047: historical custom PR checks retain their discovery attribution
@@ -1362,7 +1367,7 @@ mod tests {
             pr_subject(1),
             flotilla_protocol::Relationship::Produces,
             super::super::SubjectDiscoverySource::Claim,
-            Utc::now(),
+            crate::clock::fixed(),
         );
         assert!(next_observation(
             &status,
@@ -1370,7 +1375,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
-            Utc::now(),
+            crate::clock::fixed(),
             std::time::Duration::from_secs(180)
         )
         .is_none());
@@ -1394,7 +1399,7 @@ mod tests {
     fn patches_recheck_promises() {
         let mut status = ConvoyStatus::default();
         apply(&mut status, "work", "coder", &submit("feature", 1));
-        super::super::controller_patches::settle_with_evidence("merged".into(), Vec::new(), Utc::now(), None).apply(&mut status);
+        super::super::controller_patches::settle_with_evidence("merged".into(), Vec::new(), crate::clock::fixed(), None).apply(&mut status);
         assert_ne!(status.phase, super::super::ConvoyPhase::Landed);
     }
     // ADR 0061: ambiguous branch discovery cannot guess which declaration was
@@ -1411,7 +1416,7 @@ mod tests {
             );
         }
         let subject = pr_subject(1);
-        let operation = discovered_submission(&status, "work", "coder", &subject, &[], Utc::now()).unwrap();
+        let operation = discovered_submission(&status, "work", "coder", &subject, &[], crate::clock::fixed()).unwrap();
         apply(&mut status, "work", "coder", &operation);
         assert_eq!(pending(&status, "work", "coder").len(), 3);
         assert!(owned(&status, "work", "coder").iter().filter(|p| p.id == "a" || p.id == "b").all(|p| p.state == PromiseState::Open));
@@ -1431,7 +1436,8 @@ mod tests {
             "work".into(),
             BTreeMap::from([("coder".into(), crate::CrewWorkState::builder().phase(super::super::CrewWorkPhase::Working).build())]),
         );
-        let completion = super::super::external_patches::mark_crew_completed("work".into(), "coder".into(), Utc::now(), None, None, None);
+        let completion =
+            super::super::external_patches::mark_crew_completed("work".into(), "coder".into(), crate::clock::fixed(), None, None, None);
         let submission = submit("feature", 1);
         if complete_first {
             completion.apply(&mut status);
@@ -1471,7 +1477,7 @@ mod tests {
         };
         let mut status = ConvoyStatus::default();
         apply(&mut status, "work", "coder", &submit("feature", 1));
-        let now = Utc::now();
+        let now = crate::clock::fixed();
         let name = crate::address::record_name(
             &crate::address::stored_change_request_address("github.com", "org/repo", 1, &[]).expect("change request address"),
         )

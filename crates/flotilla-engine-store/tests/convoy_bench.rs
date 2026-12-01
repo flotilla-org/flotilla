@@ -201,6 +201,7 @@ struct Measured {
     rows: f64,
 }
 
+// A benchmark measures real time, so it reads the real clock.
 /// `sql` run once per argument: the mean time, VM steps, full-scan steps and rows returned.
 fn measure(conn: &Connection, sql: &str, arguments: &[String]) -> Measured {
     let mut statement = conn.prepare(sql).expect("prepare");

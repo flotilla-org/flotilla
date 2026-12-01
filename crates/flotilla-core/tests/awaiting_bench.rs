@@ -11,6 +11,7 @@
 //! the `open_by_subject` index, and the deadline sweep, one ordered read of the `deadline` index
 //! that stops at the first record not yet due.
 
+// The real clock: a bench reports what the work costs in wall time, which virtual time cannot.
 use std::{sync::Arc, time::Instant};
 
 use flotilla_engine_messages::awaiting::{AwaitingReplies, STALL};

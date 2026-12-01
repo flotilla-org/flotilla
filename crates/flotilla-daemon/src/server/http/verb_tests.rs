@@ -142,7 +142,7 @@ async fn fixture() -> Fixture {
         .backend(engine_home_backend())
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
-        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .verbs(Arc::new(verbs))
         .build()
         .into_router();
@@ -560,7 +560,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         .reads(super::reads_over(&backend))
         .backend(backend)
         .daemon(Arc::clone(&daemon))
-        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .registry(registry)
         .build()
         .into_router();
@@ -639,7 +639,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
         .table_store(service)
-        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))))
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
         .registry(registry)
         .build()
         .into_router();

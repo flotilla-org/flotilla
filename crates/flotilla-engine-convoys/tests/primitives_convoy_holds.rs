@@ -51,7 +51,7 @@ use flotilla_resources::{
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
-    ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, SystemClock, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
+    ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema::{Address, Frozen, Kind, Records, State, Timestamp};
 use flotilla_schema_sqlite::stream::{Service, Watermark};
@@ -71,6 +71,7 @@ use flotilla_state_machines::{
 };
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const HOME: &str = "home-a";
 const NAMESPACE: &str = "flotilla";
@@ -151,6 +152,11 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
     }
 }
 
+/// The clock the stores under test stamp by: stopped, since nothing here waits on time.
+fn clock() -> Arc<VirtualClock> {
+    Arc::new(VirtualClock::new(fixed_now()))
+}
+
 struct Fixture {
     service: Arc<Service>,
     convoys: Arc<Convoys>,
@@ -223,7 +229,7 @@ impl Fixture {
 
     /// Records `change` observed in `state`, as its source's observer writes it.
     async fn observe(&self, change: &Address, state: ObservedChangeRequestState) {
-        let observations = EngineObservations::open(Arc::clone(&self.service), Arc::new(SystemClock)).expect("observations");
+        let observations = EngineObservations::open(Arc::clone(&self.service), clock()).expect("observations");
         let subject = subject_for(change).expect("subject");
         let name = record_name(change).expect("record name");
         let spec = ChangeRequestSpec::builder()
@@ -240,7 +246,7 @@ impl Fixture {
             author: Default::default(),
             review_decision: Default::default(),
             review_requested_from_owner: Default::default(),
-            state: Observation::known(state, chrono::Utc::now()),
+            state: Observation::known(state, fixed_now()),
             head_sha: Default::default(),
             checks: Default::default(),
             review: ChangeRequestReviewObservation { actionable_at_head: Default::default() },
@@ -283,7 +289,7 @@ impl Fixture {
 
 // Behaviour: every dependent that names the convoy on its own record holds it while its writer has
 // not released it, found through its own index, and each is named; a released one holds nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn each_unreleased_dependent_holds_the_convoy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
@@ -375,13 +381,13 @@ async fn each_unreleased_dependent_holds_the_convoy() {
         needs: BTreeMap::new(),
         retry: None,
     };
-    let deliveries = EngineAccessDeliveries::open(Arc::clone(&fixture.service), Arc::new(SystemClock)).expect("deliveries");
+    let deliveries = EngineAccessDeliveries::open(Arc::clone(&fixture.service), clock()).expect("deliveries");
     KindRecords::<AccessDelivery>::apply(&deliveries, "access-1", None, &BTreeMap::new(), &BTreeMap::new(), &delivery)
         .await
         .expect("delivered");
 
     // Account bindings of its crew: open holds, closed does not.
-    let accounts = EngineAccounts::open(Arc::clone(&fixture.service), Arc::new(SystemClock)).expect("accounts");
+    let accounts = EngineAccounts::open(Arc::clone(&fixture.service), clock()).expect("accounts");
     fixture.binding(&accounts, "coder", Timestamp(2_000_000), true).await;
     let binding = fixture.binding(&accounts, "coder", Timestamp(2_100_000), false).await;
 
@@ -469,7 +475,7 @@ fn an_ended_convoy_retires_once_its_holds_release() {
 
 // Behaviour: the convoy's home retires it on its own when its last hold releases, woken by the
 // release's write; nothing is called and nothing polls.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_home_retires_a_convoy_when_its_last_hold_releases() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
@@ -478,7 +484,7 @@ async fn the_home_retires_a_convoy_when_its_last_hold_releases() {
     fixture.abandon();
     let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
     // It starts by trying the ended convoy, which its checkout holds.
-    let follower = retire::follow(Arc::clone(&fixture.convoys), Arc::new(SystemClock)).expect("follow");
+    let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
@@ -495,12 +501,12 @@ async fn the_home_retires_a_convoy_when_its_last_hold_releases() {
 // held here, as replication's first round with a peer does) still retires at once. The rescan
 // restarts the home's follower past the end's entry, so the end is found by the rescan, not by
 // the entry.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_ended_behind_a_rescan_still_retires() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
     let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
-    let follower = retire::follow(Arc::clone(&fixture.convoys), Arc::new(SystemClock)).expect("follow");
+    let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     // Both commits land before the follower is first polled, so its next pass is the rescan.
     fixture.abandon();
     fixture
@@ -523,7 +529,7 @@ async fn a_convoy_ended_behind_a_rescan_still_retires() {
 // Behaviour (#3108 d8): a convoy that delivered at its change request's merge retires when its
 // checkout releases later, though the observer collected the change request's record in between:
 // the pr promise its merge kept holds nothing, and the record is not read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_retires_after_its_merge_once_its_change_request_record_is_collected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
@@ -544,13 +550,13 @@ async fn a_convoy_retires_after_its_merge_once_its_change_request_record_is_coll
         fixture.convoys.apply("fix-it", verdict, Timestamp(3_100_000)).expect("kept by verdict");
     }
     fixture.convoys.apply("fix-it", Deliver { disposition: "merged".into() }, Timestamp(3_200_000)).expect("delivered");
-    let observations = EngineObservations::open(Arc::clone(&fixture.service), Arc::new(SystemClock)).expect("observations");
+    let observations = EngineObservations::open(Arc::clone(&fixture.service), clock()).expect("observations");
     let name = record_name(&change).expect("record name");
     KindRecords::<ChangeRequest>::delete(&observations, &name).await.expect("collected");
     assert_eq!(fixture.holds(), BTreeSet::from([format!("checkout:{checkout}")]));
 
     let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
-    let follower = retire::follow(Arc::clone(&fixture.convoys), Arc::new(SystemClock)).expect("follow");
+    let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     assert_eq!(fixture.label(), ConvoyLabel::Delivered);
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
     let retired = async {
@@ -565,7 +571,7 @@ async fn a_convoy_retires_after_its_merge_once_its_change_request_record_is_coll
 // Behaviour (#3108 ruling 1): an abandoned convoy's Submitted pr promise holds it while its PR is
 // open. The world still resolves the promise once the convoy ended, a close rejecting it and a
 // merge keeping it with the convoy left Abandoned, and the convoy's home then retires it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merges() {
     for (state, resolved) in [(ObservedChangeRequestState::Closed, Progress::Pending), (ObservedChangeRequestState::Merged, Progress::Kept)]
     {
@@ -574,7 +580,7 @@ async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merge
         let change = fixture.submit(PRS[0], 7);
         fixture.abandon();
         let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
-        let follower = retire::follow(Arc::clone(&fixture.convoys), Arc::new(SystemClock)).expect("follow");
+        let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
         assert_eq!(fixture.holds(), BTreeSet::from([format!("change-request:{change}")]), "{state:?}");
         assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
@@ -601,7 +607,7 @@ async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merge
 // pending or handed and awaiting a reply the ended seat cannot give, on its launch's authority, so
 // they stop holding it; a message to anyone else stays pending. A message to a seat admitted after
 // the end is admitted, and the next sweep withdraws it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoys_end_withdraws_the_messages_pending_to_its_seats() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
@@ -646,24 +652,24 @@ async fn a_convoys_end_withdraws_the_messages_pending_to_its_seats() {
 
 /// Sweeps the home's open messages now; how many an ended convoy withdrew.
 async fn sweep(primitives: &MessagePrimitives, open: &mut OpenMessages) -> usize {
-    let now = Timestamp::from_datetime(&chrono::Utc::now());
+    let now = Timestamp::from_datetime(&fixed_now());
     primitives.sweep(NAMESPACE, now, open).await.expect("sweep").convoy_ended
 }
 
 // Behaviour: a standing generation's end holds it until its role's record has counted it; the
 // home retires it when the role's pass writes the count.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_home_retires_a_standing_generation_once_its_role_counts_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::standing(&dir, "ensure-coder");
     fixture.abandon();
     assert_eq!(fixture.holds(), BTreeSet::from(["standing-role:ensure-coder".to_owned()]));
     let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
-    let follower = retire::follow(Arc::clone(&fixture.convoys), Arc::new(SystemClock)).expect("follow");
+    let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
     let launch = fixture.convoys.launch(&fixture.launch).expect("launch").spec().launch;
-    let roles = EngineStandingRoles::open(Arc::clone(&fixture.service), Arc::new(SystemClock));
+    let roles = EngineStandingRoles::open(Arc::clone(&fixture.service), clock());
     roles.put("ensure-coder", &RunningValues { counted: Some(launch), ..Default::default() }).await.expect("counted");
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {

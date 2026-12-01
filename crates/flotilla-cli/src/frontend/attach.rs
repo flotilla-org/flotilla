@@ -275,6 +275,7 @@ mod tests {
         let before = root.join(&terminal.endpoint.daemon).join("socket");
         let after = root.join("moved@1").join("socket");
         let calls = RefCell::new(0);
+        // A real cleat subprocess handing over on real time: the pauses below are the process's, not the runtime's.
         let mover = std::thread::spawn({
             let session = session.clone();
             let baseline = terminal.baseline.clone();

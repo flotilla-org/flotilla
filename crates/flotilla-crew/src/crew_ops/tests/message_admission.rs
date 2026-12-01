@@ -4,7 +4,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_protocol::ResourceRef;
 use flotilla_resources::terminal_records::TerminalRecords as _;
 use flotilla_resources::{
@@ -16,7 +15,7 @@ use flotilla_store::note_convoy;
 use super::{fixture, StagingProbe};
 use crate::ports::WorkCredentialReconciler;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_admission_returns_the_canonical_suppressed_message() {
     use flotilla_resources::Message;
 
@@ -54,7 +53,7 @@ async fn turn_admission_returns_the_canonical_suppressed_message() {
 
 // A queued follow-up continues workflow only after Message acceptance evidence;
 // the authority watch consumes its reference without creating another input.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follow_up_reference_releases_from_message_evidence() {
     use flotilla_resources::Message;
     let (crew, backend, _probe, held) = fixture(CrewWorkPhase::Working).await;
@@ -113,7 +112,7 @@ async fn read_by_one_turn(count: usize) -> (u64, u64) {
 
 // Behaviour: delivering a turn reads the coder's open messages as the engine holds them to find
 // one the turn supersedes, converting none to the old shape.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_finds_what_it_supersedes_without_converting_open_messages() {
     let (small, large) = (read_by_one_turn(5).await, read_by_one_turn(60).await);
     assert_eq!((small.1, large.1), (0, 0), "no open message is converted: {small:?} {large:?}");
@@ -163,7 +162,7 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
 }
 
 // Behaviour: continuing delivered follow-ups loads each once, converting none to the old shape.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follow_ups_are_read_once_each_without_converting_them() {
     assert_eq!(read_by_follow_ups(5).await, (5, 0), "five follow-ups");
     assert_eq!(read_by_follow_ups(60).await, (60, 0), "sixty follow-ups");
@@ -171,7 +170,7 @@ async fn follow_ups_are_read_once_each_without_converting_them() {
 
 // Receiver admission can suppress a turn before its Message has replicated to
 // the producer. The acknowledgement must restore speculative workflow activation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_suppression_restores_workflow_before_replication() {
     use flotilla_engine_messages_testkit::EngineMessagesHome;
     use flotilla_messaging::{Intent, IntentExpectation};
@@ -245,7 +244,7 @@ async fn remote_suppression_restores_workflow_before_replication() {
 
 // Failed durable admission must not reopen settled work: a receiver collision, a different intent
 // already admitted under the turn's name, through the real crew service.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_admission_errors_restore_the_owned_activation() {
     use crate::leaf_engine::CrewTurnIntent;
     struct AdmissionCollision {
@@ -295,7 +294,7 @@ async fn turn_admission_errors_restore_the_owned_activation() {
     assert_eq!(records[0].object.spec.body, "concurrent intent");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resume_and_withdraw_wait_for_follow_up_replication() {
     for withdraw in [false, true] {
         let (crew, backend, _, held) = fixture(CrewWorkPhase::Done).await;
@@ -333,13 +332,13 @@ async fn resume_and_withdraw_wait_for_follow_up_replication() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
     for unconfirmed in [false, true] {
         let (crew, backend, probe, held) = fixture(CrewWorkPhase::Working).await;
         probe.fail.store(false, Ordering::SeqCst);
         // The session's home observes it freshly idle, holding a typed turn unconfirmed or not.
-        let now = Utc::now();
+        let now = flotilla_resources::clock::now();
         held.engine.engine.terminals.terminals.observations().update(&held.session, |observation| {
             observation.attention = Some(flotilla_resources::TerminalAttention {
                 state: TerminalAttentionState::Idle,

@@ -62,7 +62,7 @@ async fn await_host_replica(at: &InProcessDaemon, home: &InProcessDaemon) -> flo
 // A host's self-report reaches its peers' fleet health. On the engine (ADR 0064) a Host keeps
 // what decisions read: its generation, and when its home was last heard as its heartbeat. Its
 // version, start time, free disk and memory are display figures and metrics, not recorded there.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn daemons_expose_remote_host_self_report_in_fleet_health() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -70,7 +70,7 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
     // Fleet health reads kiwi's engine records.
     crate::engine(&kiwi);
     let feta_host_id = feta.local_host_summary().await.environment_id.host_id().expect("feta host id").to_string();
-    let reported_at = chrono::Utc::now();
+    let reported_at = flotilla_resources::clock::now();
     let feta_hosts = feta.resource_backend().using::<Host>("flotilla");
     let feta_host = feta_hosts
         .create(&InputMeta::builder().name(feta_host_id.clone()).build(), &HostSpec::default())
@@ -90,6 +90,8 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
         .await
         .expect("publish feta host self-report");
 
+    // Feta is heard after it reported, not at the same instant.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
     let replicated = await_host_replica(&kiwi, &feta).await;
     assert_eq!(replicated.status.as_ref().and_then(|status| status.daemon_generation.as_deref()), Some("feta-generation"));
@@ -103,7 +105,7 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
     drop(topology);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_fetch() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -120,7 +122,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
             &feta_host_id,
             &host.metadata.resource_version,
             &HostStatus {
-                heartbeat_at: Some(chrono::Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 daemon_generation: Some("feta-generation".to_string()),
                 ready: true,
                 ..HostStatus::default()
@@ -198,7 +200,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     drop(topology);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -254,7 +256,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     // The forge observes change request 2301 open; the crew's checkout, held for the convoy on
     // the engine at its home, is inspected as associated with it. Neither changes the convoy's
     // phase: the checkout's change wakes the convoy.
-    let now = chrono::Utc::now();
+    let now = flotilla_resources::clock::now();
     let change_requests = home.clone().using::<flotilla_resources::ChangeRequest>("flotilla");
     let record_name = flotilla_resources::address::record_name(
         &flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 2301, &[])
@@ -366,7 +368,7 @@ fn project_spec(display_name: &str, workflow: &str) -> ProjectSpec {
         .build()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_peer_relays_another_origins_project_definition() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -425,7 +427,7 @@ async fn a_peer_relays_another_origins_project_definition() {
 
 // A record the engine holds is deleted at its home: with its home disconnected, a replica
 // delete of another home's Host is refused naming that home, and the Host is still followed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_replica_delete_of_an_engine_record_is_refused_naming_its_home() {
     use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent};
@@ -485,7 +487,7 @@ async fn a_replica_delete_of_an_engine_record_is_refused_naming_its_home() {
 
 // #742: another host's adopted checkouts and independent attach targets reach it by following
 // its log, including updates and removals.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hosts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -625,7 +627,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
 
 // #4127: attach routes by the host of the crew's TerminalSession, never by the
 // Convoy's home. The Convoy is homed on kiwi while its crew runs on feta.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
     let temp = tempfile::tempdir().expect("tempdir");
     let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
@@ -640,7 +642,7 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
         .update_status(
             &feta_host_id,
             &host.metadata.resource_version,
-            &HostStatus { heartbeat_at: Some(chrono::Utc::now()), ready: true, ..HostStatus::default() },
+            &HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() },
         )
         .await
         .expect("feta heartbeat");
@@ -818,7 +820,7 @@ mod governor_relay {
                         ENVIRONMENT_PROVIDERS_CAPABILITY.to_string(),
                         serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
                     )]),
-                    heartbeat_at: Some(chrono::Utc::now()),
+                    heartbeat_at: Some(flotilla_resources::clock::now()),
                     ready: true,
                     disk_free_bytes: Some(100 * 1024 * 1024 * 1024),
                     admission_free_space_floor_bytes: Some(0),

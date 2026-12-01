@@ -292,7 +292,7 @@ mod tests {
     use flotilla_provisioning_testkit::EngineBackend;
     use flotilla_resources::{
         discovered_checkouts::DiscoveredCheckouts, CharterPointer, Clock, ImageLayerTier, ProjectRepositoryRole, ProjectRepositorySpec,
-        ProjectSpec, RepositorySpec, RepositoryStatus, SystemClock,
+        ProjectSpec, RepositorySpec, RepositoryStatus,
     };
     use flotilla_store::ResourceBackend;
 
@@ -390,7 +390,7 @@ mod tests {
         seed(&backend, None).await;
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -437,7 +437,7 @@ mod tests {
         let source = Arc::new(LayerSource::default());
         *source.error.lock().unwrap() = Some("old /cache/shallow.lock refusal".into());
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -457,7 +457,7 @@ mod tests {
         seed(&backend, None).await;
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -496,7 +496,7 @@ mod tests {
         backend.definitions::<Project>("flotilla").apply(&InputMeta::builder().name("app".into()).build(), &project.spec).await.unwrap();
         let source = Arc::new(LayerSource::default());
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -519,7 +519,7 @@ mod tests {
         let source = Arc::new(LayerSource::default());
         *source.files.lock().unwrap() = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -546,7 +546,7 @@ mod tests {
         let source = Arc::new(LayerSource::default());
         *source.files.lock().unwrap() = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);
@@ -670,7 +670,7 @@ mod tests {
         let source = Arc::new(LayerSource::default());
         *source.files.lock().expect("files") = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = ProjectService {
@@ -765,7 +765,7 @@ mod tests {
     // A charter-delegated project's primary repository is still read; a
     // layer its charter also authored (`<charter path>/image/`) is a
     // within-source clash, refused naming both locations.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn charter_projects_read_their_primary_repository_and_refuse_a_second_layer() {
         let backend = EngineBackend::open("home");
         let discovered = DiscoveredCheckouts::default();
@@ -773,7 +773,7 @@ mod tests {
         let source = Arc::new(LayerSource::default());
         *source.files.lock().expect("files") = Some(layer_files("1.0.0"));
         let operations = Operations::with_inspector(source.clone());
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let namespace = std::sync::RwLock::new("flotilla".to_string());
         let roots = Arc::clone(&backend.ports.manifest_roots);
         let service = service(&backend, &discovered, &clock, &namespace, &operations, &roots);

@@ -74,7 +74,7 @@ fn cause(reading: &LifecycleReading) -> &str {
 fn concurrent_demand_executes_one_build_per_identity(tc: hegel::TestCase) {
     let admissions = tc.draw(hegel::generators::integers::<usize>().min_value(2).max_value(8));
     let registry = tc.draw(hegel::generators::booleans());
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async {
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
         let builder = Builder::start("x86_64", builder(2), BuildService::new(Behaviour::Succeed), Arc::new(Materials::default()));
         let delivery = if registry { ImageDelivery::Registry { repository: REPOSITORY.into() } } else { ImageDelivery::Local };
         let spec = build_spec(layers(0, &[]), "amd64", delivery, 1);
@@ -127,7 +127,7 @@ async fn panicked_build_jobs_are_bounded_infrastructure_failures() {
 // ADR 0062 A12: a recipe failure gives up at once (no retry of identical inputs), keeps every
 // layer's probe outcome in the build log, and names the owner of the failing layer: the first
 // failed probe's layer, else the failing build step's layer, else the composition.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn recipe_failures_are_terminal_with_probe_evidence_and_an_owner() {
     let cases = [
         (
@@ -179,7 +179,7 @@ fn infrastructure_failures_name_no_owner() {
 
 // A declared secret that is not granted gives the build up naming the secret, before the service
 // runs; granted ones reach the service, and only those the layers declare.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn build_secrets_are_resolved_by_declared_name_only() {
     for granted in [false, true] {
         let mut materials = Materials::default();
@@ -206,7 +206,7 @@ async fn build_secrets_are_resolved_by_declared_name_only() {
 #[case::declared(builder(2), 2)]
 #[case::undeclared(None, 1)]
 #[case::forbidden(Some(ImageBuildCapacity::None), 0)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn build_slots_bound_concurrent_builds(#[case] capacity: Option<ImageBuildCapacity>, #[case] slots: usize) {
     let builder = Builder::start("amd64", capacity, BuildService::new(Behaviour::Gate), Arc::new(Materials::default()));
     let names: Vec<String> = (0..4).map(|seed| builder.demand(&local(seed))).collect();
@@ -232,7 +232,7 @@ async fn build_slots_bound_concurrent_builds(#[case] capacity: Option<ImageBuild
 
 // A demand of another architecture than this host builds waits; one of another builder is not
 // launched here.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn foreign_architectures_and_builders_are_not_built() {
     let builder = Builder::start("amd64", builder(2), BuildService::new(Behaviour::Succeed), Arc::new(Materials::default()));
     let arm = builder.demand(&build_spec(layers(0, &[]), "arm64", ImageDelivery::Local, 1));
@@ -242,7 +242,7 @@ async fn foreign_architectures_and_builders_are_not_built() {
         .create(
             &elsewhere.resource_name(),
             &demand,
-            &PendingChange::new(NewChange::new("admission", Timestamp::from_datetime(&chrono::Utc::now()))),
+            &PendingChange::new(NewChange::new("admission", Timestamp::from_datetime(&flotilla_resources::clock::now()))),
         )
         .expect("demand of another builder");
     builder.until("the arm64 build launched", |builder| builder.record(&arm).is_some()).await;
@@ -256,7 +256,7 @@ async fn foreign_architectures_and_builders_are_not_built() {
 
 // A build is released once no home demands it; the image stays in its cache. Demanded again, it
 // is launched again. Withdrawing the demand of a running build lets it finish first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_build_no_home_demands_is_released_and_launched_again_on_demand() {
     let builder = Builder::start("amd64", None, BuildService::new(Behaviour::Gate), Arc::new(Materials::default()));
     let spec = local(0);
@@ -278,7 +278,7 @@ async fn a_build_no_home_demands_is_released_and_launched_again_on_demand() {
 
 // The operator's retry launches a given-up build again at its builder; a build that has not
 // given up is not retried.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_retry_launches_a_given_up_build_again() {
     let service = BuildService::new(Behaviour::Fail { class: ImageBuildFailureClass::Recipe, probes: Vec::new(), failed_step: None });
     let builder = Builder::start("amd64", None, service, Arc::new(Materials::default()));
@@ -296,7 +296,7 @@ async fn a_retry_launches_a_given_up_build_again() {
 
 // A demand is refused unless it is named for its spec and its builder host has a Host record
 // here; a different demand under a held name is refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_demand_names_its_build_and_a_known_builder() {
     let builder = Builder::start("amd64", None, BuildService::new(Behaviour::Gate), Arc::new(Materials::default()));
     let spec = local(0);
@@ -315,7 +315,7 @@ async fn a_demand_names_its_build_and_a_known_builder() {
 // A build demanded at another home is launched by its builder, which follows that home's demand.
 // The admitting home reads the launch at the builder's home once its log arrives, and an
 // environment there names the build at the builder's home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_build_demanded_at_another_home_is_built_and_read_at_its_builder() {
     use flotilla_engine_store::{open_home, StoreLog};
     use flotilla_provisioning::engine::{environments::request_of, image_builds::EngineImageBuilds, LifecycleHome, Lifecycles};

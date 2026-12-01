@@ -12,8 +12,8 @@ use flotilla_engine_messages_testkit::Served;
 use flotilla_provisioning_testkit::EngineFixture;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
-    Convoy, ConvoyEnsure, FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, SystemClock, TerminalSession,
-    CONVOY_LABEL, FLEET_DESIGNATION_NAME, ROLE_LABEL,
+    Convoy, ConvoyEnsure, FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, TerminalSession, CONVOY_LABEL,
+    FLEET_DESIGNATION_NAME, ROLE_LABEL,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
@@ -169,7 +169,7 @@ fn key(fact: usize) -> (Sender, Subject) {
 /// An episode's start, on a later microsecond than anything before it, as the stores keep time.
 async fn episode_start() -> DateTime<Utc> {
     tokio::time::sleep(Duration::from_millis(1)).await;
-    Utc::now()
+    flotilla_resources::clock::now()
 }
 
 const FACTS: usize = 6;
@@ -279,7 +279,7 @@ fn contract(tc: TestCase) {
             }
         })
         .collect();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let implementation = Implementation::engine().await;
         let mut model = Model::default();
@@ -371,7 +371,7 @@ async fn an_acknowledgement_answers_its_episode(implementation: Implementation) 
 
 // Behaviour: an acknowledgement answers its episode's raises, a clear leaves it as it is, and the
 // next episode is told again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_answers_an_episode_once() {
     an_acknowledgement_answers_its_episode(Implementation::engine().await).await;
 }
@@ -391,7 +391,7 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
 
 // Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged
 // or open, and none about another record.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_clears_every_attention_within_a_convoy() {
     nothing_open_is_left_within(Implementation::engine().await).await;
 }
@@ -407,7 +407,9 @@ fn engine_at(home: &str, backend: ResourceBackend, dir: &tempfile::TempDir) -> (
 
 /// A home's engine over decided store `service`, held with the backend it reads.
 fn engine_at_store(home: &str, service: Arc<Service>, backend: ResourceBackend) -> (Arc<Service>, Served<Arc<MessagePrimitives>>) {
-    let primitives = MessagePrimitives::open(home, Arc::clone(&service), backend.clone(), Arc::new(SystemClock)).expect("primitives");
+    let primitives =
+        MessagePrimitives::open(home, Arc::clone(&service), backend.clone(), Arc::new(flotilla_store_testkit::PausedClock::start()))
+            .expect("primitives");
     (service, Served::new(Arc::new(primitives), backend))
 }
 
@@ -415,7 +417,7 @@ fn engine_at_store(home: &str, service: Arc<Service>, backend: ResourceBackend) 
 fn follow(from: &Service, from_home: &str, to: &Service, cursor: &mut Option<u64>) {
     let mut frames = Vec::new();
     let next = from
-        .serve(*cursor, flotilla_schema::Timestamp::from_datetime(&chrono::Utc::now()), |frame| {
+        .serve(*cursor, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
             frames.push(frame.to_vec());
             Ok(())
         })
@@ -444,7 +446,7 @@ async fn next_signal(signal: &mut BoxStream<'static, ()>, what: &str) {
 // readers with the replicated entries: the signal fires when Messages are applied, with no local
 // write. That another kind's entries do not tick is engine-store watch.rs's
 // a_pass_over_another_kinds_entries_does_not_tick, which drives the pass by hand.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (a_store, a) = engine_at("home-a", records().await, &dir);
@@ -452,7 +454,7 @@ async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
     let mut cursor = None;
     follow(&a_store, "home-a", &b_store, &mut cursor);
     let mut signal = b.changes().expect("the engine signals its readers");
-    a.register_person(flotilla_schema::Timestamp::from_datetime(&Utc::now())).await.expect("a person at home a");
+    a.register_person(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await.expect("a person at home a");
     follow(&a_store, "home-a", &b_store, &mut cursor);
     let hold = attention(0, "held", episode_start().await);
     let (sender, subject) = (hold.fact.sender(), hold.fact.subject());

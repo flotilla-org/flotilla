@@ -219,7 +219,7 @@ async fn daemon_discovery_path_is_independent_of_its_config_and_socket_paths() {
     assert_eq!(server.socket_discovery_path, discovery_path);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resource_http_lists_and_watches_over_a_unix_socket() {
     use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
     let spec = || ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref("flotilla".to_string()).build();
@@ -522,7 +522,7 @@ pub(super) async fn daemon_with_decided_store(
         fake_discovery(false),
         HostName::new(host_name),
         flotilla_store_memory::engine_home_backend(),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         engine,
     )
@@ -764,7 +764,7 @@ async fn dispatch_add_list_remove_repo_round_trip() {
 fn dropped_daemon_releases_its_stores() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = test_config_store(tmp.path().join("config"));
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     let (backend, decided) = runtime.block_on(async {
         let backend = super::build_embedded_resource_backend();
         let daemon = InProcessDaemon::new_composed(
@@ -773,7 +773,7 @@ fn dropped_daemon_releases_its_stores() {
             fake_discovery(false),
             HostName::local(),
             backend,
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::new(crate::peer::HostPeerOverlay::default()),
             crate::runtime::engine_opener(&config),
         )
@@ -1049,7 +1049,7 @@ async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn managed_hook_turns_update_attention_through_terminal_session() {
     let (_tmp, daemon) = empty_daemon().await;
     // Hooks record the crew's AgentSession on the Message path the runtime always opens, whose
@@ -1140,7 +1140,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         // Running for twenty minutes without a turn hook.
         let launch = request_session(&daemon, &name, &spec);
         daemon.message_primitives().sessions().ensure(&name, agent_session_request(), flotilla_schema::Timestamp(0)).expect("session");
-        let started = flotilla_schema::Timestamp::from_datetime(&(chrono::Utc::now() - chrono::Duration::minutes(20)));
+        let started = flotilla_schema::Timestamp::from_datetime(&(flotilla_resources::clock::now() - chrono::Duration::minutes(20)));
         install_engine(&daemon).terminals.ready_at(&launch, &name, &facts, started);
         let store = flotilla_agent::shared_in_memory_agent_state_store();
         if harness_name == "codex" {
@@ -1184,10 +1184,12 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             (idle_event, idle_payload, TerminalAttentionState::Idle),
             (idle_event, idle_payload, TerminalAttentionState::Idle),
         ] {
+            // Each event is heard at a time of its own, as hooks are in life: the newer one wins.
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
             if harness_name == "codex" && expected == TerminalAttentionState::Working {
                 let attention = flotilla_resources::TerminalAttention {
                     state: TerminalAttentionState::Working,
-                    as_of: chrono::Utc::now(),
+                    as_of: flotilla_resources::clock::now(),
                     source: flotilla_resources::TerminalAttentionSource::Screen,
                 };
                 flotilla_resources::terminal_records::TerminalRecords::observations(install_engine(&daemon).terminals.terminals.as_ref())
@@ -1199,7 +1201,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                     .observe_screen(
                         &name,
                         flotilla_state_machines::machines::agent_session::Activity::Working,
-                        flotilla_schema::Timestamp::from_datetime(&chrono::Utc::now()),
+                        flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()),
                     )
                     .expect("screen working activity");
             } else {
@@ -1540,7 +1542,7 @@ async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause
         feta.service(),
         "flotilla",
         &flotilla_store_memory::engine_home_backend(),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         daemon.lifecycle_reads(),
     );
     let stranded = feta_convoys
@@ -1607,7 +1609,7 @@ async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn crew_completion_to_an_unreachable_home_fails_and_queues_nothing() {
     let (_tmp, daemon) = empty_daemon().await;
     let home = HostName::new("feta");
@@ -1737,7 +1739,7 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
                     ..Default::default()
                 },
             )]),
-            heartbeat_at: Some(chrono::Utc::now()),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
             daemon_generation: Some("feta-test".to_string()),
             ready: true,
             disk_free_bytes: Some(100 * 1024 * 1024 * 1024),
@@ -1883,7 +1885,7 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
     );
     let requested = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let requested = requests.sync_once(chrono::Utc::now()).await.expect("placed vessel requests").requested;
+            let requested = requests.sync_once(flotilla_resources::clock::now()).await.expect("placed vessel requests").requested;
             if !requested.is_empty() {
                 break requested;
             }
@@ -2057,7 +2059,7 @@ async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery(
     assert!(matches!(unresolved, TargetError::RecordHome(_)));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 // Behaviour (#2340): replicated readiness/status does not authorize a routing
 // refusal. A placement still needs a connected peer route for delivery.
 async fn dispatch_execute_requires_a_route_for_unready_or_statusless_placement() {
@@ -2073,14 +2075,14 @@ async fn dispatch_execute_requires_a_route_for_unready_or_statusless_placement()
             &HostSpec::default(),
             Some(&HostStatus {
                 daemon_generation: Some("stopped-generation".to_string()),
-                heartbeat_at: Some(chrono::Utc::now()),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
                 ready: false,
                 conditions: vec![flotilla_resources::HostCondition::builder()
                     .condition_type("Stopping")
                     .value(flotilla_resources::ConditionValue::False)
                     .reason("DaemonStopping")
                     .message("the daemon is stopping")
-                    .observed_at(chrono::Utc::now())
+                    .observed_at(flotilla_resources::clock::now())
                     .blocks_forge_observation(false)
                     .build()],
                 ..HostStatus::default()
@@ -2144,12 +2146,12 @@ async fn dispatch_execute_requires_a_route_for_unready_or_statusless_placement()
     assert_eq!(error, "peer host statusless-host-id is not connected");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dispatch_execute_routes_remote_placement_admission_to_the_actuator() {
     assert_remote_placement_admission_routes_to_the_actuator(None).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn crew_caller_dispatch_routes_admission_to_the_placement_host() {
     let caller = flotilla_protocol::CommandCaller {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
@@ -2276,7 +2278,7 @@ async fn query_commands_return_directed_response_instead_of_remote_dispatch() {
     drop(sent_msgs);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn request_dispatcher_forwards_daemon_log_query_through_peer_manager() {
     let (_tmp, daemon) = empty_daemon().await;
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -2391,7 +2393,7 @@ async fn request_dispatcher_forwards_daemon_log_query_through_peer_manager() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_command_remote_step_events_remap_to_client_command_id_and_global_indices() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -2503,7 +2505,7 @@ async fn remote_command_remote_step_events_remap_to_client_command_id_and_global
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_checkout_failure_with_empty_response_still_stops_local_workspace_creation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -2612,7 +2614,7 @@ async fn remote_checkout_failure_with_empty_response_still_stops_local_workspace
     assert_eq!(finished_result, CommandValue::Error { message: "checkout failed".into() });
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dispatch_execute_remote_does_not_hold_peer_manager_lock_across_send() {
     // Test dispatch_execute directly (not through RequestDispatcher) since
     // query commands are now routed via execute_query in request dispatch.
@@ -2666,7 +2668,7 @@ async fn dispatch_execute_remote_does_not_hold_peer_manager_lock_across_send() {
     assert!(command_id >= (1 << 62));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dispatch_request_cancel_remote_routes_cancel_and_waits_for_reply() {
     let (_tmp, daemon) = empty_daemon().await;
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -2753,7 +2755,7 @@ async fn dispatch_request_cancel_remote_routes_cancel_and_waits_for_reply() {
     assert!(matches!(ok_response(response.await.expect("cancel task"), 41), Response::Cancel));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_active_remote_segment_routes_remote_step_cancel_and_finishes_command_cancelled() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -2921,7 +2923,7 @@ async fn cancel_active_remote_segment_routes_remote_step_cancel_and_finishes_com
     assert_eq!(finished, CommandValue::Cancelled);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_disconnect_of_active_remote_segment_finishes_pending_command() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -3004,7 +3006,7 @@ async fn cancel_disconnect_of_active_remote_segment_finishes_pending_command() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_inbound_command_request_does_not_hold_peer_manager_lock_across_send() {
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let started = Arc::new(Notify::new());
@@ -3057,7 +3059,7 @@ async fn handle_inbound_command_request_does_not_hold_peer_manager_lock_across_s
     handle_task.await.expect("handle task should finish");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_forwarded_command_waits_for_launching_registration() {
     let (_tmp, daemon) = empty_daemon().await;
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -3351,7 +3353,7 @@ fn host_seq_for(events: &[DaemonEvent], host_name: &NodeId) -> Option<u64> {
         .max()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_forwards_peer_link_state_and_registers_peer() {
     let (_tmp, daemon) = empty_daemon().await;
     let daemon_socket_path = PathBuf::from("/tmp/flotilla-follower.sock");
@@ -3538,7 +3540,7 @@ async fn handle_client_does_not_advance_host_cursor_for_duplicate_host_summary()
     assert!(host_seq_for(&replay, &remote_host).is_none(), "duplicate host summary should not advance the host cursor");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_streams_daemon_events_to_request_clients() {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
@@ -3662,7 +3664,7 @@ async fn unavailable_main_peer_reports_named_error_before_hello() {
     task.await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_session_dispatches_request_messages() {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
@@ -3709,6 +3711,7 @@ async fn handle_client_session_dispatches_request_messages() {
     let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
 }
 
+// The subject is how long real CPU work starves the runtime, so it is measured on the real clock.
 #[tokio::test]
 async fn hello_and_shutdown_remain_responsive_under_scoped_convoy_load() {
     let (_tmp, daemon) = empty_daemon().await;
@@ -3830,7 +3833,7 @@ async fn shutdown_request_is_acknowledged_before_the_connection_closes() {
     assert_eq!(client_count.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_session_streams_daemon_events_to_request_clients() {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
@@ -4161,7 +4164,7 @@ fn accept_errors_back_off_exponentially_and_reset_after_success() {
     assert_eq!(backoff.next_delay(), ACCEPT_ERROR_INITIAL_BACKOFF);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_session_filters_query_events_until_subscribed() {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
@@ -4467,7 +4470,7 @@ async fn daemon_server_new_returns_error_for_invalid_daemon_config() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handle_client_relays_outbound_peer_messages() {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
@@ -4677,7 +4680,7 @@ async fn duplicate_inbound_peer_receives_goodbye_on_rejection() {
 /// pre-inserted (as the dispatch loop now does), a cancel that arrives
 /// before `execute_forwarded_command` transitions to `Running` will wait
 /// for the transition rather than failing with "remote command not found".
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_before_execute_registration_finds_entry() {
     let (_tmp, daemon) = empty_daemon().await;
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -4789,7 +4792,7 @@ impl flotilla_discovery_api::Factory for GatedStartupEnvironmentFactory {
 
 // #2487: stalled restoration must not hold up the listening socket or the
 // local fleet heartbeat. Releasing the process call must still finish recovery.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() {
     use flotilla_resources::{
         ConvoyStatus, CredentialConsumer, CredentialLifecycle, CredentialPlacementRequirements, CredentialSource, CredentialSpec,
@@ -4953,7 +4956,7 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
 }
 
 // #2918: a remote checkout routes code and issue links, with no personal workspace step.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_command_mutations_route_remote_step_requests() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -5050,7 +5053,7 @@ async fn remote_command_mutations_route_remote_step_requests() {
 }
 
 // #2918: the remote checkout result completes without materializing a local PM workspace.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_checkout_completion_is_headless() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
@@ -5515,7 +5518,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
 
 // The environment lease prevents idle shutdown only while a connection exists;
 // releasing or aborting it wakes the idle watcher. Explicit shutdown is independent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn environment_client_lease_releases_idle_accounting() {
     let count = Arc::new(AtomicUsize::new(0));
     let notify = Arc::new(Notify::new());
@@ -6019,7 +6022,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
             primitives.sessions().ensure(&launch, agent_session_request(), flotilla_schema::Timestamp(0)).unwrap();
             let router = HttpRouter::for_daemon(
                 Arc::clone(&daemon),
-                Arc::new(LoginStore::new(Arc::new(flotilla_resources::SystemClock))),
+                Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))),
                 ListenerOrigin::default(),
             )
             .into_router()
@@ -6098,7 +6101,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
         &home,
         service,
         daemon.resource_backend(),
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
     )
     .unwrap();
     for harness in ["claude-code", "codex"] {
@@ -6301,7 +6304,8 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     engine(&local);
     // The home's own tasks poll its decided store, which this test later holds locked from a
     // writer while the follower waits out its frame deadline: they run on a runtime of their
-    // own, so they wait without stalling the test's current-thread runtime.
+    // own, so they wait without stalling the test's current-thread runtime. The lock's holder and
+    // the follower's deadline are real threads and real time, which paused time cannot cover.
     let home_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (_home_dir, home) = home_runtime.spawn(daemon_with_decided_store("home", Arc::clone(&source))).await.unwrap();
     let seed = |name: &str| {
@@ -6604,7 +6608,7 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
 
 // Forwarded surface context must not acquire a whole-home replication cursor. Only the
 // peer-owned path (no caller or surface session) is admitted by the destination router.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn routed_change_stream_origin_admission_rows() {
     // The home serves the decided store it composed with.
     let (_dir, home) = empty_daemon_named("home").await;

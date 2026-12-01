@@ -516,7 +516,7 @@ fn attention(notes: &mut ConvoyNotes) {
 // Behaviour: a launch reads as a Convoy named by its launch, its work Running on its ready Vessel
 // launch, its eager seat working on its live session and its latent one once its home delivered
 // its task. Its home's notes show at that home; another home's launch reads without them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_launch_reads_with_its_vessels_sessions_and_home_notes() {
     let vessel = ready_vessel("fix-it#1", "work");
     let reads = Reads::new(
@@ -556,7 +556,7 @@ async fn a_launch_reads_with_its_vessels_sessions_and_home_notes() {
 }
 
 // Behaviour: the views write nothing; a convoy is admitted, edged and ended on the engine.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_views_refuse_writes() {
     let (_, views) = views_of(&["fix-it#1"]);
     let none = BTreeMap::new();
@@ -569,7 +569,7 @@ async fn the_views_refuse_writes() {
 
 // Behaviour (#4412 C): a launch's version is what its view shows. A note on one launch moves that
 // launch's version alone; a launch whose record is written again showing the same keeps it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_version_moves_only_with_what_its_launch_shows() {
     let (reads, views) = views_of(&["fix-it#1", "other#1"]);
     let before = versions(&views).await;
@@ -613,7 +613,7 @@ async fn a_get_a_listing_and_a_watch_agree_on_a_version() {
 // Behaviour (#4412 C): what changed since a position names the launches whose records were
 // written, and those whose Vessel launches or sessions were, each joined back to its launch by
 // key, and those whose notes this home changed; a position taken after them names none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn changes_since_a_position_name_each_launch_a_write_touched() {
     let fixed = ready_vessel("fix-it#1", "work");
     let reads = Reads::new(
@@ -660,7 +660,7 @@ async fn converted_by_one_read(others: usize) -> (u64, u64) {
 
 // Behaviour: a read of one launch by name, as a generic Convoy get reads it, converts only that
 // name's launches into objects, however many other launches are held (#3108 read-cost audit).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_by_name_converts_only_that_launch() {
     let small = converted_by_one_read(10).await;
     let large = converted_by_one_read(400).await;
@@ -670,7 +670,7 @@ async fn a_read_by_name_converts_only_that_launch() {
 
 // Behaviour (#3108 retirement): a retired launch still reads by name through the generic Convoy
 // reads with how it ended, and a listing leaves it out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_retired_launch_reads_by_name_with_its_ending() {
     let reads = Reads::new(vec![abandoned("retired#1", HERE, true), launch("open#1", HERE)], Vec::new(), Vec::new());
     let backend = installed(&reads);
@@ -688,7 +688,7 @@ async fn a_retired_launch_reads_by_name_with_its_ending() {
 
 // Behaviour (#3108): a read of every copy of a name fails nothing because one copy cannot be read:
 // that copy reads as unreadable, with why, beside the others.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_by_name_gives_an_unreadable_copy_beside_the_others() {
     let reads = Reads::new(vec![abandoned("gone#1", HERE, true), launch("open#1", HERE)], Vec::new(), Vec::new());
     reads.convoys.unreadable.lock().expect("unreadable").push(UnreadableLaunch {
@@ -722,7 +722,7 @@ async fn a_read_by_name_gives_an_unreadable_copy_beside_the_others() {
 
 // Behaviour (#3108): a read by name shows every home's launch of the name, retired or not: a live
 // launch at one home and a retired one of the same name at another read side by side.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_by_name_gives_a_live_and_a_retired_launch_of_the_name() {
     let reads = Reads::new(vec![launch("shared#1", HERE), abandoned("shared#1", "home-b", true)], Vec::new(), Vec::new());
     let backend = installed(&reads);

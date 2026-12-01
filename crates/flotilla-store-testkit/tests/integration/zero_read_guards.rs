@@ -24,7 +24,7 @@ fn backend(adapter: &str) -> ResourceBackend {
 #[rstest::rstest]
 #[case("memory", 1)]
 #[case("memory", 8)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn local_watch_delivery_reads_zero(#[case] adapter: &str, #[case] clients: usize) {
     let writer = backend(adapter);
     let counted = writer.clone().with_read_counts();
@@ -67,14 +67,14 @@ async fn local_watch_delivery_reads_zero(#[case] adapter: &str, #[case] clients:
 // do addressed gets today, so that public path is an active expected failure.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replica_watch_delivery_reads_zero(#[case] adapter: &str) {
     replica_delivery(adapter, "peer").await;
 }
 
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[should_panic(expected = "zero durable-store read budget exceeded")]
 async fn self_origin_replica_watch_zero_reads_pending_3120(#[case] adapter: &str) {
     // #3120 and successors: resident identity lookup replaces self-origin gets.
@@ -99,7 +99,11 @@ async fn replica_delivery(adapter: &str, origin: &str) {
         .expect("peer update");
     let guard = ZeroReadGuard::after_warm_up(&counted);
     for event in [WatchEvent::Added(created), WatchEvent::Modified(updated.clone()), WatchEvent::Deleted(updated)] {
-        writer.replica_writer::<Convoy>(NodeId::new(origin), "flotilla").apply(event, chrono::Utc::now()).await.expect("replication");
+        writer
+            .replica_writer::<Convoy>(NodeId::new(origin), "flotilla")
+            .apply(event, flotilla_store_testkit::fixed_now())
+            .await
+            .expect("replication");
         for stream in &mut raw {
             next(stream).await.expect("raw event");
         }
@@ -119,7 +123,7 @@ async fn replica_delivery(adapter: &str, origin: &str) {
 // without re-reading storage. Empty and populated snapshots are both covered.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn warm_view_subscriptions_read_zero(#[case] adapter: &str) {
     let writer = backend(adapter);
     let counted = writer.clone().with_read_counts();
@@ -146,7 +150,7 @@ async fn warm_view_subscriptions_read_zero(#[case] adapter: &str) {
 // through durable gets today. Keep this separate from raw replica delivery.
 #[rstest::rstest]
 #[case("memory")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[should_panic(expected = "zero durable-store read budget exceeded")]
 async fn merged_definition_delivery_zero_reads_pending_3120(#[case] adapter: &str) {
     use flotilla_resources::{Project, ProjectSpec};

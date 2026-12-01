@@ -1,4 +1,7 @@
 //! Cleat daemons are published through a real Tender daemon (#4401).
+//!
+//! Tender is a real subprocess and these watch its real sockets and files, work the runtime cannot
+//! see, so the tests run in real time and their bounds are real seconds.
 
 use std::{
     collections::BTreeMap,
@@ -11,7 +14,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     terminal_records::{TerminalChange, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
@@ -147,8 +149,8 @@ pub(super) fn launch(number: u64, environment: &str, root: &Path, daemon: &str) 
         cwd: "/workspace".into(),
         env: BTreeMap::new(),
         source: TerminalLaunchSource::Tool { command: "bash".into() },
-        requested_at: Utc::now(),
-        since: Utc::now(),
+        requested_at: flotilla_resources::clock::now(),
+        since: flotilla_resources::clock::now(),
         reading: LifecycleReading::Ready { identity: format!("terminal-work-coder-{number}") },
         facts: Some(TerminalLaunchFacts { endpoint: Some((root.display().to_string(), daemon.into())), ..Default::default() }),
         agent_session: None,

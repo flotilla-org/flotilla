@@ -377,6 +377,7 @@ case "$1" in success|failure)
     // #4090: however the wrapper ends, nothing it started outlives the bound and its root is gone.
     // Deadlines are scaled as for the endpoint (watchdog 3s, child limit 4s).
     #[cfg(target_os = "linux")]
+    // Real clock: asserts on real subprocess lifetimes against the wrapper's real deadlines.
     #[tokio::test]
     async fn no_probe_outlives_its_bound_however_the_wrapper_ends() {
         use std::os::unix::process::CommandExt;
@@ -422,6 +423,7 @@ case "$1" in success|failure)
 
     // The same sentinel contract exercises local, SSH host, and image
     // targets, including nonzero exits and cancellation during a live process.
+    // Real clock: runs real shell children whose late writers are timed by `sleep`.
     #[tokio::test]
     async fn detection_isolates_and_cleans_every_provider_target() {
         let cases = ["success", "failure", "cancel"].into_iter().flat_map(|mode| (0..3).map(move |target| sentinel_case(target, mode)));

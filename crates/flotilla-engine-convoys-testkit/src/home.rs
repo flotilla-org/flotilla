@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use flotilla_engine_messages_testkit::EngineMessagesHome;
 use flotilla_provisioning_testkit::{EngineBackend, ENGINE_NAMESPACE};
-use flotilla_resources::{Clock, Convoy, ConvoySpec, ConvoyStatus, HostSpec, HostStatus, ResourceObject, SystemClock};
+use flotilla_resources::{Clock, Convoy, ConvoySpec, ConvoyStatus, HostSpec, HostStatus, ResourceObject};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 
@@ -30,7 +30,7 @@ impl EngineHome {
 
     /// The engine at `home`, serving every kind in `namespace`.
     pub fn open_in(home: &str, namespace: &str) -> Self {
-        Self::open_with(home, namespace, Arc::new(SystemClock))
+        Self::open_with(home, namespace, Arc::new(flotilla_store_testkit::PausedClock::start()))
     }
 
     /// The engine at `home`, serving every kind in `namespace`, its records stamped by `clock`.

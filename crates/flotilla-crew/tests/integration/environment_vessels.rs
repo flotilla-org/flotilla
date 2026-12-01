@@ -1,5 +1,6 @@
 //! The vessels credential delivery reads in an environment, from the engine's records.
 
+use flotilla_store_testkit::PausedClock;
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
@@ -7,7 +8,7 @@ use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     host_direct_environment_name,
     vessel_records::{environment_vessels, VesselWithoutConvoy},
-    ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, SystemClock,
+    ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
@@ -19,7 +20,7 @@ fn home() -> (OtherHome, EngineFixture, EngineConvoysHome) {
     let store = OtherHome::open("home");
     let engine = EngineFixture::over_service(store.service());
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(SystemClock), engine.reads());
+    let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &backend, Arc::new(PausedClock::start()), engine.reads());
     (store, engine, convoys)
 }
 
@@ -36,7 +37,7 @@ async fn vessel_in(engine: &EngineFixture, convoys: &EngineConvoysHome, name: &s
 
 // Behaviour: a host's own environment is held by no vessel; each vessel realised in it is found
 // through the crew launches that name it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn each_vessel_in_a_host_direct_environment_is_read() {
     let (_store, engine, convoys) = home();
     let shared = host_direct_environment_name("host");
@@ -58,7 +59,7 @@ async fn each_vessel_in_a_host_direct_environment_is_read() {
 
 // Behaviour: a vessel whose convoy's record is missing is left out and named, and the other
 // vessels in its environment are still read, in a named read and a full one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_without_its_convoy_is_named_and_the_others_read() {
     let (_store, engine, convoys) = home();
     let kept = vessel_in(&engine, &convoys, "convoy-a", "shared").await;

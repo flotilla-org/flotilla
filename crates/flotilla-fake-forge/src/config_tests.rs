@@ -2,7 +2,8 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use super::{Config, DEFAULT_LOGIN};
 use crate::{
-    model::{FakeForge, SystemClock},
+    model::FakeForge,
+    recorded::ManualClock,
     seed::{Seed, SeedForge, SeedRepository},
     ForgeSettings,
 };
@@ -92,7 +93,7 @@ fn config_mistakes_are_refused_with_clear_errors() {
 }
 
 fn forge() -> FakeForge {
-    let forge = FakeForge::new("https://fake-forge.test", Arc::new(SystemClock));
+    let forge = FakeForge::new("https://fake-forge.test", Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)));
     forge.add_forge("github", ForgeSettings { token: "t".into(), login: "rehearsal".into() }).expect("forge");
     forge
 }

@@ -991,7 +991,7 @@ fn api_version_typed<T: Resource>() -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use chrono::{Duration, Utc};
+    use chrono::Duration;
     use flotilla_protocol::NodeId;
 
     use super::*;
@@ -1006,7 +1006,7 @@ mod tests {
             .value(flotilla_resources::ConditionValue::False)
             .reason("Example")
             .message("test")
-            .observed_at(chrono::Utc::now())
+            .observed_at(flotilla_resources::clock::now())
             .blocks_forge_observation(false)
             .build();
         let status = HostStatus { conditions: vec![condition], ..Default::default() };
@@ -1030,7 +1030,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dynamic_delete_emits_the_normal_event_and_drops_an_in_memory_peer_replica() {
         let source = ResourceBackend::new(crate::test_store::memory_backend());
         let peer = ResourceBackend::new(crate::test_store::memory_backend());
@@ -1045,7 +1045,7 @@ mod tests {
         let listed = convoys.list().await.expect("list source convoys");
         let origin = NodeId::new("kiwi-root");
         let replica = peer.replica_writer::<Convoy>(origin, "flotilla");
-        replica.replace(&listed, Utc::now()).await.expect("seed peer replica");
+        replica.replace(&listed, flotilla_resources::clock::now()).await.expect("seed peer replica");
         let mut watch = convoys.watch(WatchStart::resuming_from(&listed)).await.expect("watch source");
 
         let deleted = delete_resource_kind(&source, "flotilla", "convoys", "ghost").await.expect("delete exact convoy");
@@ -1056,13 +1056,13 @@ mod tests {
             .expect("delete watch ended")
             .expect("delete watch event");
         assert!(matches!(event, WatchEvent::Deleted(ref object) if object.metadata.name == "ghost"));
-        replica.apply(event, Utc::now()).await.expect("apply delete to peer");
+        replica.apply(event, flotilla_resources::clock::now()).await.expect("apply delete to peer");
 
         let replicas = peer.including_replicas::<Convoy>("flotilla").list().await.expect("list peer replicas");
         assert!(replicas.items.is_empty(), "normal delete propagation must remove the peer replica");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn host_replica_resource_list_derives_ready_from_origin_heartbeat() {
         let source = ResourceBackend::new(crate::test_store::memory_backend());
         let source_hosts = source.using::<Host>("flotilla");
@@ -1076,7 +1076,7 @@ mod tests {
                 &host.metadata.resource_version,
                 &HostStatus {
                     capabilities: BTreeMap::new(),
-                    heartbeat_at: Some(Utc::now() - Duration::seconds(61)),
+                    heartbeat_at: Some(flotilla_resources::clock::now() - Duration::seconds(61)),
                     ready: true,
                     resource_store: None,
                     ..HostStatus::default()
@@ -1088,7 +1088,7 @@ mod tests {
         let backend = ResourceBackend::new(crate::test_store::memory_backend());
         backend
             .replica_writer::<Host>(NodeId::new("feta-node"), "flotilla")
-            .replace(&source_list, Utc::now())
+            .replace(&source_list, flotilla_resources::clock::now())
             .await
             .expect("write host replica");
 
@@ -1098,7 +1098,7 @@ mod tests {
         assert_eq!(listed.value["items"][0]["metadata"]["annotations"][ORIGIN_ROOT_ANNOTATION], "feta-node");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unknown_kind_reports_registered_plural_names() {
         let backend = ResourceBackend::new(crate::test_store::memory_backend());
         let error = get_resource_kind(&backend, "flotilla", "nope", "any").await.expect_err("unknown kind should fail");
@@ -1117,7 +1117,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn apply_resource_document_creates_registered_resources() {
         let backend = ResourceBackend::new(crate::test_store::memory_backend());
         let applied = apply_resource_document(&backend, "flotilla", convoy_document("review")).await.expect("apply convoy document");
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(backend.using::<Convoy>("flotilla").get("demo").await.expect("stored convoy").spec.workflow_ref, "review");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn apply_resource_document_reapply_preserves_existing_metadata_when_omitted() {
         let backend = ResourceBackend::new(crate::test_store::memory_backend());
         let resolver = backend.using::<Convoy>("flotilla");

@@ -88,7 +88,8 @@ impl CloneFixture {
     /// imported clone may be), requested with `spec`, and returns the launch.
     pub fn put_named(&self, name: &str, spec: &CloneSpec) -> String {
         let request = flotilla_provisioning::engine::clones::request_of(name, spec, false, &self.home);
-        let launch = self.lifecycles.request(name, request, Timestamp::from_datetime(&chrono::Utc::now())).expect("clone requested");
+        let launch =
+            self.lifecycles.request(name, request, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("clone requested");
         launch.name().to_owned()
     }
 
@@ -140,7 +141,7 @@ impl CloneFixture {
     }
 
     fn step(&self, launch: &str, step: Step) {
-        self.lifecycles.step(launch, &step, Timestamp::from_datetime(&chrono::Utc::now())).expect("clone step");
+        self.lifecycles.step(launch, &step, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("clone step");
     }
 }
 
@@ -203,7 +204,7 @@ impl RunningClones {
         let controller = Controller::start(
             Arc::clone(&running.checkouts.lifecycles),
             actuator,
-            Arc::new(flotilla_resources::SystemClock),
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::clone(&running.service),
         )
         .expect("checkout controller");
@@ -251,7 +252,8 @@ impl RunningClones {
         terminals.reads = reads.clone();
         let actuator = Arc::new(CloneActuator::new(runtime, StoreReads::new(service.store()), home, staged, Arc::new(NoRemotes)));
         let controller =
-            Controller::start(lifecycles, actuator, Arc::new(flotilla_resources::SystemClock), Arc::clone(&service)).expect("controller");
+            Controller::start(lifecycles, actuator, Arc::new(flotilla_store_testkit::PausedClock::start()), Arc::clone(&service))
+                .expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         // The sender is kept by the controller's task: a clone's backing is never pushed.
         let controller = tokio::spawn(async move {

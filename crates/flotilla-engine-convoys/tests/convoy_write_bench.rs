@@ -20,17 +20,17 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-use chrono::Utc;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoys::Convoys};
 use flotilla_resources::{
     convoy::engine::{Actor, EngineConvoys},
     promises::{self, PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
     Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, InputMeta, ResourceObject,
-    SystemClock, VesselRequirement, WorkflowSnapshot,
+    VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const NAMESPACE: &str = "flotilla";
 const LOCAL_ONE_IN: usize = 10;
@@ -77,11 +77,13 @@ fn peak_kib() -> u64 {
         .unwrap_or(0)
 }
 
+// A benchmark measures real throughput, so it reads the real clock.
 fn report(label: &str, started: Instant, events: usize) {
     let micros = started.elapsed().as_secs_f64() * 1e6 / events.max(1) as f64;
     println!("{label:>36}: {micros:>9.1} µs/event over {events} events");
 }
 
+// Real threads: the benchmark measures the store under real contention.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "load benchmark; run explicitly with --ignored --nocapture"]
 async fn convoy_write_path_at_the_ceiling() {
@@ -92,7 +94,7 @@ async fn convoy_write_path_at_the_ceiling() {
     );
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoys = Arc::new(Convoys::open("home-a", &service).expect("convoys"));
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), Arc::new(SystemClock));
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), Arc::new(VirtualClock::new(fixed_now())));
     let old = backend.clone().using::<Convoy>(NAMESPACE);
 
     let seeded = Instant::now();
@@ -135,7 +137,7 @@ async fn convoy_write_path_at_the_ceiling() {
         submission: Submission {
             reference: format!("cr/github.com/org/repo/{number}"),
             metadata: BTreeMap::new(),
-            submitted_at: Some(Utc::now()),
+            submitted_at: Some(fixed_now()),
             verdict: None,
         },
     };
@@ -148,8 +150,8 @@ async fn convoy_write_path_at_the_ceiling() {
     let merged = PromiseOperation::Verdict {
         id: "template/pr".into(),
         reference: String::new(),
-        submitted_at: Some(Utc::now()),
-        verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: Utc::now(), why: "PR merged".into() },
+        submitted_at: Some(fixed_now()),
+        verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: fixed_now(), why: "PR merged".into() },
     };
     let started = Instant::now();
     for convoy in &local {

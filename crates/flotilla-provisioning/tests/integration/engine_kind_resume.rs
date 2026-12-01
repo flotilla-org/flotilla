@@ -7,11 +7,12 @@ use std::{sync::Arc, time::Duration};
 use flotilla_provisioning::engine::kinds::EngineKinds;
 use flotilla_provisioning_testkit::other_home::OtherHome;
 use flotilla_resources::{
-    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ResourceError, SystemClock, WatchEvent, WatchStart,
+    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ResourceError, WatchEvent, WatchStart,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
+use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 
 const NS: &str = "flotilla";
@@ -21,8 +22,9 @@ fn engine_backend(directory: &std::path::Path) -> (ResourceBackend, Arc<Service>
     flotilla_provisioning::stored::placement::register(&mut kinds).expect("register kinds");
     let service = Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"));
     let backend = ResourceBackend::new(InMemoryBackend::default());
-    backend
-        .install_engine_records(Arc::new(EngineKinds::open(Arc::clone(&service), Arc::new(SystemClock) as Arc<dyn Clock>).expect("kinds")));
+    backend.install_engine_records(Arc::new(
+        EngineKinds::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("kinds"),
+    ));
     (backend, service)
 }
 
@@ -30,7 +32,7 @@ fn host_direct(host: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder().host_ref(host.into()).pool("passthrough".into()).realisation(FulfilmentRealisation::HostDirect).build()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resume_from_an_engine_kinds_listing_delivers_a_change_made_since() {
     let directory = tempfile::tempdir().expect("temp dir");
     let kinds = engine_backend(directory.path()).0.using::<FulfilmentKind>(NS);
@@ -49,7 +51,7 @@ async fn a_resume_from_an_engine_kinds_listing_delivers_a_change_made_since() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resume_across_a_snapshot_catch_up_is_refused_as_expired() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (backend, service) = engine_backend(directory.path());
@@ -72,7 +74,7 @@ async fn a_resume_across_a_snapshot_catch_up_is_refused_as_expired() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_watch_opened_before_a_list_delivers_a_change_committed_between_them() {
     let directory = tempfile::tempdir().expect("temp dir");
     let kinds = engine_backend(directory.path()).0.using::<FulfilmentKind>(NS);

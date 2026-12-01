@@ -2749,6 +2749,7 @@ mod tests {
     // its preflight every time. A fork during the helper's write holds the write descriptor until
     // it execs, so a helper exec'd by path fails with ETXTBSY; delivery runs it through sh. Its
     // state path holds a space and a single quote, which the helper value quotes.
+    // Real threads and processes race here; virtual time cannot stand in for them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn delivered_git_helpers_run_while_other_threads_spawn() {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4258,7 +4259,7 @@ interactions:
         let minter = RealGithubAppTokenMinter {
             env: Arc::new(TestEnv::default()),
             http: Arc::new(ReplayHttpClient::new(session.clone())),
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(VirtualClock::new("2026-08-03T16:00:00Z".parse().expect("time"))),
         };
         let error = minter
             .resolve_installation(&GithubAppInstallationRequest {
@@ -4526,7 +4527,7 @@ interactions:
         let minter = RealGithubAppTokenMinter {
             env: Arc::new(TestEnv::default()),
             http: Arc::new(ReplayHttpClient::new(session.clone())),
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(VirtualClock::new("2026-08-03T16:00:00Z".parse().expect("time"))),
         };
         let result = minter
             .mint(&GithubAppMintRequest {
@@ -4587,7 +4588,7 @@ interactions:
         let repositories = repository_root.using::<Repository>("flotilla").list().await.expect("list repository source");
         backend
             .replica_writer::<Repository>(NodeId::new("repository-root"), "flotilla")
-            .replace(&repositories, Utc::now())
+            .replace(&repositories, now)
             .await
             .expect("replicate repository to minting root");
         assert!(backend.using::<Repository>("flotilla").list().await.expect("list local repositories").items.is_empty());
@@ -4815,7 +4816,7 @@ interactions:
         assert_eq!(token_writes.iter().map(|(_, token)| token.as_str()).collect::<Vec<_>>(), ["initial-token", "reprepared-token"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_github_app_preflight_does_not_delay_an_independent_environment() {
         struct PausedPreflightRunner {
             inner: RecordingRunner,

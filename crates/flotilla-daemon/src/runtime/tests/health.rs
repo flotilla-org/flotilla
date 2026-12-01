@@ -130,7 +130,7 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
         &engine.service,
         NAMESPACE,
         &backend,
-        Arc::new(flotilla_resources::SystemClock),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
         Arc::clone(&reads),
     );
     let convoy = convoys.launch(flotilla_engine_convoys_testkit::convoy(NAMESPACE, "clone-failure-convoy", spec, status)).await;

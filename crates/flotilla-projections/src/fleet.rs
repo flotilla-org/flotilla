@@ -637,7 +637,7 @@ mod tests {
     // stopped session shows none.
     #[test]
     fn crew_attention_keeps_monitoring_distinct_from_lifecycle_state() {
-        let now = Utc::now();
+        let now = flotilla_store_testkit::fixed_now();
         let mut status = TerminalSessionStatus { phase: ResourceTerminalSessionPhase::Running, ..Default::default() };
         assert_eq!(crew_attention(Some(&status), None), None);
 
@@ -690,7 +690,7 @@ mod tests {
 
     #[test]
     fn agreement_distinguishes_disagreement_from_missing_evidence() {
-        let now = Utc::now();
+        let now = flotilla_store_testkit::fixed_now();
         assert_eq!(
             fleet_observation_agreement(&PeerConnectionState::Connected, Some(now), true, Some("a"), false),
             FleetObservationAgreement::Agree

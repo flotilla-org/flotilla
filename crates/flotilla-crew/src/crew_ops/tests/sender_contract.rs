@@ -10,7 +10,7 @@ use flotilla_store_memory::InMemoryBackend;
 
 // The delivery port must refuse both operations after its owning service stops;
 // retaining the actuator cannot keep the service alive (#2221).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn actuator_refuses_delivery_and_hold_after_service_stops() {
     use crate::leaf_engine::{CrewTurnIntent, TurnDeliveryActuator};
     let (crew, _backend, _probe, _config) = fixture(CrewWorkPhase::Done).await;
@@ -46,7 +46,7 @@ async fn actuator_refuses_delivery_and_hold_after_service_stops() {
 // the crew, convoy, and admission snapshot remain intact.
 
 // #2592: attribution uses role/project addresses.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn convoy_message_addresses_are_role_and_project() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let convoy = backend

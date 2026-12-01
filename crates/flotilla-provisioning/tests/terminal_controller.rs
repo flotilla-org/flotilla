@@ -27,9 +27,10 @@ use flotilla_resources::{
     environment_records::LaunchFacts,
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords},
     vessel_records::VesselStep,
-    DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, SystemClock, TerminalOccupancy,
+    DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy,
 };
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
+use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
 
 const HOME: &str = "home";
@@ -231,7 +232,7 @@ impl World {
         );
         let awaited = actuator.awaited_briefs();
         let controller =
-            Controller::start(Arc::clone(&terminals.lifecycles), Arc::new(actuator), Arc::new(SystemClock), Arc::clone(&service))
+            Controller::start(Arc::clone(&terminals.lifecycles), Arc::new(actuator), Arc::new(PausedClock::start()), Arc::clone(&service))
                 .expect("controller");
         let (backings, backing_events) = tokio::sync::mpsc::channel(8);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
@@ -283,7 +284,7 @@ impl World {
 
 // Behaviour: a session waits, unstarted, while its environment is not realised; once it is, the
 // session starts once, realised as its pool session with what the launch was given recorded.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_session_waits_for_its_environment_then_starts_once() {
     let world = World::start(RecordingProvider::default(), false);
     let launch = world.terminals.request(&tool("shell"));
@@ -302,7 +303,7 @@ async fn a_session_waits_for_its_environment_then_starts_once() {
 
 // Behaviour: a brief artifact put on another host waits, untried, until its writer records the
 // body's upload; that record's arrival starts the session, once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_session_waits_untried_for_its_brief_artifacts_upload_then_starts() {
     let world = World::start(RecordingProvider::default(), true);
     let writer = OtherHome::open("writer");
@@ -339,7 +340,7 @@ const UNREGISTERED: &str = "environment host-direct-home is not registered on th
 // restart before the environment's adoption, fails a retryable try recorded on the launch rather
 // than giving up. Taking an environment up here does not try it again while its registration is
 // missing, and starts it once it is back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_registered() {
     let world = World::start(RecordingProvider::default(), true);
     world.provider.asked().launch_error = Some(LaunchFailure::waits(UNREGISTERED));
@@ -365,7 +366,7 @@ async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_regist
 // Behaviour: a launch waiting for its environment's adoption is released when its vessel ends, as
 // when the restart lost the environment and the vessel's next launch replaces it: it does not
 // stay listed beside its successor's session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_launch_waiting_for_its_environment_is_released_with_its_vessel() {
     let world = World::start(RecordingProvider::default(), true);
     world.provider.asked().launch_error = Some(LaunchFailure::waits(UNREGISTERED));
@@ -377,7 +378,7 @@ async fn a_launch_waiting_for_its_environment_is_released_with_its_vessel() {
 }
 
 // Behaviour: a launch that cannot start gives up at once, tried once; its holder renews it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_launch_that_cannot_start_gives_up() {
     let world = World::start(RecordingProvider::default(), true);
     world.provider.asked().launch_error = Some(LaunchFailure::refused("terminal pool cleat unavailable"));
@@ -388,7 +389,7 @@ async fn a_launch_that_cannot_start_gives_up() {
 
 // Behaviour: an agent whose exit receipt is written ends exited, read as stopped for a resume, and
 // what was observed of it is forgotten.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_exited_agent_ends_awaiting_its_resume() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -400,7 +401,7 @@ async fn an_exited_agent_ends_awaiting_its_resume() {
 }
 
 // Behaviour: an agent whose harness says its exit failed it ends failed, not awaiting a resume.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_harness_failure_on_exit_fails_the_launch() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -415,7 +416,7 @@ async fn a_harness_failure_on_exit_fails_the_launch() {
 
 // Behaviour: an agent whose screen shows its harness refused its credential fails, though its
 // session still runs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_refused_credential_on_screen_fails_a_running_agent() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -426,7 +427,7 @@ async fn a_refused_credential_on_screen_fails_a_running_agent() {
 
 // Behaviour: a pool that cannot be asked is no evidence the session is gone: the launch holds,
 // not started again. A pool that says the session is gone ends it lost, not exited.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -442,7 +443,7 @@ async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
 }
 
 // Behaviour: the probe records, in memory, why a running crew cannot reach the daemon.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_probe_records_what_it_observes_of_a_running_launch() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -456,7 +457,7 @@ async fn the_probe_records_what_it_observes_of_a_running_launch() {
 // Behaviour (d9): the probe reads only the launches that can still change. Ended launches are
 // retained history; with three ended and one running, a pass reads the running one alone, so an
 // idle home's probe costs nothing per launch it has ever run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_probe_reads_only_the_launches_that_have_not_ended() {
     let world = World::start(RecordingProvider::default(), true);
     for vessel in ["v1", "v2", "v3"] {
@@ -475,7 +476,7 @@ async fn the_probe_reads_only_the_launches_that_have_not_ended() {
 // Behaviour: a crew's session whose vessel lease this store does not read (its replica missing or
 // behind) keeps running: a lease that does not read has not ended. A lease's end releases it
 // (`an_ended_lease_releases_its_session`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_session_whose_lease_is_not_read_keeps_running() {
     let world = World::start(RecordingProvider::default(), true);
     let launch = world.terminals.request(&TerminalsFixture::agent("unread#1", "lead", ENVIRONMENT));
@@ -488,7 +489,7 @@ async fn a_session_whose_lease_is_not_read_keeps_running() {
 
 // Behaviour: once its vessel's lease ends, a crew's session is released: a turn already typed
 // settles, then the process is killed and its exit receipt and harness files removed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_ended_lease_releases_its_session() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, lease) = world.running_agent("v1").await;
@@ -505,7 +506,7 @@ async fn an_ended_lease_releases_its_session() {
 
 // Behaviour: an ended container took its sessions with it: they are released without asking
 // its gone runtime anything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_ended_environment_releases_its_sessions_without_provider_work() {
     let world = World::start_in(RecordingProvider::default(), true, &docker());
     let (launch, _lease) = world.running_agent("v1").await;
@@ -517,7 +518,7 @@ async fn an_ended_environment_releases_its_sessions_without_provider_work() {
 
 // Behaviour (item 12): a host-direct environment's end stops none of its processes, so its
 // sessions are still killed and cleaned when they are released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_ended_host_direct_environments_sessions_are_still_killed() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
@@ -531,7 +532,7 @@ async fn an_ended_host_direct_environments_sessions_are_still_killed() {
 // Behaviour: a session whose kill fails is released all the same, after one try; this home's
 // terminal orphan sweep then kills what its pool still runs under the session's name, and leaves a
 // session that is not one of its launches.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_session_whose_kill_fails_is_released_and_its_orphan_reclaimed() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, lease) = world.running_agent("v1").await;

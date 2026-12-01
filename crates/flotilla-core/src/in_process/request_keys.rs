@@ -5,10 +5,9 @@
 //! finishes with the first execution's outcome. A refused or failed execution releases its key,
 //! so a retry after a definite failure runs again.
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
+
+use tokio::time::Instant;
 
 use flotilla_protocol::CommandValue;
 
@@ -80,8 +79,8 @@ mod tests {
 
     // A retry follows the first execution, and a settled success answers later retries;
     // a failure releases the key, and a settled key expires.
-    #[test]
-    fn retries_follow_successes_and_failures_release() {
+    #[tokio::test(start_paused = true)]
+    async fn retries_follow_successes_and_failures_release() {
         let now = Instant::now();
         let mut keys = RequestKeys::default();
         assert!(matches!(keys.admit(key(), now, || 1), Admission::Execute));

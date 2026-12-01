@@ -300,7 +300,7 @@ mod tests {
     }
     // #2840: a backing with no live Environment is reaped after ten
     // minutes of successful absence observations, and only once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn orphan_sweep_reaps_after_grace_and_is_idempotent() {
         let backend = Authority::default();
         let docker = DockerBoundary::default();
@@ -316,7 +316,7 @@ mod tests {
 
     // #2840: startup does nothing, and a live record at this home protects
     // its backing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn orphan_sweep_preserves_startup_and_authority() {
         let home = Authority::default();
         let docker = DockerBoundary::default();
@@ -337,7 +337,7 @@ mod tests {
 
     // An Environment arriving during Docker listing must be checked again at
     // the destructive boundary, even after the full grace period elapsed.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn orphan_sweep_rechecks_authority_after_docker_listing() {
         let backend = Arc::new(Authority::default());
         let docker = DockerBoundary::default();
@@ -354,7 +354,7 @@ mod tests {
     // Teardown may remove Docker backing and then fail on local state. Retry
     // that state even though the next Docker inventory is empty. A replacement
     // container must instead get its own complete grace period.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn orphan_sweep_retries_cleanup_without_reaping_replacements() {
         for replace in [false, true] {
             let backend = Authority::default();
@@ -389,7 +389,7 @@ mod tests {
         let operations: Vec<_> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(20)))
             .map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(6)))
             .collect();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
         runtime.block_on(async {
             let backend = Authority::default();
             let docker = DockerBoundary::default();

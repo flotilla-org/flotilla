@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_resources::{ConvoySpec, Project, ProjectSpec};
@@ -40,7 +39,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     let projects = backend.using::<Project>("flotilla");
     let mut binding = flotilla_resources::IssueSourceBindingSpec::from(source.clone());
     binding.alias = Some("large".into());
-    let now = Utc::now();
+    let now = flotilla_resources::clock::now();
     for name in ["large", "shared"] {
         projects
             .create(

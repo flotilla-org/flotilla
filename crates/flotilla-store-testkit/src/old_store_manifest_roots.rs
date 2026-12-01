@@ -219,7 +219,7 @@ impl ManifestRoots for OldStoreManifestRoots {
                 live_hash: None,
                 desired_hash: None,
                 baseline_hash: None,
-                observed_at: chrono::Utc::now(),
+                observed_at: crate::fixed_now(),
                 resolved_token: None,
                 resolution_outcome: None,
                 removed_in: None,

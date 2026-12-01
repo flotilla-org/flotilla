@@ -68,7 +68,7 @@ fn counter_spec(name: &str) -> CounterSpec {
     CounterSpec { name: name.to_string() }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn apply_status_patch_updates_existing_status() {
     let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<CounterResource>("flotilla");
     let created = resolver.create(&counter_meta("alpha"), &counter_spec("alpha")).await.expect("create should succeed");
@@ -85,7 +85,7 @@ async fn apply_status_patch_updates_existing_status() {
     assert_eq!(current.metadata.resource_version, "2");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn apply_status_patch_initializes_missing_status_from_default() {
     let resolver = ResourceBackend::new(InMemoryBackend::default()).using::<CounterResource>("flotilla");
     let created = resolver.create(&counter_meta("beta"), &counter_spec("beta")).await.expect("create should succeed");

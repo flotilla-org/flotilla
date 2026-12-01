@@ -1,6 +1,5 @@
 #[cfg(test)]
 pub(super) mod tests {
-    use chrono::Utc;
     use flotilla_projections::dispatch_board::DispatchBoardCache;
     use flotilla_protocol::{DispatchBoardIssue, DispatchBoardPullRequest, DispatchBoardRepository, IssueSource, IssueState};
     use std::{sync::Arc, time::Duration};
@@ -11,7 +10,7 @@ pub(super) mod tests {
     pub(crate) fn board(source: &IssueSource, count: usize) -> DispatchBoardRepository {
         DispatchBoardRepository {
             source: source.clone(),
-            observed_at: Utc::now(),
+            observed_at: flotilla_resources::clock::now(),
             age_seconds: 0,
             refresh_error: None,
             issues: (0..count)
@@ -21,7 +20,7 @@ pub(super) mod tests {
                         .title(format!("Issue {id}"))
                         .state(IssueState::Open)
                         .url(format!("https://github.com/{}/issues/{id}", source.scope))
-                        .updated_at(Utc::now().to_rfc3339())
+                        .updated_at(flotilla_resources::clock::now().to_rfc3339())
                         .labels(vec!["ready".into()])
                         .blocked_by(vec![])
                         .pull_requests(vec![])
@@ -51,7 +50,7 @@ pub(super) mod tests {
         let cache = DispatchBoardCache::default();
         let source = source("org/shared");
         let backend = engine_home_backend().with_local_root(flotilla_protocol::NodeId::new("host"));
-        let clock = Arc::new(VirtualClock::new(Utc::now()));
+        let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
         let mut reads = ForgeReads::new(backend, "flotilla".into()).with_clock(clock.clone());
         reads.allow_stale = true;
         let snapshot = board(&source, 1);

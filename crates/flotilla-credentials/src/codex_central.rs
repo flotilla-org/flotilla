@@ -496,11 +496,11 @@ mod tests {
         path
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_once_rotates_tokens_and_reports_the_new_expiry() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now()));
-        let new_expiry = Utc::now() + Duration::hours(1);
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now()));
+        let new_expiry = flotilla_resources::clock::now() + Duration::hours(1);
         let refresher = Arc::new(FakeCodexTokenRefresher {
             responses: StdMutex::new(VecDeque::from([Ok(CodexRefreshResponse {
                 access_token: Some(jwt_with_exp(new_expiry)),
@@ -509,7 +509,7 @@ mod tests {
             })])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher.clone(), Arc::new(SystemClock));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher.clone(), Arc::new(PausedClock::start()));
 
         let success = central.refresh_once().await.expect("refresh succeeds");
 
@@ -525,15 +525,15 @@ mod tests {
         assert_eq!(mode, 0o600, "the rotated file must never be group/other readable, even briefly");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_once_reports_a_dead_refresh_token_without_writing() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now()));
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now()));
         let refresher = Arc::new(FakeCodexTokenRefresher {
             responses: StdMutex::new(VecDeque::from([Err(CodexRefreshFailure::DeadRefreshToken("refresh_token_expired".to_string()))])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher, Arc::new(SystemClock));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher, Arc::new(PausedClock::start()));
 
         let failure = central.refresh_once().await.expect_err("refresh fails");
 
@@ -542,13 +542,13 @@ mod tests {
         assert_eq!(untouched["tokens"]["refresh_token"], "refresh-token-one", "a rejected refresh must not touch the file on disk");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_once_reports_a_missing_auth_file_as_local() {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("missing").join("auth.json");
         let refresher =
             Arc::new(FakeCodexTokenRefresher { responses: StdMutex::new(VecDeque::new()), requests: StdMutex::new(Vec::new()) });
-        let central = CodexCentralRefresher::new_with_refresher(path, refresher.clone(), Arc::new(SystemClock));
+        let central = CodexCentralRefresher::new_with_refresher(path, refresher.clone(), Arc::new(PausedClock::start()));
 
         let failure = central.refresh_once().await.expect_err("refresh fails");
 
@@ -597,8 +597,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn run_refreshes_halfway_through_the_access_tokens_remaining_life() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now() + Duration::hours(2)));
-        let refresher = fake(vec![rotated_to(Utc::now() + Duration::hours(2))]);
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(2)));
+        let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(2))]);
         let started = tokio::time::Instant::now();
         let (task, mut rotated) = run(path, refresher.clone());
 
@@ -614,12 +614,12 @@ mod tests {
     #[tokio::test]
     async fn a_login_written_in_place_after_a_refresh_replaced_the_file_is_seen() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now() + Duration::seconds(2)));
-        let refresher = fake(vec![rotated_to(Utc::now() + Duration::hours(8))]);
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::seconds(2)));
+        let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(8))]);
         let (task, mut rotated) = run(path, refresher.clone());
         rotated.recv().await.expect("the refresh is announced");
 
-        write_auth_file(&dir, "refresh-token-new", &jwt_with_exp(Utc::now() + Duration::hours(8)));
+        write_auth_file(&dir, "refresh-token-new", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
 
         tokio::time::timeout(std::time::Duration::from_secs(10), rotated.recv())
             .await
@@ -632,9 +632,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn run_retries_a_transient_failure_at_a_backoff() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now() + Duration::hours(1)));
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(1)));
         let transient = || Err(CodexRefreshFailure::Transient("token endpoint returned HTTP 503".into()));
-        let refresher = fake(vec![transient(), transient(), rotated_to(Utc::now() + Duration::hours(1))]);
+        let refresher = fake(vec![transient(), transient(), rotated_to(flotilla_resources::clock::now() + Duration::hours(1))]);
         let started = tokio::time::Instant::now();
         let (task, mut rotated) = run(path, refresher.clone());
 
@@ -650,7 +650,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_expired_token_waits_for_a_new_login_on_disk() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now() - Duration::seconds(1)));
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() - Duration::seconds(1)));
         let refresher = fake(vec![Err(CodexRefreshFailure::Transient("connection reset".into()))]);
         let clock = Arc::new(PausedClock::start());
         let (task, mut rotated) = run_on(path, refresher.clone(), clock.clone());
@@ -784,8 +784,8 @@ mod tests {
     #[tokio::test]
     async fn reading_the_login_does_not_wake_the_refresher() {
         let dir = TempDir::new().expect("tempdir");
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(Utc::now() + Duration::hours(8)));
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), fake(vec![]), Arc::new(SystemClock));
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), fake(vec![]), Arc::new(PausedClock::start()));
         let (changes, mut changed) = mpsc::unbounded_channel();
         let _watcher = central.watch(changes).expect("the directory is watched");
 

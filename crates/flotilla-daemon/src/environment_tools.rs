@@ -765,7 +765,7 @@ pub(crate) mod tests {
     // Unchanged reconciliation must preserve file identity so the agent's
     // layer cache can reuse its digest; a permission repair still works.
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unchanged_launcher_preparation_preserves_file_identity() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let root = TempDir::new().unwrap();

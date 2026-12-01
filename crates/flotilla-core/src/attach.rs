@@ -1440,7 +1440,6 @@ fn cleat_socket_attach_plan(socket: &Path, session: &str, seat: AttachMode) -> R
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::Utc;
     use flotilla_protocol::{Command, CommandAction, CommandValue};
     use flotilla_resources::{ConvoySpec, Host as ResourceHost, HostSpec};
 
@@ -2152,7 +2151,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn placed_session_requires_an_unambiguous_cross_origin_convoy_address() {
         // The session as a read names it: the address choice is the function's alone.
         let session = flotilla_resources::ResourceObject::<ResourceTerminalSession> {
@@ -2165,7 +2164,7 @@ mod tests {
                 owner_references: Vec::new(),
                 finalizers: Vec::new(),
                 deletion_timestamp: None,
-                creation_timestamp: chrono::Utc::now(),
+                creation_timestamp: flotilla_resources::clock::now(),
                 merge: None,
             },
             spec: flotilla_resources::TerminalSessionSpec::builder()
@@ -2257,7 +2256,7 @@ mod tests {
             .host(HostName::new("remote"))
             .namespace("flotilla")
             .session("session-opaque")
-            .staleness(FleetStaleness::Fresh { last_sync: Utc::now() })
+            .staleness(FleetStaleness::Fresh { last_sync: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp") })
             .build();
 
         let references = fleet_row_attach_reference_keys(&row);

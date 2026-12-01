@@ -1,7 +1,6 @@
 use flotilla_store_memory::InMemoryBackend;
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ResourceError, WorkflowTemplate,
@@ -64,7 +63,7 @@ async fn create_convoy(
         .map(|_| ())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
     let author = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("author"));
     let remote = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("remote"));
@@ -84,7 +83,7 @@ async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
     create_convoy(&author, "remote-convoy", workflow_name, placement_name).await.expect("same-named local convoy being deleted");
     let replica = author.replica_writer::<Convoy>(NodeId::new("remote"), "flotilla");
     replica
-        .replace(&remote.using::<Convoy>("flotilla").list().await.expect("remote convoys"), Utc::now())
+        .replace(&remote.using::<Convoy>("flotilla").list().await.expect("remote convoys"), flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate remote convoy");
 
@@ -95,7 +94,7 @@ async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
 
     remote.using::<Convoy>("flotilla").delete("remote-convoy").await.expect("remove remote convoy");
     replica
-        .replace(&remote.using::<Convoy>("flotilla").list().await.expect("empty remote convoys"), Utc::now())
+        .replace(&remote.using::<Convoy>("flotilla").list().await.expect("empty remote convoys"), flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate removal");
     let collected = collector.collect("remote-convoy").await.expect("collect after remote release");
@@ -107,7 +106,7 @@ async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
 // its own though another convoy has the same workflow: another convoy's release meanwhile leaves
 // them to their own convoy. A snapshot no convoy's label owns, as the previous generation wrote
 // workflow snapshots, is never released.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_snapshot_written_before_its_convoy_is_released_only_by_that_convoy() {
     let backend = ResourceBackend::new(InMemoryBackend::default());
     let (ending_workflow, admitting_workflow, unowned) =

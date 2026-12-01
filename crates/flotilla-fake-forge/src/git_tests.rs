@@ -1,7 +1,7 @@
 use std::{path::Path, process::Command, sync::Arc};
 
 use crate::{
-    model::SystemClock,
+    recorded::ManualClock,
     serve::{build_forge, start},
     Config, ForgeSettings,
 };
@@ -54,7 +54,7 @@ async fn fetching_needs_the_forge_sign_in_and_pushing_is_refused() {
         git_root: Some(root),
         forges: [("lab".to_string(), ForgeSettings { token: LAB_TOKEN.into(), login: "lab-bot".into() })].into(),
     };
-    let forge = build_forge(&config, Arc::new(SystemClock)).expect("forge");
+    let forge = build_forge(&config, Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))).expect("forge");
     let running = start(&config, forge).await.expect("start");
     let url = format!("https://localhost:{}/lab/acme/widgets.git", running.api_addr().port());
     let token_file = temp.path().join("token");

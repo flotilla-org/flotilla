@@ -304,7 +304,7 @@ mod tests {
         mpsc::unbounded_channel()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn project_address_query_panic_recovers_first_load_and_refresh() {
         for cached in [None, Some("project/flotilla/roadmap".parse::<ViewAddress>().expect("project address"))] {
             let daemon = Arc::new(StubDaemon::builder().query_panics(true).build());
@@ -329,7 +329,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dispatch_executes_regular_commands_and_forwards_the_command_id() {
         let execute_calls: ExecuteCalls = Arc::new(Mutex::new(Vec::new()));
         let daemon = Arc::new(StubDaemon::builder().execute_result(Ok(42)).execute_calls(execute_calls.clone()).build());
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(*execute_calls.lock().expect("execute calls lock"), vec![command]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dispatch_routes_attach_queries_without_executing_a_command() {
         let execute_calls: ExecuteCalls = Arc::new(Mutex::new(Vec::new()));
         let query_calls: QueryCalls = Arc::new(Mutex::new(Vec::new()));
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(*query_calls.lock().expect("query calls lock"), vec![(command, session_id)]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reconnect_ignores_old_attach_query_completion() {
         let gate = Arc::new(Semaphore::new(0));
         let old_plan = flotilla_protocol::ResolvedAttachPlan::shell_command("old daemon attach");
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(app.model.status_message.as_deref(), Some("Reconnected to daemon"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn successful_dispatch_acknowledges_pending_action() {
         let daemon = Arc::new(StubDaemon::builder().execute_result(Ok(73)).build());
         let mut app = stub_app_with_daemon(daemon, vec![]);
@@ -429,7 +429,7 @@ mod tests {
         assert!(app.command_project_issue_starts.contains_key(&73));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_dispatch_sets_status_message() {
         let daemon = Arc::new(StubDaemon::builder().execute_result(Err("dispatch failed".into())).build());
         let mut app = stub_app_with_daemon(daemon, vec![]);
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(app.model.status_message.as_deref(), Some("dispatch failed"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reconnect_ignores_old_completion_before_new_pending_row_and_attach_acknowledgement() {
         let old_gate = Arc::new(Semaphore::new(0));
         let old_daemon = Arc::new(StubDaemon::builder().execute_gate(old_gate.clone()).execute_result(Ok(41)).build());

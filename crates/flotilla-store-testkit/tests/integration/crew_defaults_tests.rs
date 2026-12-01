@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use flotilla_resources::*;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn registered_defaults_apply_as_a_validated_definition() {
     // Intended: the manifest reconciler's dynamic application accepts the new
     // kind and rejects malformed refs before persisting desired state.

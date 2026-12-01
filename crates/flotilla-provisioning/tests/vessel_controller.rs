@@ -19,9 +19,10 @@ use flotilla_resources::{
     environment_records::{EnvironmentRecords, LaunchFacts},
     vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner},
     vessel_records::{VesselLaunchRequest, VesselRecords},
-    EnvironmentSpec, HostDirectEnvironmentSpec, SystemClock,
+    EnvironmentSpec, HostDirectEnvironmentSpec,
 };
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
+use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
 
 const HOME: &str = "alpha";
@@ -90,7 +91,7 @@ impl World {
     fn run(&mut self) {
         let actuator = Arc::new(VesselActuator::new(Arc::clone(&self.planner) as Arc<dyn VesselPlanner>));
         let controller =
-            Controller::start(Arc::clone(&self.vessels.lifecycles), actuator, Arc::new(SystemClock), Arc::clone(&self.service))
+            Controller::start(Arc::clone(&self.vessels.lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&self.service))
                 .expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
@@ -141,7 +142,7 @@ fn waiting(held: Vec<Held>) -> VesselPlan {
 
 // Behaviour: a vessel waits for what it holds without spending a try, and is realised in its
 // environment once its holding's commit says it is realised.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_is_realised_once_its_holdings_are_and_waits_without_tries() {
     let world = World::start();
     let held = world.environment("env-w", false);
@@ -158,7 +159,7 @@ async fn a_vessel_is_realised_once_its_holdings_are_and_waits_without_tries() {
 }
 
 // Behaviour: a plan that cannot be made gives the vessel up at once, not retried.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_planning_error_gives_the_vessel_up() {
     let world = World::start();
     let launch = world.vessels.request("convoy", "work", HOME);
@@ -170,7 +171,7 @@ async fn a_planning_error_gives_the_vessel_up() {
 
 // Behaviour: an input outside the engine (its convoy's snapshot) arriving is told by a recheck,
 // which plans the vessel again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_recheck_plans_a_waiting_vessel_again() {
     let world = World::start();
     let held = world.environment("env-r", true);
@@ -187,7 +188,7 @@ async fn a_recheck_plans_a_waiting_vessel_again() {
 }
 
 // Behaviour: a realised vessel whose environment is lost ends lost, its holding's commit waking it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lost_environment_ends_its_realised_vessel() {
     let world = World::start();
     let held = world.environment("env-l", true);
@@ -204,7 +205,7 @@ async fn a_lost_environment_ends_its_realised_vessel() {
 
 // Behaviour: a vessel realised before its controller started, as across a restart, is adopted
 // and follows what it holds: its environment's loss still ends it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_vessel_adopted_at_start_follows_its_holdings() {
     let mut world = World::new();
     let held = world.environment("env-a", true);

@@ -423,7 +423,6 @@ fn workload_ceiling_resource_frames() {
     use crate::fixtures::{convoy, Convoy};
     use flotilla_schema::Frozen;
     use flotilla_state_machines::machines::convoy::{PromiseKind, PromiseKinds};
-    let started = std::time::Instant::now();
     let mut a = store("a");
     let mut b = store("b");
     let base = convoy::sample();
@@ -463,7 +462,7 @@ fn workload_ceiling_resource_frames() {
         let bid = br.resolve(Resource::<Convoy>::CODE, &name, "a").unwrap().unwrap();
         assert_eq!(ar.load_snapshot(aid).unwrap(), br.load_snapshot(bid).unwrap());
     }
-    eprintln!("ceiling: resources={resources} frames={frames} largest_frame_bytes={largest} elapsed={:?}", started.elapsed());
+    eprintln!("ceiling: resources={resources} frames={frames} largest_frame_bytes={largest}");
 }
 
 #[derive(Clone, flotilla_schema::Stored)]

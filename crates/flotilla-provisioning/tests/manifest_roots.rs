@@ -8,12 +8,13 @@ use chrono::{TimeZone, Utc};
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_resources::{
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration},
-    CharterSource, Clock, DocumentKey, DocumentPhase, DocumentState, ResolutionAction, ResolutionOutcome, SystemClock,
+    CharterSource, Clock, DocumentKey, DocumentPhase, DocumentState, ResolutionAction, ResolutionOutcome,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ResourceBackend;
 use flotilla_store_memory::InMemoryBackend;
 use flotilla_store_testkit::OldStoreManifestRoots;
+use flotilla_store_testkit::PausedClock;
 
 const NS: &str = "flotilla";
 const ROOT: &str = "manifest-0011223344556677";
@@ -63,7 +64,7 @@ fn removed(revision: &str, orphaned: Option<(&str, &str)>) -> DocumentState {
 }
 
 fn pass(revision: &str, complete: bool, documents: Vec<(DocumentKey, DocumentState)>) -> PassReport {
-    PassReport { revision: revision.into(), complete, documents: documents.into_iter().collect(), at: Utc::now() }
+    PassReport { revision: revision.into(), complete, documents: documents.into_iter().collect(), at: flotilla_resources::clock::now() }
 }
 
 /// The contract. Each step states the behaviour it checks.
@@ -190,7 +191,7 @@ async fn contract(roots: &dyn ManifestRoots) {
     assert_eq!(roots.roots(NS).await.expect("list").len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_old_store_keeps_the_manifest_roots_contract() {
     contract(&OldStoreManifestRoots::new(ResourceBackend::new(InMemoryBackend::default()))).await;
 }
@@ -200,12 +201,12 @@ fn engine() -> (tempfile::TempDir, EngineManifestRoots) {
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::manifest_root::register(&mut kinds).expect("register");
     let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn Clock> = Arc::new(PausedClock::start());
     let roots = EngineManifestRoots::open(service, clock).expect("open");
     (directory, roots)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_manifest_roots_contract() {
     let (_directory, roots) = engine();
     contract(&roots).await;
@@ -214,14 +215,14 @@ async fn the_engine_keeps_the_manifest_roots_contract() {
 // Behaviour (ADR 0064): the engine's records survive a restart: a home opened again over its store
 // reads its roots' revision, baselines, refusals and removals as they were, though the last pass's
 // judgement (kept in memory) is gone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_engine_root_reads_back_after_a_restart() {
     let directory = tempfile::tempdir().expect("temp dir");
     let open = || {
         let mut kinds = flotilla_schema::KindRegistry::new();
         flotilla_provisioning::stored::manifest_root::register(&mut kinds).expect("register");
         let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-        EngineManifestRoots::open(service, Arc::new(SystemClock) as Arc<dyn Clock>).expect("open")
+        EngineManifestRoots::open(service, Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open")
     };
     let a = key("a.yaml");
     let b = key("b.yaml");

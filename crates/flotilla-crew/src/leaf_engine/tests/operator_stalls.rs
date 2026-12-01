@@ -29,7 +29,7 @@ async fn arm_coder(wake: &ReconcilerWake, work: &str) {
             watcher: LeafWatcher::ReconcilerWake { convoy: work.to_owned() },
             maker: LeafMaker::Actor { vessel: "work".into(), role: "coder".into() },
             freshness_demand: None,
-            created_at: Utc::now(),
+            created_at: flotilla_resources::clock::now(),
             episode_key: EpisodeKeyFields::default(),
         },
     );
@@ -59,7 +59,7 @@ async fn stall_attentions(case: &Case) -> Vec<OpenAttention> {
 
 // #3108: a crew's own stall reaches the operator with no supervisor declared and no row to carry
 // it (nothing actionable): its record holds at the Operator rung and the operator is told.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_declared_stall_with_no_row_reaches_the_operator() {
     let (backend, home) = engine_backend().await;
     let wake = supervision_wake(&backend, &home);
@@ -75,7 +75,7 @@ async fn a_declared_stall_with_no_row_reaches_the_operator() {
             work,
             "work".into(),
             "coder".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             flotilla_resources::StallReason::Infra,
             None,
             "blocked".into(),
@@ -84,7 +84,7 @@ async fn a_declared_stall_with_no_row_reaches_the_operator() {
     })
     .await;
     for _ in 0..2 {
-        case.judge(&case.wake, Utc::now()).await;
+        case.judge(&case.wake, flotilla_resources::clock::now()).await;
         let status = case.status().await;
         assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
         let stall = status.stalled.expect("the declared stall is recorded");
@@ -105,14 +105,14 @@ async fn a_declared_stall_with_no_row_reaches_the_operator() {
 // Run 4 R4-6: a coder whose PR was closed without merging stalls with its promise rejected, and
 // only a person's verdict keeps or retracts that promise. The attention that reaches the operator
 // names both verdicts as runnable commands with the convoy's and the promise's real names.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_operator_stall_over_a_rejected_promise_names_its_verdict_commands() {
     use flotilla_resources::convoy::engine::Actor;
     use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict};
 
     let case = unsupervised_launch().await;
     let engine = case.home.engine();
-    let (id, reference, submitted_at) = ("pr-18", "cr/github.com/team/one/18".to_string(), Utc::now());
+    let (id, reference, submitted_at) = ("pr-18", "cr/github.com/team/one/18".to_string(), flotilla_resources::clock::now());
     let declare = PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew };
     engine.promise(&case.convoy().await, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares its PR");
     let submission =
@@ -128,7 +128,7 @@ async fn an_operator_stall_over_a_rejected_promise_names_its_verdict_commands() 
             work,
             "work".into(),
             "coder".into(),
-            Utc::now(),
+            flotilla_resources::clock::now(),
             flotilla_resources::StallReason::Decision,
             None,
             "my PR was closed without merging".into(),
@@ -136,7 +136,7 @@ async fn an_operator_stall_over_a_rejected_promise_names_its_verdict_commands() 
         .apply(status)
     })
     .await;
-    case.judge(&case.wake, Utc::now()).await;
+    case.judge(&case.wake, flotilla_resources::clock::now()).await;
 
     let told = stall_attentions(&case).await;
     let [attention] = told.as_slice() else { panic!("the operator is told once: {told:?}") };
@@ -151,10 +151,10 @@ async fn an_operator_stall_over_a_rejected_promise_names_its_verdict_commands() 
 
 // #3108: a stall that reaches the operator with no person named tells one: one open attention for
 // the stalled seat, however often it is judged, withdrawn when the crew works again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unnamed_operator_stall_is_told_once_and_withdrawn_when_it_closes() {
     let case = unsupervised_launch().await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     let at = |tick: i64| start + chrono::Duration::seconds(tick * 600);
     // The idle coder is nudged until its nudges run out, then its stall reaches the operator.
     let mut tick = 0;
@@ -183,10 +183,10 @@ async fn unnamed_operator_stall_is_told_once_and_withdrawn_when_it_closes() {
 // #3108: the attention is a told stall's durable record. A crew's declared stall at the unnamed
 // operator rung outlives its home's restart: the seat still reads Stalled from the open attention,
 // no second one is raised, and a new turn closes both.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn told_stall_is_noted_again_after_a_restart() {
     let case = unsupervised_launch().await;
-    let start = Utc::now();
+    let start = flotilla_resources::clock::now();
     let at = |tick: i64| start + chrono::Duration::seconds(tick);
     case.home
         .note(&case.backend, &case.work, |status| {

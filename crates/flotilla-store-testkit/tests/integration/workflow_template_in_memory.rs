@@ -17,7 +17,7 @@ fn stored(listed: Vec<flotilla_resources::ResourceObject<WorkflowTemplate>>) -> 
 // shared backend contract coverage without restructuring each test.
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn create_get_list_roundtrip_for_workflow_templates(#[case] _fixture: WorkflowTemplateFixture) {
     let backend = in_memory_backend();
     let templates = backend.definitions::<WorkflowTemplate>("flotilla");
@@ -32,14 +32,14 @@ async fn create_get_list_roundtrip_for_workflow_templates(#[case] _fixture: Work
 
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn update_requires_current_resource_version_for_workflow_templates(#[case] _fixture: WorkflowTemplateFixture) {
     assert_stale_resource_version_conflicts::<WorkflowTemplateFixture>().await;
 }
 
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn delete_removes_workflow_template_definition(#[case] _fixture: WorkflowTemplateFixture) {
     let backend = in_memory_backend();
     let templates = backend.definitions::<WorkflowTemplate>("flotilla");
@@ -51,7 +51,7 @@ async fn delete_removes_workflow_template_definition(#[case] _fixture: WorkflowT
 
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn apply_updates_workflow_template_definition(#[case] _fixture: WorkflowTemplateFixture) {
     let backend = in_memory_backend();
     let templates = backend.definitions::<WorkflowTemplate>("flotilla");
@@ -68,14 +68,14 @@ async fn apply_updates_workflow_template_definition(#[case] _fixture: WorkflowTe
 
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workflow_templates_are_namespace_isolated(#[case] _fixture: WorkflowTemplateFixture) {
     assert_namespace_isolation::<WorkflowTemplateFixture>().await;
 }
 
 #[rstest]
 #[case(WorkflowTemplateFixture)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workflow_template_metadata_roundtrips(#[case] _fixture: WorkflowTemplateFixture) {
     assert_metadata_roundtrip::<WorkflowTemplateFixture>().await;
 }

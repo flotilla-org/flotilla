@@ -48,7 +48,7 @@ fn generated_parent_chains(tc: hegel::TestCase) {
 
 // #2718: both operator and manifest apply refuse dangling parents and cycles,
 // preserving the previous definition. They permit explicit and implicit parents.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn apply_refuses_invalid_hierarchy_with_reasons() {
     for (backend, manifest) in
         [(ResourceBackend::new(InMemoryBackend::default()), false), (ResourceBackend::new(InMemoryBackend::default()), true)]
@@ -106,7 +106,7 @@ fn stored_projects_without_parent_decode() {
 
 // #2718: fleet designation and a parent declared only at another root are
 // available through Definitions federation; a child can be authored locally.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn designation_and_parent_federate() {
     let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("fleet-store"));
     let target = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("member-store"));
@@ -121,12 +121,12 @@ async fn designation_and_parent_federate() {
         .expect("designation");
     target
         .replica_writer::<Project>(NodeId::new("fleet-store"), "flotilla")
-        .replace(&source.using::<Project>("flotilla").list().await.expect("projects"), chrono::Utc::now())
+        .replace(&source.using::<Project>("flotilla").list().await.expect("projects"), flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate projects");
     target
         .replica_writer::<FleetDesignation>(NodeId::new("fleet-store"), "flotilla")
-        .replace(&source.using::<FleetDesignation>("flotilla").list().await.expect("designation"), chrono::Utc::now())
+        .replace(&source.using::<FleetDesignation>("flotilla").list().await.expect("designation"), flotilla_store_testkit::fixed_now())
         .await
         .expect("replicate fleet");
     target
@@ -160,7 +160,7 @@ fn generated_invalid_parent_chains(tc: hegel::TestCase) {
 
 // #2718: racing local reparent operations cannot jointly admit a cycle. The
 // namespace validation repeats under each embedded store's lock/transaction.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_reparenting_preserves_acyclicity() {
     for backend in [ResourceBackend::new(InMemoryBackend::default())] {
         let projects = backend.definitions::<Project>("flotilla");
@@ -178,7 +178,7 @@ async fn concurrent_reparenting_preserves_acyclicity() {
 
 // #2718: designation admission and parenting the proposed fleet serialize
 // across kinds. Whichever wins, the resulting fleet cannot have a parent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn designation_and_parent_writes_share_admission() {
     for backend in [ResourceBackend::new(InMemoryBackend::default())] {
         let projects = backend.definitions::<Project>("flotilla");
@@ -199,7 +199,7 @@ async fn designation_and_parent_writes_share_admission() {
 // Federated admission is host-local: concurrent edits may form a merged cycle.
 // Strict loads surface it, while inspection and unrelated deletion remain usable;
 // reparenting one member repairs the graph. Exercise both embedded stores.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn federated_invalid_graph_can_be_inspected_and_repaired() {
     for target in [ResourceBackend::new(InMemoryBackend::default())] {
         let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("source"));
@@ -210,7 +210,7 @@ async fn federated_invalid_graph_can_be_inspected_and_repaired() {
         target.definitions::<Project>("test").apply(&b, &project(None)).await.unwrap();
         async fn replicate(from: &ResourceBackend, to: &ResourceBackend, root: &str) {
             to.replica_writer::<Project>(NodeId::new(root), "test")
-                .replace(&from.using::<Project>("test").list().await.unwrap(), chrono::Utc::now())
+                .replace(&from.using::<Project>("test").list().await.unwrap(), flotilla_store_testkit::fixed_now())
                 .await
                 .unwrap();
         }
@@ -242,7 +242,7 @@ async fn federated_invalid_graph_can_be_inspected_and_repaired() {
 
 // Designation can be changed to another parentless Project or removed. Implicit
 // edges follow the new designation, and removal returns to the bootstrap forest.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn designation_reassignment_and_deletion() {
     for backend in [ResourceBackend::new(InMemoryBackend::default())] {
         let projects = backend.definitions::<Project>("test");
@@ -264,7 +264,7 @@ async fn designation_reassignment_and_deletion() {
 
 // Federation can leave independent dangling edges. Each valid reparent repair
 // must be admitted without requiring every other broken chain to be fixed first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn apply_repairs_independent_invalid_edges_incrementally() {
     for backend in [ResourceBackend::new(InMemoryBackend::default())] {
         let source = ResourceBackend::new(InMemoryBackend::default()).with_local_root(NodeId::new("source"));
@@ -281,7 +281,11 @@ async fn apply_repairs_independent_invalid_edges_incrementally() {
         // The replica snapshot arrives before either parent declaration.
         let mut incoming = source.using::<Project>("test").list().await.unwrap();
         incoming.items.retain(|object| object.metadata.name == "a" || object.metadata.name == "b");
-        backend.replica_writer::<Project>(NodeId::new("source"), "test").replace(&incoming, chrono::Utc::now()).await.unwrap();
+        backend
+            .replica_writer::<Project>(NodeId::new("source"), "test")
+            .replace(&incoming, flotilla_store_testkit::fixed_now())
+            .await
+            .unwrap();
         let projects = backend.definitions::<Project>("test");
         let a = InputMeta::builder().name("a".into()).build();
         let b = InputMeta::builder().name("b".into()).build();
@@ -298,7 +302,7 @@ async fn apply_repairs_independent_invalid_edges_incrementally() {
 
 // A designation may arrive before its Project during bootstrap. Inspection
 // preserves it and emits a warning identifying the namespace and missing root.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn inspection_warns_about_undeclared_fleet_project() {
     use std::{
         io::Write,
@@ -330,7 +334,7 @@ async fn inspection_warns_about_undeclared_fleet_project() {
     let target = ResourceBackend::new(InMemoryBackend::default());
     target
         .replica_writer::<FleetDesignation>(NodeId::new("source"), "bootstrap")
-        .replace(&source.using::<FleetDesignation>("bootstrap").list().await.unwrap(), chrono::Utc::now())
+        .replace(&source.using::<FleetDesignation>("bootstrap").list().await.unwrap(), flotilla_store_testkit::fixed_now())
         .await
         .unwrap();
     let captured = Capture(Arc::new(Mutex::new(Vec::new())));
