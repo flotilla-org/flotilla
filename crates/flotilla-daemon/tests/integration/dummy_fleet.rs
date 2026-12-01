@@ -878,18 +878,7 @@ async fn deleting_a_held_ended_convoy_names_what_holds_it() {
 /// A coder's convoy abandoned once its change request is submitted, while the change request is
 /// still open.
 async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
-    use flotilla_resources::promises::{PromiseKind, PromiseState};
-
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let submitted = |status: &ConvoyStatus| {
-        status
-            .promises
-            .values()
-            .flat_map(BTreeMap::values)
-            .flatten()
-            .any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
-    };
-    fleet.wait("the coder's change request submitted", convoy(&name, submitted)).await;
+    let name = with_its_change_request_submitted(fleet).await;
     let abandoned = fleet
         .execute(CommandAction::ConvoyAbandon { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: "end it".into() })
         .await;
@@ -898,11 +887,94 @@ async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
     name
 }
 
+/// A coder's convoy once its change request is submitted.
+async fn with_its_change_request_submitted(fleet: &TestDaemon) -> String {
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    change_request_submitted(fleet, &name).await;
+    name
+}
+
+/// Waits until convoy `name`'s coder has submitted its change request.
+async fn change_request_submitted(fleet: &TestDaemon, name: &str) {
+    use flotilla_resources::promises::{PromiseKind, PromiseState};
+
+    let submitted = |status: &ConvoyStatus| {
+        status
+            .promises
+            .values()
+            .flat_map(BTreeMap::values)
+            .flatten()
+            .any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+    };
+    fleet.wait("the coder's change request submitted", convoy(name, submitted)).await;
+}
+
 /// Waits until convoy `name` has retired.
 async fn retired(fleet: &TestDaemon, name: &str) {
     fleet
         .wait_reached("Retired", "convoy", "Retired", |row| row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name))
         .await;
+}
+
+// A change request that closes while no daemon runs releases its ended convoy, abandoned or
+// failed, once the daemon starts again.
+#[tokio::test(start_paused = true)]
+async fn a_change_request_closed_before_a_restart_releases_its_abandoned_convoy() {
+    released_after_a_restart(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_request_closed_before_a_restart_releases_its_failed_convoy() {
+    released_after_a_restart(true).await;
+}
+
+/// Ends a convoy once its coder submitted its change request, while that is open, then restarts
+/// the daemon once the change request closed while it was down. A failed convoy's reviewer fails
+/// at the start, and a supervisor fails its work.
+async fn released_after_a_restart(failed: bool) {
+    use flotilla_environment::environment::dummy::dummy_draw;
+
+    // The coder's own draw sets the failure rate, so it never fails; the role is one whose
+    // reviewer does.
+    let rate = dummy_draw(0, "crew-failure", "ending/coder/coder");
+    let role = (0..256)
+        .map(|n| format!("ending-{n}"))
+        .find(|role| {
+            dummy_draw(0, "crew-failure", &format!("{role}/coder/reviewer")) < rate
+                && dummy_draw(0, "crew-failure", &format!("{role}/coder/coder")) >= rate
+        })
+        .expect("seeded case");
+    let agent = if failed { format!("fail_rate = {rate}\n") } else { String::new() };
+    let fleet = TestDaemon::builder()
+        .change_request("merge_after_ms = 300000\nclose_rate = 1.0")
+        .agent(&agent)
+        .settings("host_name = \"restart-proof\"\n")
+        .start()
+        .await;
+    let name = if failed {
+        let name = create_through_admission(&fleet, &role, CrewMix::CoderReviewer.workflow_name()).await;
+        change_request_submitted(&fleet, &name).await;
+        fleet.wait("the reviewer's stall", stalled(&name)).await;
+        let fail = CommandAction::CrewSupervise {
+            namespace: Some(NAMESPACE.into()),
+            convoy: name.clone(),
+            vessel: "coder".into(),
+            role: "reviewer".into(),
+            operation: CrewSupervisionAction::Fail,
+            message: "Supervisor decision.".into(),
+            actor_crew_id: None,
+        };
+        assert_eq!(fleet.execute(fail).await, CommandValue::Ok);
+        fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+        name
+    } else {
+        abandoned_with_its_change_request_open(&fleet).await
+    };
+    let stopped = fleet.stop().await;
+    // The forge closes the change request while the daemon is down.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let fleet = stopped.start().await;
+    retired(&fleet, &name).await;
 }
 
 // An operator's retraction of an ended convoy's submitted promise is the operator's verdict on its

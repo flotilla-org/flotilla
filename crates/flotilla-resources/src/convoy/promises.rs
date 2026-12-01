@@ -696,7 +696,7 @@ pub fn due_observations(
         for (role, promises) in crew {
             for promise in promises {
                 let operation = ledger_submission(promise, convoy, role, artifacts, now)
-                    .or_else(|| observed_verdict(promise, role, change_requests, artifacts, forges, now, stale_after));
+                    .or_else(|| observed_verdict(promise, role, change_requests, artifacts, forges, now, Some(stale_after)));
                 if let Some(operation) = operation {
                     seats.insert((vessel.as_str(), role.as_str()));
                     due.push(patch(vessel, role, operation));
@@ -753,14 +753,15 @@ pub fn ended_submissions(status: &ConvoyStatus, forges: &[crate::ForgeSpec]) -> 
 }
 
 /// An ended convoy's next resolution by the world (#3108 ruling 1): a Submitted pr promise whose
-/// change request merged is kept, and one whose change request closed is rejected, the convoy
-/// staying ended. Nothing else is observed of an ended convoy.
+/// change request is recorded merged is kept, and one recorded closed is rejected, the convoy
+/// staying ended. The record is taken however old it is: an ended convoy that holds no checkout
+/// keeps nothing observing its change request fresh, and its close may predate the pass that
+/// reads it. Nothing else is observed of an ended convoy.
 pub fn next_ended_observation(
     status: &ConvoyStatus,
     change_requests: &BTreeMap<String, crate::ResourceObject<crate::ChangeRequest>>,
     forges: &[crate::ForgeSpec],
     now: DateTime<Utc>,
-    stale_after: std::time::Duration,
 ) -> Option<super::ConvoyStatusPatch> {
     if !status.phase.is_terminal() {
         return None;
@@ -769,7 +770,7 @@ pub fn next_ended_observation(
     status.promises.iter().find_map(|(vessel, crew)| {
         crew.iter().find_map(|(role, promises)| {
             promises.iter().filter(|promise| promise.kind == PromiseKind::Pr).find_map(|promise| {
-                let operation = observed_verdict(promise, role, change_requests, &artifacts, forges, now, stale_after)?;
+                let operation = observed_verdict(promise, role, change_requests, &artifacts, forges, now, None)?;
                 Some(super::ConvoyStatusPatch::ObservePromise { vessel: vessel.clone(), role: role.clone(), operation })
             })
         })
@@ -842,7 +843,8 @@ fn observed_verdict(
     artifacts: &BTreeMap<String, crate::ResourceObject<crate::Artifact>>,
     forges: &[crate::ForgeSpec],
     now: DateTime<Utc>,
-    stale_after: std::time::Duration,
+    // How old a change request's observation may be; none takes the record as it is.
+    stale_after: Option<std::time::Duration>,
 ) -> Option<PromiseOperation> {
     if promise.state != PromiseState::Submitted {
         return None;
@@ -875,7 +877,9 @@ fn observed_verdict(
             };
             let record = change_requests.get(&name)?.status.as_ref()?;
             let observation = &record.state;
-            if now.signed_duration_since(observation.observed_at).to_std().is_ok_and(|age| age > stale_after) {
+            if stale_after
+                .is_some_and(|stale_after| now.signed_duration_since(observation.observed_at).to_std().is_ok_and(|age| age > stale_after))
+            {
                 return None;
             }
             match observation.value {
@@ -1455,10 +1459,11 @@ mod tests {
         assert!(!effect_present(&retracted, "work", "coder", &submission));
     }
 
-    // ADR 0061: stale forge evidence neither keeps nor rejects a submission;
-    // refreshing the same resource is sufficient to produce the next verdict.
+    // ADR 0061: stale forge evidence neither keeps nor rejects an open convoy's
+    // submission; refreshing the same resource is sufficient to produce the next
+    // verdict. An ended convoy takes the recorded merge or close however old it is.
     #[hegel::test]
-    fn stale_observation_has_no_verdict(tc: hegel::TestCase) {
+    fn stale_observation_has_no_verdict_until_the_convoy_ended(tc: hegel::TestCase) {
         let state = if tc.draw(hegel::generators::booleans()) {
             crate::ObservedChangeRequestState::Merged
         } else {
@@ -1510,9 +1515,12 @@ mod tests {
             &BTreeMap::new(),
             &[],
             now,
-            std::time::Duration::from_secs(180)
+            Some(std::time::Duration::from_secs(180))
         )
         .is_none());
+        let ended = ConvoyStatus { phase: crate::ConvoyPhase::Abandoned, ..status.clone() };
+        let recorded = BTreeMap::from([(name.clone(), record.clone())]);
+        assert!(next_ended_observation(&ended, &recorded, &[], now).is_some(), "an ended convoy reads the record as recorded");
         record.status.as_mut().unwrap().state.observed_at = now;
         assert!(observed_verdict(
             promise,
@@ -1521,7 +1529,7 @@ mod tests {
             &BTreeMap::new(),
             &[],
             now,
-            std::time::Duration::from_secs(180)
+            Some(std::time::Duration::from_secs(180))
         )
         .is_some());
     }

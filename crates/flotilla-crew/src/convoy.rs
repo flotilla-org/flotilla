@@ -384,7 +384,8 @@ impl ConvoyReconciler {
 
     /// An ended convoy's submitted PRs still resolve by the world (#3108 ruling 1): the change
     /// requests its Submitted pr promises name are noted, so their changes wake it, and read, and
-    /// one merge or close a pass is the engine's edge. Nothing else of an ended convoy is read.
+    /// one recorded merge or close a pass is the engine's edge, however long ago it was recorded.
+    /// Nothing else of an ended convoy is read.
     async fn resolve_ended_submissions(
         &self,
         engine: &dyn EngineConvoys,
@@ -402,16 +403,8 @@ impl ConvoyReconciler {
             return Ok(());
         }
         let change_requests = self.read_change_requests(names, &forges).await?;
-        // Evidence is aged against a clock read after it is read, as an open pass ages it.
-        let now = self.clock.now();
         if let Some(ConvoyStatusPatch::ObservePromise { vessel, role, operation }) =
-            flotilla_resources::convoy::promises::next_ended_observation(
-                status,
-                &change_requests,
-                &forges,
-                now,
-                self.change_request_stale_after,
-            )
+            flotilla_resources::convoy::promises::next_ended_observation(status, &change_requests, &forges, self.clock.now())
         {
             if let Err(error) = engine.promise(obj, &vessel, &role, &operation, Actor::Observer).await {
                 tracing::info!(convoy = %obj.metadata.name, %vessel, %role, %error, "the engine refused an ended convoy's observed promise edge");
