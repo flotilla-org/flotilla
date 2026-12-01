@@ -19,6 +19,10 @@ pub fn binary_presence_detector(binary: &'static str) -> impl HostDetector {
 struct BinaryPresenceDetector(&'static str);
 #[async_trait::async_trait]
 impl HostDetector for BinaryPresenceDetector {
+    fn describe(&self) -> String {
+        format!("binary {}", self.0)
+    }
+
     async fn detect(
         &self,
         runner: &dyn flotilla_provider_runtime::CommandRunner,

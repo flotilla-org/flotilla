@@ -748,3 +748,61 @@ async fn from_local_state_uses_supplied_runner_and_bag() {
     assert!(Arc::ptr_eq(&manager.environment_runner(&env_id).expect("runner"), &runner));
     assert_eq!(manager.environment_bag(&env_id).expect("bag").find_env_var("SEEDED"), Some("true"));
 }
+
+/// Answers nothing for the first `stalls` runs of any command, then delegates.
+struct StallingRunner {
+    inner: DiscoveryMockRunner,
+    stalls: std::sync::atomic::AtomicUsize,
+}
+
+impl StallingRunner {
+    fn new(inner: DiscoveryMockRunner, stalls: usize) -> Self {
+        Self { inner, stalls: std::sync::atomic::AtomicUsize::new(stalls) }
+    }
+}
+
+#[async_trait]
+impl CommandRunner for StallingRunner {
+    async fn run(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &std::path::Path,
+        label: &flotilla_provider_runtime::ChannelLabel,
+    ) -> Result<String, String> {
+        if self.stalls.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+            std::future::pending::<()>().await;
+        }
+        self.inner.run(cmd, args, cwd, label).await
+    }
+
+    async fn run_output(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &std::path::Path,
+        label: &flotilla_provider_runtime::ChannelLabel,
+    ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+        self.inner.run_output(cmd, args, cwd, label).await
+    }
+
+    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+        self.inner.exists(cmd, args).await
+    }
+}
+
+// A probe that cannot finish leaves its binary unknown, not absent: startup
+// detection keeps asking until the runner answers.
+#[tokio::test(start_paused = true)]
+async fn local_detection_learns_a_binary_whose_probe_first_timed_out() {
+    use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector};
+
+    let mut discovery = fake_discovery(false);
+    discovery.host_detectors = Arc::new(vec![Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version))]);
+    let runner = DiscoveryMockRunner::builder().on_run("gh", &["--version"], Ok("gh version 2.49.0".into())).build();
+    discovery.runner = Arc::new(StallingRunner::new(runner, 2));
+
+    let manager = EnvironmentManager::new_local(&discovery, test_local_environment_id(), test_local_host_id()).await;
+
+    assert!(manager.local_environment_bag().find_binary("gh").is_some());
+}

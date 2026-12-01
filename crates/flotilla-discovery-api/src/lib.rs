@@ -175,6 +175,11 @@ impl ProviderDescriptor {
 
 #[async_trait]
 pub trait HostDetector: Send + Sync {
+    /// Names the probe in diagnostics, such as the command it runs.
+    fn describe(&self) -> String {
+        std::any::type_name::<Self>().to_string()
+    }
+
     async fn detect(&self, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Vec<EnvironmentAssertion>;
 }
 
