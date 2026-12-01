@@ -792,17 +792,23 @@ impl CommandRunner for StallingRunner {
 }
 
 // A probe that cannot finish leaves its binary unknown, not absent: startup
-// detection keeps asking until the runner answers.
+// does not wait for it, and the fact arrives once the runner answers.
 #[tokio::test(start_paused = true)]
 async fn local_detection_learns_a_binary_whose_probe_first_timed_out() {
-    use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector};
+    use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
 
     let mut discovery = fake_discovery(false);
-    discovery.host_detectors = Arc::new(vec![Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version))]);
+    discovery.host_detectors = Arc::new(vec![
+        Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)),
+        Box::new(EnvVarDetector::new("HOME")),
+    ]);
     let runner = DiscoveryMockRunner::builder().on_run("gh", &["--version"], Ok("gh version 2.49.0".into())).build();
     discovery.runner = Arc::new(StallingRunner::new(runner, 2));
 
     let manager = EnvironmentManager::new_local(&discovery, test_local_environment_id(), test_local_host_id()).await;
+    assert!(manager.local_environment_bag().find_binary("gh").is_none());
+
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
 
     assert!(manager.local_environment_bag().find_binary("gh").is_some());
 }
