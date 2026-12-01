@@ -441,20 +441,20 @@ pub async fn detect_until_answered(
     }
 }
 
-/// The bag from the detectors that answered, and the detectors that did not.
-pub async fn run_host_detectors_once<'a>(
-    detectors: &'a [Box<dyn HostDetector>],
+/// The bag from the detectors that answered, and the indices of those that did not.
+pub async fn run_host_detectors_once(
+    detectors: &[Box<dyn HostDetector>],
     runner: &dyn CommandRunner,
     env: &dyn EnvVars,
-) -> (EnvironmentBag, Vec<&'a dyn HostDetector>) {
+) -> (EnvironmentBag, Vec<usize>) {
     // Concurrent, so one stalled probe never delays another's answer.
     let results = futures::future::join_all(detectors.iter().map(|detector| detect_once(detector.as_ref(), runner, env))).await;
     let mut bag = EnvironmentBag::new();
     let mut unanswered = Vec::new();
-    for (detector, result) in detectors.iter().zip(results) {
+    for (index, result) in results.into_iter().enumerate() {
         match result {
             Some(assertions) => bag = bag.extend(assertions),
-            None => unanswered.push(detector.as_ref()),
+            None => unanswered.push(index),
         }
     }
     (bag, unanswered)

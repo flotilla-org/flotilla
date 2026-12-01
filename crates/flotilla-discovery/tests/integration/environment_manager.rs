@@ -812,3 +812,36 @@ async fn local_detection_learns_a_binary_whose_probe_first_timed_out() {
 
     assert!(manager.local_environment_bag().find_binary("gh").is_some());
 }
+
+struct Quick;
+struct Slow;
+static SLOW_ANSWERED_ONCE: AtomicBool = AtomicBool::new(false);
+
+#[async_trait]
+impl flotilla_discovery_api::HostDetector for Quick {
+    async fn detect(&self, _: &dyn CommandRunner, _: &dyn flotilla_provider_runtime::EnvVars) -> Vec<EnvironmentAssertion> {
+        vec![EnvironmentAssertion::env_var("QUICK", "1")]
+    }
+}
+
+#[async_trait]
+impl flotilla_discovery_api::HostDetector for Slow {
+    async fn detect(&self, _: &dyn CommandRunner, _: &dyn flotilla_provider_runtime::EnvVars) -> Vec<EnvironmentAssertion> {
+        if !SLOW_ANSWERED_ONCE.swap(true, Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        vec![EnvironmentAssertion::env_var("SLOW", "1")]
+    }
+}
+
+// Zero-sized detectors share an address; the one that timed out is the one retried.
+#[tokio::test(start_paused = true)]
+async fn late_facts_come_from_the_detector_that_timed_out() {
+    let mut discovery = fake_discovery(false);
+    discovery.host_detectors = Arc::new(vec![Box::new(Quick), Box::new(Slow)]);
+
+    let manager = EnvironmentManager::new_local(&discovery, test_local_environment_id(), test_local_host_id()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+
+    assert_eq!(manager.local_environment_bag().find_env_var("SLOW"), Some("1"));
+}

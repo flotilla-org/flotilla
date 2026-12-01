@@ -83,6 +83,18 @@ pub struct EnvironmentManager {
     host_detectors: Arc<Vec<Box<dyn HostDetector>>>,
 }
 
+/// Merge late-detected facts into a direct environment's bag under one lock hold.
+fn extend_direct_environment_bag(
+    managed: &Mutex<HashMap<EnvironmentId, ManagedEnvironmentKind>>,
+    env_id: &EnvironmentId,
+    assertions: Vec<flotilla_discovery_api::EnvironmentAssertion>,
+) {
+    if let Some(ManagedEnvironmentKind::Direct(state)) = managed.lock().expect("environment manager lock poisoned").get_mut(env_id) {
+        state.env_bag = std::mem::take(&mut state.env_bag).extend(assertions);
+        state.display_name = EnvironmentManager::display_name_for_bag(&state.env_bag);
+    }
+}
+
 impl EnvironmentManager {
     pub async fn new_local(discovery: &DiscoveryRuntime, local_environment_id: EnvironmentId, local_host_id: HostId) -> Self {
         let (env_bag, unanswered) = run_host_detectors_once(&discovery.host_detectors, &*discovery.runner, &*discovery.env).await;
@@ -93,13 +105,7 @@ impl EnvironmentManager {
             env_bag,
             Arc::clone(&discovery.host_detectors),
         );
-        if !unanswered.is_empty() {
-            let pending: Vec<usize> = unanswered
-                .iter()
-                .filter_map(|late| discovery.host_detectors.iter().position(|detector| std::ptr::addr_eq(detector.as_ref(), *late)))
-                .collect();
-            manager.learn_late_local_facts(discovery, pending);
-        }
+        manager.learn_late_local_facts(discovery, unanswered);
         manager
     }
 
@@ -114,12 +120,7 @@ impl EnvironmentManager {
             let local = self.local_environment_id.clone();
             tokio::spawn(async move {
                 let assertions = detect_until_answered(detectors[index].as_ref(), &*runner, &*env).await;
-                if let Some(ManagedEnvironmentKind::Direct(state)) =
-                    managed.lock().expect("environment manager lock poisoned").get_mut(&local)
-                {
-                    state.env_bag = std::mem::take(&mut state.env_bag).extend(assertions);
-                    state.display_name = Self::display_name_for_bag(&state.env_bag);
-                }
+                extend_direct_environment_bag(&managed, &local, assertions);
             });
         }
     }
