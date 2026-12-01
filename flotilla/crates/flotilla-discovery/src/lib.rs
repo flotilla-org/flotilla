@@ -411,20 +411,67 @@ async fn probe_factory<T: ?Sized + Send + Sync + 'static>(
         .map_err(|_| vec![UnmetRequirement::MissingConfig(format!("{} discovery probe timed out", factory.descriptor().implementation))])?
 }
 
+/// Delay before re-running a detector whose probe timed out; doubles per attempt up to the cap.
+const DETECTOR_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(1);
+const DETECTOR_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One bounded run of a probe; `None` means it did not answer in time, which leaves its facts unknown rather than absent.
+async fn detect_once(detector: &dyn HostDetector, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Option<Vec<EnvironmentAssertion>> {
+    let timeout = flotilla_provider_runtime::probe::PROBE_TIMEOUT;
+    let answered = tokio::time::timeout(timeout, detector.detect(runner, env)).await.ok();
+    if answered.is_none() {
+        tracing::warn!(detector = %detector.describe(), ?timeout, "discovery detector timed out; its facts are unknown until it answers");
+    }
+    answered
+}
+
+/// Keep asking a probe that has not answered, with backoff, until it does.
+pub async fn detect_until_answered(
+    detector: &dyn HostDetector,
+    runner: &dyn CommandRunner,
+    env: &dyn EnvVars,
+) -> Vec<EnvironmentAssertion> {
+    let mut delay = DETECTOR_RETRY_INITIAL;
+    loop {
+        if let Some(assertions) = detect_once(detector, runner, env).await {
+            return assertions;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(DETECTOR_RETRY_CAP);
+    }
+}
+
+/// The bag from the detectors that answered, and the indices of those that did not.
+pub async fn run_host_detectors_once(
+    detectors: &[Box<dyn HostDetector>],
+    runner: &dyn CommandRunner,
+    env: &dyn EnvVars,
+) -> (EnvironmentBag, Vec<usize>) {
+    // Concurrent, so one stalled probe never delays another's answer.
+    let results = futures::future::join_all(detectors.iter().map(|detector| detect_once(detector.as_ref(), runner, env))).await;
+    let mut bag = EnvironmentBag::new();
+    let mut unanswered = Vec::new();
+    for (index, result) in results.into_iter().enumerate() {
+        match result {
+            Some(assertions) => bag = bag.extend(assertions),
+            None => unanswered.push(index),
+        }
+    }
+    (bag, unanswered)
+}
+
+/// Repository detection reruns with every refresh, so a timed-out probe is skipped until the next one.
 async fn bounded_detection<T>(future: impl std::future::Future<Output = Vec<T>>) -> Vec<T> {
     match tokio::time::timeout(flotilla_provider_runtime::probe::PROBE_TIMEOUT, future).await {
         Ok(assertions) => assertions,
         Err(_) => {
-            tracing::warn!("discovery detector timed out; skipping probe");
+            tracing::warn!("discovery repository detector timed out; skipping probe");
             Vec::new()
         }
     }
 }
 
 pub mod status;
-
-#[cfg(test)]
-mod testing;
 
 #[cfg(test)]
 mod timeout_tests {
@@ -453,10 +500,12 @@ mod timeout_tests {
     }
 }
 
+#[cfg(test)]
+mod testing;
+
+/// Detect what answers within the probe deadline; a probe that does not answer contributes nothing.
 pub async fn run_host_detectors(detectors: &[Box<dyn HostDetector>], runner: &dyn CommandRunner, env: &dyn EnvVars) -> EnvironmentBag {
-    stream::iter(detectors)
-        .fold(EnvironmentBag::new(), |bag, det| async move { bag.extend(bounded_detection(det.detect(runner, env)).await) })
-        .await
+    run_host_detectors_once(detectors, runner, env).await.0
 }
 
 /// Build a provisioned environment's host bag from its complete environment,
