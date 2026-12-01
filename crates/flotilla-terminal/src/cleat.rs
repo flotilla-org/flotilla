@@ -99,9 +99,6 @@ pub struct CleatTerminalPool {
     environment: ControlledTerminalEnvironment,
     endpoint_cache: tokio::sync::Mutex<Option<EndpointCache>>,
     last_recording_prune: tokio::sync::Mutex<Instant>,
-    legacy: legacy_names::LegacyNames,
-    /// Set by this pool's first cleat listing, from which `legacy` learns the old ids.
-    legacy_learned: tokio::sync::OnceCell<()>,
 }
 
 struct EndpointCache {
@@ -119,35 +116,7 @@ impl CleatTerminalPool {
             environment,
             endpoint_cache: tokio::sync::Mutex::new(None),
             last_recording_prune: tokio::sync::Mutex::new(Instant::now()),
-            legacy: legacy_names::LegacyNames::default(),
-            legacy_learned: tokio::sync::OnceCell::new(),
         }
-    }
-
-    /// The id cleat holds `name` under (`legacy_names`). Before this pool's first listing, one
-    /// listing teaches it the old ids, so an operation that reaches a crew first finds it.
-    async fn cleat_id<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
-        if legacy_names::could_be_encoded(name) {
-            let learned = self
-                .legacy_learned
-                .get_or_try_init(|| async {
-                    let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
-                    self.named(Self::parse_list_output(&output)?);
-                    Ok::<(), String>(())
-                })
-                .await;
-            if let Err(error) = learned {
-                tracing::debug!(session = %name, %error, "cleat listing failed; naming the session as it is");
-            }
-        }
-        self.legacy.cleat_id(name)
-    }
-
-    /// One cleat listing, each session with the name flotilla knows it by.
-    fn named(&self, sessions: Vec<SessionInfo>) -> Vec<(String, SessionInfo)> {
-        let names = self.legacy.names_listed(sessions.iter().map(|session| session.id.as_str()));
-        let _ = self.legacy_learned.set(());
-        names.into_iter().zip(sessions).collect()
     }
 
     /// The physical daemon hosting `session_id`.
@@ -166,8 +135,9 @@ impl CleatTerminalPool {
         for daemon in daemons.into_iter().filter(|daemon| daemon.alive && Path::new(&daemon.runtime_root).is_absolute()) {
             let args = ["--runtime-root", daemon.runtime_root.as_str(), "--server", daemon.name.as_str(), "list", "--json"];
             let output = run!(self.runner, &self.binary, &args, Path::new("/"))?;
-            let sessions = self.named(Self::parse_list_output(&output)?);
-            for (name, session) in sessions {
+            let sessions = Self::parse_list_output(&output)?;
+            for session in sessions {
+                let name = session.id.clone();
                 let endpoint =
                     CleatEndpoint { runtime_root: daemon.runtime_root.clone(), daemon: daemon.name.clone(), session: session.id };
                 // A duplicate session id is ambiguous even if more daemons
@@ -189,8 +159,7 @@ impl CleatTerminalPool {
         if let Some(key) = key {
             args.extend(["--key", key]);
         }
-        let session = self.cleat_id(session_name).await;
-        args.extend(["--", &session, text]);
+        args.extend(["--", session_name, text]);
         let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
         // Inspect the raw process result. Runner/spawn errors must never be
         // mistaken for a daemon's explicit pre-write rejection, even if their
@@ -276,7 +245,7 @@ impl CleatTerminalPool {
         }
         // A session name is any text (`work#52`, `project:p/role:r`): quote it for the shell.
         // Attach follows a liveness listing, from which the pool has learned any legacy id.
-        args.push(Arg::Quoted(self.legacy.cleat_id(session_name).into_owned()));
+        args.push(Arg::Quoted(session_name.to_string()));
         args
     }
 
@@ -365,11 +334,10 @@ impl TerminalPool for CleatTerminalPool {
         }
         // The session may have recordings in more than one dead generation.
         for (_, sessions) in Self::dead_recording_daemons(self.runner.as_ref(), &self.binary).await? {
-            let directories = self
-                .named(sessions)
+            let directories = sessions
                 .into_iter()
-                .filter(|(name, _)| name == session_id)
-                .filter_map(|(_, session)| retained_directory(&session).map(str::to_owned))
+                .filter(|session| session.id == session_id)
+                .filter_map(|session| retained_directory(&session).map(str::to_owned))
                 .collect::<Vec<_>>();
             if directories.is_empty() {
                 continue;
@@ -382,8 +350,8 @@ impl TerminalPool for CleatTerminalPool {
     }
     async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
         let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
-        let sessions = self.named(Self::parse_list_output(&output)?);
-        Ok(match sessions.into_iter().find(|(name, _)| name == session_id).map(|(_, session)| session) {
+        let sessions = Self::parse_list_output(&output)?;
+        Ok(match sessions.into_iter().find(|session| session.id == session_id) {
             Some(SessionInfo { error: Some(reason), .. }) => TerminalSessionLiveness::Lost(reason),
             Some(_) => TerminalSessionLiveness::Running,
             None => TerminalSessionLiveness::Absent,
@@ -400,17 +368,17 @@ impl TerminalPool for CleatTerminalPool {
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
         self.prune_recordings_if_due().await;
         let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
-        let sessions = self.named(Self::parse_list_output(&output)?);
+        let sessions = Self::parse_list_output(&output)?;
         Ok(sessions
             .into_iter()
-            .filter(|(_, session)| session.error.is_none())
-            .map(|(name, session)| {
+            .filter(|session| session.error.is_none())
+            .map(|session| {
                 let status = match session.status {
                     SessionStatus::Attached => flotilla_protocol::TerminalStatus::Running,
                     SessionStatus::Detached => flotilla_protocol::TerminalStatus::Disconnected,
                 };
                 TerminalSession {
-                    session_name: name,
+                    session_name: session.id,
                     status,
                     command: session_command(session.cmd, session.argv),
                     working_directory: session.cwd.map(ExecutionEnvironmentPath::new),
@@ -485,12 +453,11 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
-        run!(self.runner, &self.binary, &["kill", &self.cleat_id(session_name).await], Path::new("/"))?;
+        run!(self.runner, &self.binary, &["kill", session_name], Path::new("/"))?;
         Ok(())
     }
 
     async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        let session = &*self.cleat_id(session).await;
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         if inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
@@ -503,7 +470,6 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {
-        let session = &*self.cleat_id(session).await;
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         // No controller history also means quiet. Cleat rechecks this predicate
@@ -525,8 +491,7 @@ impl TerminalPool for CleatTerminalPool {
     async fn clear_draft(&self, session: &str, draft: &str) -> Result<bool, String> {
         // Bind the value to its option so a draft such as --help stays text.
         let draft = format!("--draft={draft}");
-        let session = self.cleat_id(session).await;
-        let args = ["clear-composer", &session, &draft, "--controller-idle", "2m"];
+        let args = ["clear-composer", session, &draft, "--controller-idle", "2m"];
         let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
         let output = self.runner.run_output(&self.binary, &args, Path::new("/"), &label).await?;
         if output.success() {
@@ -539,7 +504,7 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
-        run!(self.runner, &self.binary, &["capture", &self.cleat_id(session_name).await], Path::new("/")).map(Some)
+        run!(self.runner, &self.binary, &["capture", session_name], Path::new("/")).map(Some)
     }
 
     async fn deliver(&self, session_name: &str, text: &str) -> Result<(), String> {
@@ -556,24 +521,18 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn operator_deliver(&self, session_name: &str, text: &str) -> Result<(), String> {
-        run!(self.runner, &self.binary, &["send", "--submit", "--", &self.cleat_id(session_name).await, text], Path::new("/"))?;
+        run!(self.runner, &self.binary, &["send", "--submit", "--", session_name, text], Path::new("/"))?;
         Ok(())
     }
 
     async fn type_without_submit(&self, session_name: &str, text: &str) -> Result<(), String> {
         // Cleat paste-encodes the text and sends no Enter; the controller fence keeps it off a
         // person's input.
-        run!(
-            self.runner,
-            &self.binary,
-            &["send", "--paste", "--controller-idle", "2s", "--", &self.cleat_id(session_name).await, text],
-            Path::new("/")
-        )?;
+        run!(self.runner, &self.binary, &["send", "--paste", "--controller-idle", "2s", "--", session_name, text], Path::new("/"))?;
         Ok(())
     }
 }
 
-mod legacy_names;
 pub mod turnover;
 
 #[cfg(test)]
@@ -649,17 +608,17 @@ mod tests {
     }
 
     // A recovered session's recordings are kept by the directory cleat lists under its name, in
-    // every dead generation; a crew launched before #4374 is listed under its old encoded id.
+    // every dead generation.
     #[tokio::test]
     async fn retain_marks_the_directory_a_dead_generation_lists_under_the_session_name() {
         let runner =
             Arc::new(MockRunner::new(vec![Ok(DEAD_AND_LIVE_GENERATIONS.into()), Ok(RETAINED_IN_WORK_2.into()), Ok(String::new())]));
         let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
-        pool.retain_recovered_recording("work#52").await.expect("retain");
+        pool.retain_recovered_recording("crew#1").await.expect("retain");
         let calls = logical_calls(&runner);
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert_eq!(calls[2].0, "sh");
-        assert_eq!(calls[2].1[3..], ["/state/cleat/work@2/sessions/work.2352"]);
+        assert_eq!(calls[2].1[3..], ["/state/cleat/work@2/sessions/~crew%231"]);
     }
 
     #[test]
