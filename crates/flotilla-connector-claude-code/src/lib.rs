@@ -37,7 +37,7 @@ impl Launcher for ClaudeCode {
             args.extend(["--permission-mode".to_owned(), "bypassPermissions".to_owned()]);
         }
         args.extend(request.args.iter().cloned());
-        Ok(LaunchPlan { program: SDK_FEEDER.to_owned(), args, env: request.env.clone() })
+        Ok(LaunchPlan { program: SDK_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(request.session.clone()) })
     }
 }
 

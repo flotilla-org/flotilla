@@ -1,6 +1,7 @@
 use flotilla_cloud_agent::detectors::{self as cloud_agent, claude, codex, cursor};
 use flotilla_discovery_api::host_environment_keys;
 use flotilla_discovery_api::{HostDetector, RepoDetector};
+use flotilla_protocol::agent_choice::FEARNOUGHT_PROGRAMS;
 
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
 
@@ -27,6 +28,7 @@ pub fn default_host_detectors() -> Vec<Box<dyn HostDetector>> {
         Box::new(EnvVarDetector::new("COLORTERM")),
     ];
     detectors.extend(host_environment_keys().iter().map(|&key| Box::new(EnvVarDetector::new(key)) as Box<dyn HostDetector>));
+    detectors.extend(FEARNOUGHT_PROGRAMS.map(|program| Box::new(cloud_agent::binary_presence_detector(program)) as Box<dyn HostDetector>));
     detectors
 }
 

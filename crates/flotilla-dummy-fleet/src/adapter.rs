@@ -15,7 +15,7 @@ use flotilla_resources::TerminalBrief;
 use crate::crew::CrewScript;
 
 /// Adapter id that workflow selectors name to run dummy crews.
-pub const DUMMY_AGENT_ADAPTER: &str = "dummy";
+pub use flotilla_connector_dummy::HARNESS as DUMMY_AGENT_ADAPTER;
 /// Launch environment variable carrying the selected crew script.
 pub const DUMMY_SCRIPT_ENV: &str = "FLOTILLA_DUMMY_SCRIPT";
 pub(crate) const SCREEN_WORKING: &str = "working";

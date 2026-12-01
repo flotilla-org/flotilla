@@ -127,6 +127,12 @@ pub trait LifecycleReads: Send + Sync {
         Err("terminal sessions are not served without the engine".into())
     }
 
+    /// The engine's feeder processes: every reader and requester of a crew agent run as a
+    /// Fearnought conversation goes through them. Unavailable where no engine is installed.
+    fn feeders(&self) -> Result<&dyn crate::feeder_records::FeederRecords, String> {
+        Err("feeder processes are not served without the engine".into())
+    }
+
     /// The engine's vessels (#3108): every vessel reader goes through them. Unavailable where no
     /// engine is installed.
     fn vessels(&self) -> Result<&dyn crate::vessel_records::VesselRecords, String> {
@@ -251,6 +257,10 @@ impl LifecycleReads for LateLifecycleReads {
 
     fn terminals(&self) -> Result<&dyn crate::terminal_records::TerminalRecords, String> {
         self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.terminals()
+    }
+
+    fn feeders(&self) -> Result<&dyn crate::feeder_records::FeederRecords, String> {
+        self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.feeders()
     }
 
     fn vessels(&self) -> Result<&dyn crate::vessel_records::VesselRecords, String> {

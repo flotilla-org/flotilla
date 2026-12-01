@@ -30,12 +30,15 @@ use flotilla_state_machines::{
 };
 
 use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Unreleased, Usability};
-use crate::stored::{checkout::CheckoutKind, clone::CloneKind, environment::EnvironmentKind, terminal_session::TerminalSessionKind};
+use crate::stored::{
+    checkout::CheckoutKind, clone::CloneKind, environment::EnvironmentKind, process::ProcessKind, terminal_session::TerminalSessionKind,
+};
 
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
 const CLONE: KindCode = <Resource<Lifecycle<CloneKind>> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
+const PROCESS: KindCode = <Resource<Lifecycle<ProcessKind>> as Kind>::CODE;
 
 /// The Vessel kind's actuator over its planner.
 pub struct VesselActuator {
@@ -59,6 +62,7 @@ fn usability(held: &Held) -> Usability {
         HeldKind::Clone => CLONE,
         HeldKind::Checkout => CHECKOUT,
         HeldKind::Terminal => TERMINAL_SESSION,
+        HeldKind::Feeder => PROCESS,
     };
     Usability { fact: Identity { kind, name: held.launch.clone(), home: held.home.clone() }, usable: held.ready }
 }
@@ -127,7 +131,7 @@ impl Actuator<VesselKind> for VesselActuator {
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, CLONE, CHECKOUT, TERMINAL_SESSION]
+        vec![ENVIRONMENT, CLONE, CHECKOUT, TERMINAL_SESSION, PROCESS]
     }
 
     fn dependencies(&self, _: &VesselSpec) -> Vec<Identity> {

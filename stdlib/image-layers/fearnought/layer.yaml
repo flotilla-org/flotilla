@@ -1,0 +1,27 @@
+# Fearnought (flotilla-org/fearnought): the Agent View server a vessel runs its
+# crews' conversations on, and the Claude Agent SDK and Codex app-server
+# feeders it starts them with. Built from the source archive of the commit
+# flotilla's Cargo.lock holds; the SDK feeder's Node dependencies come from its
+# package-lock.json (npm verifies each package's sha512 integrity).
+name: fearnought
+version: 0.1.0
+tier: agent_runtime
+provides: [tool:fearnought, tool:fearnought@0.1.0]
+requires: [toolchain:node, toolchain:rust]
+pins:
+  fearnought:
+    version: 666ce9eabd4817b65da2be1c3578a2a535fc28a1
+    artifacts:
+      any:
+        url: https://github.com/flotilla-org/fearnought/archive/666ce9eabd4817b65da2be1c3578a2a535fc28a1.tar.gz
+        sha256: 2f919feca51713a308e759e7491d7c94e8b0857de369b4c78c568db46a09b551
+        unpack: tar.gz
+probe: |
+  set -eu
+  test "$(command -v fearnought)" = /opt/flotilla/fearnought/bin/fearnought
+  test "$(command -v fearnought-claude-sdk-feeder)" = /opt/flotilla/fearnought/bin/fearnought-claude-sdk-feeder
+  test "$(command -v fearnought-codex-feeder)" = /opt/flotilla/fearnought/bin/fearnought-codex-feeder
+  test -d /opt/flotilla/fearnought/feeders/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk
+  fearnought --help 2>&1 | grep -q 'fearnought serve --socket PATH'
+context_files: []
+build_secrets: []

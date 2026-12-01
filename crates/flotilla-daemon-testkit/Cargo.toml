@@ -6,6 +6,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# The Fearnought server and its test feeder, built for the tests that run them, and the Tender
+# daemon their publications go to.
+fearnought = { workspace = true }
+tender = { workspace = true }
+tender-types = { workspace = true }
+rigging-process = { workspace = true }
+reqwest = { workspace = true }
 flotilla-config = { path = "../flotilla-config" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-discovery = { path = "../flotilla-discovery" }

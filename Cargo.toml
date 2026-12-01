@@ -16,6 +16,7 @@ members = [
     "crates/flotilla-agent-connector",
     "crates/flotilla-connector-claude-code",
     "crates/flotilla-connector-codex",
+    "crates/flotilla-connector-dummy",
     "crates/flotilla-projections",
     "crates/flotilla-read-surface",
     "crates/flotilla-provisioning",
@@ -120,6 +121,8 @@ rigging-relay-protocol = { git = "https://github.com/flotilla-org/rigging", bran
 # Tender's control API and Binding paths (#4401); the daemon itself only in tests.
 tender-types = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 tender = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+# The Fearnought server and its test feeder, built for the tests that run them.
+fearnought = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
 binnacle-cli = { git = "https://github.com/flotilla-org/binnacle", branch = "main", features = ["described", "clap"] }
 binnacle-core = { git = "https://github.com/flotilla-org/binnacle", branch = "main" }
 binnacle-described = { git = "https://github.com/flotilla-org/binnacle", branch = "main" }
@@ -140,7 +143,7 @@ uuid = "1"
 libc = { version = "0.2", features = ["extra_traits"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 async-trait = "0.1"
 tracing = "0.1.44"

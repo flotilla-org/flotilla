@@ -6,6 +6,7 @@ mod crew_skills;
 mod dummy_fleet;
 mod dummy_fleet_writes;
 mod engine_only;
+mod fearnought;
 mod message_framing;
 mod operator_commands;
 mod overlay_replication;

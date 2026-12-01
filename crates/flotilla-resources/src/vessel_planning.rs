@@ -5,7 +5,7 @@
 //! requests, idempotently at that home, the environment, clones and checkouts the launch holds,
 //! and reports each one's realisation; the launch is realised in its environment once every
 //! holding is realised. Once it is realised, the planner seats its crews: each crew's terminal
-//! session is a holding of the realised launch, whose commits have it planned again. The planner
+//! session or feeder process is a holding of the realised launch, whose commits have it planned again. The planner
 //! writes no vessel edge.
 
 /// The kind of a record a vessel launch holds.
@@ -16,6 +16,8 @@ pub enum HeldKind {
     Checkout,
     /// A crew's terminal session, held once the launch is realised.
     Terminal,
+    /// A crew's feeder process, held once the launch is realised.
+    Feeder,
 }
 
 /// One record a vessel launch holds: a launch of its kind at its home, and whether it is realised.
