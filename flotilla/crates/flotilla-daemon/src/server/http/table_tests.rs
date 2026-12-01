@@ -1430,8 +1430,9 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(agents.row_related(session, &Relation::FacetOf), None);
     let address = agents.row_subject(session).expect("a session's address").to_owned();
     assert_eq!(address, format!("host:home/convoy:{}/role:coder/session:{}", launched.replace('#', "%23"), running.replace('#', "%23")));
-    let attach = agents.row_facets(session).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
-    assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), address]));
+    // A client opens a session by its terminal launch's `Terminal` facet; `flotilla attach` would
+    // take the controller seat as a second view of the same agent (#4552).
+    assert!(agents.schema().unwrap().facets.iter().all(|facet| facet.recipe != "command"), "{:?}", agents.schema());
 }
 
 /// The rows a watch with no namespace sends before it is synced, as JSON text.
@@ -1559,7 +1560,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!((parent.resource(), parent.values.clone()), (Some("convoys"), vec![&text(&launched)]));
     let linked = convoy_rows.row_key(&[text(&launched)]).expect("the link's parent key reaches its convoy's row");
     assert_eq!(linked, convoy);
-    assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "forge:github/repo:org%2Frepo/cr:5");
+    assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "org/repo!5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
     let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
@@ -1574,8 +1575,9 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
 
 // Behaviour (#4524 acceptance): a convoy's linked issues and change requests are subjects under it.
 // The listing names `convoy_subjects` among Convoy's subjects; a convoy linking an issue and a
-// change request has two rows, of kinds issue and change request, each parented by the convoy; an
-// issue two convoys link is one row under each; an unlinked link is not served.
+// change request has two rows, of kinds issue and change request, each parented by the convoy and
+// captioned `org/repo#7` or `org/repo!5`; an issue two convoys link is one row under each; an
+// unlinked link is not served.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     let directory = tempfile::tempdir().unwrap();
@@ -1643,6 +1645,11 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     let mut expected = vec![row(a, "cr", change_request), row(a, "issue", issue), row(b, "issue", issue)];
     expected.sort();
     assert_eq!(rows, expected, "the unlinked issue is absent");
+    // #4552: each is captioned as its forge writes it.
+    let text = |value: &str| Wire::Text(value.into());
+    assert_caption(&links, &[text("home"), text(a), Wire::Int(0)], "org/repo#7");
+    assert_caption(&links, &[text("home"), text(a), Wire::Int(1)], "org/repo!5");
+    assert_caption(&links, &[text("home"), text(b), Wire::Int(0)], "org/repo#7");
 }
 
 // Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table

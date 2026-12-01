@@ -137,12 +137,12 @@ async fn a_lost_environment_withdraws_its_sessions_attach() {
     daemon.wait_query(QueryId::Convoys { scope: None }, |set| vessel_row(set).is_some_and(|vessel| vessel.materialize.is_none())).await;
 }
 
-// A subject row's attach facet renders `flotilla attach {address}`. A session's address attaches
+// `flotilla attach {address}` takes a subject row's address. A session's address attaches
 // to the terminal launch declaring that session, and a convoy's to its crew, as their names do.
 // The dummy fleet's containers offer no terminal route, so each attach reaches its terminal and is
 // refused for that.
 #[tokio::test(start_paused = true)]
-async fn a_subject_rows_rendered_attach_command_attaches() {
+async fn attach_takes_a_subject_rows_address() {
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let session = daemon

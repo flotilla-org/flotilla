@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::Template;
 use flotilla_schema::{
-    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Position, Records, RecordsFull, RecordsOf, State, Stored,
+    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1056,7 +1056,9 @@ impl Machine for Convoy {
         "subjects",
         &[
             Described::Parent { column: "resource.name", table: "convoys", key: "metadata.name" },
-            Described::Role { column: "subject", role: "caption" },
+            // `flotilla-org/flotilla!4546`, not its address.
+            Described::Computed { column: "reference", parts: &[Part::Reference("subject")] },
+            Described::Role { column: "reference", role: "caption" },
             Described::Role { column: "source", role: "badge" },
             Described::Withdrawn { column: "unlinked" },
         ],

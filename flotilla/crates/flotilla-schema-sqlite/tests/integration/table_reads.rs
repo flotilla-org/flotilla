@@ -10,7 +10,7 @@ use hegel::TestCase;
 use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand, Relop};
 
 use crate::fixtures::{
-    origin, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
+    convoy, origin, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
     TerminalSession, Ticket, Vessel,
 };
 
@@ -171,4 +171,59 @@ fn synthetic_tables_read_enum_names(tc: TestCase) {
     enums_read_as_names::<Ticket>(&tc);
     enums_read_as_names::<Referral>(&tc);
     enums_read_as_names::<Dossier>(&tc);
+}
+
+/// A subject's forge reference as a forge writes it, from its parsed address: `owner/repo!N` for
+/// a change request, `owner/repo#N` for an issue, else the address.
+fn forge_reference(address: &flotilla_schema::Address) -> String {
+    use flotilla_address::Kind;
+    match address.segments() {
+        [forge, repo, last] if forge.kind() == Kind::Forge && repo.kind() == Kind::Repo => match last.kind() {
+            Kind::ChangeRequest => format!("{}!{}", repo.value(), last.value()),
+            Kind::Issue => format!("{}#{}", repo.value(), last.value()),
+            _ => address.to_string(),
+        },
+        _ => address.to_string(),
+    }
+}
+
+// Behaviour (#4552): a convoy subject's computed `reference`, its caption, is the subject as its
+// forge writes it: `owner/repo!N` for a change request, `owner/repo#N` for an issue, on any forge;
+// any other address reads as itself.
+#[hegel::test(test_cases = 50)]
+fn a_convoy_subject_is_captioned_by_its_forge_reference(tc: TestCase) {
+    use flotilla_address::{Address, Forge, ForgeKind};
+    use hegel::generators as gs;
+    let part = || gs::text().alphabet("abcXYZ019-._").min_size(1).max_size(6);
+    let forge = if tc.draw(gs::booleans()) { Forge::github() } else { Forge::new("lab", ForgeKind::Forgejo).expect("forge") };
+    let repository = format!("{}/{}", tc.draw(part()), tc.draw(part()));
+    let number = tc.draw(gs::integers::<u64>().min_value(1));
+    let subjects = vec![
+        Address::change_request(&forge, &repository, number).expect("change request"),
+        Address::issue(&forge, &repository, number).expect("issue"),
+        Address::repository(&forge, &repository).expect("repository"),
+        crate::fixtures::address(&tc),
+    ];
+    let mut store = store();
+    let mut write = store.write().expect("write");
+    write.insert("c", &convoy::linking(subjects.clone()), &origin()).expect("insert");
+    write.commit().expect("commit");
+    let (_, rows) = read(&store, "convoy_subjects", None).expect("read");
+    let read: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| match (&row["subject"], &row["reference"]) {
+            (Value::Text(subject), Value::Text(reference)) => (subject.clone(), reference.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expected: Vec<(String, String)> = subjects.iter().map(|subject| (subject.to_string(), forge_reference(subject))).collect();
+    assert_eq!(sorted_pairs(read), sorted_pairs(expected));
+    let normalised = forge.kind().normalise_repository(&repository);
+    assert_eq!(forge_reference(&subjects[0]), format!("{normalised}!{number}"));
+    assert_eq!(forge_reference(&subjects[1]), format!("{normalised}#{number}"));
+}
+
+fn sorted_pairs(mut pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+    pairs.sort();
+    pairs
 }

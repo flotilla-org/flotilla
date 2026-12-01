@@ -198,6 +198,7 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
                         Part::Text(text) => text_literal(text),
                         Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
                         Part::Otherwise { field: from, text } => format!("coalesce({},{})", field(from)?, text_literal(text)),
+                        Part::Reference(from) => reference(&field(from)?),
                         Part::Field { field: from, after, until } => {
                             let value = field(from)?;
                             let mut text = match after.chars().count() {
@@ -224,6 +225,22 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
         }
     }
     Ok(None)
+}
+
+/// The [`Part::Reference`] of the address `value`: its forge reference when it names a change
+/// request or an issue, else the address itself. `r` is the address after its `repo:` segment's
+/// name, `tail` the segment after the repository, which must be the last.
+fn reference(value: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN f AND instr(tail,'/')=0 THEN CASE \
+           WHEN substr(tail,1,3)='cr:' THEN repo||'!'||substr(tail,4) \
+           WHEN substr(tail,1,6)='issue:' THEN repo||'#'||substr(tail,7) \
+           ELSE v END ELSE v END \
+         FROM (SELECT v,f,replace(substr(r,1,instr(r,'/')-1),'%2F','/') AS repo,\
+           CASE WHEN instr(r,'/')>0 THEN substr(r,instr(r,'/')+1) END AS tail \
+         FROM (SELECT v,substr(v,1,6)='forge:' AND instr(v,'/repo:')>0 AS f,substr(v,instr(v,'/repo:')+6) AS r \
+         FROM (SELECT {value} AS v))))"
+    )
 }
 
 /// Every home's last sequence summed: it moves with each entry any home's log adds here.
