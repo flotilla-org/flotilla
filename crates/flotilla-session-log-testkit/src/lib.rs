@@ -77,8 +77,21 @@ pub struct Restore {
     pub recalled: bool,
 }
 
-/// Reads the fixture, or with `REPLAY=record` records it with `record` and writes it.
-pub fn fixture(path: &Path, record: impl FnOnce() -> Fixture) -> Fixture {
+/// Reads the fixture `<harness>-<version>.json` in `dir`, or with `REPLAY=record` records it with
+/// `record` and writes it. A fixture recorded from another harness or version is refused.
+pub fn fixture(dir: &Path, harness: &str, version: &str, record: impl FnOnce() -> Fixture) -> Fixture {
+    let path = &dir.join(format!("{harness}-{version}.json"));
+    let fixture = recorded(path, record);
+    assert_eq!(
+        (fixture.harness.as_str(), fixture.version.as_str()),
+        (harness, version),
+        "{} was recorded from another harness",
+        path.display()
+    );
+    fixture
+}
+
+fn recorded(path: &Path, record: impl FnOnce() -> Fixture) -> Fixture {
     match std::env::var("REPLAY").as_deref() {
         Ok("record") => {
             let fixture = record();
@@ -111,18 +124,10 @@ impl Recorder {
         Self { home: home.into(), steps: Vec::new() }
     }
 
-    pub fn home(&self) -> &Path {
-        &self.home
-    }
-
     pub fn step(&mut self, kind: StepKind, thread: &str, parent: Option<&str>) {
         let before = self.steps.last().map(|step| &step.home);
         let home = snapshot(&self.home, before);
         self.steps.push(Step { kind, thread: thread.to_owned(), parent: parent.map(str::to_owned), home });
-    }
-
-    pub fn steps(&self) -> &[Step] {
-        &self.steps
     }
 
     pub fn finish(self, harness: &str, version: &str, restores: Vec<Restore>) -> Fixture {

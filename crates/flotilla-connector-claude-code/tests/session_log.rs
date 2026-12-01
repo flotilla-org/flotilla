@@ -25,10 +25,7 @@ fn log() -> &'static dyn SessionLog {
 
 fn recorded() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{HARNESS}-{VERSION}.json"));
-        fixture(&path, record)
-    })
+    FIXTURE.get_or_init(|| fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), HARNESS, VERSION, record))
 }
 
 #[test]
