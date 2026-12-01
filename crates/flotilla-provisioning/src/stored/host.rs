@@ -266,6 +266,13 @@ impl Facts {
     }
 }
 
+/// A binary the host's discovery found on its PATH.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+pub struct Binary {
+    pub path: String,
+    pub version: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Stored)]
 #[store(kind = "HostObservation", code = "ob")]
 pub struct HostObservation {
@@ -283,6 +290,9 @@ pub struct HostObservation {
     /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
     /// column to nullable.
     pub codex_central_login: Option<bool>,
+    /// The binaries the host's discovery found, by name; what a peer's tool inventory shows.
+    #[store(child)]
+    pub binaries: BTreeMap<String, Binary>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<String, Condition>,

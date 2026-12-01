@@ -63,7 +63,11 @@ fn observed(time: DateTime<Utc>, free_space: &str) -> HostStatus {
         admission_free_space_floor_bytes: Some(10),
         description: Some(
             serde_json::from_value(json!({
-                "environment_id": "kiwi", "node": {"node_id": "n", "display_name": "kiwi"}, "system": {"arch": "aarch64"}
+                "environment_id": "kiwi", "node": {"node_id": "n", "display_name": "kiwi"}, "system": {"arch": "aarch64"},
+                "inventory": {"binaries": [
+                    {"name": "codex", "detail": [["path", "/usr/local/bin/codex"], ["version", "1.2"]]},
+                    {"name": "git", "detail": [["path", "/usr/bin/git"]]}
+                ]}
             }))
             .expect("summary"),
         ),
@@ -144,7 +148,7 @@ async fn an_observation_is_written_only_when_a_value_changes() {
 // Behaviour (#3824 layer 4d): a Host reads back as the old object. Its heartbeat is when its home
 // was last heard, now for this home, and it is ready while that is fresh and no condition blocks;
 // its capabilities are rebuilt from the observation, an SSH host's markers from its connection;
-// its summary carries the architecture, and its disk figures stand in for the floor flag.
+// its summary carries the architecture and binaries, and its disk figures stand in for the floor flag.
 #[tokio::test(start_paused = true)]
 async fn a_host_reads_back_with_its_judgements() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -158,7 +162,17 @@ async fn a_host_reads_back_with_its_judgements() {
     assert!(status.ready);
     assert!(status.fulfilment_facts["docker-on-kiwi"].observed_at >= before);
     assert_eq!(status.daemon_generation.as_deref(), Some("g7"));
-    assert_eq!(status.description.and_then(|summary| summary.system.arch).as_deref(), Some("arm64"));
+    let description = status.description.expect("description");
+    assert_eq!(description.system.arch.as_deref(), Some("arm64"));
+    assert_eq!(
+        description.inventory.binaries,
+        serde_json::from_value::<Vec<flotilla_protocol::DiscoveryFact>>(json!([
+            {"name": "codex", "detail": [["path", "/usr/local/bin/codex"], ["version", "1.2"]]},
+            {"name": "git", "detail": [["path", "/usr/bin/git"]]}
+        ]))
+        .expect("binaries"),
+        "the binaries a peer reports reach its readers"
+    );
     // The judgement, with no figures invented for it.
     assert_eq!(status.below_free_space_floor, Some(true), "below the floor");
     assert_eq!((status.disk_free_bytes, status.admission_free_space_floor_bytes), (None, None));

@@ -27,7 +27,7 @@ use flotilla_engine_store::{
 use flotilla_protocol::{
     provider::{ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness},
     qualified_path::HostId,
-    EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo,
+    DiscoveryFact, EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo, ToolInventory,
 };
 use flotilla_resources::{
     engine_records::{CommitMark, KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
@@ -217,7 +217,7 @@ fn judged(
             blocks_forge_observation: condition.blocks_forge_observation,
         })
         .collect();
-    // The summary carries only the architecture, which image builds and their placement read.
+    // The summary carries the architecture, which image builds and their placement read, and the binaries a peer's inventory shows.
     let description = observation.architecture.as_ref().map(|arch| HostSummary {
         environment_id: EnvironmentId::host(HostId::new(name)),
         // A daemon names its own Host with its host name, so the display name is the host name
@@ -225,7 +225,19 @@ fn judged(
         host_name: Some(flotilla_protocol::HostName::new(spec.display_name.clone())),
         node: NodeInfo::new(NodeId::new(home), spec.display_name.clone()),
         system: SystemInfo { arch: Some(arch.clone()), ..SystemInfo::default() },
-        inventory: Default::default(),
+        inventory: ToolInventory {
+            binaries: observation
+                .binaries
+                .iter()
+                .map(|(name, binary)| DiscoveryFact {
+                    name: name.clone(),
+                    detail: std::iter::once(("path".to_owned(), binary.path.clone()))
+                        .chain(binary.version.iter().map(|version| ("version".to_owned(), version.clone())))
+                        .collect(),
+                })
+                .collect(),
+            ..ToolInventory::default()
+        },
         providers: Vec::new(),
         environments: Vec::new(),
     });

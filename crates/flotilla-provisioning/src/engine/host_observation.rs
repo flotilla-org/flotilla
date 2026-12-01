@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_protocol::provider::ProviderAdvertisement;
+use flotilla_protocol::{provider::ProviderAdvertisement, DiscoveryFact};
 use flotilla_resources::{
     image_architecture::canonical_image_architecture, CredentialExpiry, HostConnection, HostSpec, HostStatus, LocalImageInventories,
     AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
@@ -12,7 +12,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::Timestamp;
 
-use crate::stored::host::{Condition, Expiry, Facts, HostObservation, Provider, ProviderImages};
+use crate::stored::host::{Binary, Condition, Expiry, Facts, HostObservation, Provider, ProviderImages};
 
 /// The capability keys whose values are not carried: read by nothing, metrics, or carried by the
 /// connection.
@@ -102,6 +102,7 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
             _ => None,
         },
         codex_central_login,
+        binaries: description.map(|summary| binaries(&summary.inventory.binaries)).transpose()?.unwrap_or_default(),
         conditions,
         providers,
         // A previous generation without a baseline compared against its adapters.
@@ -121,4 +122,16 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
         image_digests: images.0.into_iter().map(|(instance, images)| (instance, ProviderImages { images })).collect(),
         facts: status.fulfilment_facts.iter().map(|(kind, facts)| (kind.clone(), Facts::new(facts))).collect(),
     })
+}
+
+fn binaries(facts: &[DiscoveryFact]) -> Result<BTreeMap<String, Binary>, String> {
+    let mut binaries = BTreeMap::new();
+    for fact in facts {
+        let detail = |key: &str| fact.detail.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone());
+        let path = detail("path").ok_or_else(|| format!("binary `{}` has no path", fact.name))?;
+        if binaries.insert(fact.name.clone(), Binary { path, version: detail("version") }).is_some() {
+            return Err(format!("it reports binary `{}` twice", fact.name));
+        }
+    }
+    Ok(binaries)
 }

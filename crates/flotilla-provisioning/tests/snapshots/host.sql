@@ -123,6 +123,14 @@ CREATE TABLE "host_observation" (
   "below_free_space_floor" INTEGER CHECK ("below_free_space_floor" IN (0, 1)),
   "codex_central_login" INTEGER CHECK ("codex_central_login" IN (0, 1))
 ) STRICT;
+CREATE TABLE "host_observation_binaries" (
+  "host_observation" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  "path" TEXT NOT NULL,
+  "version" TEXT,
+  PRIMARY KEY ("host_observation", "key"),
+  FOREIGN KEY ("host_observation") REFERENCES "host_observation" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE TABLE "host_observation_conditions" (
   "host_observation" INTEGER NOT NULL,
   "key" TEXT NOT NULL,
@@ -243,6 +251,12 @@ CREATE VIEW "host_observation_view" AS SELECT
   "host_observation"."below_free_space_floor",
   "host_observation"."codex_central_login"
 FROM "host_observation";
+CREATE VIEW "host_observation_binaries_view" AS SELECT
+  "host_observation_binaries"."host_observation",
+  "host_observation_binaries"."key",
+  "host_observation_binaries"."path",
+  "host_observation_binaries"."version"
+FROM "host_observation_binaries";
 CREATE VIEW "host_observation_conditions_view" AS SELECT
   "host_observation_conditions"."host_observation",
   "host_observation_conditions"."key",
