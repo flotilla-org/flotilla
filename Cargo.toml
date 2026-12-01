@@ -214,6 +214,9 @@ flotilla-test-support = { path = "crates/flotilla-test-support" }
 hegeltest = { workspace = true }
 tempfile = { workspace = true }
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
 [workspace.lints.clippy]
 absolute_paths = "warn"
 

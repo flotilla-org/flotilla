@@ -3,8 +3,10 @@
 // `flatten` of a kind (`Flat`), `intern` on a non-string (`Intern`) and a multi-column map key
 // (`KeyColumn`), plus a shared-column domain mismatch. Other derive refusals are unit tests (`refusals_name_the_closed_list` in
 // `flotilla-schema-derive`). The expected stderr files are reviewed snapshots for the pinned
-// toolchain; `TRYBUILD=overwrite` rewrites them.
+// toolchain; `TRYBUILD=overwrite` rewrites them. Coverage builds remap workspace paths, which makes rustc print
+// different paths and drop source snippets, so the snapshots cannot match there.
 #[test]
+#[cfg_attr(coverage, ignore = "coverage builds remap source paths, changing the diagnostics")]
 fn refused_shapes_fail_to_compile() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/*.rs");
