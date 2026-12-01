@@ -1,0 +1,22 @@
+[package]
+name = "flotilla-session-log-testkit"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+description = "Dev-only session-log fixtures recorded against real harnesses, and the checks each connector's declaration must pass against them"
+
+[dependencies]
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true
+
+# Keep native library features stable across build and test commands.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features-base = { path = "../flotilla-build-features-base" }
+flotilla-build-features-types = { path = "../flotilla-build-features-types" }

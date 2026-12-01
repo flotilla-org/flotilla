@@ -3941,6 +3941,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-session-log-testkit"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "flotilla-state-machines"
 version = "0.1.0"
 dependencies = [
