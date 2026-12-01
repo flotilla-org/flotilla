@@ -1127,6 +1127,7 @@ async fn connector_watch_end_and_error_cancel_siblings_before_snapshot_restart()
                 repo_identity: flotilla_protocol::RepoIdentity { authority: "local".into(), path: "resource".into() },
                 repo: None,
                 result,
+                ran_at: None,
             })
             .expect("finish watch");
         let error = tokio::time::timeout(Duration::from_secs(5), handle)

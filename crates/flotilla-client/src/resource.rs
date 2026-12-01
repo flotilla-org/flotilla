@@ -646,6 +646,7 @@ mod tests {
                         repo_identity: RepoIdentity { authority: "local".to_string(), path: "resource".to_string() },
                         repo: None,
                         result: CommandValue::Ok,
+                        ran_at: None,
                     }),
                 })
                 .await
@@ -758,6 +759,7 @@ mod tests {
                                         value: serde_json::json!({"metadata": {"name": name}}),
                                         replica_origin: None,
                                     })),
+                                    ran_at: None,
                                 }),
                             })
                             .await

@@ -1434,6 +1434,25 @@ impl CommandAction {
 }
 
 impl Command {
+    /// The record a command about a resource is about, for one that runs at that record's home
+    /// wherever it is typed: its verb, kind and name.
+    pub fn about_record(&self) -> Option<RecordCommand> {
+        let about = |verb: &'static str, kind: &str, name: &str| Some(RecordCommand { verb, kind: kind.to_owned(), name: name.to_owned() });
+        match &self.action {
+            CommandAction::ProjectRefresh { name } => about("project refresh", "Project", name),
+            CommandAction::ResourceReconcileNow { kind, name, .. } => about("resource reconcile-now", kind, name),
+            CommandAction::CheckoutRecheck { checkout } => about("checkout recheck", "Checkout", checkout),
+            CommandAction::ResourceApply { document, .. } => match (
+                document.get("kind").and_then(serde_json::Value::as_str),
+                document.pointer("/metadata/name").and_then(serde_json::Value::as_str),
+            ) {
+                (Some(kind), Some(name)) => about("resource apply", kind, name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn description(&self) -> &'static str {
         match &self.action {
             CommandAction::Attach { .. } => "Resolving attach target...",
@@ -1770,6 +1789,37 @@ pub enum CommandValue {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         operational_entries: Vec<String>,
     },
+    /// `command` was sent to `host`, the home of the record it is about, and no answer came
+    /// within `within_secs`: it may still run there.
+    Unanswered {
+        host: String,
+        command: String,
+        within_secs: u64,
+    },
+}
+
+/// A command about a record, run at the record's home: `<verb> <kind> <name>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordCommand {
+    pub verb: &'static str,
+    pub kind: String,
+    pub name: String,
+}
+
+impl RecordCommand {
+    /// The record, as `Project wheelhouse`.
+    pub fn record(&self) -> String {
+        format!("{} {}", self.kind, self.name)
+    }
+
+    /// The command as typed, as `project refresh wheelhouse`: its kind is named unless its verb does.
+    pub fn typed(&self) -> String {
+        if self.verb.starts_with("resource ") {
+            format!("{} {} {}", self.verb, self.kind, self.name)
+        } else {
+            format!("{} {}", self.verb, self.name)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

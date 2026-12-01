@@ -2512,14 +2512,19 @@ async fn definition_mutations_from_another_host_run_at_its_home() {
     let feta = flotilla_provisioning_testkit::other_home_for(&decided, "feta-root");
     feta.definition::<WorkflowTemplate>("stranded-template", &spec).await;
     feta.replicate_to(&decided);
-    for delete in [false, true] {
-        let error = topology
-            .client
-            .execute(template_mutation(namespace, "stranded-template", delete))
-            .await
-            .expect_err("an unreachable home refuses the mutation");
-        assert!(error.starts_with("resource origin feta-root is unreachable"), "{error}");
-    }
+    // An apply runs at its home's front door, which this host cannot reach: refused, naming it.
+    let id = topology.client.execute(template_mutation(namespace, "stranded-template", false)).await.expect("dispatch the edit");
+    let (_, result) = await_command_finished(&mut events, id).await;
+    assert!(
+        matches!(&result, CommandValue::Error { message } if message.starts_with("WorkflowTemplate stranded-template runs at its home feta-root, which is unreachable")),
+        "{result:?}"
+    );
+    let error = topology
+        .client
+        .execute(template_mutation(namespace, "stranded-template", true))
+        .await
+        .expect_err("an unreachable home refuses the delete");
+    assert!(error.starts_with("resource origin feta-root is unreachable"), "{error}");
     assert!(!held_here("stranded-template").await, "the refused edit wrote no copy here");
     let read = leader.resource_reads().keyed::<WorkflowTemplate>().get_read(namespace, "stranded-template").await.expect("kept");
     assert_eq!(read.object.spec, spec, "feta's declaration stands");

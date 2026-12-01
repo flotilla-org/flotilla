@@ -942,6 +942,7 @@ async fn a_failed_forced_completion_is_not_retried() {
         repo_identity: flotilla_protocol::RepoIdentity { authority: "local".into(), path: "".into() },
         repo: None,
         result: CommandValue::Error { message: "convoy home kiwi is unreachable".into() },
+        ran_at: None,
     })
     .expect("failure event");
     let result = run.await.expect("the failure ends the command");
@@ -1221,4 +1222,42 @@ fn host_providers_says_a_peers_inventory_is_held_on_that_host() {
     let output = super::format_host_providers_human(&host_providers(false));
     assert!(output.contains("Held on that host; not shown here"), "{output}");
     assert!(!output.contains("No inventory facts"), "{output}");
+}
+
+fn finished(result: CommandValue, ran_at: Option<flotilla_protocol::RanAt>) -> DaemonEvent {
+    DaemonEvent::CommandFinished {
+        command_id: 1,
+        node_id: NodeId::new("node-1"),
+        repo_identity: flotilla_protocol::RepoIdentity { authority: String::new(), path: String::new() },
+        repo: None,
+        result,
+        ran_at,
+    }
+}
+
+// A finished command says the host it ran at, and, sent to the home of the record it is about,
+// whose home that is.
+#[test]
+fn a_finished_command_says_where_it_ran() {
+    let here = finished(CommandValue::Ok, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None }));
+    assert!(format_event_human(&here).ends_with("\nran at feta"), "{}", format_event_human(&here));
+    let refreshed = CommandValue::ProjectRefreshed {
+        name: "wheelhouse".into(),
+        members: 4,
+        converged: true,
+        changes: vec!["repository rigging".into()],
+        operational_entries: Vec::new(),
+    };
+    let there = finished(refreshed, Some(flotilla_protocol::RanAt { host: "kiwi".into(), home_of: Some("Project wheelhouse".into()) }));
+    assert_eq!(
+        format_event_human(&there),
+        "project refreshed: wheelhouse (4 members, changed: repository rigging)\nran at kiwi, the home of Project wheelhouse"
+    );
+}
+
+// A command sent to a home that did not answer by the deadline says so, and that it may still run.
+#[test]
+fn an_unanswered_command_says_it_was_sent() {
+    let unanswered = CommandValue::Unanswered { host: "kiwi".into(), command: "project refresh wheelhouse".into(), within_secs: 30 };
+    assert_eq!(format_command_result(&unanswered), "sent to kiwi, no answer within 30s: project refresh wheelhouse may still run there");
 }

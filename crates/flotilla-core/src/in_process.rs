@@ -1149,6 +1149,7 @@ impl InProcessDaemon {
         let local_node_id = resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
             .await
             .expect("failed to resolve local node id");
+        event_source.runs_at(local_node_id.clone(), host_name.to_string());
         let discovered_checkouts = DiscoveredCheckouts::default();
         let local_environment_id =
             resolve_or_create_environment_id(&local_environment_state_dir).expect("failed to resolve local direct environment id");
@@ -5314,8 +5315,10 @@ impl InProcessDaemon {
                 return off_frame(|| self.message_origin(namespace, document)).await;
             }
         }
+        let provisioning = self.provisioning_namespace().await;
         let target = match action {
             CommandAction::ConvoyEnsureRoll { namespace, name } => Some((namespace.as_str(), "ConvoyEnsure", name.as_str())),
+            CommandAction::ProjectRefresh { name } => Some((provisioning.as_str(), "Project", name.as_str())),
             CommandAction::ResourceDelete { namespace, kind, name, replica_origin: None }
             | CommandAction::ResourceStatusPatch { namespace, kind, name, .. }
             | CommandAction::ResourceManifestResolve { namespace, kind, name, .. }
@@ -5942,6 +5945,7 @@ impl InProcessDaemon {
                 repo_identity: empty_identity,
                 repo: None,
                 result,
+                ran_at: None,
             });
             return Ok(id);
         }

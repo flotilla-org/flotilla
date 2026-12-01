@@ -405,8 +405,7 @@ impl ProjectService<'_> {
         // Definitions includes merged replicas; using reads only this root's
         // primary record, so a merged Project alone does not establish homing.
         if own_definition(&*self.kinds.projects, &namespace, name).await.map_err(|error| error.to_string())?.is_none() {
-            debug!(project = %name, "skipping project materialization away from its home");
-            return Ok((project.spec.repositories.len(), false, Vec::new(), Vec::new()));
+            return Err(format!("project {name} is not homed here; it is refreshed at its home"));
         }
         let bootstrap_path = match self.repository_index.select_checkout(&RepositoryKey(bootstrap_key.clone())).await? {
             CheckoutSelection::Selected(checkout) => checkout.path,

@@ -1622,6 +1622,7 @@ mod tests {
             repo_identity: flotilla_daemon_api::action_support::empty_repo_identity(),
             repo: None,
             result: CommandValue::Cancelled,
+            ran_at: None,
         }
     }
 

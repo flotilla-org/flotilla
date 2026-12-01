@@ -21,6 +21,13 @@ impl ActionEvents<'_> {
         repo_identity
     }
     pub fn finish(&self, command_id: u64, repo_identity: RepoIdentity, result: CommandValue) {
-        self.sink.emit(DaemonEvent::CommandFinished { command_id, node_id: self.node_id.clone(), repo_identity, repo: None, result });
+        self.sink.emit(DaemonEvent::CommandFinished {
+            command_id,
+            node_id: self.node_id.clone(),
+            repo_identity,
+            repo: None,
+            result,
+            ran_at: None,
+        });
     }
 }

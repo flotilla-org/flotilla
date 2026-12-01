@@ -569,6 +569,15 @@ impl Message {
     }
 }
 
+/// Where a command ran: its host, and, for a command sent to the home of the record it is about,
+/// that record (`Project wheelhouse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanAt {
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_of: Option<String>,
+}
+
 /// Events pushed from daemon to subscribed clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
@@ -611,6 +620,9 @@ pub enum DaemonEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<std::path::PathBuf>,
         result: commands::CommandValue,
+        /// The host the command ran at, when the daemon reporting it knows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ran_at: Option<RanAt>,
     },
     #[serde(rename = "command_step_update")]
     CommandStepUpdate {

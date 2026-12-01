@@ -170,6 +170,9 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         CommandValue::CrewFollowUpDelivered => {
             app.set_status_message(Some(flotilla_protocol::commands::CREW_FOLLOW_UP_INSTRUCTION.to_string()));
         }
+        CommandValue::Unanswered { host, command, within_secs } => {
+            app.set_error_message(format!("sent to {host}, no answer within {within_secs}s: {command} may still run there"));
+        }
         CommandValue::RepoTracked { path, .. } => {
             info!(path = %path.display(), "tracked repo");
         }

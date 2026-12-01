@@ -1509,6 +1509,7 @@ mod command_effect_tests {
                 attach_plan: Some(flotilla_protocol::ResolvedAttachPlan::shell_command("cleat attach vessel")),
                 binding: None,
             },
+            ran_at: None,
         });
     }
 

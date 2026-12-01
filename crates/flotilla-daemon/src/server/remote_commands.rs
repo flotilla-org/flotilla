@@ -10,11 +10,13 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_core::owner_calls::{Called, ANSWER_DEADLINE};
 use flotilla_core::{
     command_target::{RemoteDelivery, TargetError, TargetHost, TargetReason},
     in_process::InProcessDaemon,
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_protocol::{commands::RecordCommand, RanAt};
 use flotilla_protocol::{
     Command, CommandAction, CommandPeerEvent, CommandValue, DaemonEvent, EnvironmentId, NodeId, PeerWireMessage, RepoIdentity,
     RepoSelector, RoutedPeerMessage, Step, StepStatus,
@@ -332,6 +334,45 @@ impl RemoteCommandRouter {
         }
     }
 
+    /// Runs `command`, about record `about` homed at `home`, at that home's front door: wherever
+    /// it was typed, it runs there. A home known unreachable refuses it at once, naming the home,
+    /// and nothing is sent; one that has not answered by the deadline is reported sent and
+    /// unanswered. What ran there is that daemon's telemetry.
+    async fn dispatch_at_home(&self, mut command: Command, about: RecordCommand, home: NodeId) -> Result<u64, String> {
+        let calls = self.daemon.owner_calls()?;
+        let command_id = self.next_remote_command_id.fetch_add(1, Ordering::Relaxed);
+        let local = self.daemon.node_id().clone();
+        let repo_identity = flotilla_daemon_api::action_support::empty_repo_identity();
+        self.daemon.send_event(DaemonEvent::CommandStarted {
+            command_id,
+            node_id: local.clone(),
+            repo_identity: repo_identity.clone(),
+            repo: None,
+            description: command.description().to_owned(),
+        });
+        command.node_id = None;
+        let daemon = Arc::clone(&self.daemon);
+        tokio::spawn(
+            async move {
+                let host = daemon.home_named(home.as_str()).await;
+                let (node_id, result, ran_at) = match calls.call(home.as_str(), command.action, ANSWER_DEADLINE).await {
+                    Called::Answered(value) => (home, *value, Some(RanAt { host, home_of: Some(about.record()) })),
+                    Called::Unreachable(reason) => {
+                        let message =
+                            format!("{} runs at its home {host}, which is unreachable ({reason}); nothing was sent", about.record());
+                        (local, CommandValue::Error { message }, None)
+                    }
+                    Called::Unanswered => {
+                        (local, CommandValue::Unanswered { host, command: about.typed(), within_secs: ANSWER_DEADLINE.as_secs() }, None)
+                    }
+                };
+                daemon.send_event(DaemonEvent::CommandFinished { command_id, node_id, repo_identity, repo: None, result, ran_at });
+            }
+            .in_current_span(),
+        );
+        Ok(command_id)
+    }
+
     pub(super) async fn dispatch_execute_for_caller(
         &self,
         command: Command,
@@ -357,6 +398,9 @@ impl RemoteCommandRouter {
         let caller_label = caller.as_ref().map(ToString::to_string).unwrap_or_else(|| "unattributed".to_string());
         info!(%target_node_id, %local, %caller_label, %action, %subject, %desc, reason = ?target.reason, "dispatch_execute");
         if target_node_id != *self.daemon.node_id() {
+            if let Some(about) = command.about_record() {
+                return Box::pin(self.dispatch_at_home(command, about, target_node_id)).await.map_err(Into::into);
+            }
             if target.delivery == RemoteDelivery::Command {
                 Box::pin(self.dispatch_remote_command(command, caller, &target, target_node_id)).await.map_err(Into::into)
             } else {
@@ -675,6 +719,7 @@ impl RemoteCommandRouter {
                     repo_identity,
                     repo,
                     result,
+                    ran_at: None,
                 });
             }
         }
@@ -708,6 +753,7 @@ impl RemoteCommandRouter {
             repo_identity: entry.repo_identity.unwrap_or_else(fallback_repo_identity),
             repo: entry.repo,
             result,
+            ran_at: None,
         });
     }
 
@@ -833,6 +879,7 @@ impl RemoteCommandRouter {
                 repo_identity,
                 repo: entry.repo,
                 result: CommandValue::Error { message },
+                ran_at: None,
             });
         }
     }

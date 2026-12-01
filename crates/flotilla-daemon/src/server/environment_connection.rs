@@ -266,6 +266,7 @@ pub(super) async fn serve(
                     repo_identity: empty_repo_identity(),
                     repo: None,
                     result: flotilla_protocol::CommandValue::Error { message },
+                    ran_at: None,
                 }
             });
             if let Some(project) = &scope {
@@ -420,6 +421,7 @@ mod tests {
                 repo_identity: flotilla_protocol::RepoIdentity { authority: "local".into(), path: String::new() },
                 repo: None,
                 result: flotilla_protocol::CommandValue::Ok,
+                ran_at: None,
             }
         }
         let capacity = 4;

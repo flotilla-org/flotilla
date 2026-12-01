@@ -1,9 +1,10 @@
 //! Work about a record runs at its owner: the owner is found from the replicated records, and
 //! another host's front door is reached through Tender.
 
-use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_protocol::result_set::FRONT_DOOR_PUBLICATION_NAME;
-use flotilla_resources::Host;
+use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{commands::CommandValue, result_set::FRONT_DOOR_PUBLICATION_NAME, CommandAction};
+use flotilla_resources::{Convoy, Host, ResourceObject};
 
 // A host's front door, once published through its Tender instance, is recorded on its Host as that
 // instance's scope, where another host finds its Binding.
@@ -22,4 +23,54 @@ async fn a_host_records_the_tender_instance_its_front_door_is_published_through(
             record.status.as_ref().and_then(|status| status.tender_instance.as_deref()) == Some(scope.as_str())
         })
         .await;
+}
+
+/// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
+/// second's convoy, and its name.
+async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, flotilla_daemon_testkit::daemon::Peering, String) {
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
+    );
+    if trusted {
+        TestDaemon::trust(&here, &there).await;
+    }
+    let peering = TestDaemon::peer(&here, &there).await;
+    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    here.wait("the other host's convoy replicated", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
+    // Its front door is published, and its Host says where.
+    here.wait("the other host's front door recorded", |host: &ResourceObject<Host>| {
+        host.spec.display_name == "there" && host.status.as_ref().is_some_and(|status| status.tender_instance.is_some())
+    })
+    .await;
+    (here, there, peering, convoy)
+}
+
+fn reconcile_now(convoy: &str) -> CommandAction {
+    CommandAction::ResourceReconcileNow { namespace: NAMESPACE.into(), kind: "Convoy".into(), name: convoy.to_owned() }
+}
+
+// A command about a record, typed at another host, runs at the record's home through that home's
+// front door, and answers as it does there.
+#[tokio::test(start_paused = true)]
+async fn a_command_about_a_record_runs_at_its_home_wherever_it_is_typed() {
+    let (here, _there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let ran = here.execute(reconcile_now(&convoy)).await;
+    assert!(matches!(&ran, CommandValue::ResourceReconciled { name, .. } if *name == convoy), "{ran:?}");
+}
+
+// A record's home that this host's Tender cannot reach refuses a command about it at once, naming
+// the home and why it is unreachable; nothing is sent.
+#[tokio::test(start_paused = true)]
+async fn a_command_whose_home_is_unreachable_is_refused_naming_it() {
+    let (here, _there, _peering, convoy) = convoy_homed_at_the_other(false).await;
+    let refused = here.execute(reconcile_now(&convoy)).await;
+    assert_eq!(
+        refused,
+        CommandValue::Error {
+            message: format!(
+                "Convoy {convoy} runs at its home there, which is unreachable (there's front door: this host holds no Binding of it); nothing was sent"
+            )
+        }
+    );
 }

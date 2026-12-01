@@ -41,6 +41,10 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     ) {
         std::process::exit(1);
     }
+    // EX_TEMPFAIL: sent and not answered, which a script can tell from a refusal.
+    if matches!(result, CommandValue::Unanswered { .. }) {
+        std::process::exit(75);
+    }
     if let CommandValue::AttachCommandResolved { plan, binding } = result {
         if format == OutputFormat::Human {
             let reference = binding.as_ref().and_then(|binding| binding.session.as_deref()).unwrap_or("");
@@ -191,11 +195,10 @@ pub async fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format
             }
         }
         ResourceSubCommand::ReconcileNow(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
             run_control_command(
                 cli,
                 Command {
-                    node_id,
+                    node_id: None,
                     provisioning_target: None,
                     context_repo: None,
                     action: CommandAction::ResourceReconcileNow { namespace: args.namespace, kind: args.kind, name: args.name },

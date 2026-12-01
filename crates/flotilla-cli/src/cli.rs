@@ -1716,6 +1716,9 @@ fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> 
             let entries = if operational_entries.is_empty() { String::new() } else { format!("\n{}", operational_entries.join("\n")) };
             format!("project refreshed: {name} ({members} members, {outcome}){entries}")
         }
+        CommandValue::Unanswered { host, command, within_secs } => {
+            format!("sent to {host}, no answer within {within_secs}s: {command} may still run there")
+        }
     }
 }
 
@@ -1742,10 +1745,17 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
                 format!("[command]  {}: started \"{}\"", repo_label(repo.as_deref(), repo_identity), description)
             }
         }
-        DaemonEvent::CommandFinished { node_id, repo_identity, repo, result, .. } => {
+        DaemonEvent::CommandFinished { node_id, repo_identity, repo, result, ran_at, .. } => {
             if repo.is_none() && repo_identity.authority.is_empty() && repo_identity.path.is_empty() {
                 // Query commands have no repo context — show result directly
-                format!("{}\nran on {node_id}", format_command_result(result))
+                let ran = match (result, ran_at) {
+                    // It ran nowhere yet.
+                    (CommandValue::Unanswered { .. }, _) => return format_command_result(result),
+                    (_, Some(flotilla_protocol::RanAt { host, home_of: Some(record) })) => format!("ran at {host}, the home of {record}"),
+                    (_, Some(flotilla_protocol::RanAt { host, home_of: None })) => format!("ran at {host}"),
+                    (_, None) => format!("ran on {node_id}"),
+                };
+                format!("{}\n{ran}", format_command_result(result))
             } else {
                 format!(
                     "[command]  {}: finished on {node_id} \u{2192} {}",

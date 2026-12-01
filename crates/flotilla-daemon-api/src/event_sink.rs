@@ -19,6 +19,8 @@ pub struct BroadcastEventSink {
     sender: broadcast::Sender<DaemonEvent>,
     watches: Mutex<Vec<mpsc::UnboundedSender<DaemonEvent>>>,
     captures: Arc<Mutex<Captures>>,
+    /// This daemon's node and host: a command it finished ran at that host.
+    here: std::sync::OnceLock<(flotilla_protocol::NodeId, String)>,
 }
 
 /// The completions open captures may still ask for, held once however many captures are
@@ -50,7 +52,12 @@ impl Captures {
 
 impl BroadcastEventSink {
     pub fn new(sender: broadcast::Sender<DaemonEvent>) -> Self {
-        Self { sender, watches: Mutex::new(Vec::new()), captures: Arc::default() }
+        Self { sender, watches: Mutex::new(Vec::new()), captures: Arc::default(), here: std::sync::OnceLock::new() }
+    }
+
+    /// Names the node and host this daemon is, which its finished commands ran at.
+    pub fn runs_at(&self, node: flotilla_protocol::NodeId, host: String) {
+        let _ = self.here.set((node, host));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
@@ -83,7 +90,12 @@ impl BroadcastEventSink {
 }
 
 impl EventSink for BroadcastEventSink {
-    fn emit(&self, event: DaemonEvent) {
+    fn emit(&self, mut event: DaemonEvent) {
+        if let (DaemonEvent::CommandFinished { node_id, ran_at: ran_at @ None, .. }, Some((here, host))) = (&mut event, self.here.get()) {
+            if node_id == here {
+                *ran_at = Some(flotilla_protocol::RanAt { host: host.clone(), home_of: None });
+            }
+        }
         if let DaemonEvent::CommandFinished { command_id, .. } = &event {
             let command_id = *command_id;
             {
@@ -171,6 +183,7 @@ mod tests {
             repo_identity: RepoIdentity { authority: "local".into(), path: String::new() },
             repo: None,
             result: CommandValue::Ok,
+            ran_at: None,
         }
     }
 

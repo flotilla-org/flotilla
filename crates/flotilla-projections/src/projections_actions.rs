@@ -166,6 +166,7 @@ impl ProjectionsActions<'_> {
                     repo_identity,
                     repo: None,
                     result,
+                    ran_at: None,
                 });
             });
             return Ok(id);
