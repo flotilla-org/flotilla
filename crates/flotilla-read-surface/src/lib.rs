@@ -16,7 +16,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-pub use kind::{ApplyMeta, KindReads, BUILTIN_VERSION};
+pub use flotilla_store::kind_ports::ApplyMeta;
+pub use kind::{KindReads, BUILTIN_VERSION};
 pub use value::{
     object_value, read_object_value, DynamicResourceDelete, DynamicResourceList, DynamicResourceObject, DynamicResourceWatch,
     DynamicWatchRequest,
@@ -25,9 +26,12 @@ pub use watch::{Fed, FedStream};
 
 use flotilla_resources::{
     engine_records::{KindPort, KindRecords},
-    Resource, ResourceError, WatchStart,
+    ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
-use flotilla_store::{RegisteredKindVisitor, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    RegisteredKindVisitor, StoreQuery, REGISTERED_RESOURCE_KINDS,
+};
 use serde_json::Value;
 
 /// What the surface serves: the one namespace the engine's records are in, and each kind's port.
@@ -160,6 +164,18 @@ impl ResourceReads {
             .ok_or_else(|| ResourceError::other(format!("the engine's {} records are not composed on this daemon", R::API_PATHS.kind)))
     }
 
+    /// `R`'s keyed reads and writes, resolved at each call: a port installed after the handle is
+    /// taken serves it, and a kind with no port is refused by name.
+    pub fn keyed<R: Resource>(&self) -> Arc<dyn KindKeyed<R>> {
+        Arc::new(Late::<R> { serving: Arc::clone(&self.serving), _kind: std::marker::PhantomData })
+    }
+
+    /// `R`'s whole-kind reads, resolved at each call as [`Self::keyed`]'s are: for the operator
+    /// reads the composition root hands them to, never a controller.
+    pub fn listed<R: Resource>(&self) -> Arc<dyn KindListed<R>> {
+        Arc::new(Late::<R> { serving: Arc::clone(&self.serving), _kind: std::marker::PhantomData })
+    }
+
     /// The namespace holding any record of each kind, by its plural; a kind with none, or whose
     /// port holds no resources, is in no namespace.
     pub async fn namespaces(&self) -> Result<BTreeMap<String, Vec<String>>, ResourceError> {
@@ -267,6 +283,81 @@ impl ResourceReads {
 
     pub async fn delete(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError> {
         self.serving.dynamic(kind)?.delete(namespace, name).await
+    }
+}
+
+/// `R`'s port as the surface serves it at each call.
+struct Late<R: Resource> {
+    serving: Arc<Serving>,
+    _kind: std::marker::PhantomData<fn() -> R>,
+}
+
+impl<R: Resource> Late<R> {
+    fn kind(&self) -> Result<KindReads<R>, ResourceError> {
+        self.serving
+            .kind::<R>()
+            .ok_or_else(|| ResourceError::other(format!("the engine's {} records are not composed on this daemon", R::API_PATHS.kind)))
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindKeyed<R> for Late<R> {
+    async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.get(namespace, name).await
+    }
+
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<ReadResourceObject<R>, ResourceError> {
+        self.kind()?.get_read(namespace, name).await
+    }
+
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.get_all(namespace, name).await
+    }
+
+    async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.apply(namespace, meta, spec).await
+    }
+
+    async fn replace_status(&self, namespace: &str, name: &str, status: &R::Status) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.replace_status(namespace, name, status).await
+    }
+
+    async fn delete(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.delete(namespace, name).await
+    }
+
+    async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
+        KindKeyed::changes(&self.kind()?).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindListed<R> for Late<R> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
+        self.kind()?.local(namespace).await
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.listed(namespace).await
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.resolved(namespace).await
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.sources(namespace).await
+    }
+
+    async fn watch(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>, ResourceError> {
+        self.kind()?.watch(namespace).await
+    }
+
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.query(namespace, query).await
     }
 }
 

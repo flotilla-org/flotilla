@@ -14,7 +14,10 @@ use flotilla_resources::{
     ResourceObject, ResourceProvenance, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::reads::{self, ReadShape};
-use flotilla_store::{MessageQuery, QueryIndex, StoreQuery};
+use flotilla_store::{
+    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    MessageQuery, QueryIndex, StoreQuery,
+};
 
 use crate::Serving;
 
@@ -583,32 +586,63 @@ fn select_reads<R: Resource>(reads: Vec<ReadResourceObject<R>>, query: &StoreQue
         .collect())
 }
 
-/// The metadata an applied document gives its record.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ApplyMeta {
-    pub name: String,
-    #[serde(default)]
-    pub namespace: Option<String>,
-    #[serde(default)]
-    pub labels: Option<BTreeMap<String, String>>,
-    #[serde(default)]
-    pub annotations: Option<BTreeMap<String, String>>,
-}
-
-impl ApplyMeta {
-    fn for_create(&self) -> InputMeta {
-        InputMeta::builder()
-            .name(self.name.clone())
-            .labels(self.labels.clone().unwrap_or_default())
-            .annotations(self.annotations.clone().unwrap_or_default())
-            .build()
+#[async_trait::async_trait]
+impl<R: Resource> KindKeyed<R> for KindReads<R> {
+    async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::get(self, namespace, name).await
     }
 
-    fn for_update(&self, existing: &ObjectMeta) -> InputMeta {
-        InputMeta::builder()
-            .name(self.name.clone())
-            .labels(self.labels.clone().unwrap_or_else(|| existing.labels.clone()))
-            .annotations(self.annotations.clone().unwrap_or_else(|| existing.annotations.clone()))
-            .build()
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<ReadResourceObject<R>, ResourceError> {
+        KindReads::get_read(self, namespace, name).await
+    }
+
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::get_all(self, namespace, name).await
+    }
+
+    async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::apply(self, namespace, meta, spec).await
+    }
+
+    async fn replace_status(&self, namespace: &str, name: &str, status: &R::Status) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::replace_status(self, namespace, name, status).await
+    }
+
+    async fn delete(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
+        KindReads::delete(self, namespace, name).await
+    }
+
+    async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
+        self.records.changes().await.map_err(ResourceError::other)
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindListed<R> for KindReads<R> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
+        KindReads::local(self, namespace).await
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::listed(self, namespace).await
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::resolved(self, namespace).await
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::sources(self, namespace).await
+    }
+
+    async fn watch(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::ReadWatchEvent<R>, ResourceError>>, ResourceError> {
+        KindReads::watch(self, namespace).await
+    }
+
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::query(self, namespace, query).await
     }
 }

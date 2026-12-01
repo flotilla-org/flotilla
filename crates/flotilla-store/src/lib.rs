@@ -21,6 +21,7 @@ mod port_reads;
 pub use definition::*;
 pub use engine_port::EnginePort;
 mod convoy_views;
+pub mod kind_ports;
 mod held_listing;
 pub use held_listing::ViewIndex;
 mod lifecycle_views;
