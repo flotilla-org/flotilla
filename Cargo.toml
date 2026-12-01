@@ -121,7 +121,10 @@ rigging-relay-protocol = { git = "https://github.com/flotilla-org/rigging", bran
 # Tender's control API and Binding paths (#4401); the daemon itself only in tests.
 tender-types = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 tender = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
-# The Fearnought server and its test feeder, built for the tests that run them.
+# The Agent View client a feeder's conversation is watched with, its event contract, and the
+# Fearnought server and its test feeder, built for the tests that run them.
+fearnought-client = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
+conversation-events = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
 fearnought = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
 binnacle-cli = { git = "https://github.com/flotilla-org/binnacle", branch = "main", features = ["described", "clap"] }
 binnacle-core = { git = "https://github.com/flotilla-org/binnacle", branch = "main" }

@@ -6,7 +6,7 @@ use tracing::Instrument;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_resources::convoy_address::convoy_address;
 use flotilla_resources::ResumeIntent;
-use flotilla_resources::{lifecycle_reads::LifecycleReads, vessel_records::engine_vessel};
+use flotilla_resources::{feeder_records::FeederLaunchRequest, lifecycle_reads::LifecycleReads, vessel_records::engine_vessel};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
@@ -42,6 +42,7 @@ use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crate::ports::WorkCredentialReconciler;
+use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 use flotilla_agent::adapter::{CrewAssignment, CrewBriefTemplateResolver};
 use flotilla_vcs::vcs::CheckoutVcsResolver;
 
@@ -2090,6 +2091,97 @@ impl CrewService {
         );
         intent.references = carries;
         let message_name = intent_record_name(&intent, &format!("handoff:{}", uuid::Uuid::new_v4()));
+        // A target fed to Fearnought is its vessel's feeder: one not running is started as its seat
+        // starts it, in the environment and workspace its vessel's other launches run in.
+        if let Some(choice) = feeder_choice(process)? {
+            let feeders = self.lifecycle_reads.feeders()?;
+            let name = feeder_name(&context.vessel_ref, target);
+            let newest = feeders.get(&name)?;
+            // A launch it gave up is not revived by a handoff, as a terminal's is not.
+            if newest.as_ref().is_some_and(|launch| {
+                matches!(
+                    launch.reading,
+                    flotilla_protocol::LifecycleReading::Failed { .. } | flotilla_protocol::LifecycleReading::GaveUp { .. }
+                )
+            }) {
+                let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
+                return Err(self.refuse_undeliverable(&refused, reason).await);
+            }
+            let running = newest.is_some_and(|launch| !launch.has_ended());
+            let launch = if running {
+                None
+            } else {
+                let terminals = self.terminals()?.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.ended());
+                let fed = feeders.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.has_ended());
+                let (environment, cwd) = terminals
+                    .map(|launch| (launch.environment, launch.cwd))
+                    .chain(fed.map(|launch| (launch.environment, launch.cwd)))
+                    .next()
+                    .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
+                let brief = self
+                    .handoff_brief(
+                        &context,
+                        &convoys,
+                        &convoy,
+                        target,
+                        (prompt.as_deref(), brief_template.as_deref()),
+                        task,
+                        &repository_refs,
+                        &cwd,
+                    )
+                    .await?;
+                Some(FeederLaunchRequest {
+                    process: name,
+                    environment,
+                    vessel: context.vessel_ref.clone(),
+                    role: target.to_owned(),
+                    cwd,
+                    harness: choice.harness,
+                    model: choice.model,
+                    shape: choice.shape,
+                    effort: None,
+                    brief,
+                })
+            };
+            let previous_status = convoy.status.clone().ok_or_else(|| format!("convoy `{}` has no status", context.convoy))?;
+            let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &convoy)
+                .ok_or_else(|| format!("convoy `{}` is not held at this home", context.convoy))?;
+            // Admit the turn before reopening its recipient, as for a terminal (#3894).
+            self.publish_message_intent(&context.namespace, &message_name, &intent)
+                .instrument(tracing::info_span!("crew_handoff.publish"))
+                .await?;
+            let handed_off: Result<(), String> = async {
+                flotilla_store::note_convoy(
+                    &self.convoy_engine,
+                    &convoys,
+                    &context.convoy,
+                    &convoy_external_patches::handoff_crew_work(
+                        context.vessel.clone(),
+                        context.caller_role.clone(),
+                        target.to_string(),
+                        flotilla_resources::clock::now(),
+                        message.to_string(),
+                    ),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+                engine.reassign(&convoy, (&context.vessel, &context.caller_role), (&context.vessel, target), reassign).await?;
+                if let Some(request) = launch {
+                    feeders.request(request)?;
+                }
+                Ok(())
+            }
+            .instrument(tracing::info_span!("crew_handoff.deliver"))
+            .await;
+            if handed_off.is_err() {
+                flotilla_resources::convoy::engine::set_notes(&self.convoy_engine, &context.convoy, &previous_status);
+                if let Err(error) = self.message_primitives().withdraw(&context.namespace, &receiver, &message_name, &context.convoy).await
+                {
+                    tracing::warn!(convoy = %context.convoy, message = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
+                }
+            }
+            return handed_off;
+        }
         let sessions = self.resource_backend.clone().using::<ResourceTerminalSession>(&context.namespace);
         let identity = TerminalSessionIdentity::builder()
             .vessel_ref(context.vessel_ref.clone())
@@ -2226,64 +2318,18 @@ impl CrewService {
                     },
                     Err(ResourceError::NotFound { .. }) => {
                         let anchor = anchor.ok_or_else(|| format!("crew target `{target}` disappeared during credential staging"))?;
-                        let current_convoy = convoys.get(&context.convoy).await.map_err(|error| error.to_string())?;
-                        let current = self.crew_state(&context, &current_convoy).await?;
-                        let repo_roots = crew_brief_repo_roots(self.lifecycle_reads.as_ref(), &convoy, &repository_refs);
-                        let repositories = self.resource_backend.clone().using::<Repository>(&context.namespace);
-                        let mut fork_stance = false;
-                        for repository_ref in &repository_refs {
-                            if let Ok(repository) = repositories.get(&repository_ref.to_string()).await {
-                                fork_stance |= repository.spec.is_fork();
-                            }
-                        }
-                        let mut render_options = CrewBriefTemplateResolver::with_config_dir(self.config.base_path().as_path())
-                            .render_options_with_fork_stance(
-                                brief_template.as_deref(),
-                                Some(&convoy.spec.project_ref),
-                                repo_roots,
-                                fork_stance,
-                            );
-                        render_options.apply_cascade(
-                            convoy
-                                .status
-                                .as_ref()
-                                .and_then(|status| status.workflow_snapshot.as_ref())
-                                .and_then(|workflow| workflow.cascade.as_deref()),
-                            target,
-                        );
-                        render_options.has_credential_scope = !task.credential_scopes.is_empty();
-                        let mut brief = handoff_crew_brief(
-                            &context,
-                            &convoy,
-                            target,
-                            prompt.as_deref(),
-                            &current.members,
-                            task,
-                            &render_options,
-                            Some(&anchor.spec.cwd),
-                        )?;
-                        let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, target);
-                        let book = flotilla_messaging::crew_address_book(&self.resource_backend, &context.namespace, &address)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        brief.content.push('\n');
-                        brief.content.push_str(&book.render());
-                        if let Some(writer) = self.brief_artifact_writer.read().await.clone() {
-                            let subject = format!("{}/handoff/{}", context.convoy, uuid::Uuid::new_v4().simple());
-                            brief.artifact_digest = Some(
-                                writer
-                                    .put_brief(
-                                        &context.namespace,
-                                        &context.convoy,
-                                        target,
-                                        &subject,
-                                        brief.content.as_bytes(),
-                                        render_options.charter_commit.as_deref(),
-                                    )
-                                    .await?,
-                            );
-                            brief.content.clear();
-                        }
+                        let brief = self
+                            .handoff_brief(
+                                &context,
+                                &convoys,
+                                &convoy,
+                                target,
+                                (prompt.as_deref(), brief_template.as_deref()),
+                                task,
+                                &repository_refs,
+                                &anchor.spec.cwd,
+                            )
+                            .await?;
                         // The vessel may have requested the target meanwhile: a launch it gave up
                         // is not revived by a handoff.
                         if let Some(current) = self.terminals()?.get(&terminal_name, None)? {
@@ -2331,6 +2377,63 @@ impl CrewService {
             }
         }
         handed_off
+    }
+
+    /// The brief of handoff target `target` aboard `context`'s vessel, its workspace `cwd`: its
+    /// brief artifact's digest where a writer stores briefs, else its body.
+    #[allow(clippy::too_many_arguments)]
+    async fn handoff_brief(
+        &self,
+        context: &ResolvedCrewContext,
+        convoys: &flotilla_store::TypedResolver<ResourceConvoy>,
+        convoy: &ResourceObject<ResourceConvoy>,
+        target: &str,
+        (prompt, brief_template): (Option<&str>, Option<&str>),
+        task: &flotilla_resources::VesselRequirement,
+        repository_refs: &[RepositoryKey],
+        cwd: &str,
+    ) -> Result<TerminalBrief, String> {
+        let current_convoy = convoys.get(&context.convoy).await.map_err(|error| error.to_string())?;
+        let current = self.crew_state(context, &current_convoy).await?;
+        let repo_roots = crew_brief_repo_roots(self.lifecycle_reads.as_ref(), convoy, repository_refs);
+        let repositories = self.resource_backend.clone().using::<Repository>(&context.namespace);
+        let mut fork_stance = false;
+        for repository_ref in repository_refs {
+            if let Ok(repository) = repositories.get(&repository_ref.to_string()).await {
+                fork_stance |= repository.spec.is_fork();
+            }
+        }
+        let mut render_options = CrewBriefTemplateResolver::with_config_dir(self.config.base_path().as_path())
+            .render_options_with_fork_stance(brief_template, Some(&convoy.spec.project_ref), repo_roots, fork_stance);
+        render_options.apply_cascade(
+            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).and_then(|workflow| workflow.cascade.as_deref()),
+            target,
+        );
+        render_options.has_credential_scope = !task.credential_scopes.is_empty();
+        let mut brief = handoff_crew_brief(context, convoy, target, prompt, &current.members, task, &render_options, Some(cwd))?;
+        let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, target);
+        let book = flotilla_messaging::crew_address_book(&self.resource_backend, &context.namespace, &address)
+            .await
+            .map_err(|error| error.to_string())?;
+        brief.content.push('\n');
+        brief.content.push_str(&book.render());
+        if let Some(writer) = self.brief_artifact_writer.read().await.clone() {
+            let subject = format!("{}/handoff/{}", context.convoy, uuid::Uuid::new_v4().simple());
+            brief.artifact_digest = Some(
+                writer
+                    .put_brief(
+                        &context.namespace,
+                        &context.convoy,
+                        target,
+                        &subject,
+                        brief.content.as_bytes(),
+                        render_options.charter_commit.as_deref(),
+                    )
+                    .await?,
+            );
+            brief.content.clear();
+        }
+        Ok(brief)
     }
 
     pub async fn resume(
