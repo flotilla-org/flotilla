@@ -2396,6 +2396,16 @@ mod tests {
             .await
             .expect("a running agent session attaches without a recorded launch command");
         assert_eq!(resolved.binding.and_then(|binding| binding.session), Some("coder-session".to_string()));
+
+        // The seat is free, so only a watch attach leaves it free.
+        let daemon = &daemon;
+        let flat = |mode| async move {
+            let resolved = daemon.attach_resolver().resolve_attach("coder-session", None, false, mode, None).await.expect("attaches");
+            let [ResolvedAttachAction::Command(args)] = resolved.plan.0.as_slice() else { panic!("one command") };
+            flotilla_protocol::arg::flatten(args, 0)
+        };
+        assert_eq!(flat(AttachMode::Default).await, "watch session-coder-session");
+        assert_eq!(flat(AttachMode::PreferTake).await, "attach --take session-coder-session");
     }
 
     #[tokio::test]

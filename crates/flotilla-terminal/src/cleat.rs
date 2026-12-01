@@ -266,13 +266,22 @@ impl CleatTerminalPool {
         serde_json::from_str(json).map_err(|err| format!("parse session list: {err}"))
     }
 
-    fn build_attach_args(&self, session_name: &str, mode: AttachMode) -> Vec<Arg> {
+    fn build_attach_args(&self, session_name: &str, mode: Option<AttachMode>) -> Vec<Arg> {
+        // `cleat attach` drives whenever the seat is free; only `cleat watch` never takes it.
+        if mode == Some(AttachMode::Default) {
+            // A session name is any text (`work#52`, `project:p/role:r`): quote it for the shell.
+            return vec![
+                Arg::Literal(self.binary.clone()),
+                Arg::Literal("watch".into()),
+                Arg::Quoted(self.legacy.cleat_id(session_name).into_owned()),
+            ];
+        }
         let mut args = vec![Arg::Literal(self.binary.clone()), Arg::Literal("attach".into()), Arg::Literal("--no-create".into())];
         match mode {
-            AttachMode::Default => {}
-            AttachMode::PreferTake => args.push(Arg::Literal("--take".into())),
-            AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
-            AttachMode::Take => args.push(Arg::Literal("--take".into())),
+            None | Some(AttachMode::Default) => {}
+            Some(AttachMode::PreferTake) => args.push(Arg::Literal("--take".into())),
+            Some(AttachMode::Strict) => args.push(Arg::Literal("--strict".into())),
+            Some(AttachMode::Take) => args.push(Arg::Literal("--take".into())),
         }
         // A session name is any text (`work#52`, `project:p/role:r`): quote it for the shell.
         // Attach follows a liveness listing, from which the pool has learned any legacy id.
@@ -465,7 +474,7 @@ impl TerminalPool for CleatTerminalPool {
         _cwd: &ExecutionEnvironmentPath,
         _env_vars: &TerminalEnvVars,
     ) -> Result<Vec<Arg>, String> {
-        Ok(self.build_attach_args(session_name, AttachMode::Default))
+        Ok(self.build_attach_args(session_name, None))
     }
 
     async fn preflight_attach(&self, _mode: AttachMode) -> Result<(), String> {
@@ -481,7 +490,7 @@ impl TerminalPool for CleatTerminalPool {
         _env_vars: &TerminalEnvVars,
         mode: AttachMode,
     ) -> Result<Vec<Arg>, String> {
-        Ok(self.build_attach_args(session_name, mode))
+        Ok(self.build_attach_args(session_name, Some(mode)))
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
@@ -1342,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn human_take_attach_adds_take_while_watch_omits_it() {
+    fn watch_mode_attaches_through_cleat_watch_so_a_free_seat_stays_free() {
         let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
         let take = pool
             .attach_args_for_mode("my-session", Some("bash"), &ExecutionEnvironmentPath::new("/repo"), &vec![], AttachMode::PreferTake)
@@ -1352,7 +1361,7 @@ mod tests {
             .expect("watch attach args");
 
         assert_eq!(flotilla_protocol::arg::flatten(&take, 0), "cleat attach --no-create --take 'my-session'");
-        assert_eq!(flotilla_protocol::arg::flatten(&watch, 0), "cleat attach --no-create 'my-session'");
+        assert_eq!(flotilla_protocol::arg::flatten(&watch, 0), "cleat watch 'my-session'");
     }
 
     #[test]

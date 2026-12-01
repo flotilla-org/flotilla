@@ -728,7 +728,7 @@ pub enum ConvoyAutoAttach {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachMode {
-    /// Request control, degrading to a read-only watcher when control is held.
+    /// Attach as a read-only watcher, leaving a free driver seat free.
     #[default]
     Default,
     /// Take control when the terminal pool supports controller seats, otherwise attach normally.
