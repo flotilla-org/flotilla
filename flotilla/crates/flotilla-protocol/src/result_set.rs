@@ -878,6 +878,13 @@ pub struct CleatEndpoint {
 /// The protocol label of a Cleat daemon's Tender publication.
 pub const CLEAT_PUBLICATION_LABEL: &str = "cleat";
 
+/// The protocol label of a vessel's Fearnought server's Tender publication: the Agent View
+/// protocol its conversations are served over.
+pub const AGENT_VIEW_PUBLICATION_LABEL: &str = "agent-view";
+
+/// The name of a vessel's Fearnought server's publication, under the vessel's scope.
+pub const FEARNOUGHT_PUBLICATION_NAME: &str = "agent-view/fearnought";
+
 /// The protocol label of flotillad's HTTP front door publication.
 pub const FRONT_DOOR_PUBLICATION_LABEL: &str = "http";
 

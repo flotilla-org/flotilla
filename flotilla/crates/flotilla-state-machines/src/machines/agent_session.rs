@@ -126,6 +126,12 @@ impl AgentSessionState {
         }
     }
 
+    /// The harness and its thread id, once observed.
+    pub fn identity(&self) -> Option<(&str, &str)> {
+        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. }) = self;
+        Some((harness.as_deref()?, thread_id.as_deref()?))
+    }
+
     /// The reason, once Ended.
     pub fn end_reason(&self) -> Option<EndReason> {
         match self {
@@ -171,6 +177,7 @@ edges! {
         End(End) = "en",
         Receive(Receive) = "rv",
         Observe(Observe) = "ob",
+        Identify(Identify) = "id",
     }
 }
 
@@ -195,6 +202,7 @@ pub enum AgentSessionRefusal {
     WrongChannel,
     MissingEvidence,
     UnchangedActivity,
+    AlreadyIdentified,
 }
 
 impl From<Ended<AgentSessionLabel>> for AgentSessionRefusal {
@@ -260,6 +268,14 @@ pub enum Activity {
 pub struct Observe {
     pub activity: Activity,
     pub cause: String,
+}
+
+/// The session's harness and its thread id were observed (spec `Identify`): from a hook on a
+/// terminal, from the feeder for a feeder's session. Set once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identify {
+    pub harness: String,
+    pub thread_id: String,
 }
 
 /// The session's name is its identity (kind code `as`). It acts for a role of its convoy, maybe
@@ -356,6 +372,27 @@ impl Machine for AgentSession {
                                 activity_cause: edge.cause.clone(),
                             }))
                             .with_identity_of(&state)
+                    }),
+            )
+            .edge(
+                EdgeDef::<Self, Identify>::new()
+                    .from([Live])
+                    .to([Live])
+                    .changes(["harness", "thread_id"])
+                    .gate("the session's harness and thread are not yet observed", |h, _| match h.state() {
+                        AgentSessionState::Live { harness: None, thread_id: None, .. } => Ok(()),
+                        _ => Err(AgentSessionRefusal::AlreadyIdentified),
+                    })
+                    .effect(|_, state, edge| match state {
+                        AgentSessionState::Live { channel, activity, activity_since, activity_cause, .. } => AgentSessionState::Live {
+                            channel,
+                            activity,
+                            activity_since,
+                            activity_cause,
+                            harness: Some(edge.harness.clone()),
+                            thread_id: Some(edge.thread_id.clone()),
+                        },
+                        ended => ended,
                     }),
             )
             .edge(

@@ -5,7 +5,7 @@ use flotilla_schema::{Edge, State, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionSpec, AgentSessionState, AgentSessionWorld, Attach, Channel, Detach, End,
-        EndReason, MemoryAgentSessionWorld, Observe, Receive,
+        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive,
     },
     Ref, Resource, Transport,
 };
@@ -57,7 +57,7 @@ fn boxed(world: MemoryAgentSessionWorld) -> Box<dyn AgentSessionWorld> {
 }
 
 /// Every edge a live session may take: attaching or detaching on an observed channel, a receipt,
-/// and ending for each reason as observed.
+/// its harness and thread identified, and ending for each reason as observed.
 pub fn candidates(tc: &TestCase, pick: Pick) -> Vec<Candidate<AgentSession>> {
     let now = timestamp(tc);
     let mut candidates = Vec::new();
@@ -78,6 +78,7 @@ pub fn candidates(tc: &TestCase, pick: Pick) -> Vec<Candidate<AgentSession>> {
         candidates.push((Observe { activity, cause: name(tc) }.into(), boxed(MemoryAgentSessionWorld::default()), now));
     }
     candidates.push((receive(tc, pick).into(), boxed(MemoryAgentSessionWorld::default()), now));
+    candidates.push((Identify { harness: name(tc), thread_id: name(tc) }.into(), boxed(MemoryAgentSessionWorld::default()), now));
     candidates
 }
 

@@ -22,8 +22,8 @@ generic-array = { version = "0.14", default-features = false, features = ["more_
 getrandom04 = { package = "getrandom", version = "0.4", features = ["std", "sys_rng"] }
 typenum = { version = "1", features = ["const-generics"] }
 memchr = { version = "2" }
-serde = { version = "1", features = ["alloc", "derive"] }
-serde_core = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 sha2 = { workspace = true, features = ["oid"] }
 subtle = { version = "2" }

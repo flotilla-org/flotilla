@@ -47,6 +47,8 @@ rigging-tls = { workspace = true }
 rigging-http-serve = { workspace = true }
 rigging-http-wire = { workspace = true }
 tender-types = { workspace = true }
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+rigging-process = { workspace = true }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 flotilla-store = { path = "../flotilla-store" }
 flotilla-read-surface = { path = "../flotilla-read-surface" }

@@ -12,6 +12,7 @@ mod credentials;
 mod discovery;
 mod docker;
 mod environments;
+mod fearnought;
 mod front_door_publication;
 mod health;
 mod ports;
@@ -845,7 +846,9 @@ fn spawn_controller_loops(
     let checkout = spawn_checkout_controller(&state, provisioning, &mut controllers);
     controllers.extend(checkout);
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
+    let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
     controllers.extend(terminal);
+    controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
     controllers.extend(vessel);
     if let Some(distributor) = &state.image_inventory {
@@ -1189,6 +1192,38 @@ fn spawn_terminal_controller(
     }
 }
 
+/// The Process controller: the single writer of this home's feeder launches, starting each on its
+/// vessel's Fearnought server, which starts with the vessel's first feeder and stops after its
+/// last, and stopping each once its holder ends.
+fn spawn_feeder_controller(
+    state: &Arc<ControllerRuntimeState>,
+    engine: &ProvisioningLifecycles,
+    tasks: &mut Vec<JoinHandle<()>>,
+) -> Option<JoinHandle<()>> {
+    use flotilla_provisioning::engine::{
+        controller::Controller,
+        feeder_actuator::{FeederActuator, FeederProbe, FEEDER_PROBE_EVERY},
+    };
+    let service = state.daemon.decided_store();
+    let home = service.home().to_owned();
+    let provider =
+        Arc::new(fearnought::FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner)));
+    let records = Arc::clone(&engine.feeder_records) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>;
+    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home);
+    match Controller::start(Arc::clone(&engine.processes), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+        Ok(controller) => {
+            let (backings, backing_events) = tokio::sync::mpsc::channel(64);
+            let probe = FeederProbe::new(provider, records, backings);
+            tasks.push(tokio::spawn(attributed(caller("FeederProbe"), probe.run(FEEDER_PROBE_EVERY))));
+            Some(tokio::spawn(counted(state, "engine Process", reported(controller.run(backing_events)))))
+        }
+        Err(error) => {
+            error!(%error, "the Process controller could not start; feeders will not launch");
+            None
+        }
+    }
+}
+
 /// The Checkout controller's work in this host's environments. A released checkout is judged
 /// landed against the replicated observation of its change request.
 fn checkout_routing(state: &Arc<ControllerRuntimeState>) -> RoutingCheckoutRuntime {
@@ -1482,6 +1517,7 @@ async fn open_provisioning_lifecycles(
         checkouts::EngineCheckouts,
         clones::EngineClones,
         environments::EngineEnvironments,
+        feeders::EngineFeeders,
         image_builds::EngineImageBuilds,
         launch_log::{LaunchLog, StagedFacts},
         reads::{LifecycleReadPort, StoreReads},
@@ -1493,6 +1529,7 @@ async fn open_provisioning_lifecycles(
     let home = StoreLog::new(Arc::clone(&store)).home().to_owned();
     let opened = Arc::clone(&store);
     let service = daemon.decided_store();
+    let sessions = feeder_sessions(daemon);
     let lifecycles = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let store = opened;
         let home = StoreLog::new(Arc::clone(&store)).home().to_owned();
@@ -1517,6 +1554,8 @@ async fn open_provisioning_lifecycles(
         let terminal_sessions: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> =
             Arc::new(LifecycleHome::new(&home, open_home_with(&log(), LaunchLog::new(log(), terminal_facts.clone()))?));
         let terminal_records = Arc::new(EngineTerminals::over(Arc::clone(&terminal_sessions), Arc::clone(&service)));
+        let processes: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, open_home(log())?));
+        let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), &service, sessions));
         let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, open_home(log())?));
         let image_build_records = Arc::new(EngineImageBuilds::over(Arc::clone(&image_builds), service));
         Ok::<_, String>(ProvisioningLifecycles {
@@ -1532,6 +1571,8 @@ async fn open_provisioning_lifecycles(
             terminal_sessions,
             terminal_facts,
             terminal_records,
+            processes,
+            feeder_records,
             vessels: Arc::new(PlacementLifecycles::new(&home, open_home(log())?)?),
         })
     }))
@@ -1548,6 +1589,9 @@ async fn open_provisioning_lifecycles(
     // Every terminal-session reader and requester goes through the engine's launches.
     let terminals = Arc::clone(&lifecycles.terminal_records);
     let terminal_changes = terminals.follow(daemon.decided_store())?;
+    // Every feeder reader and requester goes through the engine's launches.
+    let feeders = Arc::clone(&lifecycles.feeder_records);
+    let feeder_changes = feeders.follow(daemon.decided_store())?;
     // Every vessel reader goes through the engine's launches; this home's are written only here.
     let vessels = Arc::new(EngineVessels::over(Arc::clone(&lifecycles.vessels), daemon.decided_store()));
     let vessel_changes = vessels.follow(daemon.decided_store())?;
@@ -1562,9 +1606,24 @@ async fn open_provisioning_lifecycles(
             )
             .with_checkouts(Arc::clone(&lifecycles.checkout_records) as Arc<dyn flotilla_resources::checkout_records::CheckoutRecords>)
             .with_terminals(terminals as Arc<dyn flotilla_resources::terminal_records::TerminalRecords>)
+            .with_feeders(feeders as Arc<dyn flotilla_resources::feeder_records::FeederRecords>)
             .with_vessels(vessels as Arc<dyn flotilla_resources::vessel_records::VesselRecords>),
     ))?;
-    Ok((lifecycles, vec![environment_changes, clone_changes, checkout_changes, terminal_changes, vessel_changes, image_build_changes]))
+    Ok((
+        lifecycles,
+        vec![environment_changes, clone_changes, checkout_changes, terminal_changes, feeder_changes, vessel_changes, image_build_changes],
+    ))
+}
+
+/// Each new feeder launch's AgentSession, created with the launch and named as it, for its role
+/// aboard its vessel: a session served by a feeder has no terminal to create it.
+fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engine::feeders::SessionMaker {
+    let sessions = Arc::clone(daemon.message_primitives().sessions());
+    let reads = daemon.lifecycle_reads();
+    Arc::new(move |launch, request| {
+        let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+        sessions.ensure_crew(launch, reads.vessels()?, Some(&request.vessel), &request.role, now)
+    })
 }
 
 /// Daemon-owned image build state: the owned builder's Buildx state, build

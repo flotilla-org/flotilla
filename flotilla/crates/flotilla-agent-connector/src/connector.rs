@@ -62,6 +62,9 @@ pub struct LaunchPlan {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The thread the launch starts, where the host chose it before launch; otherwise the
+    /// harness picks it and the program declares it.
+    pub thread: Option<String>,
 }
 
 /// Session lifecycle a hook reports. Hooks never report activity.

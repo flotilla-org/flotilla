@@ -31,7 +31,7 @@ use tokio::{
 };
 
 use crate::runtime::{
-    cleat_publications::{carried, follow, CarriedDaemon, CleatPublisher, CleatSockets},
+    cleat_publications::{carried, follow, CarriedDaemon, CleatPublisher, CleatSockets, Endpoint},
     health::RuntimeHealth,
     tender_link::TENDER_CONDITION_TYPE,
 };
@@ -166,7 +166,14 @@ struct Sockets {
 #[async_trait]
 impl CleatSockets for Sockets {
     async fn socket(&self, daemon: &CarriedDaemon) -> Result<PathBuf, String> {
-        Ok(if daemon.environment == HOST_DIRECT { daemon.endpoint.socket() } else { self.exposed.clone() })
+        Ok(if daemon.environment == HOST_DIRECT { cleat_socket(daemon) } else { self.exposed.clone() })
+    }
+}
+
+fn cleat_socket(daemon: &CarriedDaemon) -> PathBuf {
+    match &daemon.endpoint {
+        Endpoint::Cleat(endpoint) => endpoint.socket(),
+        Endpoint::Fearnought => unreachable!("only Cleat daemons here"),
     }
 }
 
@@ -295,10 +302,12 @@ async fn launch_changes_and_a_restarted_tender_drive_the_publications() {
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let launches = Arc::new(Mutex::new(Vec::new()));
     let (changed, changes) = broadcast::channel(16);
+    let (_feeders_changed, feeder_changes) = broadcast::channel(16);
     let (_registered, registrations) = watch::channel(());
     let read = Arc::clone(&launches);
     let following = async move {
-        follow(&publisher, HOST, move || Ok(read.lock().unwrap().clone()), changes, registrations, &sockets).await;
+        let launches = move || Ok(carried(read.lock().unwrap().clone(), HOST));
+        follow(&publisher, HOST, launches, changes, feeder_changes, registrations, &sockets).await;
     };
     let binding = binding_path(&tender.paths.runtime, &publication());
     let change = |home: &str| TerminalChange::Changed { name: "terminal-work-coder#1".into(), home: home.into() };
@@ -360,7 +369,7 @@ impl CleatSockets for Registering {
     async fn socket(&self, daemon: &CarriedDaemon) -> Result<PathBuf, String> {
         self.asked.notify_one();
         if self.registered.load(Ordering::SeqCst) {
-            Ok(daemon.endpoint.socket())
+            Ok(cleat_socket(daemon))
         } else {
             Err("environment handle not registered yet".into())
         }
@@ -379,8 +388,9 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
     let sockets = Registering { registered: AtomicBool::new(false), asked: Notify::new() };
     let launches = vec![launch(1, "vessel-env", &root, "default@1")];
     let (_changed, changes) = broadcast::channel(16);
+    let (_feeders_changed, feeder_changes) = broadcast::channel(16);
     let (registered, registrations) = watch::channel(());
-    let following = follow(&publisher, HOST, move || Ok(launches.clone()), changes, registrations, &sockets);
+    let following = follow(&publisher, HOST, move || Ok(carried(launches.clone(), HOST)), changes, feeder_changes, registrations, &sockets);
     let script = async {
         sockets.asked.notified().await;
         let (_, entry) = tender.listed(&publication()).await;

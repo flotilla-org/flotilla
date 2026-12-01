@@ -153,6 +153,7 @@ pub struct LifecycleReadPort {
     checkouts: Option<Arc<dyn flotilla_resources::checkout_records::CheckoutRecords>>,
     agent_sessions: Option<Arc<dyn flotilla_resources::agent_activity::AgentSessionReads>>,
     terminals: Option<Arc<dyn flotilla_resources::terminal_records::TerminalRecords>>,
+    feeders: Option<Arc<dyn flotilla_resources::feeder_records::FeederRecords>>,
     vessels: Option<Arc<dyn flotilla_resources::vessel_records::VesselRecords>>,
     convoys: Option<Arc<dyn flotilla_resources::convoy_records::ConvoyRecords>>,
     /// The Vessel and session launches its views join, held once.
@@ -170,6 +171,7 @@ impl LifecycleReadPort {
             checkouts: None,
             agent_sessions: None,
             terminals: None,
+            feeders: None,
             vessels: None,
             convoys: None,
             joins: Default::default(),
@@ -185,6 +187,12 @@ impl LifecycleReadPort {
     /// Serves `terminals` as the engine's terminal sessions.
     pub fn with_terminals(mut self, terminals: Arc<dyn flotilla_resources::terminal_records::TerminalRecords>) -> Self {
         self.terminals = Some(terminals);
+        self
+    }
+
+    /// Serves `feeders` as the engine's feeder processes.
+    pub fn with_feeders(mut self, feeders: Arc<dyn flotilla_resources::feeder_records::FeederRecords>) -> Self {
+        self.feeders = Some(feeders);
         self
     }
 
@@ -252,6 +260,10 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for LifecycleReadPort {
 
     fn terminals(&self) -> Result<&dyn flotilla_resources::terminal_records::TerminalRecords, String> {
         self.terminals.as_deref().ok_or_else(|| "this read port serves no terminal sessions".to_owned())
+    }
+
+    fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, String> {
+        self.feeders.as_deref().ok_or_else(|| "this read port serves no feeder processes".to_owned())
     }
 
     fn vessels(&self) -> Result<&dyn flotilla_resources::vessel_records::VesselRecords, String> {

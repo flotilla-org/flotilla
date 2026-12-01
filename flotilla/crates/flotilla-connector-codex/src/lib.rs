@@ -38,7 +38,7 @@ impl Launcher for Codex {
             args.extend(["--approval".to_owned(), "never".to_owned()]);
         }
         args.extend(request.args.iter().cloned());
-        Ok(LaunchPlan { program: APP_SERVER_FEEDER.to_owned(), args, env: request.env.clone() })
+        Ok(LaunchPlan { program: APP_SERVER_FEEDER.to_owned(), args, env: request.env.clone(), thread: None })
     }
 }
 

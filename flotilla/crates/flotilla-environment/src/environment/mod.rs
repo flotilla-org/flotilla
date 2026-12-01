@@ -305,6 +305,11 @@ pub trait VesselAgent: Send + Sync {
         let _ = daemon;
         self.forward_socket(guest).await
     }
+    /// A standing local socket reaching the vessel's Fearnought server at `guest`, for its feeders
+    /// and its publication through Tender. It may not answer yet.
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.forward_socket(guest).await
+    }
     async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String>;
     /// Serve the socket `guest` in the vessel, and loopback `tcp` there when given,
     /// carrying each connection to the controller's Unix socket `controller`: the

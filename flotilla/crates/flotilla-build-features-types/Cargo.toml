@@ -15,7 +15,7 @@ indexmap = { version = "2", features = ["serde"] }
 num-traits = { version = "0.2", default-features = false, features = ["i128", "libm"] }
 percent-encoding = { version = "2" }
 serde = { version = "1", features = ["derive"] }
-serde_core = { version = "1", features = ["alloc"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
 
 [dependencies]
 flotilla-build-features = { path = "../flotilla-build-features" }

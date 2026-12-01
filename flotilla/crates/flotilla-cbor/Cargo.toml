@@ -26,7 +26,7 @@ workspace = true
 # the flotilla-build-features crates so this crate depends on no other flotilla
 # crate. They select features of dependencies already in the graph and add none.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-serde_core = { version = "1", features = ["alloc"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
 syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }

@@ -716,6 +716,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "conversation-events"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#666ce9eabd4817b65da2be1c3578a2a535fc28a1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,6 +1486,23 @@ name = "fastrand"
 version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
+
+[[package]]
+name = "fearnought"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#666ce9eabd4817b65da2be1c3578a2a535fc28a1"
+dependencies = [
+ "axum",
+ "conversation-events",
+ "futures-util",
+ "libc",
+ "rigging-http-serve",
+ "rigging-http-wire",
+ "rigging-process",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "ff"
@@ -2268,6 +2294,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-connector-dummy"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
+]
+
+[[package]]
 name = "flotilla-core"
 version = "0.1.0"
 dependencies = [
@@ -2513,6 +2549,7 @@ dependencies = [
  "flotilla-address",
  "flotilla-admission",
  "flotilla-agent",
+ "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
@@ -2652,6 +2689,7 @@ dependencies = [
  "async-trait",
  "bon",
  "chrono",
+ "fearnought",
  "flotilla-agent",
  "flotilla-client",
  "flotilla-config",
@@ -2674,10 +2712,14 @@ dependencies = [
  "flotilla-store-memory",
  "flotilla-transport",
  "futures",
+ "reqwest 0.13.2",
+ "rigging-process",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tender",
+ "tender-types",
  "tokio",
  "toml 0.8.23",
  "uuid",
@@ -2824,6 +2866,7 @@ dependencies = [
  "flotilla-change-request",
  "flotilla-client",
  "flotilla-config",
+ "flotilla-connector-dummy",
  "flotilla-daemon-api",
  "flotilla-discovery",
  "flotilla-discovery-api",
@@ -3588,6 +3631,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-connector-claude-code",
  "flotilla-connector-codex",
+ "flotilla-connector-dummy",
  "flotilla-schema",
  "gethostname",
  "hegeltest",

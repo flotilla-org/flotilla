@@ -15,6 +15,8 @@ pub mod decided;
 pub mod definitions;
 pub mod environment_actuator;
 pub mod environments;
+pub mod feeder_actuator;
+pub mod feeders;
 pub mod host_observation;
 pub mod hosts;
 pub mod image_build_actuator;
@@ -61,6 +63,7 @@ use crate::stored::{
     clone::{CloneFacts, CloneKind},
     environment::EnvironmentKind,
     image_build::ImageBuildKind,
+    process::ProcessKind,
     terminal_facts::TerminalLaunchFacts,
     terminal_session::TerminalSessionKind,
 };
@@ -94,6 +97,10 @@ pub struct ProvisioningLifecycles {
     pub terminal_facts: launch_log::StagedFacts<TerminalLaunchFacts>,
     /// The terminal port every terminal session reader and requester goes through.
     pub terminal_records: Arc<terminals::EngineTerminals>,
+    /// Process, each feeder launch a resource of its own.
+    pub processes: Arc<dyn Lifecycles<ProcessKind>>,
+    /// The feeder port every feeder process reader and requester goes through.
+    pub feeder_records: Arc<feeders::EngineFeeders>,
     /// Vessel, its lease placed on its pinned host (layer 7, Q6).
     pub vessels: Arc<dyn Lifecycles<VesselKind>>,
 }

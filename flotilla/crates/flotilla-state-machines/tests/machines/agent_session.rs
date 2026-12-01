@@ -5,7 +5,7 @@ use flotilla_schema::{Code, CodeEnum, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionEdgeKind, AgentSessionLabel, AgentSessionRefusal, AgentSessionState,
-        Attach, Channel, ChannelPresence, Detach, End, EndReason, MemoryAgentSessionWorld, Observe, Receive, SessionEnd,
+        Attach, Channel, ChannelPresence, Detach, End, EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, SessionEnd,
     },
     Coded, Diagram, Home, InputRead, Machine, Ref, Transport, Version, WriteError,
 };
@@ -72,7 +72,7 @@ fn codes_and_names_are_pinned() {
     let labels: Vec<_> = AgentSessionLabel::ALL.iter().map(|s| (s.name(), s.code())).collect();
     assert_eq!(labels, [("Live", Code::new("li")), ("Ended", Code::new("en"))]);
     let edges: Vec<_> = AgentSessionEdgeKind::ALL.iter().map(|k| (k.name(), k.code())).collect();
-    let codes = [("attach", "at"), ("detach", "de"), ("end", "en"), ("receive", "rv"), ("observe", "ob")];
+    let codes = [("attach", "at"), ("detach", "de"), ("end", "en"), ("receive", "rv"), ("observe", "ob"), ("identify", "id")];
     assert_eq!(edges, codes.map(|(name, code)| (name, Code::new(code))));
 }
 
@@ -82,7 +82,7 @@ fn codes_and_names_are_pinned() {
 #[test]
 fn mermaid_is_pinned() {
     let head = "---\ntitle: AgentSession\n---\nstateDiagram-v2\n  direction LR\n  [*] --> Live\n";
-    let channel = "  Live --> Live: attach [channel]\n  Live --> Live: detach [channel]\n  Live --> Live: receive\n  Live --> Live: observe [activity, activity_since, activity_cause]\n";
+    let channel = "  Live --> Live: attach [channel]\n  Live --> Live: detach [channel]\n  Live --> Live: receive\n  Live --> Live: observe [activity, activity_since, activity_cause]\n  Live --> Live: identify [harness, thread_id]\n";
     let rest = "  Live --> Ended: end [reason]\n  Ended --> [*]\n  note right of Ended: the session has ended\n";
     let definition = AgentSession::definition();
     assert_eq!(definition.mermaid(Diagram::Full), format!("{head}{channel}{rest}"));
@@ -170,6 +170,22 @@ fn an_ended_session_refuses_everything_with_already_ended() {
     assert_eq!(h.apply("s", end(EndReason::Lost), &ended_with(Some(EndReason::Lost)), at(3)).err(), already);
     assert_eq!(h.apply("s", receipt, &channel(None), at(3)).err(), already);
     assert_eq!(*state(&h), AgentSessionState::ended(EndReason::Lost));
+}
+
+// The harness and its thread are set once, kept through later edges and the end, and refused
+// once set or once ended.
+#[test]
+fn the_harness_and_thread_are_identified_once() {
+    let mut h = home();
+    let identify = |thread: &str| Identify { harness: "claude-code".into(), thread_id: thread.into() };
+    assert_eq!(state(&h).identity(), None);
+    h.apply("s", identify("t1"), &channel(None), at(1)).expect("identified");
+    assert_eq!(h.apply("s", identify("t2"), &channel(None), at(2)).err(), refused(AgentSessionRefusal::AlreadyIdentified));
+    h.apply("s", attach(), &channel(Some(true)), at(3)).expect("attached");
+    h.apply("s", Observe { activity: Activity::Working, cause: "run".into() }, &channel(None), at(4)).expect("observed");
+    h.apply("s", end(EndReason::Completed), &ended_with(Some(EndReason::Completed)), at(5)).expect("ended");
+    assert_eq!(state(&h).identity(), Some(("claude-code", "t1")));
+    assert_eq!(h.apply("s", identify("t1"), &channel(None), at(6)).err(), refused(AgentSessionRefusal::AlreadyEnded));
 }
 
 // Owner ruling #3625: only changes write the observation and the home log;

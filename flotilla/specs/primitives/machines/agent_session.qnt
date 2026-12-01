@@ -3,12 +3,16 @@ module agent_session {
   type Channel = Detached | Attached
   type Activity = Working | NeedsInput | Idle | Interrupted
   type Observation = Unobserved | Observed({ activity: Activity, since: int, cause: str })
-  type State = Live({ channel: Channel, observation: Observation }) | Ended({ reason: EndReason, observation: Observation })
+  // The harness and its thread id, set once when first observed.
+  type Identity = Unidentified | Identified({ harness: str, thread: str })
+  type State = Live({ channel: Channel, observation: Observation, identity: Identity })
+    | Ended({ reason: EndReason, observation: Observation, identity: Identity })
   type EndReason = Completed | Lost
   type Event = Attach({ channelPresent: bool }) | Detach({ channelAbsent: bool })
     | Observe({ activity: Activity, at: int, cause: str })
     | End({ reason: EndReason, observed: bool }) | Receive({ message: int, transport: str })
-  type Refusal = AlreadyEnded | WrongChannel | MissingEvidence | UnchangedActivity
+    | Identify({ harness: str, thread: str })
+  type Refusal = AlreadyEnded | WrongChannel | MissingEvidence | UnchangedActivity | AlreadyIdentified
   type Next = Moved(State) | Refused(Refusal)
   pure def step(s: State, e: Event): Next = match s {
     | Ended(_) => Refused(AlreadyEnded)
@@ -21,19 +25,22 @@ module agent_session {
       | Receive(_) => Moved(Live(a))
       | Observe(o) => if (sameActivity(a.observation, o.activity)) Refused(UnchangedActivity)
           else Moved(Live({ ...a, observation: Observed({ activity: o.activity, since: o.at, cause: o.cause }) }))
-      | End(o) => if (o.observed) Moved(Ended({ reason: o.reason, observation: a.observation })) else Refused(MissingEvidence)
+      | Identify(o) => if (a.identity != Unidentified) Refused(AlreadyIdentified)
+          else Moved(Live({ ...a, identity: Identified({ harness: o.harness, thread: o.thread }) }))
+      | End(o) => if (o.observed) Moved(Ended({ reason: o.reason, observation: a.observation, identity: a.identity })) else Refused(MissingEvidence)
     }
   }
   pure def sameActivity(o: Observation, activity: Activity): bool = match o {
     | Unobserved => false
     | Observed(old) => old.activity == activity
   }
-  pure def initial(channel: Channel): State = Live({ channel: channel, observation: Unobserved })
+  pure def initial(channel: Channel): State = Live({ channel: channel, observation: Unobserved, identity: Unidentified })
   pure def live(s: Slot): bool = match s { | Present(a) => match a { | Live(_) => true | _ => false } | _ => false }
 
   pure def terminalRefuses(s: State): bool = match s {
     | Ended(_) => Set(Attach({ channelPresent: true }), Detach({ channelAbsent: true }),
-        Receive({ message: 1, transport: "local" }), Observe({ activity: Working, at: 1, cause: "prompt" }), End({ reason: Completed, observed: true }), End({ reason: Lost, observed: true }))
+        Receive({ message: 1, transport: "local" }), Observe({ activity: Working, at: 1, cause: "prompt" }),
+        Identify({ harness: "claude-code", thread: "t1" }), End({ reason: Completed, observed: true }), End({ reason: Lost, observed: true }))
         .forall(e => not(moved(step(s, e))))
     | _ => true
   }
@@ -60,5 +67,6 @@ module agent_session {
   action receive(id: int, message: int, transport: str): bool = fire(id, Receive({ message: message, transport: transport }))
   action observe(id: int, activity: Activity, at: int, cause: str): bool = fire(id, Observe({ activity: activity, at: at, cause: cause }))
   action end(id: int, reason: EndReason, observed: bool): bool = fire(id, End({ reason: reason, observed: observed }))
+  action identify(id: int, harness: str, thread: str): bool = fire(id, Identify({ harness: harness, thread: thread }))
 
 }
