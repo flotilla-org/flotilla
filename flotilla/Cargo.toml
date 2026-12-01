@@ -17,6 +17,7 @@ members = [
     "crates/flotilla-connector-claude-code",
     "crates/flotilla-connector-codex",
     "crates/flotilla-connector-dummy",
+    "crates/flotilla-session-log-testkit",
     "crates/flotilla-projections",
     "crates/flotilla-read-surface",
     "crates/flotilla-provisioning",

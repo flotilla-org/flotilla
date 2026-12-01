@@ -537,6 +537,18 @@ one takes the default. One AgentSession may run in different Shapes over its
 life, and in more than one at once (#2914).
 _Avoid_: Mode, launch type, adapter (a Shape is not a separate harness).
 
+**Session Log**:
+A harness thread's log, as its connector declares it for each recorded harness
+version: the files under the harness home that hold it (its transcript, and
+sidecars such as a sub-agent's transcript), how the harness writes them (a
+resume or a compaction appends, a fork copies or references its parent's
+history, a replacement starts another transcript), the restore set a resume
+needs and the command that resumes it. It ships as one stream per thread,
+keyed `sessions/<harness>/<thread>/<generation>/<seq>`, so a later
+AgentSession on the same thread appends to the same stream (#3796).
+_Avoid_: Transcript (one file of it), rollout (Codex's name for its transcript),
+history.
+
 **TerminalSession**:
 The **Home-bound Runtime** resource for one terminal-backed **Process** in a
 Vessel, run under cleat. Its spec names the environment, role and source (an

@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, fmt};
 use crate::{
     choice::{SegmentDeclaration, SegmentKind, SegmentValues, Segments},
     declaration::RouteDeclarations,
+    session_log::SessionLogs,
     state::StateStream,
     HarnessRef,
 };
@@ -112,7 +113,7 @@ pub trait Launcher: Send + Sync {
 
 /// One harness's connector. Connectors depend on this contract and never on
 /// each other (#2951 ruling 1).
-pub trait Connector: RouteDeclarations + Launcher {
+pub trait Connector: RouteDeclarations + Launcher + SessionLogs {
     /// Parses one hook invocation. `Ok(None)` is a hook this connector ignores.
     fn parse_hook(&self, event: &str, payload: &str) -> Result<Option<HookReading>, String>;
     fn state_stream(&self, session: &LiveSession) -> Box<dyn StateStream>;
