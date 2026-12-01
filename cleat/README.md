@@ -32,16 +32,19 @@ its endpoint:
 
 ```bash
 cleat attach --socket /path/to/forwarded.sock SESSION
+cleat watch --socket /path/to/forwarded.sock SESSION
 cleat packets --socket /path/to/forwarded.sock SESSION --count 3
 ```
 
 These are connect-only commands: they never discover a runtime layout, read
-local session metadata, sweep dead daemons, or start a daemon. Attach requires
-an existing session ID; it cannot create one. Creation options (`--cmd`, `--cwd`,
+local session metadata, sweep dead daemons, or start a daemon. Attach and watch require
+an existing session ID; neither can create one. Watch attaches read-only: no controller
+seat, no size vote, no input. Creation options (`--cmd`, `--cwd`,
 `--vt`, recording flags) and local targeting options (`--server`,
 `--runtime-root`, `--hosting-epoch`) conflict with `--socket`. Ambient local
-session and daemon coordinates do not select the target. `--strict`, `--take`,
-and attachment identity flags work as usual. Packets opens a read-only channel
+session and daemon coordinates do not select the target. `--strict`, `--take` (attach only),
+and attachment identity flags work as usual. `--no-create` is accepted by both
+and changes nothing here, since socket mode never creates. Packets opens a read-only channel
 and prints the requested number of render summaries.
 
 Socket mode declares a **remote output context**, even without SSH environment
@@ -303,8 +306,8 @@ This subscription contract starts with packet protocol v4. Version 3 used raw PT
 | `daemons [--json]` | daemon discovery | Best-effort discovery across ambient and well-known state roots |
 | `launch [--from SOURCE] [--tag TAG]... [--record|--no-record]` | daemon + VT engine + recording | Creates or reuses a session in the selected daemon, or in `SOURCE`'s daemon with `--from` |
 | `tag <id> +TAG -TAG` | daemon directory state | Mutates opaque tags; tags are not interpreted by cleat |
-| `attach` / `detach` | host terminal + daemon | While attached, host terminal is authoritative for query replies |
-| `watch` | host terminal + daemon | Read-only live view; does not take foreground control |
+| `attach [--socket PATH] [--no-create]` / `detach` | host terminal + daemon | While attached, host terminal is authoritative for query replies |
+| `watch [--socket PATH] [--no-create]` | host terminal + daemon | Read-only live view; does not take foreground control |
 | `list [--selector TAG]...` | daemon directory state | One-shot read of the selected daemon's directory |
 | `list --all` | daemon directory state | Enumerates every daemon directory under the state root |
 | `list --watch [--selector TAG]...` | packet directory subscription | Prints a snapshot, then one line per directory delta |

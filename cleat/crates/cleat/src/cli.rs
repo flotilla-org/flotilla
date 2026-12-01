@@ -5,6 +5,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::{
     http_uds,
     keys::encode_send_keys,
+    packet::ChannelRole,
     protocol::{AttachmentIdentity, AttachmentKind, WaitCondition, WaitStatus},
     runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV, DEFAULT_DAEMON_NAME},
     server::{AttachOptions, DaemonInstance, EndBound, FallbackReason, SessionService, StartBound},
@@ -66,6 +67,15 @@ impl Cli {
             )
             .with_cmd(&Self::command()));
         }
+        if let Command::Attach { connection: ConnectionOptions { socket: Some(_), .. }, record, .. } = &self.command {
+            if record.record || record.no_record {
+                return Err(clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "the argument '--socket <PATH>' cannot be used with '--record' or '--no-record'",
+                )
+                .with_cmd(&Self::command()));
+            }
+        }
         if let Command::Proxy { daemon, runtime_root } = &self.command {
             if (daemon.is_some() && self.server.is_some()) || (runtime_root.is_some() && self.runtime_root.is_some()) {
                 return Err(clap::Error::raw(
@@ -87,7 +97,9 @@ impl Cli {
 
     fn socket(&self) -> Option<&std::path::Path> {
         match &self.command {
-            Command::Attach { socket, .. } | Command::Packets { socket, .. } => socket.as_deref(),
+            Command::Attach { connection: ConnectionOptions { socket, .. }, .. }
+            | Command::Watch { connection: ConnectionOptions { socket, .. }, .. }
+            | Command::Packets { socket, .. } => socket.as_deref(),
             _ => None,
         }
     }
@@ -108,6 +120,16 @@ pub struct RecordFlags {
     /// Disable output recording
     #[arg(long = "no-record", overrides_with = "record")]
     pub no_record: bool,
+}
+
+/// How `attach` and `watch` reach a session.
+#[derive(Debug, Clone, Default, PartialEq, Args)]
+pub struct ConnectionOptions {
+    /// Connect only to this Unix socket (forwarded or remote daemon)
+    #[arg(long, value_name = "PATH", requires = "id", conflicts_with_all = ["server", "hosting_epoch"])]
+    pub socket: Option<PathBuf>,
+    #[arg(long, help = "Fail if the session does not exist")]
+    pub no_create: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Args)]
@@ -221,16 +243,13 @@ pub enum Command {
         program_status: crate::attach_status::ProgramStatusMode,
         #[arg(value_name = "ID")]
         id: Option<String>,
-        /// Connect only to this Unix socket (forwarded or remote daemon)
-        #[arg(long, value_name = "PATH", requires = "id", conflicts_with_all = ["server", "hosting_epoch", "vt", "cwd", "cmd", "record", "no_record"])]
-        socket: Option<PathBuf>,
-        #[arg(long, help = "Fail if the session does not exist")]
-        no_create: bool,
-        #[arg(long, value_enum, help = crate::vt::VT_ENGINE_HELP)]
+        #[command(flatten)]
+        connection: ConnectionOptions,
+        #[arg(long, value_enum, conflicts_with = "socket", help = crate::vt::VT_ENGINE_HELP)]
         vt: Option<VtEngineKind>,
-        #[arg(long, help = "Working directory for the session")]
+        #[arg(long, conflicts_with = "socket", help = "Working directory for the session")]
         cwd: Option<PathBuf>,
-        #[arg(long, help = "Command to run (default: user's shell)")]
+        #[arg(long, conflicts_with = "socket", help = "Command to run (default: user's shell)")]
         cmd: Option<String>,
         #[arg(long, conflicts_with = "take", help = "Fail when exclusive control prevents driving")]
         strict: bool,
@@ -252,6 +271,8 @@ pub enum Command {
         program_status: crate::attach_status::ProgramStatusMode,
         #[arg(value_name = "ID")]
         id: String,
+        #[command(flatten)]
+        connection: ConnectionOptions,
         #[command(flatten)]
         attachment: AttachmentFlags,
     },
@@ -788,20 +809,43 @@ fn attach_error_result(error: crate::session::AttachError) -> ExecResult {
     }
 }
 
+fn relay_socket(
+    socket: &std::path::Path,
+    id: &str,
+    role: ChannelRole,
+    attachment: &AttachmentFlags,
+    strict: bool,
+    take: bool,
+    program_status: crate::attach_status::ProgramStatusMode,
+) -> ExecResult {
+    (|| {
+        crate::socket_client::ensure_supported()?;
+        let handlers = crate::platform::terminal::AttachSignalHandlers::install()?;
+        crate::socket_client::attach(socket, id, attachment.clone().resolve(), role, strict, take)?
+            .relay_stdio_with_program_status(handlers, program_status)
+    })()
+    .map_or_else(attach_error_result, |_| ExecResult::Ok(None))
+}
+
 /// Execute socket commands before constructing or discovering a local service.
 /// `None` means this command uses the ordinary local runtime.
 fn execute_socket(cli: &Cli) -> Option<ExecResult> {
     match &cli.command {
-        Command::Attach { socket: Some(socket), id, attachment, strict, take, program_status, .. } => Some(
-            (|| {
-                let id = id.as_deref().ok_or("--socket requires a session ID")?;
-                crate::socket_client::ensure_supported()?;
-                let handlers = crate::platform::terminal::AttachSignalHandlers::install()?;
-                crate::socket_client::attach(socket, id, attachment.clone().resolve(), *strict, *take)?
-                    .relay_stdio_with_program_status(handlers, *program_status)
-            })()
-            .map_or_else(attach_error_result, |_| ExecResult::Ok(None)),
-        ),
+        Command::Attach {
+            connection: ConnectionOptions { socket: Some(socket), .. },
+            id,
+            attachment,
+            strict,
+            take,
+            program_status,
+            ..
+        } => {
+            let id = id.as_deref().expect("clap requires an ID with --socket");
+            Some(relay_socket(socket, id, ChannelRole::Controller, attachment, *strict, *take, *program_status))
+        }
+        Command::Watch { connection: ConnectionOptions { socket: Some(socket), .. }, id, attachment, program_status } => {
+            Some(relay_socket(socket, id.as_str(), ChannelRole::Watcher, attachment, false, false, *program_status))
+        }
         Command::Packets { socket: Some(socket), id, count } => Some(
             (|| {
                 crate::session_name::validate_session_name(id)?;
@@ -908,7 +952,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
     };
     let service = match session_id
         .map(|id| {
-            if matches!(&cli.command, Command::Attach { no_create: false, .. }) {
+            if matches!(&cli.command, Command::Attach { connection: ConnectionOptions { no_create: false, .. }, .. }) {
                 service.for_recreation(id)
             } else {
                 service.for_session(id)
@@ -936,7 +980,18 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         }
     }
     match cli.command {
-        Command::Attach { id, socket: _, no_create, vt, cwd, cmd, strict, take, attachment, record, program_status } => {
+        Command::Attach {
+            id,
+            connection: ConnectionOptions { socket: _, no_create },
+            vt,
+            cwd,
+            cmd,
+            strict,
+            take,
+            attachment,
+            record,
+            program_status,
+        } => {
             // Windows can provide basic sessions through ConPTY plus the
             // passthrough engine while Ghostty VT support is still optional.
             #[cfg(not(windows))]
@@ -964,7 +1019,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 Err(e) => attach_error_result(e),
             }
         }
-        Command::Watch { id, attachment, program_status } => {
+        Command::Watch { id, connection: _, attachment, program_status } => {
             let signal_handlers = match crate::platform::terminal::AttachSignalHandlers::install() {
                 Ok(handlers) => handlers,
                 Err(e) => return ExecResult::Err(e),

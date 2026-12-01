@@ -35,7 +35,7 @@ fn no_local_state(directory: &Path) {
 // invalid ambient coordinates or spawning a replacement daemon.
 #[test]
 fn unavailable_socket_never_spawns_or_creates_runtime() {
-    for verb in ["attach", "packets"] {
+    for verb in ["attach", "watch", "packets"] {
         for managed in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let socket = directory.path().join("missing.sock");
@@ -63,7 +63,7 @@ fn socket_verbs_reject_invalid_session_ids_consistently() {
     let too_long = "#".repeat(90);
     for id in ["", too_long.as_str()] {
         let mut errors = Vec::new();
-        for verb in ["attach", "packets"] {
+        for verb in ["attach", "watch", "packets"] {
             let output = Command::new(env!("CARGO_BIN_EXE_cleat")).args([verb, "--socket"]).arg(&socket).arg(id).output().unwrap();
             assert!(!output.status.success());
             let diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -261,6 +261,33 @@ mod live {
         assert!(!child.wait().success());
         let diagnostic = fs::read_to_string(stderr).unwrap();
         assert!(diagnostic.contains("socket packets:") && diagnostic.contains("fresh connect"), "{diagnostic}");
+        no_local_state(directory.path());
+    }
+
+    // A watcher reached through a forwarded socket never drives: it holds no
+    // controller seat, and its typing reaches nothing.
+    #[test]
+    fn socket_watch_attaches_as_watcher_without_driving() {
+        let daemon = Daemon::new();
+        let directory = tempfile::tempdir().unwrap();
+        let socket = daemon.expose(directory.path());
+        let stderr = directory.path().join("stderr");
+        let mut child = Client(
+            client("watch", &socket, directory.path())
+                .arg("--no-create")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(fs::File::create(&stderr).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        eventually("watcher opened", || daemon.service.inspect("remote").unwrap().attachments.iter().any(|a| a.role == "watcher"));
+        child.0.stdin.as_mut().unwrap().write_all(b"watcher-typing\n").unwrap();
+        child.0.stdin.as_mut().unwrap().write_all(b"\x1dd").unwrap();
+        let status = child.wait();
+        assert!(status.success(), "{}", fs::read_to_string(stderr).unwrap());
+        let attachments = daemon.service.inspect("remote").unwrap().attachments;
+        assert!(attachments.iter().all(|a| a.role != "controller"), "{attachments:?}");
         no_local_state(directory.path());
     }
 

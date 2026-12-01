@@ -2,7 +2,7 @@ use clap::CommandFactory;
 #[cfg(unix)]
 use cleat::session::session_socket_path;
 use cleat::{
-    cli::{self, execute, resolve_daemon_target, AttachmentFlags, Cli, Command, ExecResult, RecordFlags},
+    cli::{self, execute, resolve_daemon_target, AttachmentFlags, Cli, Command, ConnectionOptions, ExecResult, RecordFlags},
     protocol::AttachmentKind,
     runtime::{RuntimeLayout, TerminalSize},
     server::SessionService,
@@ -127,8 +127,7 @@ fn attach_command_parses() {
     assert_eq!(cli.command, Command::Attach {
         program_status: cleat::attach_status::ProgramStatusMode::Auto,
         id: Some("demo".into()),
-        socket: None,
-        no_create: false,
+        connection: ConnectionOptions::default(),
         vt: None,
         cwd: None,
         cmd: None,
@@ -145,8 +144,7 @@ fn attach_command_parses_no_create() {
     assert_eq!(cli.command, Command::Attach {
         program_status: cleat::attach_status::ProgramStatusMode::Auto,
         id: Some("demo".into()),
-        socket: None,
-        no_create: true,
+        connection: ConnectionOptions { socket: None, no_create: true },
         vt: None,
         cwd: None,
         cmd: None,
@@ -163,8 +161,7 @@ fn attach_command_parses_vt() {
     assert_eq!(cli.command, Command::Attach {
         program_status: cleat::attach_status::ProgramStatusMode::Auto,
         id: Some("demo".into()),
-        socket: None,
-        no_create: false,
+        connection: ConnectionOptions::default(),
         vt: Some(VtEngineKind::Passthrough),
         cwd: None,
         cmd: None,
@@ -181,6 +178,7 @@ fn watch_command_parses() {
     assert_eq!(cli.command, Command::Watch {
         program_status: cleat::attach_status::ProgramStatusMode::Auto,
         id: "demo".into(),
+        connection: ConnectionOptions::default(),
         attachment: AttachmentFlags::default()
     });
 }
@@ -1221,9 +1219,14 @@ fn drain_parses_nested_command_and_global_server_option() {
 // or creation options with the remote endpoint.
 #[test]
 fn socket_commands_validate_scope() {
-    for verb in ["attach", "packets"] {
+    for verb in ["attach", "watch", "packets"] {
         let cli = Cli::try_parse_from(["cleat", verb, "--socket", "/tmp/remote.sock", "demo"]).unwrap();
-        assert!(matches!(cli.command, Command::Attach { socket: Some(_), .. } | Command::Packets { socket: Some(_), .. }));
+        assert!(matches!(
+            cli.command,
+            Command::Attach { connection: ConnectionOptions { socket: Some(_), .. }, .. }
+                | Command::Watch { connection: ConnectionOptions { socket: Some(_), .. }, .. }
+                | Command::Packets { socket: Some(_), .. }
+        ));
         for option in ["--server", "--runtime-root", "--hosting-epoch"] {
             let value = if option == "--hosting-epoch" { "1" } else { "local" };
             assert!(Cli::try_parse_from(["cleat", option, value, verb, "--socket", "/tmp/remote.sock", "demo"]).is_err());
@@ -1236,7 +1239,7 @@ fn socket_commands_validate_scope() {
     for flag in ["--record", "--no-record"] {
         assert!(Cli::try_parse_from(["cleat", "attach", "demo", "--socket", "/tmp/remote.sock", flag]).is_err());
     }
-    for verb in ["list", "kill", "wait", "watch"] {
+    for verb in ["list", "kill", "wait"] {
         assert!(Cli::try_parse_from(["cleat", verb, "--socket", "/tmp/remote.sock", "demo"]).is_err());
     }
 }

@@ -14,16 +14,17 @@ pub fn connect_packets(socket: &Path) -> Result<(PacketClient<SessionStream>, Di
     Ok((PacketClient::new(stream), directory))
 }
 
-pub fn attach(socket: &Path, id: &str, identity: AttachmentIdentity, strict: bool, take: bool) -> Result<ForegroundAttach, String> {
+pub fn attach(
+    socket: &Path,
+    id: &str,
+    identity: AttachmentIdentity,
+    role: ChannelRole,
+    strict: bool,
+    take: bool,
+) -> Result<ForegroundAttach, String> {
     crate::session_name::validate_session_name(id)?;
     let (stream, directory) = connect(socket)?;
-    crate::session::attach_packet_stream((stream, directory), id, PacketAttachOptions {
-        identity,
-        role: ChannelRole::Controller,
-        strict,
-        take,
-        connect_only: true,
-    })
+    crate::session::attach_packet_stream((stream, directory), id, PacketAttachOptions { identity, role, strict, take, connect_only: true })
 }
 
 pub(crate) fn ensure_supported() -> Result<(), String> {
