@@ -553,6 +553,11 @@ impl TerminalControllerRuntime {
                     }
                 }
                 let fulfilment_grants = fulfilment_grants_for_terminal(&card_records(&self.state.daemon.resource_reads()), context).await;
+                // A crew's id is its launch name, unique and ordered within this home; a lookup
+                // of the crew by it also takes the home (owner's ruling, #3108).
+                let crew_id = launch.to_owned();
+                credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
+                credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),
@@ -560,16 +565,12 @@ impl TerminalControllerRuntime {
                     environment: credential_env.clone(),
                     fulfilment_grants,
                 })?;
-                // A crew's id is its launch name, unique and ordered within this home; a lookup
-                // of the crew by it also takes the home (owner's ruling, #3108).
-                let crew_id = launch.to_owned();
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance };
                 let mut env = plan.env;
                 let git_identity = crew_git_identity_environment();
                 env.retain(|(key, _)| !git_identity.iter().any(|(identity_key, _)| identity_key == key));
                 env.extend(git_identity);
                 env.extend([
-                    ("FLOTILLA_CREW_ID".to_string(), crew_id),
                     ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
                     ("FLOTILLA_VESSEL".to_string(), context.vessel_ref.clone()),
                     ("FLOTILLA_CREW_ROLE".to_string(), spec.role.clone()),
