@@ -77,6 +77,18 @@ impl TenderLink {
         self.health.heartbeat_now.notify_one();
     }
 
+    /// The front door is published under `scope`, or, with none, is not: the host's
+    /// observation says where another host finds its Binding.
+    pub(super) fn front_door_at(&self, scope: Option<&Scope>) {
+        let scope = scope.map(|scope| scope.0.clone());
+        let mut held = self.health.tender_instance.lock().expect("runtime health lock poisoned");
+        if *held != scope {
+            *held = scope;
+            drop(held);
+            self.health.heartbeat_now.notify_one();
+        }
+    }
+
     pub(super) fn reachable(&self) {
         if self.health.failures.lock().expect("runtime health lock poisoned").remove(TENDER_CONDITION_TYPE).is_some() {
             info!("a Tender instance answers again; publishing");

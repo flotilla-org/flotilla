@@ -10,6 +10,7 @@ mod fearnought;
 mod message_framing;
 mod operator_commands;
 mod overlay_replication;
+mod owner_routing;
 mod peer_connect_flow;
 mod planner_hosts;
 mod project_cli;

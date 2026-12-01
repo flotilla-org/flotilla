@@ -215,6 +215,11 @@ pub struct HostStatus {
     pub protocol_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
+    /// The scope of the Tender instance this host's front door is published through
+    /// (`tender/<fingerprint>`), where another host finds its Binding; none while Tender is
+    /// unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tender_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_started_at: Option<DateTime<Utc>>,
     /// Available bytes on the host-direct checkout root used for convoy admission.
@@ -411,6 +416,7 @@ impl HostStatus {
             daemon_generation,
             protocol_fingerprint,
             daemon_version,
+            tender_instance,
             daemon_started_at,
             disk_free_bytes,
             admission_free_space_floor_bytes,
@@ -430,6 +436,7 @@ impl HostStatus {
             && *daemon_generation == other.daemon_generation
             && *protocol_fingerprint == other.protocol_fingerprint
             && *daemon_version == other.daemon_version
+            && *tender_instance == other.tender_instance
             && *daemon_started_at == other.daemon_started_at
             && *disk_free_bytes == other.disk_free_bytes
             && *admission_free_space_floor_bytes == other.admission_free_space_floor_bytes
@@ -685,6 +692,7 @@ pub enum HostStatusPatch {
         ready: bool,
         daemon_generation: Option<String>,
         protocol_fingerprint: Option<String>,
+        tender_instance: Option<String>,
         /// Whether the free disk is below the admission floor, as the observer judged it: the
         /// figures themselves change with every reading and are the daemon's metrics.
         below_free_space_floor: Option<bool>,
@@ -747,6 +755,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 ready,
                 daemon_generation,
                 protocol_fingerprint,
+                tender_instance,
                 below_free_space_floor,
                 agent_adapter_baseline,
                 conditions,
@@ -780,6 +789,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 status.ready = *ready && !status.readiness_blocked();
                 status.daemon_generation.clone_from(daemon_generation);
                 status.protocol_fingerprint.clone_from(protocol_fingerprint);
+                status.tender_instance.clone_from(tender_instance);
                 status.below_free_space_floor = *below_free_space_floor;
                 status.disk_free_bytes = None;
                 status.admission_free_space_floor_bytes = None;

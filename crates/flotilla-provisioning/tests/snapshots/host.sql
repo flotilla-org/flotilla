@@ -121,7 +121,8 @@ CREATE TABLE "host_observation" (
   "protocol_fingerprint" TEXT,
   "architecture" TEXT,
   "below_free_space_floor" INTEGER CHECK ("below_free_space_floor" IN (0, 1)),
-  "codex_central_login" INTEGER CHECK ("codex_central_login" IN (0, 1))
+  "codex_central_login" INTEGER CHECK ("codex_central_login" IN (0, 1)),
+  "tender_instance" TEXT
 ) STRICT;
 CREATE TABLE "host_observation_conditions" (
   "host_observation" INTEGER NOT NULL,
@@ -241,7 +242,8 @@ CREATE VIEW "host_observation_view" AS SELECT
   "host_observation"."protocol_fingerprint",
   "host_observation"."architecture",
   "host_observation"."below_free_space_floor",
-  "host_observation"."codex_central_login"
+  "host_observation"."codex_central_login",
+  "host_observation"."tender_instance"
 FROM "host_observation";
 CREATE VIEW "host_observation_conditions_view" AS SELECT
   "host_observation_conditions"."host_observation",

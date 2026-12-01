@@ -259,6 +259,7 @@ fn judged(
         ready: true,
         daemon_generation: observation.daemon_generation.clone(),
         protocol_fingerprint: observation.protocol_fingerprint.clone(),
+        tender_instance: observation.tender_instance.clone(),
         below_free_space_floor: observation.below_free_space_floor,
         conditions,
         ..HostStatus::default()

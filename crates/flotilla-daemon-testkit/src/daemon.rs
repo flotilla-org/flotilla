@@ -324,7 +324,21 @@ async fn compose(
         tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
         ..harness_options(composition.resync)
     };
-    let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options)
+    // With Tender beside it, the daemon serves its main socket, which its front door publishes
+    // there; the sender ends it with the environment sockets.
+    let main_socket = composition.tender.as_ref().map(|_| {
+        let path = dir.path().join("flotilla.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
+        let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
+        tokio::spawn(async move {
+            tokio::select! {
+                () = flotilla_daemon::stopped_store::serve_resource_socket(listener, serving) => {}
+                _ = ended.changed() => {}
+            }
+        });
+        path
+    });
+    let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, main_socket, options)
         .await
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
@@ -336,6 +350,17 @@ impl TestDaemon {
     /// must have been started with one.
     pub async fn publications(&self) -> Vec<PublicationEntry> {
         self.composition.tender.as_ref().expect("a TestDaemon started with Tender").publications().await
+    }
+
+    /// Make `a`'s and `b`'s Tender instances each a Trusted Group member of the other's, with a
+    /// route there, as an operator joins two hosts: each then holds a Binding of the other's
+    /// publications.
+    pub async fn trust(a: &TestDaemon, b: &TestDaemon) {
+        let tender = |daemon: &TestDaemon| Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"));
+        let (a, b) = (tender(a), tender(b));
+        let (a_instance, b_instance) = (a.identity().await, b.identity().await);
+        a.trust(&b_instance).await;
+        b.trust(&a_instance).await;
     }
 
     /// Restart the daemon over the same store, as a process restart does.

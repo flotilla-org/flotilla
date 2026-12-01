@@ -90,6 +90,7 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     Ok(HostObservation {
         daemon_generation: status.daemon_generation.clone(),
         protocol_fingerprint: status.protocol_fingerprint.clone(),
+        tender_instance: status.tender_instance.clone(),
         architecture: description
             .and_then(|summary| summary.system.arch.as_deref())
             .map(|arch| canonical_image_architecture(arch).to_owned()),
