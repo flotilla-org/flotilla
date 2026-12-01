@@ -3961,7 +3961,6 @@ name = "flotilla-store"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "bon",
  "bytes",
  "chrono",
  "flotilla-address",

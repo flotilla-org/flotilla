@@ -2,10 +2,12 @@
 //! events, a replica's copy annotated with its home and when it was read.
 
 use flotilla_resources::{
-    api_version, host::HostStatus, Host, ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    ResourceTombstone, WatchStart, ORIGIN_ROOT_ANNOTATION,
+    api_version, ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceObject, ResourceProvenance, ResourceTombstone,
+    WatchStart, ORIGIN_ROOT_ANNOTATION,
 };
 use flotilla_store::replica::LAST_SYNCED_AT_ANNOTATION;
+pub(crate) use flotilla_store::validate_observation_decisions;
+pub use flotilla_store::{object_value, read_object_value};
 use futures::{stream::BoxStream, StreamExt};
 use serde_json::{json, Value};
 
@@ -118,28 +120,6 @@ pub(crate) fn query_document<R: Resource>(
     }))
 }
 
-pub fn object_value<R: Resource>(object: &ResourceObject<R>) -> Result<Value, ResourceError> {
-    let mut value =
-        serde_json::to_value(object.to_k8s_object()).map_err(|error| ResourceError::decode(format!("encode resource object: {error}")))?;
-    host_heartbeat_readiness::<R>(&mut value)?;
-    Ok(value)
-}
-
-pub fn read_object_value<R: Resource>(read: &ReadResourceObject<R>) -> Result<Value, ResourceError> {
-    let mut value = object_value(&read.object)?;
-    let annotations = value["metadata"]["annotations"]
-        .as_object_mut()
-        .ok_or_else(|| ResourceError::decode("resource metadata annotations are not an object"))?;
-    // Read-view metadata, never authored: a copied manifest's stays out.
-    annotations.remove(ORIGIN_ROOT_ANNOTATION);
-    annotations.remove(LAST_SYNCED_AT_ANNOTATION);
-    if let ResourceProvenance::Replica { origin_root, last_synced_at } = &read.provenance {
-        annotations.insert(ORIGIN_ROOT_ANNOTATION.to_owned(), Value::String(origin_root.to_string()));
-        annotations.insert(LAST_SYNCED_AT_ANNOTATION.to_owned(), Value::String(last_synced_at.to_rfc3339()));
-    }
-    Ok(value)
-}
-
 pub(crate) fn added(object: Value) -> Result<Value, ResourceError> {
     Ok(json!({"type": "ADDED", "object": object}))
 }
@@ -231,34 +211,4 @@ pub(crate) fn watch<R: Resource>(
         initial,
         stream,
     }
-}
-
-/// A Host's readiness as its heartbeat now reads.
-fn host_heartbeat_readiness<R: Resource>(value: &mut Value) -> Result<(), ResourceError> {
-    if R::API_PATHS.kind != Host::API_PATHS.kind {
-        return Ok(());
-    }
-    let Some(status_value) = value.get_mut("status").filter(|status| !status.is_null()) else { return Ok(()) };
-    let mut status: HostStatus = serde_json::from_value(status_value.clone())
-        .map_err(|error| ResourceError::decode(format!("decode Host status for heartbeat readiness: {error}")))?;
-    status.apply_heartbeat_readiness(flotilla_resources::clock::now());
-    *status_value = serde_json::to_value(status)
-        .map_err(|error| ResourceError::decode(format!("encode Host status for heartbeat readiness: {error}")))?;
-    Ok(())
-}
-
-/// New authoring must state each Host condition's observation decision.
-pub(crate) fn validate_observation_decisions<R: Resource>(status: &Value) -> Result<(), ResourceError> {
-    if R::API_PATHS.kind == Host::API_PATHS.kind {
-        if let Some(conditions) = status.get("conditions").and_then(Value::as_array) {
-            for (index, condition) in conditions.iter().enumerate() {
-                if !condition.get("blocks_forge_observation").is_some_and(Value::is_boolean) {
-                    return Err(ResourceError::invalid(format!(
-                        "Host status.conditions[{index}].blocks_forge_observation requires an explicit boolean decision"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
 }

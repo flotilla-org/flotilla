@@ -284,7 +284,7 @@ pub fn decode_stored_resource_document(document: &Value) -> Result<(), ResourceE
 
 // New authoring must not use the deserialize-only compatibility default.
 // Persisted documents deliberately continue through decode_typed_status.
-fn validate_observation_decisions<T: Resource>(status: &Value) -> Result<(), ResourceError> {
+pub fn validate_observation_decisions<T: Resource>(status: &Value) -> Result<(), ResourceError> {
     if T::API_PATHS.kind == Host::API_PATHS.kind {
         if let Some(conditions) = status.get("conditions").and_then(Value::as_array) {
             for (index, condition) in conditions.iter().enumerate() {
@@ -366,14 +366,14 @@ fn unknown_kind(kind: &str) -> ResourceError {
     ResourceError::invalid(format!("unknown resource kind '{kind}' (supported: {supported})"))
 }
 
-fn object_value<T: Resource>(object: &ResourceObject<T>) -> Result<Value, ResourceError> {
+pub fn object_value<T: Resource>(object: &ResourceObject<T>) -> Result<Value, ResourceError> {
     let mut value =
         serde_json::to_value(object.to_k8s_object()).map_err(|error| ResourceError::decode(format!("encode resource object: {error}")))?;
     apply_host_heartbeat_readiness::<T>(&mut value)?;
     Ok(value)
 }
 
-pub(crate) fn read_object_value<T: Resource>(object: &crate::ReadResourceObject<T>) -> Result<Value, ResourceError> {
+pub fn read_object_value<T: Resource>(object: &crate::ReadResourceObject<T>) -> Result<Value, ResourceError> {
     let mut value = object_value(&object.object)?;
     let annotations = value["metadata"]["annotations"]
         .as_object_mut()
