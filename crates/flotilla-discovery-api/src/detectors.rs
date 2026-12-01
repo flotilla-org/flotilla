@@ -29,6 +29,10 @@ impl EnvVarDetector {
 
 #[async_trait]
 impl HostDetector for EnvVarDetector {
+    fn describe(&self) -> String {
+        format!("environment variable {}", self.key)
+    }
+
     async fn detect(&self, _runner: &dyn CommandRunner, env: &dyn EnvVars) -> Vec<EnvironmentAssertion> {
         env.get(self.key).map(|value| vec![EnvironmentAssertion::env_var(self.key, value)]).unwrap_or_default()
     }
@@ -62,6 +66,10 @@ impl CommandDetector {
 
 #[async_trait]
 impl HostDetector for CommandDetector {
+    fn describe(&self) -> String {
+        std::iter::once(self.command).chain(self.args.iter().copied()).collect::<Vec<_>>().join(" ")
+    }
+
     async fn detect(&self, runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Vec<EnvironmentAssertion> {
         let Ok(version) = rigging_process::discovery::command_version(runner, self.command, self.args, self.version_parser).await else {
             return Vec::new();
