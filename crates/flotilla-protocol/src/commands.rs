@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use flotilla_agent_connector::{valid_token, ChosenSegments};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    agent_choice::segments_of,
     issue_query::{IssueQuery, IssueResultPage},
     qualified_path::QualifiedPath,
     query::{
@@ -809,32 +811,53 @@ pub struct ConvoyStartIntent {
     pub auto_attach: ConvoyAutoAttach,
 }
 
-/// One dispatch-time agent choice: which harness (and optionally model) the
-/// named capability resolves to for this convoy only.
+/// One dispatch-time agent choice: which harness, and optionally which of the segments its
+/// connector declares (model, shape), the named capability resolves to for this convoy only.
+/// A segment left out stays empty, so the connector's default reaches it at launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentOverride {
     pub capability: String,
     pub adapter: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+}
+
+impl AgentOverride {
+    pub fn segments(&self) -> ChosenSegments {
+        ChosenSegments { model: self.model.clone(), shape: self.shape.clone() }
+    }
 }
 
 impl std::str::FromStr for AgentOverride {
     type Err = String;
 
-    /// `[capability=]adapter[:model]`; a bare adapter selects `code`.
+    /// `[capability=]harness[:segment]...`, each segment recognised by its value against the
+    /// harness's connector; a bare harness selects `code`.
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let syntax = |why: String| format!("agent override must be [capability=]harness[:segment]...: {raw}: {why}");
         let (capability, choice) = raw.split_once('=').unwrap_or(("code", raw));
-        let (adapter, model) = match choice.split_once(':') {
-            Some((adapter, model)) => (adapter, Some(model)),
-            None => (choice, None),
-        };
-        let valid_token =
-            |token: &str| !token.is_empty() && token.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
-        if !valid_token(capability) || !valid_token(adapter) || model.is_some_and(|model| !valid_token(model)) {
-            return Err(format!("agent override must be [capability=]adapter[:model] using alphanumerics, `.`, `_`, and `-`: {raw}"));
+        let mut written = choice.split(':');
+        let adapter = written.next().unwrap_or_default();
+        for token in [capability, adapter] {
+            if !valid_token(token) {
+                return Err(syntax(format!("`{token}` is not a name: names are alphanumerics, `.`, `_` and `-`")));
+            }
         }
-        Ok(Self { capability: capability.to_string(), adapter: adapter.to_string(), model: model.map(str::to_string) })
+        let ChosenSegments { model, shape } = ChosenSegments::parse(written, &segments_of(adapter)).map_err(syntax)?;
+        Ok(Self { capability: capability.to_string(), adapter: adapter.to_string(), model, shape })
+    }
+}
+
+impl std::fmt::Display for AgentOverride {
+    /// The harness, then its chosen segments in the connector's order.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}={}", self.capability, self.adapter)?;
+        for segment in self.segments().render(&segments_of(&self.adapter)) {
+            write!(f, ":{segment}")?;
+        }
+        Ok(())
     }
 }
 

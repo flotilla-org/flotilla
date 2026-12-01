@@ -56,6 +56,155 @@ CREATE TABLE snapshot_cause (
 CREATE TABLE codes (
   kind TEXT NOT NULL, field TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
   PRIMARY KEY (kind, field, code)) STRICT, WITHOUT ROWID;
+CREATE TABLE "process" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "launch_of" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "launch" INTEGER NOT NULL,
+  "kind" TEXT NOT NULL CHECK ("kind" IN ('fd')),
+  "environment" INTEGER NOT NULL REFERENCES "resource_identity" ("id"),
+  "holder" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "cwd" TEXT NOT NULL,
+  "agent_session" INTEGER REFERENCES "resource_identity" ("id"),
+  "harness" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "model" TEXT,
+  "shape" TEXT NOT NULL,
+  "effort" TEXT,
+  "brief" BLOB NOT NULL REFERENCES "objects" ("hash"),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state_since" INTEGER NOT NULL,
+  "failures" INTEGER,
+  "last_failure_at" INTEGER,
+  "last_failure_cause_category" TEXT CHECK ("last_failure_cause_category" IN ('ex', 'mc', 'mx', 'rf', 'tr')),
+  "last_failure_cause_detail" TEXT,
+  "last_failure_retryable" INTEGER CHECK ("last_failure_retryable" IN (0, 1)),
+  "identity" TEXT,
+  "ending" TEXT CHECK ("ending" IN ('fa', 'lo', 'rl')),
+  "ending_reason" TEXT,
+  "cause_category" TEXT CHECK ("cause_category" IN ('ex', 'mc', 'mx', 'rf', 'tr')),
+  "cause_detail" TEXT,
+  CHECK (CASE WHEN "last_failure_at" IS NOT NULL
+      THEN "last_failure_cause_category" IS NOT NULL
+      AND "last_failure_cause_detail" IS NOT NULL
+      AND "last_failure_retryable" IS NOT NULL
+      ELSE "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      END),
+  CHECK (CASE WHEN "ending" = 'rl'
+      THEN "ending_reason" IS NULL
+      END),
+  CHECK (CASE WHEN "ending" = 'lo'
+      THEN "ending_reason" IS NULL
+      END),
+  CHECK (CASE WHEN "ending" = 'fa'
+      THEN "ending_reason" IS NOT NULL
+      END),
+  CHECK (CASE WHEN "state" = 'rq'
+      THEN "failures" IS NOT NULL
+      AND "identity" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
+  CHECK (CASE WHEN "state" = 'rl'
+      THEN "identity" IS NOT NULL
+      AND "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
+  CHECK (CASE WHEN "state" = 'go'
+      THEN "ending" IS NOT NULL
+      AND "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "identity" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
+  CHECK (CASE WHEN "state" = 'gu'
+      THEN "cause_category" IS NOT NULL
+      AND "cause_detail" IS NOT NULL
+      AND "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "identity" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      END)
+) STRICT;
+CREATE INDEX "process_by_agent_session" ON "process" ("agent_session") WHERE "agent_session" IS NOT NULL;
+CREATE INDEX "process_by_environment" ON "process" ("environment");
+CREATE INDEX "process_by_holder" ON "process" ("holder");
+CREATE INDEX "process_by_launch" ON "process" ("launch_of", "launch");
+INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
+  ('pc', 'kind', 'fd', 'Feeder'),
+  ('pc', 'state', 'go', 'Gone'),
+  ('pc', 'state', 'gu', 'GaveUp'),
+  ('pc', 'state', 'rl', 'Realised'),
+  ('pc', 'state', 'rq', 'Requested'),
+  ('pc', 'last_failure_cause_category', 'ex', 'External'),
+  ('pc', 'last_failure_cause_category', 'mc', 'Misconfigured'),
+  ('pc', 'last_failure_cause_category', 'mx', 'MissingCapability'),
+  ('pc', 'last_failure_cause_category', 'rf', 'Refused'),
+  ('pc', 'last_failure_cause_category', 'tr', 'Transient'),
+  ('pc', 'ending', 'fa', 'Failed'),
+  ('pc', 'ending', 'lo', 'Lost'),
+  ('pc', 'ending', 'rl', 'Released'),
+  ('pc', 'cause_category', 'ex', 'External'),
+  ('pc', 'cause_category', 'mc', 'Misconfigured'),
+  ('pc', 'cause_category', 'mx', 'MissingCapability'),
+  ('pc', 'cause_category', 'rf', 'Refused'),
+  ('pc', 'cause_category', 'tr', 'Transient'),
+  ('pc', 'log:edge', 'at', 'Attempted'),
+  ('pc', 'log:edge', 'fe', 'FailedEarly'),
+  ('pc', 'log:edge', 'gu', 'GiveUp'),
+  ('pc', 'log:edge', 'rl', 'Realise'),
+  ('pc', 'log:edge', 'rs', 'Release'),
+  ('pc', 'log:edge', 'va', 'Vanish'),
+  ('pc', 'log:label', 'go', 'Gone'),
+  ('pc', 'log:label', 'gu', 'GaveUp'),
+  ('pc', 'log:label', 'rl', 'Realised'),
+  ('pc', 'log:label', 'rq', 'Requested');
+CREATE VIEW "process_view" AS SELECT
+  "process"."id",
+  "process"."version",
+  (SELECT "s" FROM "strings" WHERE "id" = "process"."launch_of") AS "launch_of",
+  "process"."launch",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'kind' AND "code" = "process"."kind") AS "kind",
+  "process"."environment",
+  (SELECT "s" FROM "strings" WHERE "id" = "process"."holder") AS "holder",
+  "process"."cwd",
+  "process"."agent_session",
+  (SELECT "s" FROM "strings" WHERE "id" = "process"."harness") AS "harness",
+  "process"."model",
+  "process"."shape",
+  "process"."effort",
+  "process"."brief",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'state' AND "code" = "process"."state") AS "state",
+  "process"."state_since",
+  "process"."failures",
+  "process"."last_failure_at",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'last_failure_cause_category' AND "code" = "process"."last_failure_cause_category") AS "last_failure_cause_category",
+  "process"."last_failure_cause_detail",
+  "process"."last_failure_retryable",
+  "process"."identity",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'ending' AND "code" = "process"."ending") AS "ending",
+  "process"."ending_reason",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'cause_category' AND "code" = "process"."cause_category") AS "cause_category",
+  "process"."cause_detail"
+FROM "process";
 CREATE TABLE "terminal_launch_facts" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

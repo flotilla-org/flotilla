@@ -1623,6 +1623,7 @@ dependencies = [
  "chrono",
  "flotilla-address",
  "flotilla-agent",
+ "flotilla-agent-connector",
  "flotilla-ai-utility",
  "flotilla-build-features",
  "flotilla-build-features-async",
@@ -2244,6 +2245,26 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "flotilla-connector-claude-code"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
+]
+
+[[package]]
+name = "flotilla-connector-codex"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
 ]
 
 [[package]]
@@ -3558,12 +3579,15 @@ dependencies = [
  "bon",
  "chrono",
  "flotilla-address",
+ "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
+ "flotilla-connector-claude-code",
+ "flotilla-connector-codex",
  "flotilla-schema",
  "gethostname",
  "hegeltest",

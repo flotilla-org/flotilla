@@ -2,7 +2,12 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use crate::{declaration::RouteDeclarations, state::StateStream, HarnessRef};
+use crate::{
+    choice::{SegmentDeclaration, SegmentKind, SegmentValues, Segments},
+    declaration::RouteDeclarations,
+    state::StateStream,
+    HarnessRef,
+};
 
 /// A way a harness can run a session, such as a TUI in cleat or a headless
 /// app-server. One session may have several shapes live at once.
@@ -41,9 +46,12 @@ pub struct SessionShape {
 /// What a host supplies to launch one shape of a session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchRequest {
+    /// The harness's own id for the session, where the host chooses it before launch.
     pub session: String,
     pub cwd: String,
     pub model: Option<String>,
+    /// Whether the session runs its tools without asking, as a contained crew does.
+    pub autonomous: bool,
     pub env: BTreeMap<String, String>,
     pub args: Vec<String>,
 }
@@ -79,13 +87,29 @@ pub struct LiveSession {
     pub session: String,
 }
 
-/// One harness's connector. Connectors depend on this contract and never on
-/// each other (#2951 ruling 1).
-pub trait Connector: RouteDeclarations {
+/// How a harness's sessions are chosen and started: the segments a choice of it can carry, the
+/// shapes it runs in, and the program each shape is.
+pub trait Launcher: Send + Sync {
     /// The harness name receipts and configuration use, such as `codex`.
     fn harness(&self) -> &str;
+    /// A model, any value, then the shape, one of [`Self::shapes`], its first the default.
+    fn segments(&self) -> Segments {
+        let shapes: Vec<String> = self.shapes().into_iter().map(|shape| shape.id.0).collect();
+        let default = shapes.first().cloned();
+        Segments::new(vec![
+            SegmentDeclaration { kind: SegmentKind::Model, values: SegmentValues::Open, default: None },
+            SegmentDeclaration { kind: SegmentKind::Shape, values: SegmentValues::Named(shapes), default },
+        ])
+        .expect("a model open to any value and shapes named once")
+    }
+    /// Its shapes; the first is its default.
     fn shapes(&self) -> Vec<SessionShape>;
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String>;
+}
+
+/// One harness's connector. Connectors depend on this contract and never on
+/// each other (#2951 ruling 1).
+pub trait Connector: RouteDeclarations + Launcher {
     /// Parses one hook invocation. `Ok(None)` is a hook this connector ignores.
     fn parse_hook(&self, event: &str, payload: &str) -> Result<Option<HookReading>, String>;
     fn state_stream(&self, session: &LiveSession) -> Box<dyn StateStream>;

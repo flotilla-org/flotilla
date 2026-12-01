@@ -8,7 +8,7 @@ Kind tables only; the shared tables are in `definitions.sql`.
 | `credential_spec` | root | 27 | 23: `consumer` 16, `source` 7 | `credential_spec_binaries` (child) | – |
 | `credential_spec_binaries` | child | 2 | – | – | – |
 | `crew_defaults` | root | 6 | – | `crew_defaults_roles` (child) | – |
-| `crew_defaults_roles` | child | 9 | – | – | – |
+| `crew_defaults_roles` | child | 10 | – | – | – |
 | `fleet_designation` | root | 7 | – | – | – |
 | `forge` | root | 6 | – | `forge_hosts` (child) | – |
 | `forge_hosts` | child | 2 | – | – | – |

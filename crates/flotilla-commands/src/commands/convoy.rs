@@ -177,8 +177,9 @@ pub struct ConvoyStartArgs {
     /// Reason for a pin above the least privileged alternatives
     #[arg(long = "escalation-reason")]
     pub escalation_reason: Option<String>,
-    /// Agent harness override (repeatable): --agent [capability=]adapter[:model].
-    /// Bare form applies to the `code` capability, e.g. --agent claude-code:opus
+    /// Agent harness override (repeatable): --agent [capability=]harness[:segment]...,
+    /// each segment a model or shape the harness declares; the bare form applies to the
+    /// `code` capability, e.g. --agent claude-code:opus:sdk
     #[arg(long = "agent", value_parser = parse_agent_override)]
     pub agent_overrides: Vec<AgentOverride>,
     /// Exclude a template promise at admission (repeatable): --exclude-promise role=kind
@@ -794,8 +795,7 @@ impl std::fmt::Display for ConvoyNoun {
                     write!(f, " --skill {}", quote_value(skill))?;
                 }
                 for choice in agent_overrides {
-                    let model = choice.model.as_ref().map(|model| format!(":{model}")).unwrap_or_default();
-                    write!(f, " --agent {}", quote_value(&format!("{}={}{model}", choice.capability, choice.adapter)))?;
+                    write!(f, " --agent {}", quote_value(&choice.to_string()))?;
                 }
                 if *no_attach {
                     write!(f, " --no-attach")?;
@@ -1060,8 +1060,8 @@ mod tests {
         assert_eq!(
             intent.agent_overrides,
             vec![
-                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()) },
-                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None },
+                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()), shape: None },
+                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None, shape: None },
             ]
         );
 

@@ -246,7 +246,7 @@ fn a_crew_session_is_held_for_its_vessel() {
     assert_eq!(request_of_old(&tool, HOME).expect("request").holder, None);
     let mut agent = tool;
     agent.spec.source = TerminalSessionSource::Agent {
-        selector: Selector { capability: "coding".into(), adapter: None, model: None },
+        selector: Selector { capability: "coding".into(), adapter: None, model: None, shape: None },
         brief: TerminalBrief { path: "/w/brief.md".into(), content: "# brief".into(), artifact_digest: None, copies: vec![] },
         context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: "convoy-a".into(), vessel_ref: "vessel-a".into() }),
     };
