@@ -1191,3 +1191,34 @@ fn vessel_slots_show_the_cap_beside_free_slots() {
     assert_eq!(super::vessel_slots(Some(3), None), "3");
     assert_eq!(super::vessel_slots(None, None), "unbounded");
 }
+
+fn host_providers(is_local: bool) -> flotilla_protocol::HostProvidersResponse {
+    let mut summary: flotilla_protocol::HostSummary = serde_json::from_value(serde_json::json!({
+        "environment_id": "host:h", "node": {"node_id": "n", "display_name": "H"}, "system": {}, "inventory": {}, "providers": [], "environments": []
+    }))
+    .expect("summary");
+    summary.inventory.binaries.push(flotilla_protocol::DiscoveryFact { name: "codex".into(), detail: vec![] });
+    flotilla_protocol::HostProvidersResponse {
+        environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("h")),
+        host_name: HostName::new("h"),
+        node: NodeInfo::new(NodeId::new("n"), "H"),
+        is_local,
+        configured: !is_local,
+        connection_status: PeerConnectionState::Connected,
+        summary,
+        visible_environments: Vec::new(),
+    }
+}
+
+#[test]
+fn host_providers_lists_the_local_inventory() {
+    let output = super::format_host_providers_human(&host_providers(true));
+    assert!(output.contains("binary: codex"), "{output}");
+}
+
+#[test]
+fn host_providers_says_a_peers_inventory_is_held_on_that_host() {
+    let output = super::format_host_providers_human(&host_providers(false));
+    assert!(output.contains("Held on that host; not shown here"), "{output}");
+    assert!(!output.contains("No inventory facts"), "{output}");
+}

@@ -254,22 +254,20 @@ def test_topology_shows_star_shape(hub_spoke_topology):
 
 
 def test_provider_heterogeneity(hub_spoke_topology):
-    """Each follower publishes its distinct real tool inventory."""
-    homelab_1 = hub_json("workstation", "host homelab-1 providers")
-    homelab_2 = hub_json("workstation", "host homelab-2 providers")
+    """Each follower detects its own distinct tool inventory; a peer's is not shown on the hub."""
+    homelab_1 = hub_json("homelab-1", "host homelab-1 providers")
+    homelab_2 = hub_json("homelab-2", "host homelab-2 providers")
 
-    assert homelab_1["connection_status"] == "Connected"
-    assert homelab_2["connection_status"] == "Connected"
-
-    binaries_1 = {
-        binary["name"] for binary in homelab_1["summary"]["inventory"]["binaries"]
-    }
-    binaries_2 = {
-        binary["name"] for binary in homelab_2["summary"]["inventory"]["binaries"]
-    }
+    assert homelab_1["is_local"] and homelab_2["is_local"]
+    binaries_1 = {binary["name"] for binary in homelab_1["summary"]["inventory"]["binaries"]}
+    binaries_2 = {binary["name"] for binary in homelab_2["summary"]["inventory"]["binaries"]}
     assert "codex" in binaries_1
     assert "codex" not in binaries_2
     assert binaries_1 != binaries_2
+
+    peer = hub_exec("workstation", "flotilla host homelab-1 providers")
+    assert peer.returncode == 0, peer.stderr
+    assert "Held on that host; not shown here" in peer.stdout, peer.stdout
 
     gemini = hub_exec("homelab-2", "command -v gemini")
     assert gemini.returncode == 0, gemini.stderr

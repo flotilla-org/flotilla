@@ -535,7 +535,10 @@ fn format_host_providers_human(response: &HostProvidersResponse) -> String {
     out.push_str(&format!("Configured: {}\n", if response.configured { "yes" } else { "no" }));
 
     out.push_str("\nInventory:\n");
-    if inventory_is_empty(&response.summary.inventory) {
+    if !response.is_local {
+        // A peer's tools are observed by its own daemon and not replicated here.
+        out.push_str("  Held on that host; not shown here. Run this command on that host.\n");
+    } else if inventory_is_empty(&response.summary.inventory) {
         out.push_str("  No inventory facts.\n");
     } else {
         for fact in &response.summary.inventory.binaries {
