@@ -717,15 +717,15 @@ pub trait AgentAdapter: Send + Sync {
     fn launch(&self, request: &AgentLaunchRequest) -> Result<AgentLaunchPlan, String>;
 }
 
-/// Where a managed Claude Code session's Flotilla settings overlay is written,
-/// relative to the session's working directory. It lives under `.flotilla/`
-/// alongside the brief so it inherits the same git exclusion and teardown.
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
 
 /// Claude Code deletes transcripts older than this at startup; its 30-day default
 /// would sweep a long-lived crew's transcript before anything can restore it.
 const CLAUDE_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
 
+/// Where a managed Claude Code session's Flotilla settings overlay is written,
+/// relative to the session's working directory. It lives under `.flotilla/`
+/// alongside the brief so it inherits the same git exclusion and teardown.
 pub const CLAUDE_MANAGED_SETTINGS_PATH: &str = ".flotilla/claude-settings.json";
 
 struct CliAgentAdapter {
