@@ -3825,7 +3825,7 @@ impl InProcessDaemon {
     }
 
     pub async fn reap_convoy_internal(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.crew.reap(namespace, name, force, None).await
+        self.crew.reap(namespace, name, force, None, None).await
     }
 
     pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
@@ -6659,7 +6659,7 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
         self.0.abandon(namespace, name, reason, principal).await.map(|_| ())
     }
     async fn reap(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.0.reap(namespace, name, force, None).await
+        self.0.reap(namespace, name, force, None, None).await
     }
 }
 

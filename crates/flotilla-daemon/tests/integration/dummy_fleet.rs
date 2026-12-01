@@ -867,7 +867,9 @@ async fn a_convoy_ended_before_a_restart_retires_once_its_change_request_closes(
 async fn deleting_a_held_ended_convoy_names_what_holds_it() {
     let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000").start().await;
     let name = abandoned_with_its_change_request_open(&fleet).await;
-    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false }).await;
+    let deleted = fleet
+        .execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false, reason: None })
+        .await;
     let CommandValue::Error { message } = deleted else { panic!("a held convoy's delete is refused: {deleted:?}") };
     assert!(message.contains("change-request:"), "the refusal names the change request: {message}");
     assert!(fleet.get::<Convoy>(&name).await.is_some(), "the convoy stays");
@@ -925,6 +927,24 @@ async fn retracting_an_ended_convoys_submitted_promise_retires_it() {
     assert_eq!(promise.state, PromiseState::Retracted);
     let verdict = promise.submissions.last().and_then(|submission| submission.verdict.as_ref()).expect("a verdict on the submission");
     assert_eq!((verdict.accepted, verdict.who.as_str(), verdict.why.as_str()), (false, "operator", "its PR is not going anywhere"));
+    retired(&fleet, &name).await;
+}
+
+// A forced delete of a held, ended convoy releases nothing without the operator's reason, and says
+// so; with one, it retracts each promise that holds the convoy, and the convoy retires.
+#[tokio::test(start_paused = true)]
+async fn a_forced_delete_with_a_reason_releases_and_retires_a_held_ended_convoy() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000").start().await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let delete = |reason: Option<&str>| CommandAction::ConvoyDelete {
+        namespace: Some(NAMESPACE.into()),
+        name: name.clone(),
+        force: true,
+        reason: reason.map(str::to_owned),
+    };
+    let CommandValue::Error { message } = fleet.execute(delete(None)).await else { panic!("a forced delete without a reason is refused") };
+    assert!(message.contains("--reason"), "the refusal asks for a reason: {message}");
+    assert_eq!(fleet.execute(delete(Some("its PR is not going anywhere"))).await, CommandValue::Ok);
     retired(&fleet, &name).await;
 }
 

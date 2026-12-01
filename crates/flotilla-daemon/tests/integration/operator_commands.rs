@@ -204,7 +204,9 @@ async fn a_forced_delete_of_an_ended_convoy_names_the_checkout_its_reclaim_waits
         .metadata
         .name;
 
-    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: true }).await;
+    let deleted = fleet
+        .execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: true, reason: None })
+        .await;
     match &deleted {
         CommandValue::Error { message } => assert!(message.contains(&checkout), "the refusal names {checkout}: {message}"),
         _ => fleet.wait_gone::<Convoy>(&name).await,
@@ -234,6 +236,8 @@ async fn a_checkout_that_gave_up_before_it_was_created_does_not_block_a_delete()
                 && checkout.status.as_ref().is_some_and(|status| status.phase == CheckoutPhase::Failed)
         })
         .await;
-    let deleted = fleet.execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false }).await;
+    let deleted = fleet
+        .execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false, reason: None })
+        .await;
     assert_eq!(deleted, CommandValue::Ok);
 }

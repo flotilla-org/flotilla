@@ -1580,7 +1580,12 @@ async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause
     let message = remote_command_router
         .dispatch_execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".to_string()), name: stranded.clone(), force: true })
+                .action(CommandAction::ConvoyDelete {
+                    namespace: Some("flotilla".to_string()),
+                    name: stranded.clone(),
+                    force: true,
+                    reason: None,
+                })
                 .build(),
         )
         .await

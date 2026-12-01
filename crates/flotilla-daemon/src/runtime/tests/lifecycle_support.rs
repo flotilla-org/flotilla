@@ -334,6 +334,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                         namespace: Some(NAMESPACE.to_string()),
                         name: format!("convoy-a@{NAMESPACE}"),
                         force: true,
+                        reason: None,
                     })
                     .build(),
             )
