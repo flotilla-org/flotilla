@@ -183,7 +183,7 @@ impl Home {
         let holders = primitives.bindings().holders(NAMESPACE, &roles).await.expect("holders");
         holders
             .into_iter()
-            .map(|holder| (holder.terminal.metadata.name, holder.inboxes.into_iter().map(|inbox| inbox.to_string()).collect()))
+            .map(|holder| (holder.launch.session().to_owned(), holder.inboxes.into_iter().map(|inbox| inbox.to_string()).collect()))
             .collect()
     }
 }

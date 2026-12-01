@@ -21,8 +21,8 @@ use std::{
 };
 
 use flotilla_resources::{
-    convoy_records::ConvoyChange, lifecycle_reads::LifecycleReads, terminal_records::TerminalChange, vessel_records::VesselChange,
-    WorkflowSnapshot,
+    convoy_records::ConvoyChange, feeder_records::FeederChange, lifecycle_reads::LifecycleReads, terminal_records::TerminalChange,
+    vessel_records::VesselChange, WorkflowSnapshot,
 };
 use tracing::{info_span, Instrument};
 
@@ -78,6 +78,7 @@ pub enum RoutingFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingChange {
     Terminal(TerminalChange),
+    Feeder(FeederChange),
     Convoy(ConvoyChange),
     Vessel(VesselChange),
 }
@@ -113,6 +114,27 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
                 facts: Some((key, Some(Box::new(facts)))),
             }
         }
+        RoutingChange::Feeder(FeederChange::Changed { name, home }) => {
+            let key: RecordKey = ("Process", name.clone(), home.clone());
+            let session = flotilla_resources::feeder_records::launched(name).to_owned();
+            // A feeder's launches are read at this home only.
+            if home != here {
+                return Ok(Touched::Nothing);
+            }
+            let Some(launch) = reads.feeders()?.get(name)? else {
+                return Ok(Touched::Session { name: session, convoy: None, role: None, here: true, facts: Some((key, None)) });
+            };
+            let holder = reads.joins()?.read(reads, |joins| joins.holder(&launch.vessel, home).map(|holder| holder.convoy.clone()))?;
+            let role = launch.role().map(str::to_owned);
+            let facts = RoutingFacts::Session {
+                vessel: Some(launch.vessel.clone()),
+                role: role.clone().unwrap_or_default(),
+                agent: true,
+                session_id: launch.feeder_id().map(str::to_owned),
+                ended: launch.has_ended(),
+            };
+            Touched::Session { name: session, convoy: holder, role, here: true, facts: Some((key, Some(Box::new(facts)))) }
+        }
         RoutingChange::Convoy(ConvoyChange::Changed { name, home }) => {
             let facts = reads.convoys()?.get(name, Some(home))?.map(|record| {
                 Box::new(RoutingFacts::Convoy {
@@ -138,6 +160,7 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
             None => Touched::Everything,
         },
         RoutingChange::Terminal(TerminalChange::Rescanned)
+        | RoutingChange::Feeder(FeederChange::Rescanned)
         | RoutingChange::Convoy(ConvoyChange::Rescanned)
         | RoutingChange::Vessel(VesselChange::Rescanned) => Touched::Everything,
     })
@@ -418,9 +441,11 @@ impl HeldRoles {
         }
         let mut changed = BTreeSet::new();
         for holder in routed.holders {
-            let name = holder.terminal.metadata.name.clone();
+            let name = holder.launch.session().to_owned();
             let same = before.remove(&name).is_some_and(|held| {
-                held.session_id == holder.session_id && held.inboxes == holder.inboxes && held.launch.name == holder.launch.name
+                held.launch.delivery_key() == holder.launch.delivery_key()
+                    && held.inboxes == holder.inboxes
+                    && held.launch.launch() == holder.launch.launch()
             });
             if !same {
                 changed.insert(name.clone());

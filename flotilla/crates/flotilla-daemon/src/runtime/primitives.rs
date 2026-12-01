@@ -35,6 +35,7 @@ use chrono::Utc;
 use flotilla_address::Address;
 use flotilla_engine_messages::{
     held_roles::{touched, HeldRoles, RoutingChange, RoutingChanges},
+    ports::HeldLaunch,
     session_request,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
     view::turn_header,
@@ -43,7 +44,7 @@ use flotilla_engine_messages::{
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_resources::{lifecycle_reads::ChangeCursor, terminal_records::agent_session_of, TerminalSession, VESSEL_REF_LABEL};
+use flotilla_resources::{lifecycle_reads::ChangeCursor, VESSEL_REF_LABEL};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
@@ -76,8 +77,7 @@ pub(crate) fn delivery_rules() -> Rules {
 
 /// One live crew session and the inboxes it holds.
 struct Holder {
-    terminal: flotilla_resources::ResourceObject<TerminalSession>,
-    session_id: String,
+    launch: HeldLaunch,
     consumer: Receiver,
     inboxes: BTreeSet<Address>,
 }
@@ -424,16 +424,20 @@ impl MessageDelivery {
             }
             let Some(holder) = self.routing.holders().get(name) else { continue };
             // One AgentSession per agent's launch, the one it declares (#3108, #4438).
-            let Some(agent_session) = agent_session_of(&holder.terminal) else {
-                debug!(session = %holder.terminal.metadata.name, "a live session's view declares no agent session");
+            let Some(agent_session) = holder.launch.agent_session() else {
+                debug!(session = %holder.launch.session(), "a live session's launch declares no agent session");
                 continue;
             };
             let consumer = if self.primitives.registered(agent_session) {
                 self.primitives.consumer(agent_session)
             } else {
                 let reads = self.state.daemon.lifecycle_reads();
-                let vessel = holder.terminal.metadata.labels.get(VESSEL_REF_LABEL).cloned();
-                let role = holder.terminal.spec.role.clone();
+                let (vessel, role) = match &holder.launch {
+                    HeldLaunch::Terminal { terminal, .. } => {
+                        (terminal.metadata.labels.get(VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
+                    }
+                    HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
+                };
                 // A store read: off the async workers.
                 let request = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
                     session_request(reads.vessels()?, vessel.as_deref(), &role)
@@ -464,15 +468,7 @@ impl MessageDelivery {
             for inbox in &holder.inboxes {
                 self.inbox_holders.entry(inbox.clone()).or_default().insert(name.clone());
             }
-            self.holders.insert(
-                name.clone(),
-                Holder {
-                    terminal: holder.terminal.clone(),
-                    session_id: holder.session_id.clone(),
-                    consumer,
-                    inboxes: holder.inboxes.clone(),
-                },
-            );
+            self.holders.insert(name.clone(), Holder { launch: holder.launch.clone(), consumer, inboxes: holder.inboxes.clone() });
         }
         // A session routed again may have stopped though it held nothing: rebind ends its record.
         Ok(refreshed.routed)
@@ -647,7 +643,7 @@ impl MessageDelivery {
             let due: Vec<&Holder> = due
                 .into_iter()
                 .filter_map(|name| self.holders.get(name))
-                .filter(|holder| !self.inflight.contains_key(&holder.session_id))
+                .filter(|holder| !self.inflight.contains_key(holder.launch.delivery_key()))
                 .collect();
             tracing::Span::current().record("due", due.len());
             let this = &*self;
@@ -861,8 +857,9 @@ impl MessageDelivery {
 
     /// [`Self::prepare_turn`], with the name of the session it was prepared for.
     async fn prepare_named(&self, holder: &Holder) -> (String, Result<Option<PreparedTurn>, String>) {
-        let prepared = self.prepare_turn(holder).instrument(info_span!("message_delivery.start_turn", session = %holder.session_id)).await;
-        (holder.terminal.metadata.name.clone(), prepared)
+        let span = info_span!("message_delivery.start_turn", session = %holder.launch.delivery_key());
+        let prepared = self.prepare_turn(holder).instrument(span).await;
+        (holder.launch.session().to_owned(), prepared)
     }
 
     /// Reads one session's pending turns and frames them as one turn, with the transport that
@@ -935,34 +932,40 @@ impl MessageDelivery {
             }
             members.push(message);
         }
-        let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
-        let (pool, adapter) = async {
-            Ok::<_, String>((
-                runtime.pool_for_spec((&holder.terminal).into()).await?,
-                runtime.adapter_for_spec((&holder.terminal).into()).await?,
-            ))
+        let channel = async {
+            Ok::<_, String>(match &holder.launch {
+                HeldLaunch::Terminal { terminal, .. } => {
+                    let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
+                    let terminal = terminal.as_ref();
+                    Channel::Keystroke {
+                        pool: runtime.pool_for_spec(terminal.into()).await?,
+                        adapter: runtime.adapter_for_spec(terminal.into()).await?,
+                    }
+                }
+                HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await?,
+            })
         }
         .instrument(info_span!("message_delivery.transport"))
         .await?;
-        Ok(Some(PreparedTurn { members, text: texts.join("\n\n"), due, held, roles, records, pool, adapter }))
+        Ok(Some(PreparedTurn { members, text: texts.join("\n\n"), due, held, roles, records, channel }))
     }
 
     /// Types prepared turn `prepared` into session `name`'s holder, through the same terminal
     /// reservation every other turn takes, after dropping the held system turns it supersedes:
     /// whether it started. A session with a turn in flight starts none.
     async fn start_prepared(&mut self, name: &str, prepared: PreparedTurn) -> Result<bool, String> {
-        let PreparedTurn { members, text, due, held, roles, mut records, pool, adapter } = prepared;
+        let PreparedTurn { members, text, due, held, roles, mut records, channel } = prepared;
         let Some(holder) = self.holders.get(name) else { return Ok(false) };
-        if self.inflight.contains_key(&holder.session_id) {
+        if self.inflight.contains_key(holder.launch.delivery_key()) {
             return Ok(false);
         }
         self.supersede_held_system_turns(&due, held, &roles, &mut records).await?;
         let Some(holder) = self.holders.get(name) else { return Ok(false) };
         let mut deliveries = self.state.terminal_deliveries.lock().expect("terminal deliveries lock poisoned");
-        if deliveries.contains_key(&holder.session_id) {
+        let key = holder.launch.delivery_key().to_owned();
+        if deliveries.contains_key(&key) {
             return Ok(false);
         }
-        let session = holder.session_id.clone();
         let typed = text.clone();
         let submitted_at = self.state.daemon.clock().now();
         let typed_members = members.clone();
@@ -973,6 +976,7 @@ impl MessageDelivery {
         // A finished turn wakes a pass to record its receipts.
         let finished = FinishedTurn(Arc::clone(&self.wake));
         let drafts = Arc::clone(&self.state.composer_drafts);
+        let session = key.clone();
         let task = tokio::spawn(flotilla_schema::reads::inherit(
             async move {
                 let _finished = finished;
@@ -985,14 +989,23 @@ impl MessageDelivery {
                 if teardown.is_cancelled() {
                     return Ok(TerminalDeliveryOutcome::Deferred("teardown stopped the turn before it was typed; no input sent"));
                 }
-                type_turn(&*pool, &drafts, adapter.as_deref(), &session, &typed, &typed_members, submitted_at).await
+                match channel {
+                    Channel::Keystroke { pool, adapter } => {
+                        type_turn(&*pool, &drafts, adapter.as_deref(), &session, &typed, &typed_members, submitted_at).await
+                    }
+                    // The server answers once the feeder took the run: it is confirmed then.
+                    Channel::Fearnought { socket, thread, mode } => {
+                        super::fearnought::run_turn(&socket, &thread, &turn_key(&typed_members), &typed, mode).await?;
+                        Ok(TerminalDeliveryOutcome::Confirmed)
+                    }
+                }
             }
             .instrument(primary_span),
         ));
-        deliveries.insert(holder.session_id.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
-        let (session_id, consumer) = (holder.session_id.clone(), holder.consumer.clone());
+        deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
+        let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight.insert(session_id, InFlight { consumer, members, submitted_at, confirmed: false });
+        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false });
         Ok(true)
     }
 }
@@ -1012,8 +1025,14 @@ struct PreparedTurn {
     held: Vec<String>,
     roles: flotilla_engine_messages::roles::FleetRoles,
     records: flotilla_engine_messages::FramingRecords,
-    pool: Arc<dyn flotilla_terminal::TerminalPool>,
-    adapter: Option<Arc<dyn flotilla_agent::adapter::AgentAdapter>>,
+    channel: Channel,
+}
+
+/// The live way a turn reaches its session, from what the session runs: a terminal is typed into,
+/// and a feeder that takes input is given a run.
+pub(super) enum Channel {
+    Keystroke { pool: Arc<dyn flotilla_terminal::TerminalPool>, adapter: Option<Arc<dyn flotilla_agent::adapter::AgentAdapter>> },
+    Fearnought { socket: std::path::PathBuf, thread: String, mode: Option<&'static str> },
 }
 
 /// How many times one pass retypes a turn judged lost under a new key before it gives up.
@@ -1115,8 +1134,9 @@ fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRead
         forge_observation::IssueRecord::CODE,
         ArtifactRecord::CODE,
     ]);
-    // The session and vessel launches role routing reads.
+    // The session, feeder and vessel launches role routing reads.
     kinds.extend(reads.terminals().map(|terminals| terminals.codes()).unwrap_or_default());
+    kinds.extend(reads.feeders().map(|feeders| feeders.codes()).unwrap_or_default());
     kinds.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
     kinds
 }
@@ -1124,6 +1144,8 @@ fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRead
 /// The engine's cursors over the records role routing reads, each read at a pass.
 struct RoutingFollowers {
     terminals: Option<Box<dyn ChangeCursor<flotilla_resources::terminal_records::TerminalChange>>>,
+    /// None where this home serves no feeders, which have no changes to follow.
+    feeders: Option<Option<Box<dyn ChangeCursor<flotilla_resources::feeder_records::FeederChange>>>>,
     convoys: Option<Box<dyn ChangeCursor<flotilla_resources::convoy_records::ConvoyChange>>>,
     vessels: Option<Box<dyn ChangeCursor<flotilla_resources::vessel_records::VesselChange>>>,
 }
@@ -1132,6 +1154,7 @@ impl RoutingFollowers {
     fn open(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> Self {
         Self {
             terminals: reads.terminals().ok().and_then(|terminals| terminals.cursor()),
+            feeders: reads.feeders().ok().map(|feeders| feeders.cursor()),
             convoys: reads.convoys().ok().and_then(|convoys| convoys.cursor()),
             vessels: reads.vessels().ok().and_then(|vessels| vessels.cursor()),
         }
@@ -1139,7 +1162,7 @@ impl RoutingFollowers {
 
     /// Whether each kind has its cursor.
     fn complete(&self) -> bool {
-        self.terminals.is_some() && self.convoys.is_some() && self.vessels.is_some()
+        self.terminals.is_some() && !matches!(self.feeders, Some(None)) && self.convoys.is_some() && self.vessels.is_some()
     }
 
     /// The changes since the last pass.
@@ -1147,6 +1170,9 @@ impl RoutingFollowers {
         let mut changes = Vec::new();
         if let Some(cursor) = &mut self.terminals {
             changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Terminal));
+        }
+        if let Some(Some(cursor)) = &mut self.feeders {
+            changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Feeder));
         }
         if let Some(cursor) = &mut self.convoys {
             changes.extend(cursor.pass()?.into_iter().map(RoutingChange::Convoy));

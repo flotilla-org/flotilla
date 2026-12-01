@@ -24,6 +24,8 @@ use flotilla_agent::{
     adapter::may_run_unattended,
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
+use flotilla_capability_contract::SessionCapabilitySource;
+use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
@@ -31,7 +33,7 @@ use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
-use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+use flotilla_resources::{feeder_records::FeederRecord, vessel_records::VesselRecord, TerminalBrief};
 use reqwest::{Method, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -42,6 +44,8 @@ use tracing::{info, warn};
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
     account_access::AccountLaunch,
+    credentials::RuntimeSessionCapabilities,
+    primitives::Channel,
     state::ControllerRuntimeState,
 };
 use crate::blob_store::{BlobDigest, BlobStore};
@@ -70,8 +74,22 @@ pub(super) struct DeclaredThread {
 #[serde(tag = "state", rename_all = "lowercase")]
 pub(super) enum FeederState {
     Starting,
-    Running {},
-    Exited { why: String },
+    Running {
+        #[serde(default)]
+        capabilities: Capabilities,
+    },
+    Exited {
+        why: String,
+    },
+}
+
+/// What a feeder declared it takes, in its `Hello`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct Capabilities {
+    #[serde(default)]
+    pub input: bool,
+    #[serde(default)]
+    pub modes: Vec<String>,
 }
 
 impl FeederEntry {
@@ -291,15 +309,15 @@ impl FearnoughtServers {
         may_run_unattended(grants.as_ref())
     }
 
-    /// The convoy `record`'s vessel serves.
-    async fn convoy(&self, record: &FeederRecord) -> Result<String, String> {
+    /// The vessel launch `record` is held for.
+    async fn vessel(&self, record: &FeederRecord) -> Result<VesselRecord, String> {
         let reads = self.state.daemon.lifecycle_reads();
         let vessel = record.vessel.clone();
         // A store read: off the async workers.
         let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.vessels()?.get(&vessel, None)))
             .await
             .map_err(|error| error.to_string())??;
-        found.map(|vessel| vessel.convoy).ok_or_else(|| format!("vessel {} is not held", record.vessel))
+        found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
     }
 
     /// The brief's body: its artifact's, from this host's blob store, where it names one.
@@ -314,7 +332,8 @@ impl FearnoughtServers {
     async fn start_feeder(&self, record: &FeederRecord) -> Result<String, String> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
-        let convoy = self.convoy(record).await?;
+        let vessel = self.vessel(record).await?;
+        let convoy = vessel.convoy.clone();
         // Held until the feeder is posted: a release of the vessel's last other feeder must not
         // stop the server between its start and this feeder's.
         let lock = self.lock(&record.vessel).await;
@@ -358,10 +377,55 @@ impl FearnoughtServers {
                 .await
                 .map_err(|error| error.to_string())??;
         }
-        let brief = self.brief(&record.brief).await?;
+        let mut brief = self.brief(&record.brief).await?;
+        self.tell(&mut brief, record, &vessel, &role).await;
         run(&local, &thread, &format!("{}-brief", record.name), &brief).await?;
         info!(feeder = %record.name, id = started.id, %thread, "started a feeder on its vessel's Fearnought server");
         Ok(started.id.to_string())
+    }
+
+    /// Adds to a brief what a terminal launch's adds: the crew's capabilities, and what its role
+    /// already delivered when it is launched again.
+    async fn tell(&self, brief: &mut String, record: &FeederRecord, vessel: &VesselRecord, role: &str) {
+        let (namespace, backend) = (self.state.namespace.clone(), self.state.daemon.resource_backend());
+        if let Some(store) = &self.state.credential_store {
+            let card = async {
+                let requirement = flotilla_crew::reconcilers::vessel::vessel_requirement(&backend, &namespace, &record.vessel).await?;
+                let credentials = store.credentials(&record.environment, &requirement.credential_refs).await?;
+                let endpoints =
+                    RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&record.environment, &record.name).await?;
+                let seat = CardSeat { role, cwd: &record.cwd, env_ref: &record.environment };
+                let reads = self.state.daemon.lifecycle_reads();
+                seat_card(
+                    &backend,
+                    &namespace,
+                    &vessel.convoy,
+                    vessel.work(),
+                    &seat,
+                    &credentials,
+                    &endpoints,
+                    reads,
+                    &*self.state.daemon.account_records(),
+                )
+                .await
+            };
+            match card.await {
+                Ok(card) => {
+                    brief.push_str("\n\n");
+                    brief.push_str(&card);
+                }
+                Err(error) => warn!(feeder = %record.name, %error, "the feeder's brief carries no capability card"),
+            }
+        }
+        let kept = kept_promises(&backend, &self.state.daemon.convoy_engine_path(), &namespace, &vessel.convoy, &record.vessel, role).await;
+        match kept {
+            Ok(Some(kept)) => {
+                brief.push_str("\n\n");
+                brief.push_str(&kept);
+            }
+            Ok(None) => {}
+            Err(error) => warn!(feeder = %record.name, %error, "failed to read the promises this crew's role has kept"),
+        }
     }
 
     /// The thread feeder `id` declared, once it has.
@@ -472,6 +536,41 @@ async fn place(
 /// publication.
 pub(super) async fn server_socket(state: &Arc<ControllerRuntimeState>, environment: &str, vessel: &str) -> Result<PathBuf, String> {
     place(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner), environment, vessel).await?.local().await
+}
+
+/// How a turn reaches feeder `launch`: as a run of its thread on its vessel's server, queued behind
+/// the run the agent is in where the feeder takes that, else steered into it. A feeder that takes
+/// no input has no channel.
+pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &FeederRecord) -> Result<Channel, String> {
+    let feeder = launch.feeder_id().ok_or_else(|| format!("feeder {} is not running", launch.name))?;
+    let session = launch.agent_session.as_deref().ok_or_else(|| format!("feeder {} runs no session", launch.name))?;
+    let thread = state
+        .daemon
+        .message_primitives()
+        .sessions()
+        .get(session)
+        .and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()))
+        .ok_or_else(|| format!("feeder {}'s thread is not observed yet", launch.name))?;
+    let socket = server_socket(state, &launch.environment, &launch.vessel).await?;
+    let entry = feeders(&socket).await?.into_iter().find(|entry| entry.id.to_string() == feeder);
+    let Some(FeederEntry { state: FeederState::Running { capabilities }, .. }) = entry else {
+        return Err(format!("feeder {} is not running on its server", launch.name));
+    };
+    if !capabilities.input {
+        return Err(format!("feeder {} takes no input", launch.name));
+    }
+    let mode = ["queue", "steer"].into_iter().find(|mode| capabilities.modes.iter().any(|offered| offered == mode));
+    Ok(Channel::Fearnought { socket, thread, mode })
+}
+
+/// Gives a turn to `thread` as a run with the turn's key as its message id, in `mode` where the
+/// feeder takes one.
+pub(super) async fn run_turn(socket: &Path, thread: &str, key: &str, text: &str, mode: Option<&str>) -> Result<(), String> {
+    let mut input = json!({ "messages": [{ "id": key, "role": "user", "content": text }] });
+    if let Some(mode) = mode {
+        input["mode"] = Value::from(mode);
+    }
+    request(socket, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop)
 }
 
 /// The server's feeders.
