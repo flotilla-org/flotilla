@@ -720,6 +720,12 @@ pub trait AgentAdapter: Send + Sync {
 /// Where a managed Claude Code session's Flotilla settings overlay is written,
 /// relative to the session's working directory. It lives under `.flotilla/`
 /// alongside the brief so it inherits the same git exclusion and teardown.
+const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
+
+/// Claude Code deletes transcripts older than this at startup; its 30-day default
+/// would sweep a long-lived crew's transcript before anything can restore it.
+const CLAUDE_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
+
 pub const CLAUDE_MANAGED_SETTINGS_PATH: &str = ".flotilla/claude-settings.json";
 
 struct CliAgentAdapter {
@@ -967,6 +973,12 @@ impl AgentAdapter for CliAgentAdapter {
         if claude {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
+            // The default transcript directory encodes the cwd, which differs between
+            // vessels; the crew id is the same wherever the crew's transcript is restored.
+            env.retain(|(name, _)| name != CLAUDE_PROJECT_DIR_NAME_ENV);
+            if let Some(crew_id) = env.iter().find(|(name, _)| name == "FLOTILLA_CREW_ID").map(|(_, id)| id.clone()) {
+                env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), crew_id));
+            }
         }
         let mut command = self.command(request);
         if claude {
@@ -1013,6 +1025,7 @@ impl CliAgentAdapter {
                 let mut settings = crate::claude_code_hook_settings_over(crate::ClaudeCodeHookTransport::from_environment(environment));
                 settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
                 settings["promptSuggestionEnabled"] = serde_json::Value::Bool(false);
+                settings["cleanupPeriodDays"] = CLAUDE_TRANSCRIPT_RETENTION_DAYS.into();
                 if contained {
                     settings["attribution"] = serde_json::json!({ "commit": "", "pr": "", "sessionUrl": false });
                     settings["includeCoAuthoredBy"] = serde_json::Value::Bool(false);
@@ -2503,6 +2516,7 @@ mod tests {
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
+            ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
         ]
         .into_iter()
         .chain(bound_claude(&claude_config.display().to_string()))
@@ -2524,6 +2538,7 @@ mod tests {
             })
             .expect("launch plan");
         assert!(plan.command.contains("--settings .flotilla/claude-settings.json"), "{}", plan.command);
+        assert!(plan.env.contains(&("CLAUDE_CODE_PROJECT_DIR_NAME".to_string(), "crew-7".to_string())));
         assert!(
             plan.env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value == &claude_config.display().to_string()),
             "the adapter launch plan must preserve explicit trusted config"
@@ -2541,6 +2556,7 @@ mod tests {
             vec![&("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string())]
         );
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+        assert_eq!(settings["cleanupPeriodDays"], 3650);
         assert_eq!(settings["attribution"], serde_json::json!({ "commit": "", "pr": "", "sessionUrl": false }));
         assert_eq!(settings["includeCoAuthoredBy"], false);
 
