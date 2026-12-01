@@ -2,7 +2,8 @@
 # compiles the server from the pinned source archive and installs the feeders
 # with their Node dependencies; the output stage copies only the result with
 # COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
-# server's argv names it as the connectors do.
+# server's argv names it as the connectors do. The rust layer leaves RUSTUP_HOME
+# out of ENV, so the cargo build names the baked toolchain's home itself.
 FROM ${BASE} AS fearnought-build
 RUN set -eu; \
     src=/tmp/fearnought; \
@@ -11,7 +12,7 @@ RUN set -eu; \
     curl -fsSL "${PIN_FEARNOUGHT_URL}" -o /tmp/fearnought.tar.gz; \
     printf '%s  %s\n' "${PIN_FEARNOUGHT_SHA256}" /tmp/fearnought.tar.gz | sha256sum --check --strict -; \
     tar -xzf /tmp/fearnought.tar.gz -C "${src}" --strip-components=1 --no-same-owner; \
-    CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/fearnought-target \
+    RUSTUP_HOME=/opt/flotilla/toolchains/rust/rustup CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/fearnought-target \
         cargo build --locked --release --manifest-path "${src}/Cargo.toml" -p fearnought --bin fearnought; \
     install -m 0755 /tmp/fearnought-target/release/fearnought "${dest}/bin/fearnought"; \
     cp -R "${src}/feeders/claude-sdk" "${src}/feeders/codex" "${dest}/feeders/"; \
