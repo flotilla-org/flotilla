@@ -18,7 +18,7 @@ use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{
     Checkout as ResourceCheckout, CheckoutPhase, CheckoutSpec as ResourceCheckoutSpec, Repository, RepositoryKey, ResourceObject,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 use tokio::sync::OnceCell;
 use tracing::warn;
 
@@ -50,7 +50,7 @@ pub(super) type CheckoutVcsCache = HashMap<CheckoutLifetimeKey, Arc<OnceCell<Arc
 /// CrewService uses lookup leases for archive pushes.
 #[derive(bon::Builder)]
 pub(super) struct CheckoutProviders {
-    resource_backend: ResourceBackend,
+    repositories: Arc<dyn KindKeyed<Repository>>,
     /// The checkouts this host's refresh discovered.
     discovered_checkouts: DiscoveredCheckouts,
     config: Arc<ConfigStore>,
@@ -104,9 +104,8 @@ impl CheckoutProviders {
             // Isolate Repository settings from identical paths in other environments.
             let scoped_config = ConfigStore::with_base(self.config.base_path().as_path());
             let repository = self
-                .resource_backend
-                .including_replicas::<Repository>(&namespace)
-                .get(&observed.spec.repo_ref().to_string())
+                .repositories
+                .get_read(&namespace, &observed.spec.repo_ref().to_string())
                 .await
                 .map_err(|error| error.to_string())?
                 .object;

@@ -18,7 +18,7 @@ use flotilla_resources::{
     normalize_issue_source, resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, Host, HostStatus, IssueSourceResolution,
     Project, ProjectSpec, Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
-use flotilla_store::{ResourceBackend, WeakResourceBackend};
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::Mutex;
 
@@ -66,20 +66,30 @@ fn canonical_source(source: &IssueSource) -> IssueSource {
     source
 }
 
-fn origin(backend: &ResourceBackend, provenance: &ResourceProvenance) -> Result<NodeId, String> {
-    match provenance {
-        ResourceProvenance::Local => backend.local_root().map_err(|e| e.to_string()),
-        ResourceProvenance::Replica { origin_root, .. } => Ok(origin_root.clone()),
+/// What judges a forge source's observer: this home, the declarations naming the source, and the
+/// daemon Hosts that may observe it.
+#[derive(Clone)]
+pub struct SourceOwnership {
+    pub home: NodeId,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub projects: Arc<dyn KindListed<Project>>,
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
+    pub hosts: Arc<dyn KindListed<Host>>,
+}
+
+impl std::fmt::Debug for SourceOwnership {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceOwnership").field("home", &self.home).finish_non_exhaustive()
     }
 }
 
-pub async fn project_home(backend: &ResourceBackend, namespace: &str, name: &str) -> Result<Option<NodeId>, String> {
-    let sources = backend.including_replicas::<Project>(namespace).list_replica_sources().await.map_err(|e| e.to_string())?;
-    let mut homes = Vec::new();
-    for source in sources.items.into_iter().filter(|source| source.object.metadata.name == name) {
-        homes.push((source.object.metadata.creation_timestamp, origin(backend, &source.provenance)?));
+impl SourceOwnership {
+    fn origin(&self, provenance: &ResourceProvenance) -> NodeId {
+        match provenance {
+            ResourceProvenance::Local => self.home.clone(),
+            ResourceProvenance::Replica { origin_root, .. } => origin_root.clone(),
+        }
     }
-    Ok(homes.into_iter().min().map(|(_, root)| root))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,25 +149,23 @@ impl<H: Ord + Clone> Declarations<H> {
     }
 }
 
-async fn declarations(backend: &ResourceBackend, namespace: &str) -> Result<Declarations<NodeId>, String> {
-    let forges =
-        backend.definitions::<Forge>(namespace).list().await.map_err(|e| e.to_string())?.into_iter().map(|forge| forge.spec).collect();
+async fn declarations(ownership: &SourceOwnership, namespace: &str) -> Result<Declarations<NodeId>, String> {
+    let forges = ownership.forges.definitions(namespace).await.map_err(|e| e.to_string())?.into_iter().map(|forge| forge.spec).collect();
     // Recover every declaration home in one store listing, rather than listing
     // every Project's replica sources again for each binding and repository.
     let mut project_homes = BTreeMap::new();
-    for record in backend.including_replicas::<Project>(namespace).list_replica_sources().await.map_err(|e| e.to_string())?.items {
-        let candidate = (record.object.metadata.creation_timestamp, origin(backend, &record.provenance)?);
+    for record in ownership.projects.sources(namespace).await.map_err(|e| e.to_string())? {
+        let candidate = (record.object.metadata.creation_timestamp, ownership.origin(&record.provenance));
         let entry = project_homes.entry(record.object.metadata.name).or_insert_with(|| candidate.clone());
         *entry = candidate.min(entry.clone());
     }
-    let resolver = backend.including_replicas::<Repository>(namespace);
     let mut projects = Vec::new();
     let mut repositories = BTreeMap::new();
-    for project in backend.definitions::<Project>(namespace).list().await.map_err(|e| e.to_string())? {
+    for project in ownership.projects.definitions(namespace).await.map_err(|e| e.to_string())? {
         for member in &project.spec.repositories {
             let key = member.repo.to_string();
             if let Entry::Vacant(entry) = repositories.entry(key) {
-                let repository = resolver.get(entry.key()).await.map(|record| record.object);
+                let repository = ownership.repositories.get_read(namespace, entry.key()).await.map(|record| record.object);
                 entry.insert(repository);
             }
         }
@@ -177,18 +185,18 @@ async fn declarations(backend: &ResourceBackend, namespace: &str) -> Result<Decl
 /// takes it. There is no grace window: two hosts may both observe briefly at startup, which
 /// idempotent per-item observation records absorb. This daemon never judges itself unready for
 /// want of evidence. Admission readiness never withdraws forge observation.
-pub async fn source_owner(backend: &ResourceBackend, namespace: &str, source: &IssueSource) -> Result<Option<NodeId>, String> {
+pub async fn source_owner(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Option<NodeId>, String> {
     let now = flotilla_resources::clock::now();
-    let preferred = declarations(backend, namespace).await?.preferred_observer(source).map(|(_, home)| home);
-    let local = backend.local_root().map_err(|e| e.to_string())?;
+    let preferred = declarations(ownership, namespace).await?.preferred_observer(source).map(|(_, home)| home);
+    let local = ownership.home.clone();
     let mut candidates = BTreeMap::new();
     let mut hosts = false;
-    for host in backend.including_replicas::<Host>(namespace).list_replica_sources().await.map_err(|e| e.to_string())?.items {
+    for host in ownership.hosts.sources(namespace).await.map_err(|e| e.to_string())? {
         if !matches!(host.object.spec.connection, flotilla_resources::HostConnection::Daemon) {
             continue;
         }
         hosts = true;
-        let root = origin(backend, &host.provenance)?;
+        let root = ownership.origin(&host.provenance);
         let status = host.object.status.as_ref();
         let health = match status.and_then(|status| status.heartbeat_at) {
             Some(at) if status.is_some_and(observer_ready) && now.signed_duration_since(at) < HEARTBEAT_MAX_AGE => ObserverHealth::Ready,
@@ -223,41 +231,39 @@ pub async fn source_owner(backend: &ResourceBackend, namespace: &str, source: &I
         .ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
 }
 
-pub(crate) async fn owns_source(backend: &ResourceBackend, namespace: &str, source: &IssueSource) -> Result<bool, String> {
-    match source_owner(backend, namespace, source).await? {
-        Some(owner) => Ok(owner == backend.local_root().map_err(|e| e.to_string())?),
+pub(crate) async fn owns_source(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<bool, String> {
+    match source_owner(ownership, namespace, source).await? {
+        Some(owner) => Ok(owner == ownership.home),
         None => Ok(true),
     }
 }
 
 /// This daemon's forge sources as its observers judge them ([`source_owner`]), for the engine's
-/// observation records to refuse a write from any other home (#3108). The observation records
-/// are installed in the backend, so this holds it weakly.
+/// observation records to refuse a write from any other home (#3108).
 #[derive(Debug)]
 pub struct DaemonSourceObservers {
-    backend: WeakResourceBackend,
+    ownership: SourceOwnership,
     namespace: Arc<std::sync::RwLock<String>>,
 }
 
 impl DaemonSourceObservers {
     /// Judges sources in the daemon's current `namespace`.
-    pub fn new(backend: &ResourceBackend, namespace: Arc<std::sync::RwLock<String>>) -> Self {
-        Self { backend: backend.downgrade(), namespace }
+    pub fn new(ownership: SourceOwnership, namespace: Arc<std::sync::RwLock<String>>) -> Self {
+        Self { ownership, namespace }
     }
 }
 
 #[async_trait]
 impl flotilla_resources::engine_records::SourceObservers for DaemonSourceObservers {
     async fn observes(&self, service: &str, scope: &str) -> Result<bool, String> {
-        let backend = self.backend.upgrade().ok_or_else(|| "the resource backend serving these sources is gone".to_owned())?;
         let namespace = self.namespace.read().map_err(|_| "the daemon namespace lock is poisoned".to_owned())?.clone();
-        owns_source(&backend, &namespace, &IssueSource { service: service.to_owned(), scope: scope.to_owned() }).await
+        owns_source(&self.ownership, &namespace, &IssueSource { service: service.to_owned(), scope: scope.to_owned() }).await
     }
 }
 
 #[derive(Clone)]
 pub struct ForgeReads {
-    pub backend: ResourceBackend,
+    pub ownership: SourceOwnership,
     pub namespace: String,
     pub allow_stale: bool,
     reads: Arc<Mutex<BTreeMap<String, ReadLock>>>,
@@ -266,9 +272,9 @@ pub struct ForgeReads {
     clock: Arc<dyn Clock>,
 }
 impl ForgeReads {
-    pub fn new(backend: ResourceBackend, namespace: String) -> Self {
+    pub fn new(ownership: SourceOwnership, namespace: String) -> Self {
         Self {
-            backend,
+            ownership,
             namespace,
             allow_stale: false,
             reads: Default::default(),
@@ -303,11 +309,11 @@ impl ForgeReads {
         // Incremental cursors change every poll and belong to the owner's
         // materialization loop. Never cache one result per cursor.
         if matches!(request, ForgeReadRequest::Changes { .. }) {
-            if !owns_source(&self.backend, &self.namespace, &source).await? {
+            if !owns_source(&self.ownership, &self.namespace, &source).await? {
                 return Err(OWNER_LOCAL_INCREMENTAL_READ_ERROR.into());
             }
             let result = tokio::time::timeout(LOAD_TIMEOUT, load()).await.unwrap_or_else(|_| Err("forge observation timed out".into()));
-            if !owns_source(&self.backend, &self.namespace, &source).await? {
+            if !owns_source(&self.ownership, &self.namespace, &source).await? {
                 return Err("forge observer changed during read".into());
             }
             return result;
@@ -412,7 +418,7 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
         logins: &CrewGithubLoginsByRequest,
         merge_check: Option<&dyn MergeCheck>,
     ) -> Result<BoundObservations, ObservationError> {
-        if !owns_source(&self.reads.backend, &self.reads.namespace, &self.source).await? {
+        if !owns_source(&self.reads.ownership, &self.reads.namespace, &self.source).await? {
             return Err("bound PR observation belongs to another source owner".into());
         }
         self.inner.observe_bound(numbers, logins, merge_check).await

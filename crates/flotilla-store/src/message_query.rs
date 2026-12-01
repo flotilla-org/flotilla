@@ -1,10 +1,9 @@
 // Indexed inbox reads: history is excluded before decoding resource bodies.
-use crate::StoreExt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Message, ReadResourceObject, ResourceBackend, ResourceError, ResourceObject, TypedResolver};
+use crate::{Message, ReadResourceObject, ResourceError, ResourceObject};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -54,35 +53,6 @@ impl MessageQuery {
                         .is_some_and(|since| since.with_timezone(&chrono::Utc) < *before)
             }
         })
-    }
-}
-
-impl TypedResolver<Message> {
-    /// This home's messages `query` selects.
-    pub async fn query(&self, query: &MessageQuery) -> Result<Vec<ResourceObject<Message>>, ResourceError> {
-        if self.backend.engine_serves(<Message as flotilla_resources::Resource>::API_PATHS.kind) {
-            let query = crate::StoreQuery { message: Some(query.clone()), ..Default::default() };
-            return Ok(self.query_declared(&query).await?.items.into_iter().map(|item| item.object).collect());
-        }
-        { self.backend.store().query_messages_typed(&self.namespace, query, false).await }
-            .map(|items| items.into_iter().map(|item| item.object).collect())
-    }
-}
-
-impl ResourceBackend {
-    pub async fn query_messages(&self, namespace: &str, query: &MessageQuery) -> Result<Vec<ReadResourceObject<Message>>, ResourceError> {
-        Ok(self
-            .query_declared::<Message>(
-                namespace,
-                &crate::StoreQuery {
-                    message: Some(query.clone()),
-                    include_replicas: true,
-                    suppress_self_origin: true,
-                    ..Default::default()
-                },
-            )
-            .await?
-            .items)
     }
 }
 

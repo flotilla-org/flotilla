@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_resources::{Host, HostStatusPatch};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindKeyed;
 
 /// The local image cache's held image IDs.
 #[async_trait]
@@ -19,7 +19,7 @@ pub trait ImageInventoryIo: Send + Sync {
 #[derive(bon::Builder)]
 pub struct ImageInventoryPublisher<I> {
     pub io: Arc<I>,
-    pub backend: ResourceBackend,
+    pub hosts: Arc<dyn KindKeyed<Host>>,
     pub namespace: String,
     pub host: String,
     pub provider_instance: String,
@@ -36,7 +36,7 @@ impl<I: ImageInventoryIo + 'static> ImageInventoryPublisher<I> {
             observed: Some((self.provider_instance.clone(), held)),
         };
         // Patched against the Host as its port holds it: only the inventory is this writer's.
-        flotilla_store::observe_status(&self.backend.using::<Host>(&self.namespace), &self.host, &patch)
+        flotilla_store::observe_status(&*self.hosts, &self.namespace, &self.host, &patch)
             .await
             .map_err(|error| error.to_string())
     }
@@ -45,13 +45,13 @@ impl<I: ImageInventoryIo + 'static> ImageInventoryPublisher<I> {
 /// Registration is authoritative for cache identities. Run even on hosts with
 /// no image provider, where no distributor exists to refresh old observations.
 pub async fn prune_unregistered_caches(
-    backend: &ResourceBackend,
+    hosts: &dyn KindKeyed<Host>,
     namespace: &str,
     host: &str,
     registered: &BTreeSet<String>,
 ) -> Result<(), String> {
     let patch = HostStatusPatch::ImageInventory { registered: registered.clone(), observed: None };
-    flotilla_store::observe_status(&backend.using::<Host>(namespace), host, &patch).await.map_err(|error| error.to_string())
+    flotilla_store::observe_status(hosts, namespace, host, &patch).await.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

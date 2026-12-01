@@ -1,5 +1,5 @@
 //! The engine Convoy path for tests (#3108): a home's [`Convoys`] over a decided store, its
-//! readers' records served on the resource backend as Convoy and its old-shape writer as the
+//! readers' records served through a read surface as Convoy and its old-shape writer as the
 //! [`EngineConvoyPath`], the way the composition root installs them; and launches admitted on it
 //! the way admission admits them.
 
@@ -18,7 +18,8 @@ use flotilla_resources::{
     WorkflowSnapshot,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{ConvoyViews, ResourceBackend};
+use flotilla_read_surface::ResourceReads;
+use flotilla_store::ConvoyViews;
 pub use home::EngineHome;
 
 /// One home's engine Convoy path; a decided store it opened lives as long as this value.
@@ -33,12 +34,12 @@ pub struct EngineConvoysHome {
 impl EngineConvoysHome {
     /// Opens the Convoy path over decided store `service` (the one a test's other engine paths
     /// write, so launches, vessels and terminals share a log) on `clock`, and serves its launches
-    /// as `backend`'s Convoy under `namespace`, composed with the vessels and terminals `reads`
-    /// serves.
+    /// through `surface` as Convoy under `namespace`, composed with the vessels and terminals
+    /// `reads` serves.
     pub fn over(
         service: &Arc<Service>,
         namespace: &str,
-        backend: &ResourceBackend,
+        surface: &ResourceReads,
         clock: Arc<dyn Clock>,
         reads: Arc<dyn LifecycleReads>,
     ) -> Self {
@@ -53,8 +54,8 @@ impl EngineConvoysHome {
         drop(records.follow().expect("follow the convoy log"));
         let meter = Arc::new(Meter::default());
         let reads: Arc<dyn LifecycleReads> = Arc::new(WithConvoys::new(reads, records, Arc::clone(&meter)));
-        backend.install_engine_records(Arc::new(ConvoyViews::new(namespace, Arc::clone(&reads))));
-        let path: EngineConvoyPath = Arc::new(ConvoyEngine::new(Arc::clone(&convoys), backend.clone(), clock));
+        flotilla_provisioning_testkit::serve(surface, Arc::new(ConvoyViews::new(namespace, Arc::clone(&reads))));
+        let path: EngineConvoyPath = Arc::new(ConvoyEngine::new(Arc::clone(&convoys), surface.listed(), clock));
         Self { convoys, reads, meter, path, _dir: None }
     }
 
@@ -80,9 +81,9 @@ impl EngineConvoysHome {
     }
 
     /// [`Self::over`] a new decided store at `home`, which lives as long as the value.
-    pub fn open(home: &str, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>, reads: Arc<dyn LifecycleReads>) -> Self {
+    pub fn open(home: &str, namespace: &str, surface: &ResourceReads, clock: Arc<dyn Clock>, reads: Arc<dyn LifecycleReads>) -> Self {
         let dir = tempfile::tempdir().expect("decided store directory");
-        let opened = Self::open_in(dir.path(), home, namespace, backend, clock, reads);
+        let opened = Self::open_in(dir.path(), home, namespace, surface, clock, reads);
         Self { _dir: Some(dir), ..opened }
     }
 
@@ -92,13 +93,13 @@ impl EngineConvoysHome {
         dir: &std::path::Path,
         home: &str,
         namespace: &str,
-        backend: &ResourceBackend,
+        surface: &ResourceReads,
         clock: Arc<dyn Clock>,
         reads: Arc<dyn LifecycleReads>,
     ) -> Self {
         let registry = flotilla_engine_store::registry().expect("engine kind registry");
         let service = Arc::new(Service::open(&dir.join("decided.sqlite"), home, registry).expect("decided store"));
-        Self::over(&service, namespace, backend, clock, reads)
+        Self::over(&service, namespace, surface, clock, reads)
     }
 
     /// The path, as the crew and admission take it.

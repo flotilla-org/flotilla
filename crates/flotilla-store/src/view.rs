@@ -19,7 +19,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{QueryIndex, ResourceBackend, ResourceKind, StoreExt, StoreQuery};
+use crate::{kind_ports::KindListed, QueryIndex, ResourceKind, StoreQuery};
 
 type Events<T> = BoxStream<'static, Result<ReadWatchEvent<T>, ResourceError>>;
 const VIEW_RESTART_BACKOFF: Duration = Duration::from_millis(100);
@@ -35,47 +35,23 @@ pub trait ViewSource<T: Resource>: Send + Sync {
     async fn catch_up(&self) {}
 }
 
-pub struct StoreViewSource<T: Resource> {
-    backend: ResourceBackend,
+/// A kind's records through its listed port, every home's copies, then each change to them.
+pub struct ListedViewSource<T: Resource> {
+    records: Arc<dyn KindListed<T>>,
     namespace: String,
-    marker: std::marker::PhantomData<T>,
 }
-impl<T: Resource> StoreViewSource<T> {
-    pub fn new(backend: ResourceBackend, namespace: &str) -> Self {
-        Self { backend, namespace: namespace.into(), marker: std::marker::PhantomData }
+impl<T: Resource> ListedViewSource<T> {
+    pub fn new(records: Arc<dyn KindListed<T>>, namespace: &str) -> Self {
+        Self { records, namespace: namespace.into() }
     }
 }
 #[async_trait]
-impl<T: Resource> ViewSource<T> for StoreViewSource<T> {
+impl<T: Resource> ViewSource<T> for ListedViewSource<T> {
     async fn list_and_watch(&self) -> Result<(ReadResourceList<T>, Events<T>), ResourceError> {
-        // An engine-served kind's records, every home's, then each change to them.
-        if let Some(watch) = self.backend.definitions::<T>(&self.namespace).engine_watch().await {
-            let (items, events) = watch?;
-            return Ok((ReadResourceList { items }, events));
-        }
-        let store = self.backend.store();
-        let replicas = if T::REPLICATION_CLASS == ReplicationClass::None {
-            futures::stream::pending().boxed()
-        } else {
-            store.watch_replicas_typed::<T>(&self.namespace).await?
-        };
-        let query = StoreQuery { include_replicas: true, suppress_self_origin: false, ..StoreQuery::default() };
-        let listed = store.query_decoded(ResourceKind::of::<T>(), &self.namespace, &query).await?;
-        let position = listed.position.clone();
-        let start = match position.generation {
-            Some(generation) => WatchStart::FromVersionInGeneration { generation, resource_version: position.resource_version },
-            None => WatchStart::FromVersion(position.resource_version),
-        };
-        let local = store.watch_typed::<T>(&self.namespace, start).await?.map(|event| event.map(ReadWatchEvent::local));
-        let items = ReadResourceList { items: listed.into_typed()? };
-        Ok((items, futures::stream::select(local, replicas).boxed()))
-    }
-    /// An engine kind's changes reach its watches through the shared listing, which is taken
-    /// after the write: wait for it.
-    async fn catch_up(&self) {
-        if let Some(feed) = self.backend.held_engine_feed::<T>() {
-            feed.catch_up().await;
-        }
+        // Followed before the records are read: a change between the two is in both.
+        let events = self.records.watch(&self.namespace).await?;
+        let items = self.records.listed(&self.namespace).await?;
+        Ok((ReadResourceList { items }, events))
     }
 }
 
@@ -493,9 +469,9 @@ impl<T: Resource> WatchView<T> {
         let state = self.state.read().await;
         Ok(state.shared_local.get_or_init(|| Arc::new(state.local_objects.values().cloned().collect())).clone())
     }
-    pub async fn start(backend: ResourceBackend, namespace: &str) -> Result<Self, ResourceError> {
-        let root = backend.local_root()?;
-        Self::from_source(Arc::new(StoreViewSource::<T>::new(backend, namespace)), Some(root)).await
+    /// The view of `records` in `namespace`, read at home `root`.
+    pub async fn start(records: Arc<dyn KindListed<T>>, namespace: &str, root: NodeId) -> Result<Self, ResourceError> {
+        Self::from_source(Arc::new(ListedViewSource::new(records, namespace)), Some(root)).await
     }
     /// Initial setup retries expired handoffs but fails fast on other errors,
     /// so startup can report refusal or unavailable storage. Once running, the
@@ -638,24 +614,6 @@ pub trait LocalViewSource<T: Resource>: Send + Sync {
     async fn list(&self) -> Result<ResourceList<T>, ResourceError>;
     async fn watch(&self, start: WatchStart) -> Result<WatchStream<T>, ResourceError>;
 }
-#[async_trait]
-impl<T: Resource> LocalViewSource<T> for crate::TypedResolver<T> {
-    async fn list(&self) -> Result<ResourceList<T>, ResourceError> {
-        self.list().await
-    }
-    async fn watch(&self, start: WatchStart) -> Result<WatchStream<T>, ResourceError> {
-        self.watch(start).await
-    }
-}
-#[async_trait]
-impl<T: Resource> ViewSource<T> for crate::ReplicaReadResolver<T> {
-    async fn list_and_watch(&self) -> Result<(ReadResourceList<T>, Events<T>), ResourceError> {
-        let watch = self.watch().await?;
-        let listed = self.list().await?;
-        Ok((listed, watch))
-    }
-}
-
 /// Shared local snapshot/watch handoff for consumers that maintain their own
 /// projection state. No duplicate index or event serialization is needed.
 pub async fn recover_local_view<T: Resource>(source: &dyn LocalViewSource<T>) -> Result<(ResourceList<T>, WatchStream<T>), ResourceError> {

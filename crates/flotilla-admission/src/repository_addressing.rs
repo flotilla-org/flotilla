@@ -10,12 +10,13 @@ use flotilla_resources::checkout_records::Launches;
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{Checkout, CheckoutPhase, CheckoutSpec, Project, Repository, RepositoryKey};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 
 use flotilla_paths::path_context::canonical_or_original;
 
 pub async fn resolve_repository_with_lifecycle_reads(
-    backend: &ResourceBackend,
+    repository_records: &dyn KindListed<Repository>,
+    projects: &dyn KindListed<Project>,
     discovered: &DiscoveredCheckouts,
     namespace: &str,
     local_host: &str,
@@ -33,7 +34,7 @@ pub async fn resolve_repository_with_lifecycle_reads(
         selector => selector.clone(),
     };
     let label = selector.to_string();
-    let repositories = backend.including_replicas::<Repository>(namespace).list().await.map_err(|error| error.to_string())?;
+    let repositories = repository_records.listed(namespace).await.map_err(|error| error.to_string())?;
     let mut candidates = BTreeSet::new();
     match &selector {
         RepoSelector::Repository(key) => {
@@ -46,13 +47,13 @@ pub async fn resolve_repository_with_lifecycle_reads(
                         .into(),
                 );
             }
-            for source in &repositories.items {
+            for source in &repositories {
                 let repository = &source.object;
                 if repository.metadata.name == *query || repository.spec.forge().is_some_and(|forge| forge.repository == *query) {
                     candidates.insert(RepositoryKey(repository.metadata.name.clone()));
                 }
             }
-            let projects = backend.definitions::<Project>(namespace).list().await.map_err(|error| error.to_string())?;
+            let projects = projects.definitions(namespace).await.map_err(|error| error.to_string())?;
             for project in projects {
                 for member in project.spec.repositories {
                     if member.alias.as_deref() == Some(query) {
@@ -88,7 +89,7 @@ pub async fn resolve_repository_with_lifecycle_reads(
             }
         }
         RepoSelector::Identity(identity) => {
-            for source in &repositories.items {
+            for source in &repositories {
                 if source.object.spec.remotes().iter().any(|remote| RepoIdentity::from_remote_url(remote).as_ref() == Some(identity)) {
                     candidates.insert(RepositoryKey(source.object.metadata.name.clone()));
                 }
@@ -99,7 +100,7 @@ pub async fn resolve_repository_with_lifecycle_reads(
         0 => Ok(None),
         1 => {
             let key = candidates.into_iter().next().expect("one candidate");
-            if repositories.items.iter().any(|source| source.object.metadata.name == key.0) {
+            if repositories.iter().any(|source| source.object.metadata.name == key.0) {
                 Ok(Some(key))
             } else {
                 Err(format!("Repository {key} is unavailable; adopt a checkout with `flotilla repo add <path>` or declare the Repository"))

@@ -1,15 +1,16 @@
 use flotilla_resources::*;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{Message, ResourceBackend, ResourceError, ResourceObject};
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
-/// What admitting a message answers: the message admitted, or the delivered message about the
-/// same subject that suppresses it (ADR 0055).
-#[derive(Debug, Clone)]
-pub enum MessageAdmission {
-    Accepted(ResourceObject<Message>),
-    Suppressed { predecessor: ResourceObject<Message> },
+use crate::{ResourceError, ResourceObject};
+
+/// What receiver resolution reads: the convoys and the terminal sessions holding their roles.
+#[derive(Clone)]
+pub struct ReceiverReads {
+    pub convoys: Arc<dyn KindListed<Convoy>>,
+    pub terminals: Arc<dyn KindListed<TerminalSession>>,
 }
 
 /// Each standing role's current generations among `convoys`, by project and role: the newest live
@@ -26,33 +27,29 @@ fn standing_generations<'a>(
 
 /// Receiver evidence frozen for one batch. Shared view generations avoid
 /// retaining a fresh inventory copy for each batch.
-/// Resolution after loading is pure, including adopted-role validation.
 #[derive(Debug)]
 pub struct MessageReceiverSnapshot {
-    convoys: std::sync::Arc<crate::ReadResourceList<Convoy>>,
-    terminals: std::sync::Arc<crate::ReadResourceList<TerminalSession>>,
+    convoys: Arc<crate::ReadResourceList<Convoy>>,
+    terminals: Arc<crate::ReadResourceList<TerminalSession>>,
     /// Each standing role's current generations in this batch, by project and role: the newest
     /// live convoy of each ensure holding it. More than one is an ambiguous holder.
     standing: BTreeMap<(String, String), Vec<String>>,
-    projects: BTreeMap<String, ProjectSpec>,
-    hierarchy: ProjectHierarchy,
-    defaults: Vec<(String, CrewDefaultsSpec)>,
 }
 
 impl MessageReceiverSnapshot {
     /// Load exactly the receivers named by a request, reading each holder kind once.
-    pub async fn load_for_addresses(backend: &ResourceBackend, namespace: &str, addresses: &[String]) -> Result<Self, ResourceError> {
+    pub async fn load_for_addresses(reads: &ReceiverReads, namespace: &str, addresses: &[String]) -> Result<Self, ResourceError> {
         let mut convoy_names = std::collections::BTreeSet::new();
         let mut standing_queries = Vec::new();
         let mut standing_roles = std::collections::BTreeSet::new();
-        let mut adopted_queries = Vec::new();
+        let mut holder_queries = Vec::new();
         for address in addresses {
             validate_message_address(address)?;
             let parts: Vec<_> = address.split('/').collect();
             match parts.as_slice() {
                 [_, segment, vessel, role] => {
                     let convoy = flotilla_resources::convoy_of_segment(segment);
-                    adopted_queries.push(crate::StoreQuery::labels(
+                    holder_queries.push(crate::StoreQuery::labels(
                         &BTreeMap::from([
                             (CONVOY_LABEL.into(), convoy.clone()),
                             (VESSEL_LABEL.into(), (*vessel).into()),
@@ -71,10 +68,6 @@ impl MessageReceiverSnapshot {
                         ..crate::live_convoys_query()
                     });
                     standing_roles.insert(((*project).to_string(), (*role).to_string()));
-                    adopted_queries.push(crate::StoreQuery {
-                        fields: BTreeMap::from([("metadata.annotations.\"flotilla.work/role-address\"".into(), address.clone())]),
-                        ..Default::default()
-                    });
                 }
                 _ => {}
             }
@@ -90,13 +83,10 @@ impl MessageReceiverSnapshot {
         let convoys = if convoy_queries.is_empty() {
             Vec::new()
         } else {
-            backend
-                .query_declared::<Convoy>(
-                    namespace,
-                    &crate::StoreQuery { any_of: Some(convoy_queries), include_replicas: true, ..Default::default() },
-                )
+            reads
+                .convoys
+                .query(namespace, &crate::StoreQuery { any_of: Some(convoy_queries), include_replicas: true, ..Default::default() })
                 .await?
-                .items
         };
         // Only the requested roles' generations: a named convoy may itself be one, but a
         // four-part address needs no standing-role holders.
@@ -105,102 +95,56 @@ impl MessageReceiverSnapshot {
             .filter(|(key, _)| standing_roles.contains(key))
             .flat_map(|(_, names)| names)
             .collect::<std::collections::BTreeSet<_>>();
-        adopted_queries.extend(
+        holder_queries.extend(
             standing_convoys
                 .into_iter()
                 .map(|name| crate::StoreQuery { labels: BTreeMap::from([(CONVOY_LABEL.into(), name)]), ..Default::default() }),
         );
-        let terminals = if adopted_queries.is_empty() {
+        let terminals = if holder_queries.is_empty() {
             Vec::new()
         } else {
-            backend
-                .query_declared::<TerminalSession>(
-                    namespace,
-                    &crate::StoreQuery { any_of: Some(adopted_queries), include_replicas: true, ..Default::default() },
-                )
+            reads
+                .terminals
+                .query(namespace, &crate::StoreQuery { any_of: Some(holder_queries), include_replicas: true, ..Default::default() })
                 .await?
-                .items
         };
-        Self::load_from_observations(backend, namespace, convoys, terminals).await
+        Ok(Self::from_observations(convoys, terminals))
     }
 
-    pub async fn load(backend: &ResourceBackend, namespace: &str) -> Result<Self, ResourceError> {
+    pub async fn load(reads: &ReceiverReads, namespace: &str) -> Result<Self, ResourceError> {
         // Batch reconciliation needs every receiver holder in the namespace.
-        let convoys = backend.including_replicas::<Convoy>(namespace).list().await?.items;
-        let terminals = backend.including_replicas::<TerminalSession>(namespace).list().await?.items;
-        Self::load_from_observations(backend, namespace, convoys, terminals).await
+        let convoys = reads.convoys.listed(namespace).await?;
+        let terminals = reads.terminals.listed(namespace).await?;
+        Ok(Self::from_observations(convoys, terminals))
     }
 
     /// Reuse receiver observations already taken by a larger projection.
-    pub async fn load_from_observations(
-        backend: &ResourceBackend,
-        namespace: &str,
-        convoys: Vec<crate::ReadResourceObject<Convoy>>,
-        terminals: Vec<crate::ReadResourceObject<TerminalSession>>,
-    ) -> Result<Self, ResourceError> {
-        Self::load_from_shared_observations(
-            backend,
-            namespace,
-            std::sync::Arc::new(crate::ReadResourceList { items: convoys }),
-            std::sync::Arc::new(crate::ReadResourceList { items: terminals }),
+    pub fn from_observations(convoys: Vec<crate::ReadResourceObject<Convoy>>, terminals: Vec<crate::ReadResourceObject<TerminalSession>>) -> Self {
+        Self::from_shared_observations(
+            Arc::new(crate::ReadResourceList { items: convoys }),
+            Arc::new(crate::ReadResourceList { items: terminals }),
         )
-        .await
     }
 
     /// Freeze a receiver batch using the caller's immutable watch generations.
-    pub async fn load_from_shared_observations(
-        backend: &ResourceBackend,
-        namespace: &str,
-        convoys: std::sync::Arc<crate::ReadResourceList<Convoy>>,
-        terminals: std::sync::Arc<crate::ReadResourceList<TerminalSession>>,
-    ) -> Result<Self, ResourceError> {
-        let mut projects = BTreeMap::new();
-        let mut fleet = None;
-        let mut defaults = Vec::new();
-        if terminals.items.iter().any(|holder| holder.object.metadata.annotations.contains_key(ROLE_ADDRESS_ANNOTATION)) {
-            // Adoptable-role validation resolves the complete Project parent hierarchy
-            // and defaults cascade; both sides are read once for this batch.
-            projects = backend
-                .definitions::<Project>(namespace)
-                .list()
-                .await?
-                .into_iter()
-                .map(|object| (object.metadata.name, object.spec))
-                .collect();
-            fleet = match backend.definitions::<FleetDesignation>(namespace).get(FLEET_DESIGNATION_NAME).await {
-                Ok(object) => Some(object.spec.project),
-                Err(ResourceError::NotFound { .. }) => None,
-                Err(error) => return Err(error),
-            };
-            defaults = backend
-                .definitions::<CrewDefaults>(namespace)
-                .list()
-                .await?
-                .into_iter()
-                .map(|object| (object.metadata.name, object.spec))
-                .collect();
-        }
-        let hierarchy =
-            ProjectHierarchy::from_declared(projects.iter().map(|(name, spec)| (name.clone(), spec.parent.clone())).collect(), fleet);
+    pub fn from_shared_observations(
+        convoys: Arc<crate::ReadResourceList<Convoy>>,
+        terminals: Arc<crate::ReadResourceList<TerminalSession>>,
+    ) -> Self {
         let standing = standing_generations(convoys.items.iter().map(|source| &source.object));
-        Ok(Self { convoys, terminals, standing, projects, hierarchy, defaults })
+        Self { convoys, terminals, standing }
     }
 
     /// Cheap candidate filter before resolving message addresses. Two-part roles
-    /// remain candidates because their standing or adopted holder can belong here.
+    /// remain candidates because their standing holder can belong here.
     pub fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool {
         let parts = address.split('/').collect::<Vec<_>>();
         match parts.as_slice() {
             [p, c, _, _] => *p == project && flotilla_resources::convoy_of_segment(c) == convoy,
-            [p, role] if *p == project => {
-                self.standing
-                    .get(&(project.to_string(), (*role).to_string()))
-                    .is_some_and(|generations| generations.iter().any(|name| name == convoy))
-                    || self.terminals.items.iter().any(|holder| {
-                        holder.object.metadata.annotations.get(ROLE_ADDRESS_ANNOTATION).is_some_and(|claim| claim == address)
-                            && holder.object.metadata.labels.get(CONVOY_LABEL).is_some_and(|name| name == convoy)
-                    })
-            }
+            [p, role] if *p == project => self
+                .standing
+                .get(&(project.to_string(), (*role).to_string()))
+                .is_some_and(|generations| generations.iter().any(|name| name == convoy)),
             _ => false,
         }
     }
@@ -211,19 +155,6 @@ impl MessageReceiverSnapshot {
     /// Terminal evidence from this batch, including replicas and local precedence.
     pub fn terminals(&self) -> &[crate::ReadResourceObject<TerminalSession>] {
         &self.terminals.items
-    }
-
-    /// The crew now running on the local session a message was delivered to, when it replaced the delivered crew.
-    pub fn replacement_crew(&self, delivered: &ResolvedMessageReceiver) -> Option<&str> {
-        self.terminals
-            .items
-            .iter()
-            .filter(|holder| matches!(holder.provenance, ResourceProvenance::Local))
-            .filter_map(|holder| holder.object.status.as_ref())
-            .find(|status| status.session_id.as_deref() == Some(delivered.session.as_str()))
-            .and_then(|status| status.crew.as_ref())
-            .map(|crew| crew.id.as_str())
-            .filter(|crew| *crew != delivered.crew_id)
     }
 
     pub fn resolve(&self, address: &str) -> Result<Option<crate::ReadResourceObject<TerminalSession>>, ResourceError> {
@@ -245,29 +176,6 @@ impl MessageReceiverSnapshot {
             // Principal and system addresses never guess an agent terminal.
             _ => return Ok(None),
         };
-        if convoy.is_none() {
-            let adopted = self
-                .terminals
-                .items
-                .iter()
-                .filter(|holder| {
-                    holder.object.metadata.annotations.get(ROLE_ADDRESS_ANNOTATION).is_some_and(|claimed| claimed == address)
-                        && holder.object.status.as_ref().is_some_and(|status| status.phase == crate::TerminalSessionPhase::Running)
-                        && matches!(holder.object.spec.source, TerminalSessionSource::Agent { .. })
-                })
-                .collect::<Vec<_>>();
-            if !adopted.is_empty() {
-                let declaration = self.projects.get(project).ok_or_else(|| ResourceError::not_found(project))?;
-                let cascade = ResolvedCascade::from_specs(&self.hierarchy, &self.projects, &self.defaults, project, declaration)?;
-                if !cascade.roles.get(role).is_some_and(|definition| definition.adoptable == Some(true)) {
-                    return Err(ResourceError::invalid("terminal claims a role that is not adoptable"));
-                }
-                if adopted.len() != 1 {
-                    return Err(ResourceError::invalid("adoptable role has multiple current terminal claims"));
-                }
-                return Ok(adopted.into_iter().next().cloned());
-            }
-        }
         let declared_convoy = if convoy.is_none() {
             // A role with no live generation has no holder.
             let Some(generations) = self.standing.get(&(project.to_string(), role.to_string())) else { return Ok(None) };
@@ -350,12 +258,12 @@ impl MessageReceiverSnapshot {
 
 /// Single-address compatibility seam; batch callers load one snapshot instead.
 pub async fn resolve_message_receiver(
-    backend: &ResourceBackend,
+    reads: &ReceiverReads,
     namespace: &str,
     address: &str,
 ) -> Result<Option<crate::ReadResourceObject<TerminalSession>>, ResourceError> {
     validate_message_address(address)?;
-    MessageReceiverSnapshot::load_for_addresses(backend, namespace, &[address.to_string()]).await?.resolve_validated(address)
+    MessageReceiverSnapshot::load_for_addresses(reads, namespace, &[address.to_string()]).await?.resolve_validated(address)
 }
 
 /// The receiver spelling an inbox's holder records are read by: `P/R` for a project's role, and
@@ -363,7 +271,7 @@ pub async fn resolve_message_receiver(
 /// workflow seats the role on. `None` for an inbox no crew or project role holds, or whose convoy
 /// is not held. Goes when terminal sessions name their holders by inbox (#3108).
 pub async fn inbox_receiver(
-    backend: &ResourceBackend,
+    convoys: &dyn KindKeyed<Convoy>,
     namespace: &str,
     inbox: &flotilla_address::Address,
 ) -> Result<Option<String>, ResourceError> {
@@ -373,20 +281,19 @@ pub async fn inbox_receiver(
     if inbox.get(Kind::Convoy).is_none() {
         return Ok(Some(format!("{project}/{role}")));
     }
-    let Some(convoy) = inbox_convoy(backend, namespace, inbox).await? else { return Ok(None) };
+    let Some(convoy) = inbox_convoy(convoys, namespace, inbox).await? else { return Ok(None) };
     Ok(seated_vessel(&convoy.object, role).map(|vessel| crew_role_address(project, &convoy.object.metadata.name, &vessel, role)))
 }
 
 /// The convoy record a crew member's inbox is under, local or replicated, read by its name; `None`
 /// when no such convoy is held.
 pub async fn inbox_convoy(
-    backend: &ResourceBackend,
+    convoys: &dyn KindKeyed<Convoy>,
     namespace: &str,
     inbox: &flotilla_address::Address,
 ) -> Result<Option<crate::ReadResourceObject<Convoy>>, ResourceError> {
-    let convoys = backend.including_replicas::<Convoy>(namespace);
     for name in flotilla_resources::convoy::engine::convoy_records(inbox) {
-        match convoys.get(&name).await {
+        match convoys.get_read(namespace, &name).await {
             Ok(convoy) => return Ok(Some(convoy)),
             Err(ResourceError::NotFound { .. }) => continue,
             Err(error) => return Err(error),

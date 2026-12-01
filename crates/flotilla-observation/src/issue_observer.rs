@@ -7,13 +7,13 @@ use flotilla_resources::{
     address::{record_name, stored_service_scope},
     InputMeta, Issue, IssueSpec, IssueStatus, ResourceProvenance,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 use tokio::{
     sync::{Mutex, Notify},
     task::JoinHandle,
 };
 
-use crate::engine_observers::EngineObservers;
+use crate::{engine_observers::EngineObservers, forge_observation::SourceOwnership};
 
 const KIND: &str = "Issue";
 
@@ -107,13 +107,22 @@ struct ActiveRefresh {
     task: JoinHandle<()>,
 }
 
+/// The records the issue observer reads and writes, in the one namespace this home serves.
+#[derive(Clone)]
+pub struct IssueObserverReads {
+    pub namespace: String,
+    /// Read and written by name; listed only for the sweeps of this home's records nothing demands.
+    pub issues: Arc<dyn KindListed<Issue>>,
+    pub ownership: SourceOwnership,
+}
+
 #[derive(Clone)]
 pub struct IssueRefresher {
     inner: Arc<IssueRefresherInner>,
 }
 
 struct IssueRefresherInner {
-    backend: ResourceBackend,
+    reads: IssueObserverReads,
     authority: String,
     source: Arc<dyn IssueObservationSource>,
     cadence: IssueRefreshCadence,
@@ -125,10 +134,15 @@ struct IssueRefresherInner {
 }
 
 impl IssueRefresher {
-    pub fn new(backend: ResourceBackend, authority: String, source: Arc<dyn IssueObservationSource>, cadence: IssueRefreshCadence) -> Self {
+    pub fn new(
+        reads: IssueObserverReads,
+        authority: String,
+        source: Arc<dyn IssueObservationSource>,
+        cadence: IssueRefreshCadence,
+    ) -> Self {
         Self {
             inner: Arc::new(IssueRefresherInner {
-                backend,
+                reads,
                 authority,
                 source,
                 cadence,
@@ -153,22 +167,20 @@ impl IssueRefresher {
     /// Deletes this home's records nothing demands: under the engine, records outlive a restart
     /// and their demand returns within one lease, after which the rest are orphans.
     pub async fn sweep_undemanded(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<Issue>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            let records = self.inner.backend.using::<Issue>(&namespace);
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                // Demand is admitted under this lock before its record is written, so holding it
-                // across the delete keeps a newly demanded issue's record.
-                let active = self.inner.active.lock().await;
-                if active.keys().any(|subject| subject.namespace == namespace && subject.record_name() == record.metadata.name) {
-                    continue;
-                }
-                match records.delete(&record.metadata.name).await {
-                    Ok(()) | Err(flotilla_resources::ResourceError::NotFound { .. }) => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-                drop(active);
+        let reads = &self.inner.reads;
+        let namespace = &reads.namespace;
+        for record in reads.issues.local(namespace).await.map_err(|error| error.to_string())? {
+            // Demand is admitted under this lock before its record is written, so holding it
+            // across the delete keeps a newly demanded issue's record.
+            let active = self.inner.active.lock().await;
+            if active.keys().any(|subject| &subject.namespace == namespace && subject.record_name() == record.metadata.name) {
+                continue;
             }
+            match reads.issues.delete(namespace, &record.metadata.name).await {
+                Ok(_) | Err(flotilla_resources::ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            drop(active);
         }
         Ok(())
     }
@@ -238,10 +250,12 @@ impl IssueRefresher {
                 continue;
             }
             self.inner.observation_errors.lock().await.remove(&subject);
-            let records = self.inner.backend.using::<Issue>(&subject.namespace);
+            let records = &self.inner.reads.issues;
             let name = subject.record_name();
-            let result = match records.get(&name).await {
-                Ok(record) if record.spec.observing_authority == self.inner.authority => records.delete(&name).await,
+            let result = match records.get(&subject.namespace, &name).await {
+                Ok(record) if record.spec.observing_authority == self.inner.authority => {
+                    records.delete(&subject.namespace, &name).await.map(drop)
+                }
                 Ok(_) | Err(flotilla_resources::ResourceError::NotFound { .. }) => Ok(()),
                 Err(error) => Err(error),
             };
@@ -303,12 +317,9 @@ impl IssueRefresher {
     /// A daemon restart has no surviving leaf subscriptions, so locally
     /// authoritative observations from the previous process are all orphans.
     pub async fn garbage_collect_orphans(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<Issue>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            let records = self.inner.backend.using::<Issue>(&namespace);
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                records.delete(&record.metadata.name).await.map_err(|error| error.to_string())?;
-            }
+        let reads = &self.inner.reads;
+        for record in reads.issues.local(&reads.namespace).await.map_err(|error| error.to_string())? {
+            reads.issues.delete(&reads.namespace, &record.metadata.name).await.map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -372,26 +383,26 @@ impl IssueRefresher {
     async fn owns_record(&self, subject: &IssueKey, allow_takeover: bool, create_missing: bool) -> Result<bool, String> {
         let (service, scope) = subject.stored_service_scope();
         let source = flotilla_protocol::IssueSource { service, scope };
-        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.backend, &subject.namespace, &source).await? {
+        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, &subject.namespace, &source).await? {
             if owner.to_string() != self.inner.authority {
                 return Ok(false);
             }
             let name = subject.record_name();
             if !create_missing {
-                return Ok(self.inner.backend.using::<Issue>(&subject.namespace).get(&name).await.is_ok());
+                return Ok(self.inner.reads.issues.get(&subject.namespace, &name).await.is_ok());
             }
             self.get_or_create_record(subject, &name).await?;
             return Ok(true);
         }
         let name = subject.record_name();
-        let records = self.inner.backend.including_replicas::<Issue>(&subject.namespace);
+        let records = &self.inner.reads.issues;
         // A former owner may retain its local copy. Status-less copies rank
         // last; observed copies rank by freshness, then authority, with local
         // preference only when both observation time and authority tie exactly.
-        let record =
-            flotilla_resources::pick_replica_read(records.get_all(&name).await.map_err(|error| error.to_string())?.items, |item| {
-                (&item.object, matches!(item.provenance, ResourceProvenance::Local))
-            });
+        let record = flotilla_resources::pick_replica_read(
+            records.get_all(&subject.namespace, &name).await.map_err(|error| error.to_string())?,
+            |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)),
+        );
         let Some(record) = record else {
             if !create_missing {
                 return Ok(false);
@@ -412,18 +423,19 @@ impl IssueRefresher {
         if flotilla_resources::clock::now().signed_duration_since(observed_at) <= takeover_after {
             return Ok(false);
         }
-        let local = self.inner.backend.using::<Issue>(&subject.namespace);
         let mut spec = record.object.spec.clone();
         spec.observing_authority = self.inner.authority.clone();
         // A former owner can keep its local record while another host owns a
         // fresher replica. Reclaim through that local record when it exists.
-        let result = match local.get(&name).await {
+        let result = match records.get(&subject.namespace, &name).await {
             Ok(existing) if existing.spec.observing_authority == self.inner.authority => Ok(existing),
-            Ok(existing) => local.update(&InputMeta::from(&existing.metadata), &existing.metadata.resource_version, &spec).await,
+            Ok(existing) => {
+                records.update(&subject.namespace, &InputMeta::from(&existing.metadata), &existing.metadata.resource_version, spec).await
+            }
             Err(flotilla_resources::ResourceError::NotFound { .. }) => {
                 // A single conditional create claims a local copy, so an
                 // interruption cannot strand a foreign shadow.
-                local.create(&InputMeta::builder().name(name).build(), &spec).await
+                records.create(&subject.namespace, &InputMeta::builder().name(name).build(), spec).await
             }
             Err(error) => Err(error),
         };
@@ -458,8 +470,8 @@ impl IssueRefresher {
         if !self.owns_record(subject, allow_takeover, create_missing).await? {
             return Ok(());
         }
-        let records = self.inner.backend.using::<Issue>(&subject.namespace);
-        let current = records.get(name).await.map_err(|error| error.to_string())?;
+        let records = &self.inner.reads.issues;
+        let current = records.get(&subject.namespace, name).await.map_err(|error| error.to_string())?;
         if current.spec.observing_authority != self.inner.authority {
             return Ok(());
         }
@@ -472,13 +484,16 @@ impl IssueRefresher {
         {
             return Ok(());
         }
-        records.update_status(name, &current.metadata.resource_version, &status).await.map_err(|error| error.to_string())?;
+        records
+            .set_status(&subject.namespace, name, &current.metadata.resource_version, &status)
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 
     async fn get_or_create_record(&self, subject: &IssueKey, name: &str) -> Result<flotilla_resources::ResourceObject<Issue>, String> {
-        let records = self.inner.backend.using::<Issue>(&subject.namespace);
-        match records.get(name).await {
+        let records = &self.inner.reads.issues;
+        match records.get(&subject.namespace, name).await {
             Ok(current) => Ok(current),
             Err(flotilla_resources::ResourceError::NotFound { .. }) => {
                 let (service, scope) = subject.stored_service_scope();
@@ -488,9 +503,11 @@ impl IssueRefresher {
                     .number(subject.number())
                     .observing_authority(self.inner.authority.clone())
                     .build();
-                match records.create(&InputMeta::builder().name(name.to_string()).build(), &spec).await {
+                match records.create(&subject.namespace, &InputMeta::builder().name(name.to_string()).build(), spec).await {
                     Ok(created) => Ok(created),
-                    Err(flotilla_resources::ResourceError::Conflict { .. }) => records.get(name).await.map_err(|error| error.to_string()),
+                    Err(flotilla_resources::ResourceError::Conflict { .. }) => {
+                        records.get(&subject.namespace, name).await.map_err(|error| error.to_string())
+                    }
                     Err(error) => Err(error.to_string()),
                 }
             }

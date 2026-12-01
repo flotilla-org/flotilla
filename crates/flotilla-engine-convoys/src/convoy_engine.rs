@@ -31,7 +31,7 @@ use flotilla_state_machines::{
     },
     Ref, Resource,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 
 use super::{
     convoy_map::{self as map, Crews},
@@ -44,7 +44,8 @@ const OPERATOR: &str = "operator";
 /// This home's engine-first Convoy writer, in the old shape.
 pub struct ConvoyEngine {
     convoys: Arc<Convoys>,
-    backend: ResourceBackend,
+    /// The declared Forges a subject's spelling resolves through.
+    forges: Arc<dyn KindListed<Forge>>,
     clock: Arc<dyn flotilla_resources::Clock>,
     changes: tokio::sync::broadcast::Sender<String>,
 }
@@ -55,8 +56,8 @@ pub struct ConvoyEngine {
 const CHANGES: usize = 1024;
 
 impl ConvoyEngine {
-    pub fn new(convoys: Arc<Convoys>, backend: ResourceBackend, clock: Arc<dyn flotilla_resources::Clock>) -> Self {
-        Self { convoys, backend, clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+    pub fn new(convoys: Arc<Convoys>, forges: Arc<dyn KindListed<Forge>>, clock: Arc<dyn flotilla_resources::Clock>) -> Self {
+        Self { convoys, forges, clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
     }
 
     /// The engine record of `convoy` at `home` (`None` for this one): one keyed read.
@@ -131,9 +132,8 @@ impl ConvoyEngine {
 
     async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
         Ok(self
-            .backend
-            .definitions::<Forge>(namespace)
-            .list()
+            .forges
+            .definitions(namespace)
             .await
             .map_err(|error| error.to_string())?
             .into_iter()

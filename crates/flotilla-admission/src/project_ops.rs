@@ -30,13 +30,17 @@ use flotilla_resources::{
     discovered_checkouts::DiscoveredCheckouts,
 };
 use flotilla_resources::{
-    normalize_project_spec, Clock, ConvoyEnsure, ConvoyEnsureSpec, ConvoyRepositorySpec, DeclarationRefusedCondition, Forge, InputMeta,
-    Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, WorkflowTemplate, WorkflowTemplateSpec, WriterIdentity, MANAGED_BY_LABEL,
+    normalize_project_spec, Clock, ConvoyEnsureSpec, ConvoyRepositorySpec, DeclarationRefusedCondition, Forge, InputMeta, Project,
+    ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, Repository, RepositoryIdentity, RepositoryKey,
+    RepositorySpec, ResourceError, ResourceObject, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
-use flotilla_store::{apply_status_patch as apply_resource_status_patch, ensure_repository, ResourceBackend};
+use flotilla_store::{
+    apply_status_patch as apply_resource_status_patch, ensure_repository,
+    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+};
 use tracing::debug;
 
+use crate::kinds::{own_definition, selected_definitions, AdmissionKinds};
 use crate::repository_inspection::{
     LocalCheckoutInspection, OperationalEntriesInspection, ProjectDeclarationInspection, RepositoryInspection, RepositoryInspector,
 };
@@ -149,7 +153,8 @@ fn whole_repository_project_meta(name: impl Into<String>) -> InputMeta {
 /// generator-owned. Explicit Project operations are the only way to refresh a
 /// materialized definition.
 async fn reconcile_whole_repository_project_definition(
-    projects: &flotilla_store::DefinitionResolver<Project>,
+    projects: &dyn KindKeyed<Project>,
+    namespace: &str,
     existing: ResourceObject<Project>,
 ) -> Result<ResourceObject<Project>, String> {
     if is_declaration_backed_project(&existing) {
@@ -164,7 +169,7 @@ async fn reconcile_whole_repository_project_definition(
     let mut meta = InputMeta::from(&existing.metadata);
     meta.labels.insert(MANAGED_BY_LABEL.to_string(), WHOLE_REPOSITORY_PROJECT_MANAGER.to_string());
     let reconciled = projects
-        .update_metadata(&meta)
+        .update(namespace, &meta, &existing.metadata.resource_version, existing.spec.clone())
         .await
         .map_err(|error| format!("reconcile generated whole-repository Project {}: {error}", existing.metadata.name))?;
     Ok(reconciled)
@@ -205,7 +210,6 @@ fn project_target_syntax(target: &str) -> ProjectTargetSyntax {
 /// Local execution paths come from Checkout facts, joined by Repository key.
 pub struct RepositoryIndex<'a> {
     pub lifecycle_reads: &'a dyn flotilla_resources::lifecycle_reads::LifecycleReads,
-    pub backend: &'a ResourceBackend,
     pub discovered: &'a DiscoveredCheckouts,
     pub namespace: &'a std::sync::RwLock<String>,
     pub host: &'a str,
@@ -290,7 +294,7 @@ pub trait ProjectOperations: Send + Sync {
 
 pub struct ProjectService<'a> {
     pub image_layer_refresh: Arc<tokio::sync::Mutex<crate::project_image_layers::LayerRefreshState>>,
-    pub resource_backend: &'a ResourceBackend,
+    pub kinds: &'a AdmissionKinds,
     /// The ops roots of this host's project charter bindings (#3824 layer 2c).
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
     pub discovered_checkouts: &'a DiscoveredCheckouts,
@@ -311,7 +315,15 @@ impl ProjectService<'_> {
         project_ref: &str,
         selected: Option<&[RepositoryKey]>,
     ) -> Result<Vec<ConvoyRepositorySpec>, String> {
-        snapshot_project_repositories_with_backend(self.resource_backend, namespace, project_ref, selected).await
+        snapshot_named_project_repositories(
+            &*self.kinds.projects,
+            &*self.kinds.repositories,
+            &*self.kinds.forges,
+            namespace,
+            project_ref,
+            selected,
+        )
+        .await
     }
 
     pub async fn project_register(&self, target: &str) -> Result<(String, usize), String> {
@@ -320,13 +332,11 @@ impl ProjectService<'_> {
             PathBuf::from(target)
         } else {
             let matches = self
-                .resource_backend
-                .clone()
-                .using::<Repository>(&namespace)
-                .query_declared(&repository_catalog_query(target))
+                .kinds
+                .repositories
+                .query(&namespace, &repository_catalog_query(target))
                 .await
                 .map_err(|error| error.to_string())?
-                .items
                 .into_iter()
                 .map(|source| source.object)
                 .filter(|repository| repository_matches_target(repository, target))
@@ -366,18 +376,17 @@ impl ProjectService<'_> {
         let declaration = parse_project_declaration(&inspection.yaml)?;
         let name = declaration.name.clone();
         self.materialize_project_declaration(declaration, inspection).await?;
-        let project = self.resource_backend.clone().using::<Project>(&namespace).get(&name).await.map_err(|error| match error {
-            ResourceError::NotFound { .. } => format!("project {name} is homed by another root; register it at its home"),
-            error => error.to_string(),
-        })?;
+        let project = own_definition(&*self.kinds.projects, &namespace, &name)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("project {name} is homed by another root; register it at its home"))?;
         Ok((name, project.spec.repositories.len()))
     }
 
     pub async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
         validate_project_name(name)?;
         let namespace = self.provisioning_namespace();
-        let project =
-            self.resource_backend.clone().definitions::<Project>(&namespace).get(name).await.map_err(|error| error.to_string())?;
+        let project = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?;
         // A manifest that took the project over is its declaration: its root's reconciler applies
         // it, so there is nothing for its bootstrap repository to refresh.
         if declares(&project.metadata.labels, &project.metadata.annotations) {
@@ -395,13 +404,9 @@ impl ProjectService<'_> {
             .ok_or_else(|| format!("project {name} was registered without a declaration"))?;
         // Definitions includes merged replicas; using reads only this root's
         // primary record, so a merged Project alone does not establish homing.
-        match self.resource_backend.clone().using::<Project>(&namespace).get(name).await {
-            Ok(_) => {}
-            Err(ResourceError::NotFound { .. }) => {
-                debug!(project = %name, "skipping project materialization away from its home");
-                return Ok((project.spec.repositories.len(), false, Vec::new(), Vec::new()));
-            }
-            Err(error) => return Err(error.to_string()),
+        if own_definition(&*self.kinds.projects, &namespace, name).await.map_err(|error| error.to_string())?.is_none() {
+            debug!(project = %name, "skipping project materialization away from its home");
+            return Ok((project.spec.repositories.len(), false, Vec::new(), Vec::new()));
         }
         let bootstrap_path = match self.repository_index.select_checkout(&RepositoryKey(bootstrap_key.clone())).await? {
             CheckoutSelection::Selected(checkout) => checkout.path,
@@ -422,16 +427,7 @@ impl ProjectService<'_> {
             ));
         }
         let (changes, operational_entries) = self.materialize_project_declaration(declaration, inspection).await?;
-        let members = self
-            .resource_backend
-            .clone()
-            .definitions::<Project>(&namespace)
-            .get(name)
-            .await
-            .map_err(|error| error.to_string())?
-            .spec
-            .repositories
-            .len();
+        let members = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?.spec.repositories.len();
         Ok((members, !changes.is_empty(), changes, operational_entries))
     }
 
@@ -445,9 +441,9 @@ impl ProjectService<'_> {
         inspection.repository.spec = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec).await?;
         let authoring_lock = flotilla_charter::charter_store::authoring_lock(&namespace);
         let authoring_guard = authoring_lock.lock().await;
-        let projects = self.resource_backend.clone().definitions::<Project>(&namespace);
-        let repositories = self.resource_backend.clone().using::<Repository>(&namespace);
-        let existing_project = match projects.get(&declaration.name).await {
+        let projects = &self.kinds.projects;
+        let repositories = &self.kinds.repositories;
+        let existing_project = match projects.get(&namespace, &declaration.name).await {
             Ok(project) => Some(project),
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
@@ -456,11 +452,7 @@ impl ProjectService<'_> {
             debug!(project = %declaration.name, "leaving registered charter authoritative during legacy bootstrap refresh");
             return Ok((Vec::new(), vec!["project managed by registered charter".into()]));
         }
-        let locally_homed = match self.resource_backend.clone().using::<Project>(&namespace).get(&declaration.name).await {
-            Ok(_) => true,
-            Err(ResourceError::NotFound { .. }) => false,
-            Err(error) => return Err(error.to_string()),
-        };
+        let locally_homed = own_definition(&**projects, &namespace, &declaration.name).await.map_err(|error| error.to_string())?.is_some();
         if existing_project.is_some() && !locally_homed {
             debug!(project = %declaration.name, "skipping project materialization away from its home");
             return Ok((Vec::new(), Vec::new()));
@@ -476,7 +468,9 @@ impl ProjectService<'_> {
         // member/ops refusal so the operator can repair it and retry.
         self.operations.remember_bootstrap_checkout(&inspection.repository)?;
         let bootstrap_key = inspection.repository.key();
-        ensure_repository(&repositories, &bootstrap_key, &inspection.repository.spec).await.map_err(|error| error.to_string())?;
+        ensure_repository(&**repositories, &namespace, &bootstrap_key, &inspection.repository.spec)
+            .await
+            .map_err(|error| error.to_string())?;
         self.reconcile_project_checkouts(&namespace, &bootstrap_key, &inspection.repository.spec, inspection.repository.checkout.clone())
             .await?;
         let bootstrap_inspection = inspection.clone();
@@ -490,7 +484,7 @@ impl ProjectService<'_> {
         for member in declaration.members {
             let declared_spec = self.operations.resolve_repository_remote(&member.url).await?;
             let key = match aliases.get(&member.alias) {
-                Some(existing_key) => match repositories.get(&existing_key.to_string()).await {
+                Some(existing_key) => match repositories.get(&namespace, &existing_key.to_string()).await {
                     Ok(existing)
                         if existing.spec.declares_remote(declared_spec.live_remote().expect("remote RepositorySpec has a live remote")) =>
                     {
@@ -502,10 +496,10 @@ impl ProjectService<'_> {
                 None => declared_spec.key(),
             };
             let mut repository = if key == declared_spec.key() {
-                ensure_repository(&repositories, &key, &declared_spec).await.map_err(|error| error.to_string())?
+                ensure_repository(&**repositories, &namespace, &key, &declared_spec).await.map_err(|error| error.to_string())?
             } else {
                 repositories
-                    .get(&key.to_string())
+                    .get(&namespace, &key.to_string())
                     .await
                     .map_err(|error| format!("project member alias `{}` refers to unavailable repository {key}: {error}", member.alias))?
             };
@@ -523,7 +517,7 @@ impl ProjectService<'_> {
                 }
                 // Status and spec share a version. Rebase this narrow declaration
                 // change onto the latest object without replaying registration.
-                match repositories.update(&repository_meta, &repository.metadata.resource_version, &updated_spec).await {
+                match repositories.update(&namespace, &repository_meta, &repository.metadata.resource_version, updated_spec).await {
                     Ok(updated) => {
                         converged = true;
                         repository = updated;
@@ -539,7 +533,7 @@ impl ProjectService<'_> {
                         }
                         tokio::time::sleep(backoff).await;
                         backoff *= 2;
-                        repository = repositories.get(&key.to_string()).await.map_err(|error| error.to_string())?;
+                        repository = repositories.get(&namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
                     }
                     Err(error) => return Err(error.to_string()),
                 }
@@ -586,10 +580,7 @@ impl ProjectService<'_> {
         meta.annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
         converged |=
             existing_project.as_ref().is_none_or(|project| project.spec != spec || project.metadata.annotations != meta.annotations);
-        projects
-            .apply_as(&WriterIdentity::operator().with_source("project-declaration"), &meta, &spec)
-            .await
-            .map_err(|error| error.to_string())?;
+        projects.apply(&namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         let mut changes = if converged { vec![format!("Project/{}", declaration.name)] } else { Vec::new() };
         drop(authoring_guard);
         let (operational_changes, operational_entries) = match self
@@ -609,10 +600,10 @@ impl ProjectService<'_> {
 
     pub async fn reconcile_bound_charters(&self) -> Result<(), String> {
         let namespace = self.provisioning_namespace();
-        let projects = self
-            .resource_backend
-            .definitions::<Project>(&namespace)
-            .list_selected(flotilla_store::StoreQuery {
+        let projects = selected_definitions(
+            &*self.kinds.projects,
+            &namespace,
+            flotilla_store::StoreQuery {
                 any_of: Some(vec![
                     flotilla_store::StoreQuery {
                         field_prefixes: BTreeMap::from([("spec.charter".into(), "{".into())]),
@@ -624,9 +615,10 @@ impl ProjectService<'_> {
                     },
                 ]),
                 ..Default::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         let desired = projects
             .iter()
             .filter(|project| project.spec.charter.is_none())
@@ -702,8 +694,7 @@ impl ProjectService<'_> {
         let namespace = self.provisioning_namespace();
         let lock = flotilla_charter::charter_store::authoring_lock(&namespace);
         let _guard = lock.lock().await;
-        let project =
-            self.resource_backend.definitions::<Project>(&namespace).get(project_name).await.map_err(|error| error.to_string())?;
+        let project = self.kinds.projects.get(&namespace, project_name).await.map_err(|error| error.to_string())?;
         if project.spec.charter.is_some() {
             // Registration delegates reconciliation to the fleet store. Do not
             // continue authoring or pruning through previous ops member bindings.
@@ -749,8 +740,7 @@ impl ProjectService<'_> {
         bound_revisions: &mut BTreeMap<String, String>,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         let namespace = self.provisioning_namespace();
-        let project =
-            self.resource_backend.clone().definitions::<Project>(&namespace).get(project_name).await.map_err(|e| e.to_string())?;
+        let project = self.kinds.projects.get(&namespace, project_name).await.map_err(|e| e.to_string())?;
         let aliases = project
             .spec
             .repositories
@@ -775,9 +765,9 @@ impl ProjectService<'_> {
                 }
                 let snapshot = flotilla_charter::charter_store::source_read(inspector.charter_snapshot(&binding.source)).await?;
                 let spec = self
-                    .resource_backend
-                    .including_replicas::<Repository>(&namespace)
-                    .get(&member.repo.to_string())
+                    .kinds
+                    .repositories
+                    .get_read(&namespace, &member.repo.to_string())
                     .await
                     .map_err(|error| error.to_string())?
                     .object
@@ -825,14 +815,7 @@ impl ProjectService<'_> {
                         ))
                     }
                 };
-                let spec = self
-                    .resource_backend
-                    .clone()
-                    .using::<Repository>(&namespace)
-                    .get(&member.repo.to_string())
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .spec;
+                let spec = self.kinds.repositories.get(&namespace, &member.repo.to_string()).await.map_err(|error| error.to_string())?.spec;
                 RepositoryInspection { spec, checkout, transport_url: None, replaces_prior_repository: false }
             };
             let (mut commit, files) =
@@ -876,14 +859,14 @@ impl ProjectService<'_> {
             )?;
         }
 
-        let templates = self.resource_backend.clone().definitions::<WorkflowTemplate>(&namespace);
+        let templates = &self.kinds.workflow_templates;
         let mut changes = Vec::new();
         for (name, (meta, spec)) in &workflows {
             *refused_entry_path = meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).cloned();
             let stored_name = flotilla_charter::ops_entry::materialized_workflow_name(project_name, name);
             let mut stored_meta = meta.clone();
             stored_meta.name.clone_from(&stored_name);
-            let current = match templates.get(&stored_name).await {
+            let current = match templates.get(&namespace, &stored_name).await {
                 Ok(current) => Some(current),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => return Err(error.to_string()),
@@ -899,7 +882,7 @@ impl ProjectService<'_> {
                 .as_ref()
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
-                templates.apply(&stored_meta, spec).await.map_err(|error| error.to_string())?;
+                templates.apply(&namespace, ApplyMeta::of(&stored_meta), spec.clone()).await.map_err(|error| error.to_string())?;
                 changes.push(format!("WorkflowTemplate/{name}"));
             }
         }
@@ -909,31 +892,33 @@ impl ProjectService<'_> {
             .map(|name| flotilla_charter::ops_entry::materialized_workflow_name(project_name, name))
             .collect::<BTreeSet<_>>();
         let project_workflow_prefix = format!("{project_name}--");
-        for stale in templates
-            .list_selected(flotilla_store::StoreQuery {
+        for stale in selected_definitions(
+            &**templates,
+            &namespace,
+            flotilla_store::StoreQuery {
                 fields: BTreeMap::from([("metadata.annotations.\"flotilla.work/materialized-project\"".into(), project_name.into())]),
                 ..Default::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|template| {
-                template.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
-                    && !desired_workflow_names.contains(&template.metadata.name)
-            })
-        {
-            templates.delete(&stale.metadata.name).await.map_err(|error| error.to_string())?;
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|template| {
+            template.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
+                && !desired_workflow_names.contains(&template.metadata.name)
+        }) {
+            templates.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             let logical_name = stale.metadata.name.strip_prefix(&project_workflow_prefix).unwrap_or(&stale.metadata.name);
             changes.push(format!("deleted WorkflowTemplate/{logical_name}"));
         }
 
-        let convoy_ensures = self.resource_backend.clone().definitions::<ConvoyEnsure>(&namespace);
+        let convoy_ensures = &self.kinds.convoy_ensures;
         for (name, (meta, spec)) in &ensures {
             *refused_entry_path = meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).cloned();
             let stored_workflow_ref = flotilla_charter::ops_entry::materialized_workflow_name(project_name, &spec.workflow_ref);
-            let workflow = match templates.get(&stored_workflow_ref).await {
+            let workflow = match templates.get(&namespace, &stored_workflow_ref).await {
                 Ok(workflow) => Ok(workflow),
-                Err(ResourceError::NotFound { .. }) => templates.get(&spec.workflow_ref).await,
+                Err(ResourceError::NotFound { .. }) => templates.get(&namespace, &spec.workflow_ref).await,
                 Err(error) => Err(error),
             }
             .map_err(|error| {
@@ -958,7 +943,7 @@ impl ProjectService<'_> {
                     spec.workflow_ref
                 ));
             }
-            let current = match convoy_ensures.get(name).await {
+            let current = match convoy_ensures.get(&namespace, name).await {
                 Ok(current) => Some(current),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => return Err(error.to_string()),
@@ -974,35 +959,37 @@ impl ProjectService<'_> {
                 .as_ref()
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
-                convoy_ensures.apply(meta, spec).await.map_err(|error| error.to_string())?;
+                convoy_ensures.apply(&namespace, ApplyMeta::of(meta), spec.clone()).await.map_err(|error| error.to_string())?;
                 changes.push(format!("ConvoyEnsure/{name}"));
             }
         }
         *refused_entry_path = None;
-        for stale in convoy_ensures
-            .list_selected(flotilla_store::StoreQuery {
+        for stale in selected_definitions(
+            &**convoy_ensures,
+            &namespace,
+            flotilla_store::StoreQuery {
                 fields: BTreeMap::from([("metadata.annotations.\"flotilla.work/materialized-project\"".into(), project_name.into())]),
                 ..Default::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|ensure| {
-                ensure.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
-                    && !ensures.contains_key(&ensure.metadata.name)
-            })
-        {
-            let current = flotilla_store::current_generations(self.resource_backend, &namespace, [stale.metadata.name.clone()])
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|ensure| {
+            ensure.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
+                && !ensures.contains_key(&ensure.metadata.name)
+        }) {
+            let current = flotilla_store::current_generations(&*self.kinds.convoys, &namespace, [stale.metadata.name.clone()])
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {
                 self.operations.reap_ensured_convoy(&namespace, &stale.metadata.name, &convoy.metadata.name, false).await?;
             }
-            convoy_ensures.delete(&stale.metadata.name).await.map_err(|error| error.to_string())?;
+            convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));
         }
 
-        let repositories = self.resource_backend.using::<Repository>(&namespace);
+        let repositories = &self.kinds.repositories;
         let current_code_members = project
             .spec
             .repositories
@@ -1011,19 +998,17 @@ impl ProjectService<'_> {
             .map(|member| member.repo.clone())
             .collect::<BTreeSet<_>>();
         for member in project.spec.repositories.iter().filter(|member| member.roles.contains(&ProjectRepositoryRole::Code)) {
-            let current = match repositories.get(&member.repo.to_string()).await {
+            let current = match repositories.get(&namespace, &member.repo.to_string()).await {
                 Ok(current) => current,
                 Err(ResourceError::NotFound { .. }) => {
-                    let remote = self
-                        .resource_backend
-                        .including_replicas::<Repository>(&namespace)
-                        .get(&member.repo.to_string())
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .object;
+                    let remote =
+                        repositories.get_read(&namespace, &member.repo.to_string()).await.map_err(|error| error.to_string())?.object;
                     // Repository is a convergent fact, not a Definition. The
                     // source home authors its local record before adding ops data.
-                    repositories.create(&InputMeta::from(&remote.metadata), &remote.spec).await.map_err(|error| error.to_string())?
+                    repositories
+                        .create(&namespace, &InputMeta::from(&remote.metadata), remote.spec)
+                        .await
+                        .map_err(|error| error.to_string())?
                 }
                 Err(error) => return Err(error.to_string()),
             };
@@ -1059,21 +1044,26 @@ impl ProjectService<'_> {
                 }
             }
             if current.spec != desired_spec || !repository_stamped_alike(&current.metadata.annotations, &meta.annotations) {
-                repositories.update(&meta, &current.metadata.resource_version, &desired_spec).await.map_err(|error| error.to_string())?;
+                repositories
+                    .update(&namespace, &meta, &current.metadata.resource_version, desired_spec)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 changes.push(format!("Repository/{} verification commands", member.repo));
             }
         }
         for stale in repositories
-            .query_declared(&flotilla_store::StoreQuery {
-                fields: BTreeMap::from([(
-                    "metadata.annotations.\"flotilla.work/verification-command-project\"".into(),
-                    project_name.into(),
-                )]),
-                ..Default::default()
-            })
+            .query(
+                &namespace,
+                &flotilla_store::StoreQuery {
+                    fields: BTreeMap::from([(
+                        "metadata.annotations.\"flotilla.work/verification-command-project\"".into(),
+                        project_name.into(),
+                    )]),
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .map(|source| source.object)
             .filter(|repository| {
@@ -1085,7 +1075,7 @@ impl ProjectService<'_> {
             meta.annotations.remove(VERIFICATION_PROJECT_ANNOTATION);
             meta.annotations.remove(VERIFICATION_PROVENANCE_ANNOTATION);
             let spec = stale.spec.clone().with_verification_commands(BTreeMap::new());
-            repositories.update(&meta, &stale.metadata.resource_version, &spec).await.map_err(|error| error.to_string())?;
+            repositories.update(&namespace, &meta, &stale.metadata.resource_version, spec).await.map_err(|error| error.to_string())?;
             changes.push(format!("Repository/{} verification commands", stale.metadata.name));
         }
         changes.sort();
@@ -1101,12 +1091,11 @@ impl ProjectService<'_> {
         entry_path: Option<&str>,
         message: &str,
     ) -> Result<(), String> {
-        let projects = self.resource_backend.using::<Project>(namespace);
-        let project = match projects.get(project_name).await {
-            Ok(project) => project,
+        let project = match own_definition(&*self.kinds.projects, namespace, project_name).await {
+            Ok(Some(project)) => project,
             // A bound ops store may live away from the Project's author. Its
             // own ManifestRoot carries health; never write another home's status.
-            Err(ResourceError::NotFound { .. }) => return Ok(()),
+            Ok(None) => return Ok(()),
             Err(error) => return Err(error.to_string()),
         };
         let now = self.clock.now();
@@ -1124,7 +1113,7 @@ impl ProjectService<'_> {
             ProjectStatusPatch::ReplaceOperationalEntries { ready, message: message.to_string() },
             ProjectStatusPatch::DeclarationRefused { condition },
         ] {
-            if let Err(error) = apply_resource_status_patch(&projects, project_name, &patch).await {
+            if let Err(error) = apply_resource_status_patch(&*self.kinds.projects, namespace, project_name, &patch).await {
                 errors.push(error.to_string());
             }
         }
@@ -1271,7 +1260,7 @@ impl ProjectService<'_> {
         remote: Option<&str>,
     ) -> Result<String, String> {
         let namespace = self.provisioning_namespace();
-        let repositories = self.resource_backend.clone().using::<Repository>(&namespace);
+        let repositories = &self.kinds.repositories;
         let target_path = Path::new(target);
         let target_syntax = project_target_syntax(target);
         let path_is_explicit = target_syntax == ProjectTargetSyntax::ExplicitPath;
@@ -1288,22 +1277,24 @@ impl ProjectService<'_> {
             Vec::new()
         } else {
             repositories
-                .query_declared(&flotilla_store::StoreQuery {
-                    any_of: Some(vec![
-                        flotilla_store::StoreQuery {
-                            fields: BTreeMap::from([("metadata.name".into(), target.into())]),
-                            ..Default::default()
-                        },
-                        flotilla_store::StoreQuery {
-                            fields: BTreeMap::from([("spec.catalog_targets.*".into(), target.into())]),
-                            ..Default::default()
-                        },
-                    ]),
-                    ..Default::default()
-                })
+                .query(
+                    &namespace,
+                    &flotilla_store::StoreQuery {
+                        any_of: Some(vec![
+                            flotilla_store::StoreQuery {
+                                fields: BTreeMap::from([("metadata.name".into(), target.into())]),
+                                ..Default::default()
+                            },
+                            flotilla_store::StoreQuery {
+                                fields: BTreeMap::from([("spec.catalog_targets.*".into(), target.into())]),
+                                ..Default::default()
+                            },
+                        ]),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .map_err(|error| error.to_string())?
-                .items
                 .into_iter()
                 .map(|source| source.object)
                 .filter(|repository| repository_matches_target(repository, target))
@@ -1338,7 +1329,7 @@ impl ProjectService<'_> {
             (None, None) => return Err(format!("`{target}` is neither a repository path nor a repository catalog slug")),
         };
 
-        ensure_repository_and_default_project_workflow(self.resource_backend, &namespace, &key, &repository_spec).await?;
+        ensure_repository_and_default_project_workflow(&**repositories, &namespace, &key, &repository_spec).await?;
         if let Some(checkout) = checkout {
             self.reconcile_project_checkouts(&namespace, &key, &repository_spec, checkout).await?;
         }
@@ -1346,8 +1337,8 @@ impl ProjectService<'_> {
         let default_name = normalize_project_name(&repository_spec.leaf_slug())?;
         let project_name = explicit_name.map(str::to_string).unwrap_or(default_name.clone());
         validate_project_name(&project_name)?;
-        let projects = self.resource_backend.clone().definitions::<Project>(&namespace);
-        match projects.get(&project_name).await {
+        let projects = &self.kinds.projects;
+        match projects.get(&namespace, &project_name).await {
             Ok(existing) => {
                 if is_declaration_backed_project(&existing) {
                     return Err(format!("project {project_name} is managed by a declaration; use project refresh to update it"));
@@ -1361,7 +1352,7 @@ impl ProjectService<'_> {
                         existing.spec.display_name
                     ));
                 }
-                reconcile_whole_repository_project_definition(&projects, existing).await?;
+                reconcile_whole_repository_project_definition(&**projects, &namespace, existing).await?;
                 return Ok(project_name);
             }
             Err(ResourceError::NotFound { .. }) => {}
@@ -1370,11 +1361,7 @@ impl ProjectService<'_> {
 
         let spec = whole_repository_project_spec(key, explicit_display_name.map(str::to_string).unwrap_or(default_name))?;
         projects
-            .apply_as(
-                &WriterIdentity::reconcile_loop().with_source("whole-repository-project"),
-                &whole_repository_project_meta(project_name.clone()),
-                &spec,
-            )
+            .apply(&namespace, ApplyMeta::of(&whole_repository_project_meta(project_name.clone())), spec)
             .await
             .map_err(|error| error.to_string())?;
         Ok(project_name)
@@ -1459,18 +1446,14 @@ fn repository_catalog_query(target: &str) -> flotilla_store::StoreQuery {
     }
 }
 
-pub async fn repository_transport_url_with_backend(
-    backend: &ResourceBackend,
+pub async fn repository_transport_url(
+    forges: &dyn KindKeyed<Forge>,
     namespace: &str,
     repository: &RepositorySpec,
 ) -> Result<String, String> {
     match repository.identity() {
         RepositoryIdentity::Forge { forge_ref, owner, repo_name } => {
-            let forge = backend
-                .including_replicas::<Forge>(namespace)
-                .get(forge_ref)
-                .await
-                .map_err(|error| format!("Forge {forge_ref}: {error}"))?;
+            let forge = forges.get_read(namespace, forge_ref).await.map_err(|error| format!("Forge {forge_ref}: {error}"))?;
             Ok(format!("{}/{owner}/{repo_name}", forge.object.spec.https_url.trim_end_matches('/')))
         }
         RepositoryIdentity::Remote { .. } => repository.live_remote().map(str::to_string).ok_or("no transport remote".to_string()),
@@ -1478,24 +1461,25 @@ pub async fn repository_transport_url_with_backend(
     }
 }
 
-pub async fn snapshot_project_repositories_with_backend(
-    backend: &ResourceBackend,
+pub async fn snapshot_named_project_repositories(
+    projects: &dyn KindKeyed<Project>,
+    repositories: &dyn KindListed<Repository>,
+    forges: &dyn KindListed<Forge>,
     namespace: &str,
     project_ref: &str,
     selected: Option<&[RepositoryKey]>,
 ) -> Result<Vec<ConvoyRepositorySpec>, String> {
-    let project = backend
-        .clone()
-        .including_replicas::<Project>(namespace)
-        .get(project_ref)
+    let project = projects
+        .get_read(namespace, project_ref)
         .await
         .map(|project| project.object)
         .map_err(|error| project_not_ready_error(namespace, project_ref, error))?;
-    snapshot_project_repositories_from_project(backend, namespace, &project, selected).await
+    snapshot_project_repositories_from_project(repositories, forges, namespace, &project, selected).await
 }
 
 pub async fn snapshot_project_repositories_from_project(
-    backend: &ResourceBackend,
+    repository_records: &dyn KindListed<Repository>,
+    forge_records: &dyn KindListed<Forge>,
     namespace: &str,
     project: &ResourceObject<Project>,
     selected: Option<&[RepositoryKey]>,
@@ -1511,28 +1495,28 @@ pub async fn snapshot_project_repositories_from_project(
                 || selected.is_some_and(|selected| selected.contains(&entry.repo))
         })
         .collect::<Vec<_>>();
-    let repository_sources = backend
-        .query_declared::<Repository>(
-            namespace,
-            &flotilla_store::StoreQuery::names(entries.iter().map(|entry| entry.repo.to_string()), true),
-        )
+    let repository_sources = repository_records
+        .query(namespace, &flotilla_store::StoreQuery::names(entries.iter().map(|entry| entry.repo.to_string()), true))
         .await
         .map_err(|error| error.to_string())?;
     let mut repositories = BTreeMap::new();
-    for source in &repository_sources.items {
+    for source in &repository_sources {
         // Declared results sort local before replicas, matching point-read precedence.
         repositories.entry(source.object.metadata.name.clone()).or_insert(&source.object);
     }
-    let forge_names = repositories.values().filter_map(|repository| match repository.spec.identity() {
-        RepositoryIdentity::Forge { forge_ref, .. } => Some(forge_ref.clone()),
-        _ => None,
-    });
-    let forges = backend
-        .definitions::<Forge>(namespace)
-        .list_names(forge_names)
+    let forge_names = repositories
+        .values()
+        .filter_map(|repository| match repository.spec.identity() {
+            RepositoryIdentity::Forge { forge_ref, .. } => Some(forge_ref.clone()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let forges = forge_records
+        .definitions(namespace)
         .await
         .map_err(|error| error.to_string())?
         .into_iter()
+        .filter(|forge| forge_names.contains(&forge.metadata.name))
         .map(|forge| (forge.metadata.name, forge.spec))
         .collect::<BTreeMap<_, _>>();
     let mut unresolved = Vec::new();
@@ -1565,7 +1549,6 @@ pub async fn snapshot_project_repositories_from_project(
                     }
                 };
                 let observed_default_refs = repository_sources
-                    .items
                     .iter()
                     .filter(|source| source.object.metadata.name == entry.repo.to_string())
                     .filter_map(|source| source.object.status.as_ref()?.default_branch.clone())

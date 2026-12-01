@@ -16,15 +16,16 @@ use flotilla_resources::{
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
     merge_change_request_history, retain_change_request, select_change_requests, ChangeRequest, ChangeRequestReviewObservation,
-    ChangeRequestSpec, ChangeRequestStatus, Clock, Convoy, ConvoyPhase, Forge, ForgeSpec, InputMeta, ObservedChangeRequestState,
-    ObservedChecks, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    ChangeRequestSpec, ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::{
+    kind_ports::KindListed,
     load_metrics::{attributed, caller, carry},
-    watch_resource_kind_including_replicas, ResourceBackend, StoreQuery,
+    StoreQuery,
 };
 
-use crate::engine_observers::EngineObservers;
+use crate::{engine_observers::EngineObservers, forge_observation::SourceOwnership};
 
 const KIND: &str = "ChangeRequest";
 /// The caller a subject's refresh loop reads as.
@@ -129,13 +130,28 @@ struct ActiveRefresh {
     scheduled_cadence: Duration,
 }
 
+/// The records the change request observer reads and writes.
+#[derive(Clone)]
+pub struct ChangeRequestObserverReads {
+    /// The one namespace this home serves, whose records the sweeps read.
+    pub namespace: String,
+    /// Read and written by name; listed whole as this home's own for its sweeps, and as every
+    /// home's to select one.
+    pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
+    /// Read by name, and the live and ended ones by query.
+    pub convoys: Arc<dyn KindListed<Convoy>>,
+    /// Also what resolves the convoys' change requests: a change to any of its kinds reads every
+    /// convoy's demand again.
+    pub ownership: SourceOwnership,
+}
+
 #[derive(Clone)]
 pub struct ChangeRequestRefresher {
     inner: Arc<ChangeRequestRefresherInner>,
 }
 
 struct ChangeRequestRefresherInner {
-    backend: ResourceBackend,
+    reads: ChangeRequestObserverReads,
     authority: String,
     source: Arc<dyn ChangeRequestObservationSource>,
     cadence: ChangeRequestRefreshCadence,
@@ -165,17 +181,17 @@ struct ChangeRequestRefresherInner {
 
 impl ChangeRequestRefresher {
     pub fn new(
-        backend: ResourceBackend,
+        reads: ChangeRequestObserverReads,
         authority: String,
         source: Arc<dyn ChangeRequestObservationSource>,
         cadence: ChangeRequestRefreshCadence,
     ) -> Self {
-        Self::clocked(backend, authority, source, cadence, Arc::new(SystemClock))
+        Self::clocked(reads, authority, source, cadence, Arc::new(SystemClock))
     }
 
     /// [`Self::new`], with the observer's schedule and records' ages measured on `clock`.
     pub fn clocked(
-        backend: ResourceBackend,
+        reads: ChangeRequestObserverReads,
         authority: String,
         source: Arc<dyn ChangeRequestObservationSource>,
         cadence: ChangeRequestRefreshCadence,
@@ -183,7 +199,7 @@ impl ChangeRequestRefresher {
     ) -> Self {
         Self {
             inner: Arc::new(ChangeRequestRefresherInner {
-                backend,
+                reads,
                 authority,
                 source,
                 cadence,
@@ -252,15 +268,21 @@ impl ChangeRequestRefresher {
                 Some(Err(error)) => subscription_error = Some(ResourceError::other(error)),
                 None => subscription_error = Some(ResourceError::other("the change request observer has no lifecycle reads installed")),
             }
-            for kind in ["Project", "Repository", "Host", "Forge"] {
+            let reads = &self.inner.reads;
+            let declarations = [
+                ("Project", reads.ownership.projects.changes()),
+                ("Repository", reads.ownership.repositories.changes()),
+                ("Host", reads.ownership.hosts.changes()),
+                ("Forge", reads.ownership.forges.changes()),
+            ];
+            for (kind, subscribe) in declarations {
                 if subscription_error.is_some() {
                     break;
                 }
-                match watch_resource_kind_including_replicas(&self.inner.backend, namespace, kind).await {
-                    Ok(watch) => streams.push(
-                        watch
-                            .stream
-                            .map(|event| event.map(|_| DemandEvent::Convoys))
+                match subscribe.await {
+                    Ok(changes) => streams.push(
+                        changes
+                            .map(|()| Ok(DemandEvent::Convoys))
                             .chain(futures::stream::once(
                                 async move { Err(ResourceError::other(format!("{kind} convoy demand watch closed"))) },
                             ))
@@ -429,12 +451,8 @@ impl ChangeRequestRefresher {
         if let Err(error) = &cleanup_result {
             tracing::warn!(%error, "release unlinked change request history failed");
         }
-        let convoys = self
-            .inner
-            .backend
-            .query_declared::<Convoy>(namespace, &flotilla_store::live_convoys_query())
-            .await
-            .map_err(|error| error.to_string())?;
+        let convoys =
+            self.inner.reads.convoys.query(namespace, &flotilla_store::live_convoys_query()).await.map_err(|error| error.to_string())?;
         let forges = self.forges(namespace).await?;
         // A landed convoy can hold only the engine's checkouts; without them it holds nothing, and
         // the old store's retained landed convoys are not read.
@@ -442,9 +460,9 @@ impl ChangeRequestRefresher {
             Some(_) => flotilla_store::ended_convoys_query(),
             None => flotilla_store::abandoned_convoys_query(),
         };
-        let ended = self.inner.backend.query_declared::<Convoy>(namespace, &ended_query).await.map_err(|error| error.to_string())?;
+        let ended = self.inner.reads.convoys.query(namespace, &ended_query).await.map_err(|error| error.to_string())?;
         let mut wants = HashMap::new();
-        for copy in convoys.items.into_iter().chain(ended.items) {
+        for copy in convoys.into_iter().chain(ended) {
             let convoy = copy.object;
             wants.insert(convoy.metadata.name.clone(), self.convoy_wants(demands, &convoy, &forges).await);
         }
@@ -466,10 +484,10 @@ impl ChangeRequestRefresher {
         changed: &BTreeSet<String>,
     ) -> Result<(), String> {
         let forges = self.forges(namespace).await?;
-        let convoys = self.inner.backend.including_replicas::<Convoy>(namespace);
+        let convoys = &self.inner.reads.convoys;
         let mut cleanup_result = Ok(());
         for name in changed {
-            let convoy = match convoys.get(name).await {
+            let convoy = match convoys.get_read(namespace, name).await {
                 Ok(read) => read.object,
                 Err(ResourceError::NotFound { .. }) => {
                     demands.wants.remove(name);
@@ -537,7 +555,7 @@ impl ChangeRequestRefresher {
             let owned = if let Some(owned) = owners.get(&source) {
                 *owned
             } else {
-                let owned = crate::forge_observation::source_owner(&self.inner.backend, namespace, &source)
+                let owned = crate::forge_observation::source_owner(&self.inner.reads.ownership, namespace, &source)
                     .await?
                     .is_some_and(|owner| owner.to_string() == self.inner.authority);
                 owners.insert(source, owned);
@@ -577,7 +595,7 @@ impl ChangeRequestRefresher {
             let observes = match owners.get(&source) {
                 Some(observes) => *observes,
                 None => {
-                    let observes = crate::forge_observation::owns_source(&self.inner.backend, namespace, &source).await?;
+                    let observes = crate::forge_observation::owns_source(&self.inner.reads.ownership, namespace, &source).await?;
                     owners.insert(source, observes);
                     observes
                 }
@@ -603,15 +621,27 @@ impl ChangeRequestRefresher {
 
     /// Release only explicit unlink assertions. Missing convoys retain history.
     pub async fn release_unlinked_history(&self, namespace: &str) -> Result<(), String> {
-        let records = self.inner.backend.using::<ChangeRequest>(namespace);
-        let inventory = records.list().await.map_err(|error| error.to_string())?;
-        if inventory.items.iter().all(|record| record.spec.subject_of.is_empty()) {
+        let inventory = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
+        if inventory.iter().all(|record| record.spec.subject_of.is_empty()) {
             return Ok(());
         }
         let forges = self.forges(namespace).await?;
-        let convoys = self.inner.backend.including_replicas::<Convoy>(namespace).list().await.map_err(|e| e.to_string())?;
-        let convoys = convoys.items.into_iter().map(|copy| copy.object).collect::<Vec<_>>();
-        self.release_unlinked_records(namespace, inventory.items, &convoys, &forges).await
+        // Only the convoys a history names can have unlinked it.
+        let named = inventory
+            .iter()
+            .flat_map(|record| &record.spec.subject_of)
+            .filter(|entry| entry.namespace == namespace)
+            .map(|entry| entry.convoy.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut convoys = Vec::new();
+        for name in named {
+            match self.inner.reads.convoys.get_read(namespace, name).await {
+                Ok(read) => convoys.push(read.object),
+                Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        self.release_unlinked_records(namespace, inventory, &convoys, &forges).await
     }
 
     /// Releases the history `convoy` unlinked: only the records it names and has since unlinked
@@ -624,9 +654,8 @@ impl ChangeRequestRefresher {
         if !unlinked {
             return Ok(());
         }
-        let records = self.inner.backend.using::<ChangeRequest>(namespace).list().await.map_err(|error| error.to_string())?;
+        let records = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
         let named = records
-            .items
             .into_iter()
             .filter(|record| {
                 record
@@ -648,7 +677,7 @@ impl ChangeRequestRefresher {
         convoys: &[ResourceObject<Convoy>],
         forges: &[ForgeSpec],
     ) -> Result<(), String> {
-        let records = self.inner.backend.using::<ChangeRequest>(namespace);
+        let records = &self.inner.reads.change_requests;
         let mut cleanup_error = None;
         for record in inventory {
             if record.spec.subject_of.is_empty() {
@@ -665,7 +694,7 @@ impl ChangeRequestRefresher {
                 let lock = self.subject_lock(&subject).await;
                 let _guard = lock.lock().await;
                 loop {
-                    let current = match records.get(&record.metadata.name).await {
+                    let current = match records.get(namespace, &record.metadata.name).await {
                         Ok(current) => current,
                         Err(ResourceError::NotFound { .. }) => break,
                         Err(error) => return Err(error.to_string()),
@@ -691,7 +720,7 @@ impl ChangeRequestRefresher {
                         // Delete before dropping the final history entry. A failed
                         // deletion leaves that entry available for the next retry.
                         let held_elsewhere = self.subject_held_elsewhere(&subject, &current.metadata.name).await?;
-                        records.delete(&current.metadata.name).await.map_err(|e| e.to_string())?;
+                        records.delete(namespace, &current.metadata.name).await.map_err(|e| e.to_string())?;
                         if !held_elsewhere {
                             if let Some(refresh) = self.inner.active.lock().await.remove(&subject) {
                                 refresh.task.abort();
@@ -700,7 +729,7 @@ impl ChangeRequestRefresher {
                         }
                         break;
                     }
-                    match records.update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &spec).await {
+                    match records.update(namespace, &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec).await {
                         Ok(_) => break,
                         Err(ResourceError::Conflict { .. }) => continue,
                         Err(error) => return Err(error.to_string()),
@@ -720,9 +749,8 @@ impl ChangeRequestRefresher {
     // Check aliases before deletion so a read failure leaves retryable history.
     // Unrelated history-less records are never deleted by unlink reconciliation.
     async fn subject_held_elsewhere(&self, subject: &ChangeRequestKey, name: &str) -> Result<bool, String> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace()).list().await.map_err(|e| e.to_string())?;
+        let records = self.inner.reads.change_requests.local(subject.namespace()).await.map_err(|e| e.to_string())?;
         Ok(records
-            .items
             .iter()
             .any(|record| record.metadata.name != name && spec_names(&record.spec, subject) && !record.spec.subject_of.is_empty()))
     }
@@ -750,23 +778,21 @@ impl ChangeRequestRefresher {
     /// Deletes this home's records nothing demands: under the engine, records outlive a restart
     /// and their demand returns within one lease, after which the rest are orphans.
     pub async fn sweep_undemanded(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<ChangeRequest>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            let records = self.inner.backend.using::<ChangeRequest>(&namespace);
-            let forges = self.forges(&namespace).await?;
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                let Ok(subject) = record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) else {
-                    continue;
-                };
-                let lock = self.subject_lock(&subject).await;
-                let _guard = lock.lock().await;
-                if self.inner.active.lock().await.contains_key(&subject) {
-                    continue;
-                }
-                match records.delete(&record.metadata.name).await {
-                    Ok(()) | Err(ResourceError::NotFound { .. }) => {}
-                    Err(error) => return Err(error.to_string()),
-                }
+        let reads = &self.inner.reads;
+        let namespace = &reads.namespace;
+        let forges = self.forges(namespace).await?;
+        for record in reads.change_requests.local(namespace).await.map_err(|error| error.to_string())? {
+            let Ok(subject) = record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) else {
+                continue;
+            };
+            let lock = self.subject_lock(&subject).await;
+            let _guard = lock.lock().await;
+            if self.inner.active.lock().await.contains_key(&subject) {
+                continue;
+            }
+            match reads.change_requests.delete(namespace, &record.metadata.name).await {
+                Ok(_) | Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
             }
         }
         Ok(())
@@ -808,7 +834,7 @@ impl ChangeRequestRefresher {
 
     /// The namespace's declared Forges, which resolve a host-spelled service.
     async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
-        let forges = self.inner.backend.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.inner.reads.ownership.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 
@@ -822,8 +848,9 @@ impl ChangeRequestRefresher {
         // Numeric identity is indexed; keep spelling/alias selection in spec_names.
         let sources = self
             .inner
-            .backend
-            .query_declared::<ChangeRequest>(
+            .reads
+            .change_requests
+            .query(
                 subject.namespace(),
                 &StoreQuery {
                     fields: BTreeMap::from([("spec.number".into(), subject.number().to_string())]),
@@ -833,7 +860,7 @@ impl ChangeRequestRefresher {
             )
             .await
             .map_err(|error| ObservationError::Failed(error.to_string()))?;
-        let selected = select_change_requests(sources.items.iter().map(|source| &source.object));
+        let selected = select_change_requests(sources.iter().map(|source| &source.object));
         Ok(selected.values().any(|record| {
             spec_names(&record.spec, subject)
                 && record.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Merged))
@@ -938,8 +965,7 @@ impl ChangeRequestRefresher {
                 continue;
             }
             self.inner.observation_errors.lock().await.remove(&subject);
-            let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-            let result = match records.get(&subject.record_name()).await {
+            let result = match self.inner.reads.change_requests.get(subject.namespace(), &subject.record_name()).await {
                 Ok(record) if retain_change_request(&record) => {
                     self.start_retained(subject.clone()).await;
                     continue;
@@ -1027,20 +1053,18 @@ impl ChangeRequestRefresher {
     /// are collected. Retention has no time expiry while the forge is open:
     /// one task per subject, polling at most once every fifteen minutes.
     pub async fn garbage_collect_orphans(&self) -> Result<(), String> {
-        let namespaces = self.inner.backend.local_namespaces::<ChangeRequest>().await.map_err(|error| error.to_string())?;
-        for namespace in namespaces {
-            self.release_unlinked_history(&namespace).await?;
-            let records = self.inner.backend.using::<ChangeRequest>(&namespace);
-            let forges = self.forges(&namespace).await?;
-            for record in records.list().await.map_err(|error| error.to_string())?.items {
-                if retain_change_request(&record) {
-                    match record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) {
-                        Ok(subject) => self.start_retained(subject).await,
-                        Err(error) => tracing::warn!(record = %record.metadata.name, %error, "retained change request has no address"),
-                    }
-                } else {
-                    records.delete(&record.metadata.name).await.map_err(|error| error.to_string())?;
+        let reads = &self.inner.reads;
+        let namespace = &reads.namespace;
+        self.release_unlinked_history(namespace).await?;
+        let forges = self.forges(namespace).await?;
+        for record in reads.change_requests.local(namespace).await.map_err(|error| error.to_string())? {
+            if retain_change_request(&record) {
+                match record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) {
+                    Ok(subject) => self.start_retained(subject).await,
+                    Err(error) => tracing::warn!(record = %record.metadata.name, %error, "retained change request has no address"),
                 }
+            } else {
+                reads.change_requests.delete(namespace, &record.metadata.name).await.map_err(|error| error.to_string())?;
             }
         }
         Ok(())
@@ -1053,8 +1077,8 @@ impl ChangeRequestRefresher {
         if !retained {
             return Ok(false);
         }
-        let sources = self.inner.backend.including_replicas::<ChangeRequest>(subject.namespace()).list().await?;
-        let selected = select_change_requests(sources.items.iter().map(|source| &source.object));
+        let sources = self.inner.reads.change_requests.listed(subject.namespace()).await?;
+        let selected = select_change_requests(sources.iter().map(|source| &source.object));
         let terminal = selected.values().find(|record| spec_names(&record.spec, subject)).is_some_and(|record| {
             record.status.as_ref().is_some_and(|status| {
                 matches!(status.state.value, Some(ObservedChangeRequestState::Merged | ObservedChangeRequestState::Closed))
@@ -1069,10 +1093,11 @@ impl ChangeRequestRefresher {
     }
 
     async fn collect_local_subject(&self, subject: &ChangeRequestKey) -> Result<(), ResourceError> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        for record in records.list().await?.items.iter().filter(|record| spec_names(&record.spec, subject)) {
-            match records.delete(&record.metadata.name).await {
-                Ok(()) | Err(ResourceError::NotFound { .. }) => {}
+        let reads = &self.inner.reads;
+        let namespace = subject.namespace();
+        for record in reads.change_requests.local(namespace).await?.iter().filter(|record| spec_names(&record.spec, subject)) {
+            match reads.change_requests.delete(namespace, &record.metadata.name).await {
+                Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -1250,7 +1275,7 @@ impl ChangeRequestRefresher {
 
     async fn owns_record(&self, subject: &ChangeRequestKey, allow_takeover: bool, create_missing: bool) -> Result<bool, String> {
         let source = stored_source(subject);
-        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.backend, subject.namespace(), &source).await? {
+        if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source).await? {
             if owner.to_string() != self.inner.authority {
                 // Only the owner writes the source's records, so a copy kept here would stand
                 // frozen beside the owner's.
@@ -1258,12 +1283,12 @@ impl ChangeRequestRefresher {
                 return Ok(false);
             }
             let name = subject.record_name();
-            let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
+            let records = &self.inner.reads.change_requests;
             if create_missing {
                 self.get_or_create_record(subject, &name).await?;
             }
             loop {
-                let current = match records.get(&name).await {
+                let current = match records.get(subject.namespace(), &name).await {
                     Ok(current) => current,
                     Err(ResourceError::NotFound { .. }) => return Ok(false),
                     Err(error) => return Err(error.to_string()),
@@ -1278,7 +1303,10 @@ impl ChangeRequestRefresher {
                 // claims converge once their views agree on the declared owner.
                 let mut spec = current.spec.clone();
                 spec.observing_authority = self.inner.authority.clone();
-                match records.update(&InputMeta::from(&current.metadata), &current.metadata.resource_version, &spec).await {
+                match records
+                    .update(subject.namespace(), &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec)
+                    .await
+                {
                     Ok(_) => return Ok(true),
                     Err(ResourceError::Conflict { .. }) => continue,
                     Err(error) => return Err(error.to_string()),
@@ -1286,14 +1314,14 @@ impl ChangeRequestRefresher {
             }
         }
         let name = subject.record_name();
-        let records = self.inner.backend.including_replicas::<ChangeRequest>(subject.namespace());
+        let records = &self.inner.reads.change_requests;
         // A former owner may retain its local copy. Status-less copies rank
         // last; observed copies rank by freshness, then authority, with local
         // preference only when both observation time and authority tie exactly.
-        let record =
-            flotilla_resources::pick_replica_read(records.get_all(&name).await.map_err(|error| error.to_string())?.items, |item| {
-                (&item.object, matches!(item.provenance, ResourceProvenance::Local))
-            });
+        let record = flotilla_resources::pick_replica_read(
+            records.get_all(subject.namespace(), &name).await.map_err(|error| error.to_string())?,
+            |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)),
+        );
         let Some(record) = record else {
             if !create_missing {
                 return Ok(false);
@@ -1314,21 +1342,22 @@ impl ChangeRequestRefresher {
         if self.now().signed_duration_since(observed_at) <= takeover_after {
             return Ok(false);
         }
-        let local = self.inner.backend.using::<ChangeRequest>(subject.namespace());
         let mut spec = record.object.spec.clone();
         spec.observing_authority = self.inner.authority.clone();
-        if let Ok(existing) = local.get(&name).await {
+        if let Ok(existing) = records.get(subject.namespace(), &name).await {
             merge_change_request_history(&mut spec.subject_of, &existing.spec.subject_of);
         }
         // A former owner can keep its local record while another host owns a
         // fresher replica. Reclaim through that local record when it exists.
-        let result = match local.get(&name).await {
+        let result = match records.get(subject.namespace(), &name).await {
             Ok(existing) if existing.spec.observing_authority == self.inner.authority => Ok(existing),
-            Ok(existing) => local.update(&InputMeta::from(&existing.metadata), &existing.metadata.resource_version, &spec).await,
+            Ok(existing) => {
+                records.update(subject.namespace(), &InputMeta::from(&existing.metadata), &existing.metadata.resource_version, spec).await
+            }
             Err(ResourceError::NotFound { .. }) => {
                 // A single conditional create claims a local copy, so an
                 // interruption cannot strand a foreign shadow.
-                local.create(&InputMeta::builder().name(name).build(), &spec).await
+                records.create(subject.namespace(), &InputMeta::builder().name(name).build(), spec).await
             }
             Err(error) => Err(error),
         };
@@ -1367,8 +1396,8 @@ impl ChangeRequestRefresher {
         if !self.owns_record(subject, allow_takeover, create_missing).await? {
             return Ok(());
         }
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        let current = records.get(name).await.map_err(|error| error.to_string())?;
+        let records = &self.inner.reads.change_requests;
+        let current = records.get(subject.namespace(), name).await.map_err(|error| error.to_string())?;
         if current.spec.observing_authority != self.inner.authority {
             return Ok(());
         }
@@ -1380,7 +1409,10 @@ impl ChangeRequestRefresher {
         {
             return Ok(());
         }
-        records.update_status(name, &current.metadata.resource_version, &status).await.map_err(|error| error.to_string())?;
+        records
+            .set_status(subject.namespace(), name, &current.metadata.resource_version, &status)
+            .await
+            .map_err(|error| error.to_string())?;
         // Sent whether or not a value changed: an unchanged one is confirmed without a write.
         let _ = self.inner.confirmations.send(name.to_owned());
         Ok(())
@@ -1391,23 +1423,17 @@ impl ChangeRequestRefresher {
         subject: &ChangeRequestKey,
         name: &str,
     ) -> Result<flotilla_resources::ResourceObject<ChangeRequest>, String> {
-        let records = self.inner.backend.using::<ChangeRequest>(subject.namespace());
-        match records.get(name).await {
+        let records = &self.inner.reads.change_requests;
+        match records.get(subject.namespace(), name).await {
             Ok(current) => Ok(current),
             Err(ResourceError::NotFound { .. }) => {
                 let source = stored_source(subject);
                 // Without declared ownership, preserve the legacy local authority election.
-                let authority = crate::forge_observation::source_owner(&self.inner.backend, subject.namespace(), &source)
+                let authority = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source)
                     .await?
                     .map_or_else(|| self.inner.authority.clone(), |owner| owner.to_string());
-                let candidates = self
-                    .inner
-                    .backend
-                    .including_replicas::<ChangeRequest>(subject.namespace())
-                    .list()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let selected = select_change_requests(candidates.items.iter().map(|source| &source.object));
+                let candidates = self.inner.reads.change_requests.listed(subject.namespace()).await.map_err(|error| error.to_string())?;
+                let selected = select_change_requests(candidates.iter().map(|source| &source.object));
                 let history = selected
                     .values()
                     .find(|record| spec_names(&record.spec, subject))
@@ -1421,9 +1447,9 @@ impl ChangeRequestRefresher {
                     .number(subject.number())
                     .observing_authority(authority)
                     .build();
-                match records.create(&InputMeta::builder().name(name.to_string()).build(), &spec).await {
+                match records.create(subject.namespace(), &InputMeta::builder().name(name.to_string()).build(), spec).await {
                     Ok(created) => Ok(created),
-                    Err(ResourceError::Conflict { .. }) => records.get(name).await.map_err(|error| error.to_string()),
+                    Err(ResourceError::Conflict { .. }) => records.get(subject.namespace(), name).await.map_err(|error| error.to_string()),
                     Err(error) => Err(error.to_string()),
                 }
             }

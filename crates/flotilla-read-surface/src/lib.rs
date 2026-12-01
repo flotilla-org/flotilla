@@ -13,7 +13,7 @@ mod watch;
 use std::{
     any::Any,
     collections::BTreeMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, RwLock, Weak},
 };
 
 pub use flotilla_store::kind_ports::ApplyMeta;
@@ -165,15 +165,16 @@ impl ResourceReads {
     }
 
     /// `R`'s keyed reads and writes, resolved at each call: a port installed after the handle is
-    /// taken serves it, and a kind with no port is refused by name.
+    /// taken serves it, and a kind with no port is refused by name. The handle holds the surface
+    /// weakly, as its kinds' reads do, so a port holding one keeps no surface alive.
     pub fn keyed<R: Resource>(&self) -> Arc<dyn KindKeyed<R>> {
-        Arc::new(Late::<R> { serving: Arc::clone(&self.serving), _kind: std::marker::PhantomData })
+        Arc::new(Late::<R> { serving: Arc::downgrade(&self.serving), _kind: std::marker::PhantomData })
     }
 
     /// `R`'s whole-kind reads, resolved at each call as [`Self::keyed`]'s are: for the operator
     /// reads the composition root hands them to, never a controller.
     pub fn listed<R: Resource>(&self) -> Arc<dyn KindListed<R>> {
-        Arc::new(Late::<R> { serving: Arc::clone(&self.serving), _kind: std::marker::PhantomData })
+        Arc::new(Late::<R> { serving: Arc::downgrade(&self.serving), _kind: std::marker::PhantomData })
     }
 
     /// The namespace holding any record of each kind, by its plural; a kind with none, or whose
@@ -288,13 +289,15 @@ impl ResourceReads {
 
 /// `R`'s port as the surface serves it at each call.
 struct Late<R: Resource> {
-    serving: Arc<Serving>,
+    serving: Weak<Serving>,
     _kind: std::marker::PhantomData<fn() -> R>,
 }
 
 impl<R: Resource> Late<R> {
     fn kind(&self) -> Result<KindReads<R>, ResourceError> {
         self.serving
+            .upgrade()
+            .ok_or_else(|| ResourceError::other("the read surface is gone"))?
             .kind::<R>()
             .ok_or_else(|| ResourceError::other(format!("the engine's {} records are not composed on this daemon", R::API_PATHS.kind)))
     }
@@ -318,8 +321,44 @@ impl<R: Resource> KindKeyed<R> for Late<R> {
         self.kind()?.apply(namespace, meta, spec).await
     }
 
+    async fn create(&self, namespace: &str, meta: &flotilla_resources::InputMeta, spec: R::Spec) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.create(namespace, meta, spec).await
+    }
+
+    async fn update(
+        &self,
+        namespace: &str,
+        meta: &flotilla_resources::InputMeta,
+        resource_version: &str,
+        spec: R::Spec,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.update(namespace, meta, resource_version, spec).await
+    }
+
     async fn replace_status(&self, namespace: &str, name: &str, status: &R::Status) -> Result<ResourceObject<R>, ResourceError> {
         self.kind()?.replace_status(namespace, name, status).await
+    }
+
+    async fn set_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        resource_version: &str,
+        status: &R::Status,
+    ) -> Result<ResourceObject<R>, ResourceError> {
+        self.kind()?.set_status(namespace, name, resource_version, status).await
+    }
+
+    async fn port_patch_status(
+        &self,
+        namespace: &str,
+        name: &str,
+        patch: &flotilla_resources::engine_records::PatchStatus<'_, R::Status>,
+    ) -> Option<Result<bool, ResourceError>> {
+        match self.kind() {
+            Ok(kind) => KindKeyed::port_patch_status(&kind, namespace, name, patch).await,
+            Err(error) => Some(Err(error)),
+        }
     }
 
     async fn delete(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
@@ -358,6 +397,18 @@ impl<R: Resource> KindListed<R> for Late<R> {
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
         self.kind()?.query(namespace, query).await
+    }
+
+    async fn position(&self) -> Result<String, ResourceError> {
+        self.kind()?.position().await
+    }
+
+    async fn newest_labelled(
+        &self,
+        namespace: &str,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Option<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.newest_labelled(namespace, labels).await
     }
 }
 

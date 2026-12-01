@@ -46,9 +46,8 @@ impl InProcessDaemon {
                 format!("no Repository matches '{selector}'"),
             )
         })?;
-        self.resource_backend
-            .including_replicas::<Repository>(&self.provisioning_namespace().await)
-            .get(&key.to_string())
+        self.keyed::<Repository>()
+            .get_read(&self.provisioning_namespace().await, &key.to_string())
             .await
             .map(|source| source.object)
             .map_err(|error| {
@@ -94,7 +93,7 @@ impl InProcessDaemon {
     ) -> Result<Arc<RepositoryProviderLease>, String> {
         let namespace = self.provisioning_namespace().await;
         let bag = repository_provider_bag(
-            &self.resource_backend,
+            &ProviderBagReads::of(&self.resource_reads),
             &self.config,
             &self.environment_manager,
             &self.local_environment_id,

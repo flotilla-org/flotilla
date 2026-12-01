@@ -1,11 +1,15 @@
-//! Immutable request snapshot composed from watch views. Existing typed
-//! resolvers can consume it without changing their query or routing contracts.
-use crate::{ReadObserver, ReadOperation, ResourceKind, SerializedResource, Store};
+//! Immutable request snapshot composed from watch views and reads, served through the same
+//! keyed and listed ports as the engine's records, so a reader runs unchanged over either.
+use crate::{
+    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    ResourceKind, SerializedResource, StoreQuery,
+};
 use flotilla_protocol::NodeId;
-use flotilla_resources::*;
-use serde_json::Value;
+use flotilla_resources::{engine_records::PatchStatus, *};
+use futures::stream::BoxStream;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
     sync::Arc,
 };
 
@@ -21,15 +25,18 @@ type SnapshotObjects = BTreeMap<(String, String), Arc<SnapshotPartition>>;
 pub struct ViewSnapshot {
     objects: Arc<SnapshotObjects>,
     root: Option<NodeId>,
-    observer: Option<Arc<dyn ReadObserver>>,
 }
 impl ViewSnapshot {
     pub fn new(root: Option<NodeId>) -> Self {
         Self { root, ..Self::default() }
     }
-    /// The backend serving what the snapshot holds, read-only.
-    pub fn into_backend(self) -> crate::ResourceBackend {
-        crate::ResourceBackend::new(self)
+    /// What the snapshot holds of `T`, read by name; every write is refused.
+    pub fn keyed<T: Resource>(&self) -> Arc<dyn KindKeyed<T>> {
+        Arc::new(SnapshotKind::<T> { snapshot: self.clone(), _kind: PhantomData })
+    }
+    /// What the snapshot holds of `T`, read whole.
+    pub fn listed<T: Resource>(&self) -> Arc<dyn KindListed<T>> {
+        Arc::new(SnapshotKind::<T> { snapshot: self.clone(), _kind: PhantomData })
     }
     pub fn insert<T: Resource>(&mut self, namespace: &str, listed: ReadResourceList<T>) -> Result<(), ResourceError> {
         let mut index = crate::QueryIndex::default();
@@ -67,15 +74,9 @@ impl ViewSnapshot {
             .map(Arc::as_ref)
             .ok_or_else(|| ResourceError::invalid(format!("kind {} missing from view snapshot", kind.paths.kind)))
     }
-    fn observe(&self, kind: ResourceKind, operation: ReadOperation, objects: usize) {
-        if let Some(observer) = &self.observer {
-            observer.read(kind.paths.kind, operation, objects);
-        }
-    }
     /// A whole-kind list: visits every object in the partition.
     fn items(&self, kind: ResourceKind, namespace: &str) -> Result<Vec<ReadResourceObject<SerializedResource>>, ResourceError> {
         let partition = self.partition(kind, namespace)?;
-        self.observe(kind, ReadOperation::List, partition.items.len());
         Ok(self.visible(partition))
     }
     fn visible(&self, partition: &SnapshotPartition) -> Vec<ReadResourceObject<SerializedResource>> {
@@ -108,53 +109,21 @@ impl ViewSnapshot {
                 ResourceProvenance::Replica { origin_root, .. } => (1, Some(origin_root)),
             })
             .map(|item| item.as_ref().clone());
-        self.observe(kind, ReadOperation::Get, usize::from(found.is_some()));
         Ok(found)
     }
     fn shadowed(&self, item: &ReadResourceObject<SerializedResource>, partition: &SnapshotPartition) -> bool {
         matches!(&item.provenance, ResourceProvenance::Replica { origin_root, .. }
             if Some(origin_root) == self.root.as_ref() && partition.local_names.contains(&item.object.metadata.name))
     }
-}
-#[async_trait::async_trait]
-impl Store for ViewSnapshot {
-    fn serves_read_views(&self) -> bool {
-        true
-    }
-    fn with_local_root(&self, root: NodeId) -> Arc<dyn Store> {
-        let mut snapshot = self.clone();
-        snapshot.root = Some(root);
-        Arc::new(snapshot)
-    }
-    fn local_root(&self) -> Result<NodeId, ResourceError> {
-        self.root.clone().ok_or_else(|| ResourceError::invalid("view snapshot has no local root"))
-    }
-    fn with_read_observer(&self, observer: Arc<dyn ReadObserver>) -> Arc<dyn Store> {
-        let mut snapshot = self.clone();
-        snapshot.observer = Some(observer);
-        Arc::new(snapshot)
-    }
-    fn read_observer(&self) -> Option<&dyn ReadObserver> {
-        self.observer.as_deref()
-    }
-    async fn diagnostics(&self) -> Result<Option<ResourceStoreDiagnostics>, ResourceError> {
-        Ok(None)
-    }
-    async fn record_field_ownership_violation(&self, _violation: FieldOwnershipViolation) -> Result<(), ResourceError> {
-        Err(self.unsupported_operation("writing view snapshots"))
-    }
-    async fn query_raw(&self, kind: ResourceKind, namespace: &str, query: &crate::StoreQuery) -> Result<crate::QueryResult, ResourceError> {
+
+    /// The copies `query` selects, its relations to other kinds resolved within the snapshot.
+    fn query(&self, kind: ResourceKind, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<SerializedResource>>, ResourceError> {
         query.validate(kind)?;
         if query.message.is_some() {
             return Err(ResourceError::invalid("snapshot queries support labels, declared fields and owners"));
         }
-        let resolved = crate::resolve_semijoins(self, kind, namespace, query).await?;
-        let query = &resolved;
-        let partition = self
-            .objects
-            .get(&(kind.paths.kind.into(), namespace.into()))
-            .map(Arc::as_ref)
-            .ok_or_else(|| ResourceError::invalid(format!("kind {} missing from view snapshot", kind.paths.kind)))?;
+        let query = &self.resolve_semijoins(kind, namespace, query)?;
+        let partition = self.partition(kind, namespace)?;
         let mut items: Vec<_> = partition
             .index
             .names(query)
@@ -163,21 +132,12 @@ impl Store for ViewSnapshot {
             .filter(|item| !query.suppress_self_origin || !self.shadowed(item, partition))
             .filter(|item| query.include_replicas || matches!(item.provenance, ResourceProvenance::Local))
             .collect();
-        self.observe(kind, query.read_operation(), items.len());
         crate::sort_query_items(&mut items);
-        Ok(crate::QueryResult {
-            local_root: self.root.clone(),
-            items,
-            position: ResourcePosition { resource_version: "0".into(), generation: None },
-        })
+        Ok(items)
     }
-    async fn query_values_raw(
-        &self,
-        kind: ResourceKind,
-        namespace: &str,
-        query: &crate::StoreQuery,
-        field: &str,
-    ) -> Result<std::collections::BTreeSet<String>, ResourceError> {
+
+    /// The values of declared `field` among the copies `query` selects.
+    fn query_values(&self, kind: ResourceKind, namespace: &str, query: &StoreQuery, field: &str) -> Result<BTreeSet<String>, ResourceError> {
         query.validate(kind)?;
         if !kind.queryable_fields.contains(&field) {
             return Err(ResourceError::invalid("undeclared field projection"));
@@ -185,12 +145,8 @@ impl Store for ViewSnapshot {
         if query.message.is_some() {
             return Err(ResourceError::invalid("snapshot does not index Message history"));
         }
-        let query = crate::resolve_semijoins(self, kind, namespace, query).await?;
-        let partition = self
-            .objects
-            .get(&(kind.paths.kind.into(), namespace.into()))
-            .map(Arc::as_ref)
-            .ok_or_else(|| ResourceError::invalid("source kind missing from view snapshot"))?;
+        let query = self.resolve_semijoins(kind, namespace, query)?;
+        let partition = self.partition(kind, namespace)?;
         let names = partition
             .index
             .names(&query)
@@ -203,128 +159,182 @@ impl Store for ViewSnapshot {
             .collect();
         Ok(partition.index.values(field, &names))
     }
-    async fn query_messages_raw(
+
+    fn resolve_semijoins(&self, kind: ResourceKind, namespace: &str, query: &StoreQuery) -> Result<StoreQuery, ResourceError> {
+        let mut resolved = query.clone();
+        resolved.field_matches_query.clear();
+        for (field, selection) in &query.field_matches_query {
+            let values = self.query_values(selection.kind(kind)?, namespace, &selection.query, &selection.field)?;
+            let values = match resolved.field_values.remove(field) {
+                Some(existing) => existing.into_iter().filter(|value| values.contains(value)).collect(),
+                None => values.into_iter().collect(),
+            };
+            resolved.field_values.insert(field.clone(), values);
+        }
+        if let Some(alternatives) = &query.any_of {
+            resolved.any_of = Some(
+                alternatives.iter().map(|alternative| self.resolve_semijoins(kind, namespace, alternative)).collect::<Result<_, _>>()?,
+            );
+        }
+        Ok(resolved)
+    }
+}
+
+/// One kind of a snapshot, as a port.
+struct SnapshotKind<T: Resource> {
+    snapshot: ViewSnapshot,
+    _kind: PhantomData<fn() -> T>,
+}
+
+fn read_only<T>(kind: &str) -> Result<T, ResourceError> {
+    Err(ResourceError::invalid(format!("a request snapshot of {kind} is read-only")))
+}
+
+impl<T: Resource> SnapshotKind<T> {
+    fn kind(&self) -> ResourceKind {
+        ResourceKind::of::<T>()
+    }
+
+    /// The built-ins of a definition kind, those named `name` when given, that the snapshot does
+    /// not hold under their names.
+    fn builtins(&self, namespace: &str, held: &[ResourceObject<T>], name: Option<&str>) -> Result<Vec<ResourceObject<T>>, ResourceError> {
+        if T::REPLICATION_CLASS != ReplicationClass::Definitions {
+            return Ok(Vec::new());
+        }
+        Ok(crate::builtin_objects::<T>(T::API_PATHS.kind, namespace)?
+            .into_iter()
+            .filter(|builtin| name.is_none_or(|name| builtin.metadata.name == name))
+            .filter(|builtin| !held.iter().any(|object| object.metadata.name == builtin.metadata.name))
+            .collect())
+    }
+
+    fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
+        self.snapshot
+            .items(self.kind(), namespace)?
+            .into_iter()
+            .filter(|item| matches!(item.provenance, ResourceProvenance::Local))
+            .map(|item| crate::typed_object(item.object))
+            .collect()
+    }
+
+    fn reads(&self, items: Vec<ReadResourceObject<SerializedResource>>) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        items.into_iter().map(crate::typed_read).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl<T: Resource> KindKeyed<T> for SnapshotKind<T> {
+    async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<T>, ResourceError> {
+        if let Some(builtin) = self.builtins(namespace, &[], Some(name))?.into_iter().next() {
+            return Ok(builtin);
+        }
+        let found = self.snapshot.named(self.kind(), namespace, name, true)?;
+        found.map(|item| crate::typed_object(item.object)).transpose()?.ok_or_else(|| ResourceError::not_found(name))
+    }
+
+    async fn get_read(&self, namespace: &str, name: &str) -> Result<ReadResourceObject<T>, ResourceError> {
+        if T::RANKED_REPLICA_READS {
+            let copies = self.get_all(namespace, name).await?;
+            return flotilla_resources::pick_replica_read(copies, |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)))
+                .ok_or_else(|| ResourceError::not_found(name));
+        }
+        let found = self.snapshot.named(self.kind(), namespace, name, false)?;
+        found.map(crate::typed_read).transpose()?.ok_or_else(|| ResourceError::not_found(name))
+    }
+
+    async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.query(self.kind(), namespace, &StoreQuery::names([name.to_owned()], true))?)
+    }
+
+    async fn apply(&self, _namespace: &str, _meta: ApplyMeta, _spec: T::Spec) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
+    async fn create(&self, _namespace: &str, _meta: &InputMeta, _spec: T::Spec) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
+    async fn update(
         &self,
-        _namespace: &str,
-        _query: &crate::MessageQuery,
-        _include_replicas: bool,
-    ) -> Result<Vec<ReadResourceObject<SerializedResource>>, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
-    }
-    async fn get_raw(
-        &self,
-        resource_kind: ResourceKind,
-        namespace: &str,
-        name: &str,
-    ) -> Result<ResourceObject<SerializedResource>, ResourceError> {
-        self.named(resource_kind, namespace, name, true)?.map(|item| item.object).ok_or_else(|| ResourceError::not_found(name))
-    }
-    async fn current_position_raw(&self, _resource_kind: ResourceKind, _namespace: &str) -> Result<ResourcePosition, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
-    }
-    async fn list_raw(&self, resource_kind: ResourceKind, namespace: &str) -> Result<ResourceList<SerializedResource>, ResourceError> {
-        Ok(ResourceList {
-            items: self
-                .items(resource_kind, namespace)?
-                .into_iter()
-                .filter(|item| matches!(item.provenance, ResourceProvenance::Local))
-                .map(|item| item.object)
-                .collect(),
-            resource_version: String::new(),
-            generation: None,
-        })
-    }
-    async fn list_raw_matching_labels(
-        &self,
-        resource_kind: ResourceKind,
-        namespace: &str,
-        required: &BTreeMap<String, String>,
-    ) -> Result<ResourceList<SerializedResource>, ResourceError> {
-        // A label selector is a query in every adapter, counted by its matches.
-        // Select by reference and clone only the matches.
-        let partition = self.partition(resource_kind, namespace)?;
-        let items = partition
-            .items
-            .values()
-            .filter(|item| matches!(item.provenance, ResourceProvenance::Local) && !self.shadowed(item, partition))
-            .filter(|item| required.iter().all(|(key, value)| item.object.metadata.labels.get(key) == Some(value)))
-            .map(|item| item.object.clone())
-            .collect::<Vec<_>>();
-        self.observe(resource_kind, ReadOperation::Query, items.len());
-        Ok(ResourceList { items, resource_version: String::new(), generation: None })
-    }
-    async fn create_raw(
-        &self,
-        _resource_kind: ResourceKind,
-        _namespace: &str,
-        _meta: &InputMeta,
-        _spec: &Value,
-    ) -> Result<ResourceObject<SerializedResource>, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
-    }
-    async fn update_raw(
-        &self,
-        _resource_kind: ResourceKind,
         _namespace: &str,
         _meta: &InputMeta,
         _resource_version: &str,
-        _spec: &Value,
-    ) -> Result<ResourceObject<SerializedResource>, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
+        _spec: T::Spec,
+    ) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
     }
-    async fn update_status_raw(
+
+    async fn replace_status(&self, _namespace: &str, _name: &str, _status: &T::Status) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
+    async fn set_status(
         &self,
-        _resource_kind: ResourceKind,
         _namespace: &str,
         _name: &str,
         _resource_version: &str,
-        _status: &Value,
-    ) -> Result<ResourceObject<SerializedResource>, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
+        _status: &T::Status,
+    ) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
     }
-    async fn delete_raw(&self, _resource_kind: ResourceKind, _namespace: &str, _name: &str) -> Result<(), ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
-    }
-    async fn tombstone_raw(
+
+    async fn port_patch_status(
         &self,
-        _resource_kind: ResourceKind,
         _namespace: &str,
         _name: &str,
-        _minimum_resource_version: Option<&str>,
-    ) -> Result<crate::watch::TombstoneWrite, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
+        _patch: &PatchStatus<'_, T::Status>,
+    ) -> Option<Result<bool, ResourceError>> {
+        Some(read_only(T::API_PATHS.kind))
     }
-    async fn watch_raw(
+
+    async fn delete(&self, _namespace: &str, _name: &str) -> Result<ResourceObject<T>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+}
+
+#[async_trait::async_trait]
+impl<T: Resource> KindListed<T> for SnapshotKind<T> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
+        SnapshotKind::local(self, namespace)
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.items(self.kind(), namespace)?)
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        let mut held = SnapshotKind::local(self, namespace)?;
+        let builtins = self.builtins(namespace, &held, None)?;
+        held.extend(builtins);
+        Ok(held.into_iter().map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local }).collect())
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.items(self.kind(), namespace)?)
+    }
+
+    async fn watch(&self, _namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<T>, ResourceError>>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
+    async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.query(self.kind(), namespace, query)?)
+    }
+
+    async fn position(&self) -> Result<String, ResourceError> {
+        Ok("0".to_owned())
+    }
+
+    async fn newest_labelled(
         &self,
-        _resource_kind: ResourceKind,
         _namespace: &str,
-        _start: WatchStart,
-    ) -> Result<crate::SerializedWatchStream, ResourceError> {
-        Err(self.unsupported_operation("mutating or watching view snapshots"))
-    }
-    async fn list_including_replicas_raw(
-        &self,
-        kind: ResourceKind,
-        namespace: &str,
-    ) -> Result<ReadResourceList<SerializedResource>, ResourceError> {
-        Ok(ReadResourceList { items: self.items(kind, namespace)? })
-    }
-    async fn get_all_including_replicas_raw(
-        &self,
-        kind: ResourceKind,
-        namespace: &str,
-        name: &str,
-    ) -> Result<ReadResourceList<SerializedResource>, ResourceError> {
-        let query = crate::StoreQuery::names([name.to_owned()], true);
-        Ok(ReadResourceList { items: self.query_raw(kind, namespace, &query).await?.items })
-    }
-    async fn get_including_replicas_raw(
-        &self,
-        kind: ResourceKind,
-        namespace: &str,
-        name: &str,
-    ) -> Result<ReadResourceObject<SerializedResource>, ResourceError> {
-        self.named(kind, namespace, name, false)?.ok_or_else(|| ResourceError::not_found(name))
+        _labels: &BTreeMap<String, String>,
+    ) -> Result<Option<ReadResourceObject<T>>, ResourceError> {
+        Ok(None)
     }
 }
 

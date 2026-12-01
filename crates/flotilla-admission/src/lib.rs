@@ -6,6 +6,7 @@ pub mod convoy_admission;
 pub mod convoy_ensure;
 pub mod dispatch_missions;
 pub mod image_build;
+pub mod kinds;
 pub mod ports;
 pub mod project_image_layers;
 pub mod project_ops;

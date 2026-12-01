@@ -984,7 +984,7 @@ pub fn definition_is_live<T: Resource>(object: &ResourceObject<T>) -> bool {
 
 /// The built-in definitions of `kind` (#3824 layer 2a) as objects of `T` in `namespace`: never
 /// stored, so their version is fixed and they carry no merge metadata.
-pub(crate) fn builtin_objects<T: Resource>(kind: &str, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
+pub fn builtin_objects<T: Resource>(kind: &str, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
     flotilla_resources::builtins::builtin_definitions(kind)
         .map_err(ResourceError::invalid)?
         .iter()

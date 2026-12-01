@@ -26,6 +26,7 @@ use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{fed_shape, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
+use flotilla_protocol::NodeId;
 use flotilla_protocol::{
     CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, HostName,
     PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
@@ -37,6 +38,7 @@ use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConv
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_record_name};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
+use flotilla_resources::ReadResourceList;
 use flotilla_resources::{
     capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, AllocationDecision, BoundChangeRequest, CapabilityNeed,
     ChangeRequest as ResourceChangeRequest, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec,
@@ -49,11 +51,16 @@ use flotilla_resources::{
 };
 #[cfg(test)]
 use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
-use flotilla_store::{resolve_project_issue_sources, PlacementImageSourceStoreExt, ResolvedCascadeStoreExt, ResourceBackend, StoreQuery};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
+use crate::account_access::AccountAccessReads;
+use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::project_ops;
 use crate::support::{
     authoritative_placement_host, check_placement_capacity, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot,
@@ -106,7 +113,10 @@ pub struct ConvoyCreateAdmission<'a> {
 
 #[derive(bon::Builder)]
 pub struct ConvoyAdmission {
-    backend: ResourceBackend,
+    /// The kinds admission reads and writes.
+    kinds: AdmissionKinds,
+    /// This home, which request snapshots read at and admission's own snapshots are named for.
+    home: NodeId,
     /// The checkouts this host's refresh discovered.
     discovered_checkouts: DiscoveredCheckouts,
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
@@ -146,7 +156,7 @@ pub struct ConvoyAdmission {
 /// observations and selected build joins are separate, explicit dependencies.
 struct AdmissionReadContext<'a> {
     runtime: AdmissionRuntime<'a>,
-    backend: ResourceBackend,
+    kinds: AdmissionKinds,
     /// Capped SSH hosts' occupancy, counted from the live store when a
     /// request snapshot (which copies no convoys or vessels) is loaded.
     occupancy: BTreeMap<String, flotilla_resources::HostOccupancy>,
@@ -176,7 +186,7 @@ struct AdmissionRuntime<'a> {
 /// The only store-writing action allowed during planning: get-or-creating the
 /// ImageBuild for each selected vessel's composed image.
 struct PlacementBuildJoiner<'a> {
-    backend: &'a ResourceBackend,
+    kinds: &'a AdmissionKinds,
 }
 
 struct AdmissionLookupFailure {
@@ -198,9 +208,14 @@ impl ConvoyAdmission {
         &self.repository_change_requests
     }
 
-    fn reads(&self, backend: ResourceBackend) -> AdmissionReadContext<'_> {
+    /// The kinds admission reads and writes.
+    pub fn kinds(&self) -> &AdmissionKinds {
+        &self.kinds
+    }
+
+    fn reads(&self, kinds: AdmissionKinds) -> AdmissionReadContext<'_> {
         AdmissionReadContext {
-            backend,
+            kinds,
             occupancy: BTreeMap::new(),
             placed_here: Default::default(),
             runtime: AdmissionRuntime {
@@ -216,7 +231,7 @@ impl ConvoyAdmission {
                 issue_port: self.issue_port.as_ref(),
                 clock: self.clock.as_ref(),
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
-                builds: PlacementBuildJoiner { backend: &self.backend },
+                builds: PlacementBuildJoiner { kinds: &self.kinds },
             },
         }
     }
@@ -264,7 +279,7 @@ impl ConvoyAdmission {
         repositories: &[ConvoyRepositorySpec],
         continuation: &flotilla_protocol::ConvoyContinuation,
     ) -> Result<(RepositoryKey, String, Option<ResolvedConvoyChangeRequestAdmission>), String> {
-        self.reads(self.backend.clone()).resolve_continuation(repositories, continuation).await
+        self.reads(self.kinds.clone()).resolve_continuation(repositories, continuation).await
     }
 
     fn refuse_live_continuation_holder(spec: &ConvoySpec, inventory: &[ReadResourceObject<ResourceConvoy>]) -> Result<(), String> {
@@ -296,7 +311,7 @@ impl ConvoyAdmission {
         repository_keys: &[RepositoryKey],
         requested_id: &str,
     ) -> Result<ResolvedConvoyChangeRequestAdmission, String> {
-        self.reads(self.backend.clone()).resolve_convoy_change_request_admission(repository_keys, requested_id).await
+        self.reads(self.kinds.clone()).resolve_convoy_change_request_admission(repository_keys, requested_id).await
     }
 
     pub async fn repository_change_request_candidates(
@@ -305,18 +320,19 @@ impl ConvoyAdmission {
     ) -> (Vec<(RepositoryKey, String, Arc<dyn ChangeRequestTracker>)>, Vec<String>) {
         let namespace = self.provisioning_namespace().await;
         let repositories = match self
-            .backend
-            .query_declared::<Repository>(&namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
+            .kinds
+            .repositories
+            .query(&namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
             .await
         {
             Ok(repositories) => repositories,
             Err(error) => return (Vec::new(), vec![error.to_string()]),
         };
-        let mut snapshot = flotilla_store::ViewSnapshot::new(self.backend.local_root().ok());
-        if let Err(error) = snapshot.insert::<Repository>(&namespace, repositories) {
+        let mut snapshot = ViewSnapshot::new(Some(self.home.clone()));
+        if let Err(error) = snapshot.insert::<Repository>(&namespace, ReadResourceList { items: repositories }) {
             return (Vec::new(), vec![error.to_string()]);
         }
-        self.reads(snapshot.into_backend()).repository_change_request_candidates(repository_keys).await
+        self.reads(AdmissionKinds::of_snapshot(&snapshot)).repository_change_request_candidates(repository_keys).await
     }
 
     pub async fn resolve_convoy_change_request(
@@ -343,7 +359,7 @@ impl ConvoyAdmission {
 
     async fn resolve_bound_convoy_change_request_from_inventory(
         &self,
-        reads: &ResourceBackend,
+        reads: &AdmissionKinds,
         namespace: &str,
         repository_keys: &[RepositoryKey],
         id: &str,
@@ -353,12 +369,11 @@ impl ConvoyAdmission {
         {
             return Ok(Some(change_request));
         }
-        let repositories = reads.including_replicas::<Repository>(namespace);
-        let forges = reads.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         let mut failures = Vec::new();
         for repository_key in repository_keys {
-            let repository = match repositories.get(&repository_key.to_string()).await {
+            let repository = match reads.repositories.get_read(namespace, &repository_key.to_string()).await {
                 Ok(repository) => repository,
                 Err(error) => {
                     failures.push(ObservationError::Failed(error.to_string()));
@@ -433,15 +448,14 @@ impl ConvoyAdmission {
     /// reads only their records, from every home.
     async fn recorded_branch_change_request(
         &self,
-        reads: &ResourceBackend,
+        reads: &AdmissionKinds,
         namespace: &str,
         key: &RepositoryKey,
         branch: &str,
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         let branches = self.change_request_branches.get().ok_or("the change request branch records are not installed")?;
-        let repository =
-            reads.including_replicas::<Repository>(namespace).get(&key.to_string()).await.map_err(|error| error.to_string())?;
-        let forges = reads.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let repository = reads.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
+        let forges = reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         let address = repository
             .object
@@ -478,19 +492,20 @@ impl ConvoyAdmission {
         namespace: &str,
         repository_keys: &[RepositoryKey],
         id: &str,
-    ) -> Result<ResourceBackend, String> {
+    ) -> Result<AdmissionKinds, String> {
         let repositories = self
-            .backend
-            .query_declared::<Repository>(namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
+            .kinds
+            .repositories
+            .query(namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
             .await
             .map_err(|error| error.to_string())?;
         // One merged read: a remote's host resolves through its declared Forge.
         let forges =
-            self.backend.definitions::<Forge>(namespace).list_selected(StoreQuery::default()).await.map_err(|error| error.to_string())?;
+            selected_definitions(&*self.kinds.forges, namespace, StoreQuery::default()).await.map_err(|error| error.to_string())?;
         let forge_specs = forges.iter().map(|forge| forge.spec.clone()).collect::<Vec<_>>();
         let mut names = BTreeSet::new();
         if let Ok(number) = id.parse::<u64>() {
-            for source in &repositories.items {
+            for source in &repositories {
                 names.extend(
                     source
                         .object
@@ -501,33 +516,28 @@ impl ConvoyAdmission {
                 );
             }
         }
-        let observations = self
-            .backend
-            .query_declared::<ResourceChangeRequest>(namespace, &StoreQuery::names(names, true))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut snapshot = flotilla_store::RequestSnapshot::new(&self.backend, namespace)?;
-        snapshot.insert::<Repository>(repositories)?;
-        snapshot.insert::<ResourceChangeRequest>(observations)?;
+        let observations =
+            self.kinds.change_requests.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
+        let mut snapshot = RequestSnapshot::new(self.home.clone(), namespace);
+        snapshot.insert::<Repository>(ReadResourceList { items: repositories })?;
+        snapshot.insert::<ResourceChangeRequest>(ReadResourceList { items: observations })?;
         snapshot.insert_definitions::<Forge>(forges)?;
-        Ok(snapshot.finish())
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
     }
 
     async fn resolve_observed_convoy_change_request_from_inventory(
         &self,
-        reads: &ResourceBackend,
+        reads: &AdmissionKinds,
         namespace: &str,
         repository_keys: &[RepositoryKey],
         change_request_id: &str,
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         let Ok(number) = change_request_id.parse::<u64>() else { return Ok(None) };
-        let repositories = reads.including_replicas::<Repository>(namespace);
-        let change_requests = reads.including_replicas::<ResourceChangeRequest>(namespace);
-        let forges = reads.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
 
         for repository_key in repository_keys {
-            let repository = match repositories.get(&repository_key.to_string()).await {
+            let repository = match reads.repositories.get_read(namespace, &repository_key.to_string()).await {
                 Ok(repository) => repository,
                 Err(ResourceError::NotFound { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
@@ -540,7 +550,7 @@ impl ConvoyAdmission {
             else {
                 continue;
             };
-            let observation = match change_requests.get(&name).await {
+            let observation = match reads.change_requests.get_read(namespace, &name).await {
                 Ok(observation) => observation,
                 Err(ResourceError::NotFound { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
@@ -570,11 +580,11 @@ impl ConvoyAdmission {
     ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
         let (namespace, intent) = normalize_convoy_start_intent(namespace, intent)?;
         let reads = if intent.placement_policy.is_some() {
-            let mut snapshot = flotilla_store::RequestSnapshot::new(&self.backend, &namespace)?;
+            let mut snapshot = RequestSnapshot::new(self.home.clone(), &namespace);
             // Every candidate participates in routing, including pin refusals.
-            snapshot.copy::<FulfilmentKind>(&self.backend).await?;
-            snapshot.copy::<ResourceHost>(&self.backend).await?;
-            self.reads(snapshot.finish())
+            snapshot.copy(&*self.kinds.fulfilment_kinds).await?;
+            snapshot.copy(&*self.kinds.hosts).await?;
+            self.reads(AdmissionKinds::of_snapshot(&snapshot.finish()))
         } else {
             AdmissionReadContext::load(self, &namespace, &intent).await?
         };
@@ -602,7 +612,7 @@ impl ConvoyAdmission {
         let intent =
             flotilla_protocol::ConvoyStartIntent::builder().project_ref(project_ref.to_string()).namespace(namespace.to_string()).build();
         let (workflow_ref, workflow) = self
-            .reads(self.backend.clone())
+            .reads(self.kinds.clone())
             .load_placement_workflow(namespace, project_ref, project, &[], &intent, PlacementPurpose::Routing)
             .await?;
         flotilla_agent::adapter::required_agent_adapters(
@@ -624,7 +634,7 @@ impl ConvoyAdmission {
         repositories: &[ConvoyRepositorySpec],
         intent: &flotilla_protocol::ConvoyStartIntent,
     ) -> Result<(String, WorkflowTemplateSpec), String> {
-        self.reads(self.backend.clone()).resolve_workflow(namespace, project_ref, project, repositories, intent).await
+        self.reads(self.kinds.clone()).resolve_workflow(namespace, project_ref, project, repositories, intent).await
     }
 
     #[doc(hidden)]
@@ -636,7 +646,7 @@ impl ConvoyAdmission {
         intent: &flotilla_protocol::ConvoyStartIntent,
         workflow: &mut WorkflowTemplateSpec,
     ) -> Result<BTreeSet<CapabilityNeed>, String> {
-        self.reads(self.backend.clone()).compose_convoy_needs(namespace, project, issues, intent, workflow).await
+        self.reads(self.kinds.clone()).compose_convoy_needs(namespace, project, issues, intent, workflow).await
     }
 
     #[doc(hidden)]
@@ -663,7 +673,7 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         needs: &BTreeSet<CapabilityNeed>,
     ) -> Result<(PlacementResolution, Vec<String>), String> {
-        self.reads(self.backend.clone()).decide_capability_placement(context, workflow, needs).await
+        self.reads(self.kinds.clone()).decide_capability_placement(context, workflow, needs).await
     }
 
     pub async fn prepare_convoy_admission_with_preferences(
@@ -687,7 +697,7 @@ impl ConvoyAdmission {
         self.check_prepared_placement_floors(namespace, &admission).await?;
         let _admission_guard = self.lock().await;
         let inventory = convoy_admission_inventory(
-            &self.backend,
+            &*self.kinds.convoys,
             namespace,
             &admission.spec,
             None,
@@ -786,7 +796,7 @@ impl ConvoyAdmission {
         namespace: &str,
         placement: Option<&PlacementDecision>,
     ) -> Result<(), String> {
-        self.reads(self.backend.clone()).check_remote_placement_free_space_floor(namespace, placement).await
+        self.reads(self.kinds.clone()).check_remote_placement_free_space_floor(namespace, placement).await
     }
 
     pub async fn check_prepared_placement_floors(&self, namespace: &str, admission: &PreparedConvoyAdmission) -> Result<(), String> {
@@ -805,7 +815,7 @@ impl ConvoyAdmission {
     /// be released by whichever convoy ended first, and its change names the one Convoy it was
     /// frozen for.
     fn snapshot_name(&self, kind: &str, convoy: &str, spec: impl serde::Serialize) -> Result<String, String> {
-        let root = self.backend.local_root().map_err(|error| error.to_string())?;
+        let root = &self.home;
         let spec = serde_json::to_value(spec).map_err(|error| error.to_string())?;
         prepared_snapshot_name(kind, &serde_json::json!({ "origin": root, "convoy": convoy, "spec": spec }))
     }
@@ -816,7 +826,7 @@ impl ConvoyAdmission {
 
     async fn write_placement_snapshot(&self, namespace: &str, convoy: &str, spec: &FulfilmentKindSpec) -> Result<String, String> {
         let name = self.placement_snapshot_name(convoy, spec)?;
-        ensure_prepared_placement_snapshot(&self.backend, namespace, &name, convoy, spec).await?;
+        ensure_prepared_placement_snapshot(&*self.kinds.fulfilment_kinds, namespace, &name, convoy, spec).await?;
         Ok(name)
     }
 
@@ -845,7 +855,7 @@ impl ConvoyAdmission {
         }
         let result = async {
             let workflow_name = self.snapshot_name("workflow", name, workflow)?;
-            ensure_prepared_workflow_snapshot(&self.backend, namespace, &workflow_name, name, workflow).await?;
+            ensure_prepared_workflow_snapshot(&*self.kinds.workflow_templates, namespace, &workflow_name, name, workflow).await?;
             annotations.insert(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION.to_string(), workflow_name);
             if let Some(placement) = placement {
                 let placement_name = self.write_placement_snapshot(namespace, name, placement).await?;
@@ -872,8 +882,13 @@ impl ConvoyAdmission {
         // The snapshots written for a launch never admitted are its to release: no convoy's
         // teardown will.
         if let Err(error) = &result {
-            if let Err(release) = flotilla_store::PreparedSnapshotGarbageCollector::new(self.backend.clone(), namespace).collect(name).await
-            {
+            let collector = flotilla_store::PreparedSnapshotGarbageCollector::new(
+                Arc::clone(&self.kinds.convoys),
+                Arc::clone(&self.kinds.workflow_templates),
+                Arc::clone(&self.kinds.fulfilment_kinds),
+                namespace,
+            );
+            if let Err(release) = collector.collect(name).await {
                 warn!(convoy = %name, %error, %release, "could not release a refused launch's prepared snapshots");
             }
         }
@@ -938,23 +953,18 @@ impl ConvoyAdmission {
         name: &str,
         spec: &ConvoySpec,
         workflow: &WorkflowTemplateSpec,
-        reads: &ResourceBackend,
+        reads: &AdmissionKinds,
     ) -> Result<Option<StoreQuery>, String> {
-        use flotilla_resources::{CrewDefaults, FleetDesignation, FLEET_DESIGNATION_NAME};
         if self.brief_artifact_writer.read().await.is_none()
             || !workflow.vessels.iter().flat_map(|vessel| &vessel.crew).any(|crew| matches!(crew.source, CrewSource::Agent { .. }))
         {
             return Ok(None);
         }
         let project = spec.project_ref.as_str();
-        let projects = flotilla_store::read_definition_catalog::<Project>(reads, namespace).await?;
-        let defaults = flotilla_store::read_definition_catalog::<CrewDefaults>(reads, namespace).await?;
-        let ensures = flotilla_store::read_definition_catalog::<ConvoyEnsure>(reads, namespace).await?;
-        let fleet = reads
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
+        let projects = flotilla_store::read_definition_catalog(&*reads.projects, namespace).await?;
+        let defaults = flotilla_store::read_definition_catalog(&*reads.crew_defaults, namespace).await?;
+        let ensures = flotilla_store::read_definition_catalog(&*reads.convoy_ensures, namespace).await?;
+        let fleet = fleet_designations(&*reads.designations, namespace).await?;
         Ok(Some(brief_convoy_query(project, name, workflow, &projects, &defaults, &fleet, &ensures)?.0))
     }
 
@@ -963,40 +973,31 @@ impl ConvoyAdmission {
         namespace: &str,
         spec: &ConvoySpec,
         workflow: &WorkflowTemplateSpec,
-    ) -> Result<ResourceBackend, String> {
-        use flotilla_resources::{CrewDefaults, FleetDesignation, FLEET_DESIGNATION_NAME};
+    ) -> Result<AdmissionKinds, String> {
+        use flotilla_resources::{CrewDefaults, FleetDesignation};
         if self.brief_artifact_writer.read().await.is_none()
             || !workflow.vessels.iter().flat_map(|vessel| &vessel.crew).any(|crew| matches!(crew.source, CrewSource::Agent { .. }))
         {
-            return Ok(flotilla_store::ViewSnapshot::default().into_backend());
+            return Ok(AdmissionKinds::of_snapshot(&ViewSnapshot::default()));
         }
-        let mut snapshot = flotilla_store::RequestSnapshot::new(&self.backend, namespace)?;
+        let mut snapshot = RequestSnapshot::new(self.home.clone(), namespace);
         let names = spec
             .repositories
             .iter()
             .map(|repository| repository.repo_ref.to_string())
             .chain(workflow.vessels.iter().flat_map(|vessel| vessel.repository_refs.iter().flatten().map(ToString::to_string)));
-        snapshot.insert::<Repository>(
-            self.backend
-                .query_declared::<Repository>(namespace, &StoreQuery::names(names, false))
-                .await
-                .map_err(|error| error.to_string())?,
-        )?;
+        snapshot.insert::<Repository>(ReadResourceList {
+            items: self.kinds.repositories.query(namespace, &StoreQuery::names(names, false)).await.map_err(|error| error.to_string())?,
+        })?;
         // Every graph/default layer participates in cascade/topic refusal.
-        snapshot.insert_definitions::<Project>(flotilla_store::read_definition_catalog::<Project>(&self.backend, namespace).await?)?;
+        snapshot.insert_definitions::<Project>(flotilla_store::read_definition_catalog(&*self.kinds.projects, namespace).await?)?;
         snapshot
-            .insert_definitions::<CrewDefaults>(flotilla_store::read_definition_catalog::<CrewDefaults>(&self.backend, namespace).await?)?;
+            .insert_definitions::<CrewDefaults>(flotilla_store::read_definition_catalog(&*self.kinds.crew_defaults, namespace).await?)?;
         // The standing roles whose current generations a brief shows.
         snapshot
-            .insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog::<ConvoyEnsure>(&self.backend, namespace).await?)?;
-        snapshot.insert_definitions::<FleetDesignation>(
-            self.backend
-                .definitions::<FleetDesignation>(namespace)
-                .list_names([FLEET_DESIGNATION_NAME.into()])
-                .await
-                .map_err(|error| error.to_string())?,
-        )?;
-        Ok(snapshot.finish())
+            .insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog(&*self.kinds.convoy_ensures, namespace).await?)?;
+        snapshot.insert_definitions::<FleetDesignation>(fleet_designations(&*self.kinds.designations, namespace).await?)?;
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
     }
 
     async fn brief_read_inventory(
@@ -1006,9 +1007,9 @@ impl ConvoyAdmission {
         spec: &ConvoySpec,
         workflow: &WorkflowTemplateSpec,
         evidence: BriefEvidence<'_>,
-    ) -> Result<ResourceBackend, String> {
+    ) -> Result<AdmissionKinds, String> {
         use flotilla_resources::TerminalSession as ResourceTerminalSession;
-        use flotilla_resources::{CrewDefaults, FleetDesignation, ReadResourceList, FLEET_DESIGNATION_NAME};
+        use flotilla_resources::{CrewDefaults, FleetDesignation};
         let read_source = evidence.definitions;
         let repository_names = spec
             .repositories
@@ -1017,20 +1018,17 @@ impl ConvoyAdmission {
             .chain(workflow.vessels.iter().flat_map(|vessel| vessel.repository_refs.iter().flatten().map(ToString::to_string)))
             .collect::<BTreeSet<_>>();
         let repositories = read_source
-            .query_declared::<Repository>(namespace, &StoreQuery::names(repository_names.clone(), false))
+            .repositories
+            .query(namespace, &StoreQuery::names(repository_names.clone(), false))
             .await
             .map_err(|error| error.to_string())?;
-        let mut snapshot = flotilla_store::RequestSnapshot::new(&self.backend, namespace)?;
-        snapshot.insert::<Repository>(repositories)?;
+        let mut snapshot = RequestSnapshot::new(self.home.clone(), namespace);
+        snapshot.insert::<Repository>(ReadResourceList { items: repositories })?;
         // Every graph/default layer participates in topic and cascade refusals.
-        let projects = flotilla_store::read_definition_catalog::<Project>(read_source, namespace).await?;
-        let defaults = flotilla_store::read_definition_catalog::<CrewDefaults>(read_source, namespace).await?;
-        let ensures = flotilla_store::read_definition_catalog::<ConvoyEnsure>(read_source, namespace).await?;
-        let fleet = read_source
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
+        let projects = flotilla_store::read_definition_catalog(&*read_source.projects, namespace).await?;
+        let defaults = flotilla_store::read_definition_catalog(&*read_source.crew_defaults, namespace).await?;
+        let ensures = flotilla_store::read_definition_catalog(&*read_source.convoy_ensures, namespace).await?;
+        let fleet = fleet_designations(&*read_source.designations, namespace).await?;
         let (convoy_query, visible) = brief_convoy_query(&spec.project_ref, name, workflow, &projects, &defaults, &fleet, &ensures)?;
         let convoys = ReadResourceList { items: evidence.convoys.to_vec() };
         let terminal_query = StoreQuery {
@@ -1050,8 +1048,7 @@ impl ConvoyAdmission {
             include_replicas: true,
             ..Default::default()
         };
-        let terminals =
-            self.backend.query_declared::<ResourceTerminalSession>(namespace, &terminal_query).await.map_err(|error| error.to_string())?;
+        let terminals = self.kinds.terminals.query(namespace, &terminal_query).await.map_err(|error| error.to_string())?;
         // The visible projects' ensures, from the declarations the request read.
         let ensures: Vec<ResourceObject<ConvoyEnsure>> =
             ensures.into_iter().filter(|ensure| visible.contains(&ensure.spec.project_ref)).collect();
@@ -1059,9 +1056,9 @@ impl ConvoyAdmission {
         snapshot.insert_definitions::<CrewDefaults>(defaults)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet)?;
         snapshot.insert::<ResourceConvoy>(convoys)?;
-        snapshot.insert::<ResourceTerminalSession>(terminals)?;
+        snapshot.insert::<ResourceTerminalSession>(ReadResourceList { items: terminals })?;
         snapshot.insert_definitions::<ConvoyEnsure>(ensures)?;
-        Ok(snapshot.finish())
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
     }
 
     pub async fn write_admission_briefs(
@@ -1121,9 +1118,7 @@ impl ConvoyAdmission {
             BriefReadSource::Load => {
                 definitions = self.load_brief_definitions(namespace, spec, workflow).await?;
                 convoys = match self.brief_query(namespace, name, spec, workflow, &definitions).await? {
-                    Some(query) => {
-                        self.backend.query_declared::<ResourceConvoy>(namespace, &query).await.map_err(|error| error.to_string())?.items
-                    }
+                    Some(query) => self.kinds.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?,
                     None => Vec::new(),
                 };
                 BriefEvidence { definitions: &definitions, convoys: &convoys }
@@ -1151,7 +1146,6 @@ impl ConvoyAdmission {
             status: None,
         };
         let templates = CrewBriefTemplateResolver::with_config_dir(self.config.base_path().as_path());
-        let repositories = reads.clone().using::<Repository>(namespace);
         let local_checkouts = crate::repository_addressing::local_checkouts_with_lifecycle_reads(
             &self.discovered_checkouts,
             namespace,
@@ -1174,7 +1168,7 @@ impl ConvoyAdmission {
                     .collect::<Vec<_>>();
                 source_roots.sort();
                 roots.extend(source_roots);
-                if let Ok(repository) = repositories.get(&repository_ref.to_string()).await {
+                if let Ok(repository) = reads.repositories.get(namespace, &repository_ref.to_string()).await {
                     fork_stance |= repository.spec.is_fork();
                 }
                 if let Some(checkout_ref) = spec.adopted_checkout_refs.get(repository_ref) {
@@ -1245,8 +1239,9 @@ impl ConvoyAdmission {
                 );
                 let project = spec.project_ref.as_str();
                 let address = flotilla_resources::crew_role_address(project, name, &requirement.name, &process.role);
-                let mut book =
-                    flotilla_messaging::crew_address_book(&reads, namespace, &address).await.map_err(|error| error.to_string())?;
+                let mut book = flotilla_messaging::crew_address_book(&reads.receivers(), &reads.cascade(), namespace, &address)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 for peer_vessel in &workflow.vessels {
                     for peer in &peer_vessel.crew {
                         let peer_address = flotilla_resources::crew_role_address(project, name, &peer_vessel.name, &peer.role);
@@ -1301,7 +1296,7 @@ impl ConvoyAdmission {
         placement: &mut PlacementResolution,
         decision: Option<&PlacementDecision>,
     ) -> Result<(BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>, Vec<crate::image_build::PlannedImageBuild>), String> {
-        let joiner = PlacementBuildJoiner { backend: &self.backend };
+        let joiner = PlacementBuildJoiner { kinds: &self.kinds };
         let (images, builds) = joiner.compose_placement_images(namespace, project_ref, workflow, placement).await?;
         Ok((apply_vessel_images(placement, images, decision)?, builds))
     }
@@ -1343,7 +1338,7 @@ impl ConvoyAdmission {
     ) -> Result<String, String> {
         let _admission_guard = self.lock().await;
         let inventory = convoy_admission_inventory(
-            &self.backend,
+            &*self.kinds.convoys,
             namespace,
             &admission.spec,
             Some(&ensure.metadata.name),
@@ -1467,7 +1462,7 @@ impl ConvoyAdmission {
             Ok(query) => query,
             Err(message) => return CommandValue::Error { message },
         };
-        let inventory = match convoy_admission_inventory(&self.backend, namespace, &spec, None, extra).await {
+        let inventory = match convoy_admission_inventory(&*self.kinds.convoys, namespace, &spec, None, extra).await {
             Ok(inventory) => inventory,
             Err(message) => return CommandValue::Error { message },
         };
@@ -1538,7 +1533,7 @@ impl ConvoyAdmission {
             }
         }
         crate::account_access::choose_bindings(
-            &self.backend,
+            &self.kinds.account_access(),
             namespace,
             Some(&spec.project_ref),
             &spec.repositories,
@@ -1569,19 +1564,20 @@ impl ConvoyAdmission {
         namespace: &str,
         convoy: &str,
     ) -> Result<Vec<(String, crate::account_access::BindingChange)>, String> {
-        let convoy = match self.backend.clone().using::<ResourceConvoy>(namespace).get(convoy).await {
+        let convoy = match self.kinds.convoys.get(namespace, convoy).await {
             Ok(convoy) => convoy,
             Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
             Err(error) => return Err(format!("read convoy `{convoy}`: {error}")),
         };
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
         let (mut changes, unbound) =
-            crate::account_access::reconcile_convoy_bindings(&self.backend, &*self.accounts, namespace, &convoy, now).await?;
+            crate::account_access::reconcile_convoy_bindings(&self.kinds.account_access(), &*self.accounts, namespace, &convoy, now)
+                .await?;
         if !unbound.is_empty() {
             let _admission_guard = self.lock().await;
             // Re-read under the lock: the convoy may have ended since. A requester another path
             // (admission, a rebind) bound meanwhile keeps that binding: `open` keeps an open one.
-            let convoy = match self.backend.clone().using::<ResourceConvoy>(namespace).get(&convoy.metadata.name).await {
+            let convoy = match self.kinds.convoys.get(namespace, &convoy.metadata.name).await {
                 Ok(convoy) if !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) => convoy,
                 Ok(_) | Err(ResourceError::NotFound { .. }) => return Ok(changes),
                 Err(error) => return Err(format!("read convoy `{}`: {error}", convoy.metadata.name)),
@@ -1603,7 +1599,18 @@ impl ConvoyAdmission {
     ) -> Result<flotilla_resources::AccountBindingSpec, String> {
         let _admission_guard = self.lock().await;
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
-        crate::account_access::rebind(&self.backend, &*self.accounts, namespace, convoy, role, pin, &*self.account_random(), now).await
+        crate::account_access::rebind(
+            &self.kinds.account_access(),
+            &*self.kinds.convoys,
+            &*self.accounts,
+            namespace,
+            convoy,
+            role,
+            pin,
+            &*self.account_random(),
+            now,
+        )
+        .await
     }
 }
 
@@ -1633,14 +1640,15 @@ impl PlacementBuildJoiner<'_> {
             FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. } => true,
             _ => return Ok(Default::default()),
         };
-        let resolved = resolve_vessel_images(self.backend, namespace, project_ref, workflow).await?;
+        let resolved = resolve_vessel_images(self.kinds, namespace, project_ref, workflow).await?;
         let mut images = BTreeMap::new();
         let mut builds = Vec::new();
         for (vessel, image) in resolved {
             let planned = if cloud {
-                crate::image_build::plan_cloud_image_build(self.backend, namespace, &image).await?
+                crate::image_build::plan_cloud_image_build(&*self.kinds.hosts, &*self.kinds.designations, namespace, &image).await?
             } else {
-                crate::image_build::plan_image_build(self.backend, namespace, &image, &kind.spec.host_ref).await?
+                crate::image_build::plan_image_build(&*self.kinds.hosts, &*self.kinds.designations, namespace, &image, &kind.spec.host_ref)
+                    .await?
             };
             let built = flotilla_resources::PlacementImageSource::Built { identity: image.identity, image_build_ref: planned.name.clone() };
             let mut spec = kind.spec.clone();
@@ -1683,12 +1691,12 @@ fn apply_vessel_images(
 /// (else the cascaded installation defaults), the vessel's image needs and the
 /// harness layers its crew roles use. Refusals name the vessel and the need.
 async fn resolve_vessel_images(
-    backend: &ResourceBackend,
+    kinds: &AdmissionKinds,
     namespace: &str,
     project_ref: &str,
     workflow: &WorkflowTemplateSpec,
 ) -> Result<BTreeMap<String, flotilla_resources::ResolvedImage>, String> {
-    let selection = match backend.including_replicas::<Project>(namespace).get(project_ref).await {
+    let selection = match kinds.projects.get_read(namespace, project_ref).await {
         Ok(project) => project.object.spec.image,
         // A named project that is absent must not silently compose from
         // installation defaults: that would build an image the project
@@ -1700,9 +1708,9 @@ async fn resolve_vessel_images(
     };
     let defaults = match workflow.cascade.as_deref() {
         Some(cascade) => cascade.image_defaults.clone(),
-        None => installation_image_defaults(backend, namespace, Some(project_ref)).await?,
+        None => installation_image_defaults(&kinds.cascade(), namespace, Some(project_ref)).await?,
     };
-    let catalogue = crate::image_build::read_image_catalogue(backend, namespace).await?;
+    let catalogue = crate::image_build::read_image_catalogue(&*kinds.image_layers, namespace).await?;
     let mut resolved = BTreeMap::new();
     for vessel in &workflow.vessels {
         let request = crate::image_build::vessel_image_request(project_ref, selection.as_ref(), defaults.as_ref(), vessel)?;
@@ -1716,22 +1724,17 @@ async fn resolve_vessel_images(
 /// Installation image defaults outside a resolved workflow cascade: the
 /// project's cascade when it is declared, else the fleet-root CrewDefaults.
 pub async fn installation_image_defaults(
-    backend: &ResourceBackend,
+    sources: &flotilla_store::CascadeSources,
     namespace: &str,
     project_ref: Option<&str>,
 ) -> Result<Option<flotilla_resources::ImageSelection>, String> {
-    use flotilla_resources::{CrewDefaults, FleetDesignation, FLEET_DESIGNATION_NAME};
-    let defaults = flotilla_store::read_definition_catalog::<CrewDefaults>(backend, namespace).await?;
-    let projects = flotilla_store::read_definition_catalog::<Project>(backend, namespace).await?;
+    let defaults = flotilla_store::read_definition_catalog(&*sources.crew_defaults, namespace).await?;
+    let projects = flotilla_store::read_definition_catalog(&*sources.projects, namespace).await?;
     if let Some(project) = project_ref.and_then(|name| projects.iter().find(|project| project.metadata.name == name)) {
-        let fleet = backend
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
+        let fleet = sources.fleet(namespace).await.map_err(|error| error.to_string())?;
         let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
-            fleet.first().map(|designation| designation.spec.project.clone()),
+            fleet,
         );
         let specs = projects.iter().map(|project| (project.metadata.name.clone(), project.spec.clone())).collect();
         let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
@@ -1804,15 +1807,15 @@ impl AdmissionReadContext<'_> {
         let target_host = &placement.target_host;
 
         let sources = self
-            .backend
-            .query_declared::<ResourceHost>(namespace, &StoreQuery::names([target_host.reference.to_string()], true))
+            .kinds
+            .hosts
+            .query(namespace, &StoreQuery::names([target_host.reference.to_string()], true))
             .await
             .map_err(|error| error.to_string())?;
         let matching_sources =
-            sources.items.into_iter().filter(|source| source.object.metadata.name == target_host.reference.as_str()).collect::<Vec<_>>();
+            sources.into_iter().filter(|source| source.object.metadata.name == target_host.reference.as_str()).collect::<Vec<_>>();
         let has_replica = matching_sources.iter().any(|source| matches!(source.provenance, ResourceProvenance::Replica { .. }));
-        let is_host_targeted_placement =
-            self.backend.clone().including_replicas::<FulfilmentKind>(namespace).get(&placement.kind).await.is_ok();
+        let is_host_targeted_placement = self.kinds.fulfilment_kinds.get_read(namespace, &placement.kind).await.is_ok();
         if !has_replica && !is_host_targeted_placement {
             return Ok(());
         }
@@ -1854,14 +1857,21 @@ impl AdmissionReadContext<'_> {
             .0
         } else {
             let project = self
-                .backend
-                .including_replicas::<Project>(&namespace)
-                .get(project_ref)
+                .kinds
+                .projects
+                .get_read(&namespace, project_ref)
                 .await
                 .map_err(|error| project_not_ready_error(&namespace, project_ref, error))?
                 .object;
-            let repositories =
-                project_ops::snapshot_project_repositories_with_backend(&self.backend, &namespace, project_ref, None).await?;
+            let repositories = project_ops::snapshot_named_project_repositories(
+                &*self.kinds.projects,
+                &*self.kinds.repositories,
+                &*self.kinds.forges,
+                &namespace,
+                project_ref,
+                None,
+            )
+            .await?;
             let (_, mut workflow) = self
                 .load_placement_workflow(&namespace, project_ref, &project.spec, &repositories, &intent, PlacementPurpose::Routing)
                 .await?;
@@ -1889,8 +1899,8 @@ impl AdmissionReadContext<'_> {
         let Some(policy) = placement.selected else {
             return Ok(None);
         };
-        let target = placement_target_host(&self.backend, &namespace, &policy).await?;
-        let actuator = placement_actuator_host_ref(&self.backend, &namespace, &target).await?;
+        let target = placement_target_host(&*self.kinds.hosts, &namespace, &policy).await?;
+        let actuator = placement_actuator_host_ref(&*self.kinds.hosts, &namespace, &target).await?;
         Ok((self.runtime.local_host.as_ref() != Some(&actuator)).then(|| flotilla_protocol::qualified_path::HostId::new(actuator.as_str())))
     }
 
@@ -1899,23 +1909,19 @@ impl AdmissionReadContext<'_> {
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
     ) -> Result<AdmissionReadContext<'a>, String> {
-        use flotilla_resources::{CrewDefaults, FleetDesignation, ImageLayer, FLEET_DESIGNATION_NAME};
+        use flotilla_resources::{CrewDefaults, FleetDesignation, ImageLayer};
         use flotilla_store::StoreQuery;
-        let backend = &owner.backend;
+        let kinds = &owner.kinds;
         let project_ref = required_admission_value(&intent.project_ref, "project")?;
         // All graph declarations participate in ancestor/cycle validation. Load
         // once and reuse the exact merged catalog for every decision in this request.
-        let projects = flotilla_store::read_definition_catalog::<Project>(backend, namespace).await?;
+        let projects = flotilla_store::read_definition_catalog(&*kinds.projects, namespace).await?;
         let project = projects
             .iter()
             .find(|project| project.metadata.name == project_ref)
             .ok_or_else(|| project_not_ready_error(namespace, project_ref, ResourceError::not_found(project_ref)))?;
-        let fleet = backend
-            .definitions::<FleetDesignation>(namespace)
-            .list_names([FLEET_DESIGNATION_NAME.into()])
-            .await
-            .map_err(|error| error.to_string())?;
-        let defaults = flotilla_store::read_definition_catalog::<CrewDefaults>(backend, namespace).await?;
+        let fleet = fleet_designations(&*kinds.designations, namespace).await?;
+        let defaults = flotilla_store::read_definition_catalog(&*kinds.crew_defaults, namespace).await?;
         let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
             fleet.first().map(|designation| designation.spec.project.clone()),
@@ -1924,15 +1930,12 @@ impl AdmissionReadContext<'_> {
         let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
         let cascade = flotilla_resources::ResolvedCascade::from_specs(&hierarchy, &specs, &layers, project_ref, &project.spec)
             .map_err(|error| error.to_string())?;
-        let repository_sources = backend
-            .query_declared::<Repository>(
-                namespace,
-                &StoreQuery::names(project.spec.repositories.iter().map(|repository| repository.repo.to_string()), true),
-            )
+        let repository_sources = kinds
+            .repositories
+            .query(namespace, &StoreQuery::names(project.spec.repositories.iter().map(|repository| repository.repo.to_string()), true))
             .await
             .map_err(|error| error.to_string())?;
         let forge_names = repository_sources
-            .items
             .iter()
             .filter_map(|source| match source.object.spec.identity() {
                 flotilla_resources::RepositoryIdentity::Forge { forge_ref, .. } => Some(forge_ref.clone()),
@@ -1940,7 +1943,6 @@ impl AdmissionReadContext<'_> {
             })
             .collect::<BTreeSet<_>>();
         let remote_hosts = repository_sources
-            .items
             .iter()
             .filter_map(|source| source.object.spec.forge())
             .filter_map(|identity| {
@@ -1956,18 +1958,20 @@ impl AdmissionReadContext<'_> {
                 binding.source.service.split_once("://").and_then(|(_, rest)| rest.split('/').next()).map(str::to_ascii_lowercase)
             }))
             .collect();
-        let forges = backend
-            .definitions::<Forge>(namespace)
-            .list_selected(StoreQuery {
+        let forges = selected_definitions(
+            &*kinds.forges,
+            namespace,
+            StoreQuery {
                 any_of: Some(vec![
                     StoreQuery::names(forge_names, true),
                     StoreQuery { field_values: BTreeMap::from([("spec.remote_hosts.*".into(), remote_hosts)]), ..Default::default() },
                 ]),
                 include_replicas: true,
                 ..Default::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         let inherited = cascade.workflow(intent.standing_role.as_deref()).value.clone();
         let refs = [intent.workflow_ref.clone().unwrap_or(inherited), "single-agent-shepherd".into()];
         let mut workflow_names = BTreeSet::new();
@@ -1978,17 +1982,18 @@ impl AdmissionReadContext<'_> {
                 workflow_names.insert(flotilla_charter::ops_entry::materialized_workflow_name(project, &reference));
             }
         }
-        let workflows =
-            backend.definitions::<WorkflowTemplate>(namespace).list_names(workflow_names).await.map_err(|error| error.to_string())?;
+        let workflows = named_definitions(&*kinds.workflow_templates, namespace, &workflow_names).await?;
         // Every kind is a placement candidate or a reported refusal;
         // every host supplies model/fulfilment facts for those candidate decisions.
         // Reuse these complete candidate catalogs across roles and vessels.
-        let kinds = backend
-            .query_declared::<FulfilmentKind>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+        let fulfilment_kinds = kinds
+            .fulfilment_kinds
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
-        let hosts = backend
-            .query_declared::<ResourceHost>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+        let hosts = kinds
+            .hosts
+            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
         let roles = workflows
@@ -1999,44 +2004,37 @@ impl AdmissionReadContext<'_> {
         let mut role_values = roles;
         role_values.insert(String::new());
         let grant_query = credential_grant_query(Some(project_ref), role_values);
-        let grants = backend.query_declared::<CredentialGrant>(namespace, &grant_query).await.map_err(|error| error.to_string())?;
+        let grants = kinds.credential_grants.query(namespace, &grant_query).await.map_err(|error| error.to_string())?;
         let credential_names = grants
-            .items
             .iter()
             .flat_map(|grant| grant.object.spec.credentials.iter().cloned())
             .chain(owner.config.load_daemon_config()?.credentials.forgejo.into_values())
             .collect::<BTreeSet<_>>();
         // Every consumer is selected by the name a grant references (#3907):
         // no adapter list decides which declarations admission reads.
-        let credentials = backend
-            .query_declared::<CredentialSpec>(namespace, &StoreQuery::names(credential_names, true))
-            .await
-            .map_err(|error| error.to_string())?;
+        let credentials =
+            kinds.credentials.query(namespace, &StoreQuery::names(credential_names, true)).await.map_err(|error| error.to_string())?;
         // Composed images resolve against every layer definition; their placement cost reads
         // the per-identity builds from the engine.
-        let image_layers = flotilla_store::read_definition_catalog::<ImageLayer>(backend, namespace).await?;
-        let mut snapshot = flotilla_store::RequestSnapshot::new(backend, namespace)?;
+        let image_layers = flotilla_store::read_definition_catalog(&*kinds.image_layers, namespace).await?;
+        let mut snapshot = RequestSnapshot::new(owner.home.clone(), namespace);
         snapshot.insert_definitions::<Project>(projects)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet)?;
         snapshot.insert_definitions::<CrewDefaults>(defaults)?;
         // The standing roles whose current generations a brief shows.
-        snapshot.insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog::<ConvoyEnsure>(backend, namespace).await?)?;
+        snapshot.insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog(&*kinds.convoy_ensures, namespace).await?)?;
         snapshot.insert_definitions::<Forge>(forges)?;
         snapshot.insert_definitions::<WorkflowTemplate>(workflows)?;
         snapshot.insert_definitions::<ImageLayer>(image_layers)?;
-        snapshot.insert::<Repository>(repository_sources)?;
-        snapshot.insert::<FulfilmentKind>(kinds)?;
-        snapshot.insert::<CredentialGrant>(grants)?;
-        snapshot.insert::<CredentialSpec>(credentials)?;
-        let capped = hosts
-            .items
-            .iter()
-            .filter(|host| host.object.spec.max_vessels.is_some())
-            .map(|host| host.object.metadata.name.clone())
-            .collect();
-        let occupancy = host_occupancies(backend, namespace, &capped).await?;
-        snapshot.insert::<ResourceHost>(hosts)?;
-        let mut reads = owner.reads(snapshot.finish());
+        snapshot.insert::<Repository>(ReadResourceList { items: repository_sources })?;
+        snapshot.insert::<FulfilmentKind>(ReadResourceList { items: fulfilment_kinds })?;
+        snapshot.insert::<CredentialGrant>(ReadResourceList { items: grants })?;
+        snapshot.insert::<CredentialSpec>(ReadResourceList { items: credentials })?;
+        let capped =
+            hosts.iter().filter(|host| host.object.spec.max_vessels.is_some()).map(|host| host.object.metadata.name.clone()).collect();
+        let occupancy = host_occupancies(&kinds.occupancy(), namespace, &capped).await?;
+        snapshot.insert::<ResourceHost>(ReadResourceList { items: hosts })?;
+        let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish()));
         reads.occupancy = occupancy;
         Ok(reads)
     }
@@ -2060,7 +2058,7 @@ impl AdmissionReadContext<'_> {
     async fn vessel_occupancy(&self, namespace: &str, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
         match self.occupancy.get(host) {
             Some(occupancy) => Ok(occupancy.clone()),
-            None => host_occupancy(&self.backend, namespace, host).await,
+            None => host_occupancy(&self.kinds.occupancy(), namespace, host).await,
         }
     }
 
@@ -2192,11 +2190,10 @@ impl AdmissionReadContext<'_> {
         repository_keys: &[RepositoryKey],
     ) -> (Vec<(RepositoryKey, String, Arc<dyn ChangeRequestTracker>)>, Vec<String>) {
         let namespace = self.runtime.namespace.clone();
-        let repositories = self.backend.including_replicas::<Repository>(&namespace);
         let mut candidates = Vec::new();
         let mut failures = Vec::new();
         for repository_key in repository_keys {
-            let repository = match repositories.get(&repository_key.to_string()).await {
+            let repository = match self.kinds.repositories.get_read(&namespace, &repository_key.to_string()).await {
                 Ok(repository) => repository.object,
                 Err(error) => {
                     failures.push(format!("repository {repository_key}: {error}"));
@@ -2239,7 +2236,7 @@ impl AdmissionReadContext<'_> {
         project: &ResourceObject<Project>,
         selector: &flotilla_protocol::IssueSelector,
     ) -> Result<ConvoyIssue, String> {
-        let sources = match resolve_project_issue_sources(&self.backend.including_replicas::<Repository>(namespace), &project.spec).await {
+        let sources = match resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await {
             IssueSourceResolution::Available { bindings } => bindings,
             IssueSourceResolution::Unavailable(IssueSourceUnavailable::RepositoryUnavailable { repository, message }) => {
                 return Err(format!("repository {repository}: {message}"));
@@ -2300,11 +2297,12 @@ impl AdmissionReadContext<'_> {
             }
         };
 
-        let repositories = self.backend.including_replicas::<Repository>(namespace);
         let mut matching_repositories = Vec::new();
         for project_repository in &project.spec.repositories {
-            let repository = repositories
-                .get(&project_repository.repo.to_string())
+            let repository = self
+                .kinds
+                .repositories
+                .get_read(namespace, &project_repository.repo.to_string())
                 .await
                 .map_err(|error| format!("repository {}: {error}", project_repository.repo))?;
             if repository.object.spec.issue_source_forge().is_some_and(|forge| {
@@ -2352,9 +2350,7 @@ impl AdmissionReadContext<'_> {
         intent: &flotilla_protocol::ConvoyStartIntent,
         purpose: PlacementPurpose,
     ) -> Result<(String, WorkflowTemplateSpec), String> {
-        let mut cascade = flotilla_resources::ResolvedCascade::load(&self.backend, namespace, project_ref, project)
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut cascade = self.kinds.cascade().cascade(namespace, project_ref, project).await.map_err(|error| error.to_string())?;
         let inherited = cascade.workflow(intent.standing_role.as_deref()).clone();
         let mut workflow_ref = match intent.workflow_ref.as_deref() {
             Some(workflow_ref) => required_admission_value(workflow_ref, "workflow")?.to_string(),
@@ -2373,12 +2369,12 @@ impl AdmissionReadContext<'_> {
                 &inherited.layer
             },
         );
-        let templates = self.backend.definitions::<WorkflowTemplate>(namespace);
+        let templates = &self.kinds.workflow_templates;
         let owners = cascade.project_chain.iter().rev();
         let mut found = None;
         for owner in owners {
             let scoped = flotilla_charter::ops_entry::materialized_workflow_name(owner, &workflow_ref);
-            match templates.get(&scoped).await {
+            match templates.get(namespace, &scoped).await {
                 Ok(workflow) => {
                     if workflow.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).is_some_and(|declared| declared != owner) {
                         return Err(format!("workflow template {scoped} is materialized by another project"));
@@ -2395,7 +2391,7 @@ impl AdmissionReadContext<'_> {
             None => {
                 workflow_ref = flotilla_resources::current_builtin_workflow_name(&workflow_ref).to_string();
                 templates
-                    .get(&workflow_ref)
+                    .get(namespace, &workflow_ref)
                     .await
                     .map_err(|error| format!("workflow template {workflow_ref} for project {project_ref}: {error}"))?
             }
@@ -2406,7 +2402,7 @@ impl AdmissionReadContext<'_> {
         choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer)?;
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
-            validate_fork_workflow_admission(&self.backend, namespace, repositories, &workflow_ref, &workflow.spec).await?;
+            validate_fork_workflow_admission(&*self.kinds.repositories, namespace, repositories, &workflow_ref, &workflow.spec).await?;
         }
         workflow.spec.cascade = Some(Box::new(cascade));
         Ok((workflow_ref, workflow.spec))
@@ -2489,11 +2485,11 @@ impl AdmissionReadContext<'_> {
         let escalation_reason = intent.escalation_reason.as_deref();
         // Admission's own snapshots are kinds too, frozen for their convoys; none is a candidate.
         let kinds = home_copy_wins_by_name(
-            self.backend
-                .query_declared::<FulfilmentKind>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            self.kinds
+                .fulfilment_kinds
+                .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
                 .await
-                .map_err(|error| error.to_string())?
-                .items,
+                .map_err(|error| error.to_string())?,
         )
         .into_iter()
         .filter(|kind| !is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND))
@@ -2515,11 +2511,11 @@ impl AdmissionReadContext<'_> {
             });
         }
         let hosts = home_copy_wins_by_name(
-            self.backend
-                .query_declared::<ResourceHost>(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+            self.kinds
+                .hosts
+                .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
                 .await
-                .map_err(|error| error.to_string())?
-                .items,
+                .map_err(|error| error.to_string())?,
         );
         if let Some(pin) = pin {
             if !kinds.iter().any(|kind| kind.metadata.name == pin) {
@@ -2582,14 +2578,14 @@ impl AdmissionReadContext<'_> {
             // image: resolution provides every image need or refuses, naming it.
             let composed = match &kind.spec.realisation {
                 FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. }
-                    if crate::image_build::fleet_image_cache(&self.backend, namespace).await?.is_none() =>
+                    if crate::image_build::fleet_image_cache(&*self.kinds.designations, namespace).await?.is_none() =>
                 {
                     rejected.push(refusal(crate::image_build::CLOUD_IMAGE_CACHE_MISSING.to_string()));
                     continue;
                 }
                 FulfilmentRealisation::DockerPerVessel { image: None }
                 | FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. } => {
-                    match composed_images.get_or_init(|| resolve_vessel_images(&self.backend, namespace, project_ref, workflow)).await {
+                    match composed_images.get_or_init(|| resolve_vessel_images(&self.kinds, namespace, project_ref, workflow)).await {
                         Ok(images) => Some(images),
                         Err(error) => {
                             rejected.push(refusal(error.clone()));
@@ -2659,7 +2655,7 @@ impl AdmissionReadContext<'_> {
             let mut selected = kind.clone();
             if purpose == PlacementPurpose::Admission {
                 let checked = async {
-                    resolve_placement_provider(&self.backend, namespace, &mut selected).await?;
+                    resolve_placement_provider(&*self.kinds.hosts, namespace, &mut selected).await?;
                     // A literal image is checked now; composed images freeze per vessel once the
                     // placement is final.
                     if let FulfilmentRealisation::DockerPerVessel {
@@ -2668,7 +2664,7 @@ impl AdmissionReadContext<'_> {
                     {
                         image.resolve()?;
                     }
-                    validate_workflow_agent_adapters(&self.backend, namespace, workflow, Some(&selected), true).await
+                    validate_workflow_agent_adapters(&*self.kinds.hosts, namespace, workflow, Some(&selected), true).await
                 };
                 if let Err(reason) = checked.await {
                     rejected.push(refusal(reason));
@@ -2707,7 +2703,7 @@ impl AdmissionReadContext<'_> {
                 }
             }
             let image_cost = image_placement_cost(
-                &self.backend,
+                &*self.kinds.designations,
                 namespace,
                 host,
                 crate::support::provider_instance(&selected),
@@ -2818,7 +2814,7 @@ impl AdmissionReadContext<'_> {
         let alternatives = minimal.iter().filter(|name| **name != selected.kind.metadata.name).cloned().collect::<Vec<_>>();
         for candidate in candidates {
             let policy = candidate.placement.selected.as_ref().expect("validated candidate has policy");
-            let target_host = placement_target_host(&self.backend, namespace, policy).await?;
+            let target_host = placement_target_host(&*self.kinds.hosts, namespace, policy).await?;
             selected.placement.viable_not_selected.push(PlacementViableCandidate {
                 kind: candidate.kind.metadata.name.clone(),
                 target_host,
@@ -2916,7 +2912,7 @@ impl AdmissionReadContext<'_> {
                 };
                 if purpose == PlacementPurpose::Admission {
                     resolve_and_validate_workflow_credentials_for_capability_admission(
-                        &self.backend,
+                        &self.kinds.account_access(),
                         namespace,
                         Some(project_ref),
                         repositories,
@@ -2932,11 +2928,11 @@ impl AdmissionReadContext<'_> {
                 if let Some(selected) = resolution.selected.as_ref() {
                     let decision = PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                        provider_workspace_root: crate::support::provider_workspace_root(&self.backend, namespace, selected).await?,
+                        provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
                         minimal_alternatives: alternatives.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
-                        target_host: placement_target_host(&self.backend, namespace, selected).await?,
+                        target_host: placement_target_host(&*self.kinds.hosts, namespace, selected).await?,
                         refused_candidates: resolution.refused_candidates.clone(),
                         viable_not_selected: resolution.viable_not_selected.clone(),
                         allocation: resolution.allocation.clone(),
@@ -2960,7 +2956,7 @@ impl AdmissionReadContext<'_> {
             let mut result = self.decide_capability_placement(context, workflow, &needs).await?;
             if purpose == PlacementPurpose::Admission {
                 resolve_and_validate_workflow_credentials_for_capability_admission(
-                    &self.backend,
+                    &self.kinds.account_access(),
                     namespace,
                     Some(project_ref),
                     repositories,
@@ -2973,11 +2969,11 @@ impl AdmissionReadContext<'_> {
                 let decision = match result.0.selected.as_ref() {
                     Some(selected) => Some(PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                        provider_workspace_root: crate::support::provider_workspace_root(&self.backend, namespace, selected).await?,
+                        provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
                         minimal_alternatives: result.1.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
-                        target_host: placement_target_host(&self.backend, namespace, selected).await?,
+                        target_host: placement_target_host(&*self.kinds.hosts, namespace, selected).await?,
                         refused_candidates: result.0.refused_candidates.clone(),
                         viable_not_selected: result.0.viable_not_selected.clone(),
                         allocation: result.0.allocation.clone(),
@@ -3000,15 +2996,20 @@ impl AdmissionReadContext<'_> {
     ) -> Result<PreparedConvoyAdmission, String> {
         let project_ref = required_admission_value(&intent.project_ref, "project")?;
         let project = self
-            .backend
-            .clone()
-            .including_replicas::<Project>(namespace)
-            .get(project_ref)
+            .kinds
+            .projects
+            .get_read(namespace, project_ref)
             .await
             .map(|project| project.object)
             .map_err(|error| project_not_ready_error(namespace, project_ref, error))?;
-        let mut repositories_snapshot =
-            project_ops::snapshot_project_repositories_from_project(&self.backend, namespace, &project, repositories).await?;
+        let mut repositories_snapshot = project_ops::snapshot_project_repositories_from_project(
+            &*self.kinds.repositories,
+            &*self.kinds.forges,
+            namespace,
+            &project,
+            repositories,
+        )
+        .await?;
         if let Some(selected) = repositories {
             let available = repositories_snapshot.iter().map(|repository| &repository.repo_ref).collect::<BTreeSet<_>>();
             if let Some(missing) = selected.iter().find(|repository| !available.contains(repository)) {
@@ -3019,22 +3020,23 @@ impl AdmissionReadContext<'_> {
                 return Err("standing convoy must select at least one project repository".to_string());
             }
         }
-        let forges = self.backend.definitions::<Forge>(namespace).list().await.map_err(|error| error.to_string())?;
+        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         let repositories = self
-            .backend
-            .query_declared::<Repository>(
+            .kinds
+            .repositories
+            .query(
                 namespace,
                 &flotilla_store::StoreQuery::names(repositories_snapshot.iter().map(|repository| repository.repo_ref.to_string()), true),
             )
             .await
             .map_err(|error| error.to_string())?;
         let mut services = flotilla_discovery::observation_credentials::ObservationCredentials::repository_services(
-            repositories.items.iter().map(|repository| &repository.object.spec),
+            repositories.iter().map(|repository| &repository.object.spec),
             &forges,
         )?;
         if let IssueSourceResolution::Available { bindings } =
-            resolve_project_issue_sources(&self.backend.including_replicas::<Repository>(namespace), &project.spec).await
+            resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await
         {
             services.extend(bindings.into_iter().map(|binding| binding.source.service));
         }
@@ -3112,10 +3114,12 @@ impl AdmissionReadContext<'_> {
         self.compose_convoy_needs(namespace, &project.spec, &issues, intent, &mut workflow).await?;
         refresh_allocation_role_crews(&workflow, &mut allocation_roles)?;
         let grant_sets =
-            allocation_credential_grants(&self.backend, namespace, project_ref, &repositories_snapshot, &workflow.vessels).await?;
+            allocation_credential_grants(&self.kinds.account_access(), namespace, project_ref, &repositories_snapshot, &workflow.vessels)
+                .await?;
         for ((role, vessel), grant_set) in allocation_roles.iter_mut().zip(&workflow.vessels).zip(grant_sets) {
             let mut one = WorkflowTemplateSpec { vessels: vec![vessel.clone()], ..workflow.clone() };
-            resolve_workflow_credentials(&self.backend, namespace, Some(project_ref), &repositories_snapshot, &mut one).await?;
+            resolve_workflow_credentials(&self.kinds.account_access(), namespace, Some(project_ref), &repositories_snapshot, &mut one)
+                .await?;
             let resolved = &one.vessels[0];
             role.credential_signature = serde_json::to_string(&(
                 grant_set,
@@ -3204,11 +3208,11 @@ impl AdmissionReadContext<'_> {
         let placement_decision = match placement.selected.as_ref() {
             Some(selected) => Some(PlacementDecision {
                 provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                provider_workspace_root: crate::support::provider_workspace_root(&self.backend, namespace, selected).await?,
+                provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
                 minimal_alternatives,
                 escalation_reason: intent.escalation_reason.clone(),
                 kind: selected.metadata.name.clone(),
-                target_host: placement_target_host(&self.backend, namespace, selected).await?,
+                target_host: placement_target_host(&*self.kinds.hosts, namespace, selected).await?,
                 refused_candidates: placement.refused_candidates,
                 viable_not_selected: placement.viable_not_selected,
                 allocation: placement.allocation,
@@ -3234,7 +3238,7 @@ impl AdmissionReadContext<'_> {
             promises,
         };
         Ok(PreparedConvoyAdmission::builder()
-            .evidence(self.backend.clone())
+            .evidence(self.kinds.clone())
             .name(String::new())
             .maybe_naming(naming)
             .spec(spec)
@@ -3260,7 +3264,7 @@ pub struct PreparedConvoyAdmission {
     pub naming: Option<ConvoyNaming>,
     // Reuse the exact host/policy evidence of this request through final capacity
     // validation; it is neither stored nor reused by another request.
-    evidence: ResourceBackend,
+    evidence: AdmissionKinds,
 
     pub name: String,
     pub spec: ConvoySpec,
@@ -3555,14 +3559,15 @@ pub fn refresh_crossed_handoffs(workflow: &mut WorkflowTemplateSpec) {
 }
 
 pub async fn allocation_credential_grants(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: &str,
     repositories: &[ConvoyRepositorySpec],
     vessels: &[VesselRequirement],
 ) -> Result<Vec<BTreeSet<String>>, String> {
-    let grants = backend
-        .query_declared::<CredentialGrant>(
+    let grants = reads
+        .grants
+        .query(
             namespace,
             &credential_grant_query(
                 Some(project_ref),
@@ -3571,8 +3576,9 @@ pub async fn allocation_credential_grants(
         )
         .await
         .map_err(|error| format!("list credential grants: {error}"))?;
-    let repository_trust = backend
-        .query_declared::<Repository>(
+    let repository_trust = reads
+        .repositories
+        .query(
             namespace,
             &StoreQuery::names(
                 repositories
@@ -3584,7 +3590,6 @@ pub async fn allocation_credential_grants(
         )
         .await
         .map_err(|error| format!("list repositories for credential grants: {error}"))?
-        .items
         .into_iter()
         .map(|source| {
             (
@@ -3613,7 +3618,6 @@ pub async fn allocation_credential_grants(
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
             Ok(grants
-                .items
                 .iter()
                 .filter(|source| source.object.spec.selector.matches(Some(project_ref), &trust, &vessel.crew[0].role))
                 .map(|source| source.object.metadata.name.clone())
@@ -3721,7 +3725,7 @@ fn convoy_identity_query(project: &str, role: &str) -> flotilla_store::StoreQuer
 }
 
 async fn convoy_admission_inventory(
-    backend: &ResourceBackend,
+    convoys: &dyn KindListed<ResourceConvoy>,
     namespace: &str,
     spec: &ConvoySpec,
     ensure: Option<&str>,
@@ -3767,23 +3771,24 @@ async fn convoy_admission_inventory(
             });
         }
     }
-    backend
-        .query_declared::<ResourceConvoy>(
+    convoys
+        .query(
             namespace,
             &StoreQuery { any_of: (!selections.is_empty()).then_some(selections), include_replicas: true, ..Default::default() },
         )
         .await
-        .map(|listed| listed.items)
         .map_err(|error| error.to_string())
 }
 
 /// Refuses a convoy of `role` in `project` while one is live, at any home.
-pub async fn refuse_live_convoy_in(backend: &ResourceBackend, namespace: &str, project: &str, role: &str) -> Result<(), String> {
-    let generations = backend
-        .query_declared::<ResourceConvoy>(namespace, &convoy_identity_query(project, role))
-        .await
-        .map_err(|error| error.to_string())?;
-    refuse_live_convoy(&generations.items, project, role)
+pub async fn refuse_live_convoy_in(
+    convoys: &dyn KindListed<ResourceConvoy>,
+    namespace: &str,
+    project: &str,
+    role: &str,
+) -> Result<(), String> {
+    let generations = convoys.query(namespace, &convoy_identity_query(project, role)).await.map_err(|error| error.to_string())?;
+    refuse_live_convoy(&generations, project, role)
 }
 
 /// The identity guard and continuation guard share a single selected inventory
@@ -3810,7 +3815,7 @@ fn refuse_live_convoy(generations: &[ReadResourceObject<ResourceConvoy>], projec
 
 #[derive(Clone, Copy)]
 struct BriefEvidence<'a> {
-    definitions: &'a ResourceBackend,
+    definitions: &'a AdmissionKinds,
     convoys: &'a [ReadResourceObject<ResourceConvoy>],
 }
 
@@ -4098,7 +4103,7 @@ pub fn workflow_has_in_crew_review(workflow: &WorkflowTemplateSpec) -> bool {
 }
 
 pub async fn validate_fork_workflow_admission(
-    backend: &ResourceBackend,
+    repository_records: &dyn KindKeyed<Repository>,
     namespace: &str,
     repositories: &[ConvoyRepositorySpec],
     workflow_ref: &str,
@@ -4107,10 +4112,11 @@ pub async fn validate_fork_workflow_admission(
     if workflow_has_in_crew_review(workflow) {
         return Ok(());
     }
-    let resolver = backend.including_replicas::<Repository>(namespace);
     for repository in repositories {
-        let repository =
-            resolver.get(&repository.repo_ref.to_string()).await.map_err(|error| format!("repository {}: {error}", repository.repo_ref))?;
+        let repository = repository_records
+            .get_read(namespace, &repository.repo_ref.to_string())
+            .await
+            .map_err(|error| format!("repository {}: {error}", repository.repo_ref))?;
         if repository.object.spec.is_fork() && !repository.object.spec.allows_reviewless_workflows() {
             return Err(format!("workflow {workflow_ref} not permitted for fork-stance repository — use implement-review"));
         }
@@ -4119,7 +4125,7 @@ pub async fn validate_fork_workflow_admission(
 }
 
 pub async fn validate_workflow_agent_adapters(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     workflow: &WorkflowTemplateSpec,
     placement: Option<&ResourceObject<FulfilmentKind>>,
@@ -4145,7 +4151,7 @@ pub async fn validate_workflow_agent_adapters(
         Some(policy)
             if !required_adapters.is_empty() || matches!(policy.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. }) =>
         {
-            Some(placement_agent_adapters(backend, namespace, policy, allow_unready).await?)
+            Some(placement_agent_adapters(hosts, namespace, policy, allow_unready).await?)
         }
         _ => None,
     };
@@ -4194,14 +4200,15 @@ pub(crate) fn credential_grant_query(project: Option<&str>, roles: BTreeSet<Stri
 }
 
 pub async fn resolve_workflow_credentials(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     workflow: &mut WorkflowTemplateSpec,
 ) -> Result<(), String> {
-    let grants = backend
-        .query_declared::<CredentialGrant>(
+    let grants = reads
+        .grants
+        .query(
             namespace,
             &credential_grant_query(
                 project_ref,
@@ -4214,10 +4221,10 @@ pub async fn resolve_workflow_credentials(
             ),
         )
         .await
-        .map_err(|error| format!("list credential grants: {error}"))?
-        .items;
-    let specs = backend
-        .query_declared::<CredentialSpec>(
+        .map_err(|error| format!("list credential grants: {error}"))?;
+    let specs = reads
+        .credentials
+        .query(
             namespace,
             &StoreQuery::names(
                 grants
@@ -4229,13 +4236,13 @@ pub async fn resolve_workflow_credentials(
         )
         .await
         .map_err(|error| format!("list credential specs: {error}"))?
-        .items
         .into_iter()
         .map(|source| (source.object.metadata.name, source.object.spec.consumer))
         .collect::<BTreeMap<_, _>>();
     let all_repositories = repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<BTreeSet<_>>();
-    let repository_definitions = backend
-        .query_declared::<Repository>(
+    let repository_definitions = reads
+        .repositories
+        .query(
             namespace,
             &StoreQuery::names(
                 repositories
@@ -4247,7 +4254,6 @@ pub async fn resolve_workflow_credentials(
         )
         .await
         .map_err(|error| format!("list repositories for credential grants: {error}"))?
-        .items
         .into_iter()
         .map(|source| {
             (
@@ -4365,42 +4371,42 @@ pub async fn resolve_workflow_credentials(
 }
 
 pub async fn resolve_and_validate_workflow_credentials(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     placement: Option<&ResourceObject<FulfilmentKind>>,
     workflow: &mut WorkflowTemplateSpec,
 ) -> Result<(), String> {
-    resolve_workflow_credentials(backend, namespace, project_ref, repositories, workflow).await?;
-    validate_workflow_credentials(backend, namespace, workflow, placement).await?;
-    crate::account_access::validate_account_access(backend, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
+    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow).await?;
+    validate_workflow_credentials(&*reads.hosts, namespace, workflow, placement).await?;
+    crate::account_access::validate_account_access(reads, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
 }
 
 pub async fn resolve_and_validate_workflow_credentials_for_capability_admission(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     placement: Option<&ResourceObject<FulfilmentKind>>,
     workflow: &mut WorkflowTemplateSpec,
 ) -> Result<(), String> {
-    resolve_workflow_credentials(backend, namespace, project_ref, repositories, workflow).await?;
-    validate_workflow_credentials_for_admission(backend, namespace, workflow, placement, true).await?;
-    crate::account_access::validate_account_access(backend, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
+    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow).await?;
+    validate_workflow_credentials_for_admission(&*reads.hosts, namespace, workflow, placement, true).await?;
+    crate::account_access::validate_account_access(reads, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
 }
 
 pub async fn validate_workflow_credentials(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     workflow: &WorkflowTemplateSpec,
     placement: Option<&ResourceObject<FulfilmentKind>>,
 ) -> Result<(), String> {
-    validate_workflow_credentials_for_admission(backend, namespace, workflow, placement, false).await
+    validate_workflow_credentials_for_admission(hosts, namespace, workflow, placement, false).await
 }
 
 pub async fn validate_workflow_credentials_for_admission(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     workflow: &WorkflowTemplateSpec,
     placement: Option<&ResourceObject<FulfilmentKind>>,
@@ -4411,8 +4417,8 @@ pub async fn validate_workflow_credentials_for_admission(
     let Some(placement) = placement else {
         return Err(format!("workflow requires credential `{first}`, but no placement is available"));
     };
-    let target_host = placement_target_host(backend, namespace, placement).await?;
-    let host = authoritative_placement_host(backend, namespace, &target_host, &placement.metadata.name).await?;
+    let target_host = placement_target_host(hosts, namespace, placement).await?;
+    let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
     let host_label = target_host.display_name;
     let generation = host_generation(host.status.as_ref()).to_string();
     let Some(mut status) = host.status else {
@@ -4579,7 +4585,7 @@ pub fn required_workflow_agent_adapters(workflow: &WorkflowTemplateSpec) -> Resu
 }
 
 pub async fn placement_agent_adapters(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     placement: &ResourceObject<FulfilmentKind>,
     allow_unready: bool,
@@ -4592,8 +4598,8 @@ pub async fn placement_agent_adapters(
             None | Some(flotilla_resources::PlacementImageSource::Built { .. }) => Ok((BTreeSet::new(), "composed image".to_string())),
             Some(image) => {
                 let detail = format!("image `{}`", image.resolve()?);
-                let target_host = placement_target_host(backend, namespace, placement).await?;
-                let host = authoritative_placement_host(backend, namespace, &target_host, &placement.metadata.name).await?;
+                let target_host = placement_target_host(hosts, namespace, placement).await?;
+                let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
                 let probed = host
                     .status
                     .as_ref()
@@ -4604,8 +4610,8 @@ pub async fn placement_agent_adapters(
             }
         }
     } else if placement.spec.realisation == FulfilmentRealisation::HostDirect {
-        let target_host = placement_target_host(backend, namespace, placement).await?;
-        let host = authoritative_placement_host(backend, namespace, &target_host, &placement.metadata.name).await?;
+        let target_host = placement_target_host(hosts, namespace, placement).await?;
+        let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
         let host_label = target_host.display_name;
         let ssh_host = is_ssh_host(&host);
         let generation = host_generation(host.status.as_ref()).to_string();
@@ -4722,7 +4728,7 @@ pub fn parse_ad_hoc_capability_need(value: &str) -> Result<CapabilityNeed, Strin
 /// host's inventory holds the Built digest, RegistryPull when the build was
 /// pushed to the registry, otherwise Build.
 async fn image_placement_cost(
-    backend: &ResourceBackend,
+    designations: &dyn KindKeyed<flotilla_resources::FleetDesignation>,
     namespace: &str,
     host: Option<&ResourceObject<ResourceHost>>,
     provider_instance: Option<&str>,
@@ -4731,8 +4737,7 @@ async fn image_placement_cost(
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
 ) -> Result<flotilla_resources::ImageAcquisitionCost, String> {
     use flotilla_resources::{
-        FleetDesignation, FulfilmentRealisation, ImageAcquisitionCost, PlacementImageSource, FLEET_DESIGNATION_NAME,
-        IMAGE_DIGESTS_CAPABILITY,
+        FulfilmentRealisation, ImageAcquisitionCost, PlacementImageSource, FLEET_DESIGNATION_NAME, IMAGE_DIGESTS_CAPABILITY,
     };
     let image = match realisation {
         FulfilmentRealisation::HostDirect | FulfilmentRealisation::CloudSandboxPerVessel { .. } => return Ok(ImageAcquisitionCost::Held),
@@ -4749,7 +4754,7 @@ async fn image_placement_cost(
     };
     if let Some(identities) = composed {
         let architecture = host.and_then(flotilla_resources::image_architecture::host_architecture);
-        let image_cache = crate::image_build::fleet_image_cache(backend, namespace).await?;
+        let image_cache = crate::image_build::fleet_image_cache(designations, namespace).await?;
         let mut cost = ImageAcquisitionCost::Held;
         for identity in identities {
             let digest = match (&architecture, host) {
@@ -4779,7 +4784,7 @@ async fn image_placement_cost(
     if image.is_some_and(is_held) {
         return Ok(ImageAcquisitionCost::Held);
     }
-    let cache = match backend.definitions::<FleetDesignation>(namespace).get(FLEET_DESIGNATION_NAME).await {
+    let cache = match designations.get(namespace, FLEET_DESIGNATION_NAME).await {
         Ok(fleet) => fleet.spec.image_cache,
         Err(ResourceError::NotFound { .. }) => None,
         Err(error) => return Err(error.to_string()),
@@ -4792,6 +4797,34 @@ async fn image_placement_cost(
         })
     });
     Ok(if registry { ImageAcquisitionCost::RegistryPull } else { ImageAcquisitionCost::Build })
+}
+
+/// The FleetDesignation, as the one-entry catalog the cascade readers take; empty before the fleet
+/// is designated.
+async fn fleet_designations(
+    designations: &dyn KindKeyed<flotilla_resources::FleetDesignation>,
+    namespace: &str,
+) -> Result<Vec<ResourceObject<flotilla_resources::FleetDesignation>>, String> {
+    match designations.get(namespace, flotilla_resources::FLEET_DESIGNATION_NAME).await {
+        Ok(designation) => Ok(vec![designation]),
+        Err(ResourceError::NotFound { .. }) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The definitions of `records` named in `names`, built-ins included.
+async fn named_definitions<R: flotilla_resources::Resource>(
+    records: &dyn KindListed<R>,
+    namespace: &str,
+    names: &BTreeSet<String>,
+) -> Result<Vec<ResourceObject<R>>, String> {
+    Ok(records
+        .definitions(namespace)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|definition| names.contains(&definition.metadata.name))
+        .collect())
 }
 
 fn require_open_continuation(status: &flotilla_protocol::ChangeRequestStatus, id: &str) -> Result<(), String> {
@@ -6347,9 +6380,8 @@ impl ConvoyAdmission {
         namespace: &str,
         ensure: &ResourceObject<ConvoyEnsure>,
     ) -> Result<(ResourceObject<ConvoyEnsure>, PreparedConvoyAdmission), String> {
-        let repositories = self.backend.clone().including_replicas::<Repository>(namespace);
         for key in &ensure.spec.repositories {
-            match repositories.get(&key.to_string()).await {
+            match self.kinds.repositories.get_read(namespace, &key.to_string()).await {
                 Ok(repository) => {
                     repository_port
                         .resolve_forge_identity_in(namespace, repository.object.spec)
@@ -6361,7 +6393,7 @@ impl ConvoyAdmission {
             }
         }
         // The forge sweep may rewrite both Project membership and this ensure.
-        let ensure = match self.backend.clone().including_replicas::<ConvoyEnsure>(namespace).get(&ensure.metadata.name).await {
+        let ensure = match self.kinds.convoy_ensures.get_read(namespace, &ensure.metadata.name).await {
             Ok(updated) => updated.object,
             Err(ResourceError::NotFound { .. }) => ensure.clone(),
             Err(error) => return Err(error.to_string()),

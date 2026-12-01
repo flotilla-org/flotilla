@@ -1,7 +1,5 @@
 use flotilla_resources::*;
 
-use crate::{ProjectHierarchyStoreExt, ResolvedCascadeStoreExt};
-
 // Live subscription routing. Role names carry no routing semantics: local
 // presence, inherited shape, ancestry and subscription priority determine reach.
 use std::{
@@ -12,8 +10,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CascadeDeclarations, Convoy, MessageReceiverSnapshot, Project, ProjectHierarchy, ReadResourceObject, ResolvedCascade, ResourceBackend,
-    ResourceError, TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    CascadeDeclarations, CascadeSources, Convoy, MessageReceiverSnapshot, Project, ReceiverReads, ResolvedCascade, ResourceError,
+    TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
 
 pub const FLEET_STORE_SENDER: &str = "system:fleet-store";
@@ -96,37 +94,9 @@ pub struct TopicRouting<'a> {
     pub reach: TopicReach,
 }
 
-pub async fn topic_contacts(
-    backend: &ResourceBackend,
-    namespace: &str,
-    routing: TopicRouting<'_>,
-) -> Result<Vec<RoleContact>, ResourceError> {
-    let receivers = MessageReceiverSnapshot::load(backend, namespace).await?;
-    topic_contacts_in_snapshot(backend, namespace, routing, &receivers).await
-}
-
-async fn topic_contacts_in_snapshot(
-    backend: &ResourceBackend,
-    namespace: &str,
-    routing: TopicRouting<'_>,
-    receivers: &MessageReceiverSnapshot,
-) -> Result<Vec<RoleContact>, ResourceError> {
-    topic_candidates(backend, namespace, routing, ReceiverPresence::Current(receivers)).await
-}
-
 #[derive(Clone, Copy)]
 enum ReceiverPresence<'a> {
     Current(&'a MessageReceiverSnapshot),
-}
-
-async fn topic_candidates(
-    backend: &ResourceBackend,
-    namespace: &str,
-    routing: TopicRouting<'_>,
-    receivers: ReceiverPresence<'_>,
-) -> Result<Vec<RoleContact>, ResourceError> {
-    let declarations = CascadeDeclarations::load(backend, namespace).await?;
-    topic_candidates_from_declarations(routing, receivers, &declarations)
 }
 
 fn topic_candidates_from_declarations(
@@ -199,24 +169,28 @@ fn terminal_has_address(terminal: &crate::ResourceObject<TerminalSession>, proje
         && terminal.metadata.labels.get(ROLE_LABEL).is_some_and(|value| value == role))
 }
 
-pub async fn crew_address_book(backend: &ResourceBackend, namespace: &str, own_address: &str) -> Result<CrewAddressBook, ResourceError> {
+pub async fn crew_address_book(
+    reads: &ReceiverReads,
+    sources: &CascadeSources,
+    namespace: &str,
+    own_address: &str,
+) -> Result<CrewAddressBook, ResourceError> {
     crate::validate_message_address(own_address)?;
     let parts: Vec<_> = own_address.split('/').collect();
     let project = parts.first().copied().ok_or_else(|| ResourceError::invalid("crew address requires a Project"))?;
-    let receivers = MessageReceiverSnapshot::load(backend, namespace).await?;
-    let supervision = topic_contacts_in_snapshot(
-        backend,
-        namespace,
+    let receivers = MessageReceiverSnapshot::load(reads, namespace).await?;
+    let declarations = CascadeDeclarations::load(sources, namespace).await?;
+    let supervision = topic_candidates_from_declarations(
         TopicRouting::builder().project(project).topic("supervision").sender(own_address).reach(TopicReach::Ancestors).build(),
-        &receivers,
-    )
-    .await?;
+        ReceiverPresence::Current(&receivers),
+        &declarations,
+    )?;
     let mut contacts = Vec::new();
     let convoys = receivers.convoys();
-    let hierarchy = ProjectHierarchy::load_for_inspection(backend, namespace).await?;
-    let projects = backend.definitions::<Project>(namespace).list().await?;
+    let hierarchy = declarations.hierarchy();
+    let projects = declarations.projects();
     let subtree = if let Some(object) = projects.iter().find(|object| object.metadata.name == project) {
-        let cascade = ResolvedCascade::load(backend, namespace, project, &object.spec).await?;
+        let cascade = declarations.resolve(project, &object.spec)?;
         hierarchy.fleet() == Some(project)
             || parts.last().is_some_and(|role| {
                 cascade.roles.get(*role).is_some_and(|role| role.subscriptions.iter().flatten().any(|subscription| subscription.subtree))
@@ -257,41 +231,6 @@ pub async fn crew_address_book(backend: &ResourceBackend, namespace: &str, own_a
     contacts.sort_by(|a, b| a.address.cmp(&b.address));
     let routing_issue = (!projects.iter().any(|object| object.metadata.name == project)).then(|| format!("unknown Project `{project}`"));
     Ok(CrewAddressBook { own_address: own_address.into(), supervision, contacts, routing_issue })
-}
-
-/// Topic delivery uses this seam; direct address resolution never calls back
-/// into it, avoiding recursive graph walks and stale holder caches.
-pub async fn resolve_topic_receiver(
-    backend: &ResourceBackend,
-    namespace: &str,
-    address: &str,
-    sender: &str,
-) -> Result<Option<ReadResourceObject<TerminalSession>>, ResourceError> {
-    let receivers = MessageReceiverSnapshot::load(backend, namespace).await?;
-    resolve_topic_receiver_in_snapshot(backend, namespace, address, sender, &receivers).await
-}
-
-pub(crate) async fn resolve_topic_receiver_in_snapshot(
-    backend: &ResourceBackend,
-    namespace: &str,
-    address: &str,
-    sender: &str,
-    receivers: &MessageReceiverSnapshot,
-) -> Result<Option<ReadResourceObject<TerminalSession>>, ResourceError> {
-    let (project, topic) = parse_topic_address(address).ok_or_else(|| ResourceError::invalid("invalid topic address"))?;
-    let reach = if topic == "supervision" { TopicReach::Ancestors } else { TopicReach::SubtreeSubscriptions };
-    let contacts = topic_contacts_in_snapshot(
-        backend,
-        namespace,
-        TopicRouting::builder().project(project).topic(topic).sender(sender).reach(reach).build(),
-        receivers,
-    )
-    .await?;
-    if let Some(contact) = contacts.first() {
-        receivers.resolve(&contact.address)
-    } else {
-        Ok(None)
-    }
 }
 
 /// Rendering belongs to the brief owner; resource reconciliation owns durable
@@ -361,7 +300,7 @@ pub trait CharterNotices: Send + Sync {
 pub async fn reconcile_charter_notifications_with_receivers(
     inbox: &dyn CharterNotices,
     renderer: &dyn CharterBriefRenderer,
-    backend: &ResourceBackend,
+    sources: &CascadeSources,
     receivers: &MessageReceiverSnapshot,
     projects: &crate::ReadResourceList<Project>,
 ) -> Result<(), ResourceError> {
@@ -370,7 +309,7 @@ pub async fn reconcile_charter_notifications_with_receivers(
     reconcile_charter_notifications_from_receivers(
         inbox,
         renderer,
-        backend,
+        sources,
         receivers,
         projects.items.iter().map(|item| &item.object).collect(),
     )
@@ -380,7 +319,7 @@ pub async fn reconcile_charter_notifications_with_receivers(
 async fn reconcile_charter_notifications_from_receivers(
     inbox: &dyn CharterNotices,
     renderer: &dyn CharterBriefRenderer,
-    backend: &ResourceBackend,
+    sources: &CascadeSources,
     receivers: &MessageReceiverSnapshot,
     projects: Vec<&ResourceObject<Project>>,
 ) -> Result<(), ResourceError> {
@@ -397,35 +336,10 @@ async fn reconcile_charter_notifications_from_receivers(
         let TerminalSessionSource::Agent { context, .. } = &holder.object.spec.source else { continue };
         let labels = &holder.object.metadata.labels;
         let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == context.convoy).map(|source| &source.object);
-        let adopted = holder.object.metadata.annotations.get(crate::ROLE_ADDRESS_ANNOTATION);
-        let (project_name, role, receiver) = if let Some(address) = adopted {
-            let parts = address.split('/').collect::<Vec<_>>();
-            let [project, role] = parts.as_slice() else {
-                tracing::warn!(terminal = %holder.object.metadata.name, claim = %address, "ignoring malformed adopted role claim");
-                continue;
-            };
-            if crate::validate_message_address(address).is_err() {
-                tracing::warn!(terminal = %holder.object.metadata.name, claim = %address, "ignoring malformed adopted role claim");
-                continue;
-            }
-            let current = match receivers.resolve(address) {
-                Ok(Some(current)) => current,
-                Ok(None) => continue,
-                Err(error @ (ResourceError::Invalid { .. } | ResourceError::NotFound { .. })) => {
-                    tracing::warn!(terminal = %holder.object.metadata.name, %error, "ignoring invalid adopted role claim");
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            if current.object.metadata.name != holder.object.metadata.name {
-                continue;
-            }
-            (project.to_string(), role.to_string(), address.clone())
-        } else {
-            let Some(project) = convoy.map(|convoy| &convoy.spec.project_ref) else { continue };
-            let (Some(vessel), Some(role)) = (labels.get(VESSEL_LABEL), labels.get(ROLE_LABEL)) else { continue };
-            (project.clone(), role.clone(), flotilla_resources::crew_role_address(project, &context.convoy, vessel, role))
-        };
+        let Some(project) = convoy.map(|convoy| &convoy.spec.project_ref) else { continue };
+        let (Some(vessel), Some(role)) = (labels.get(VESSEL_LABEL), labels.get(ROLE_LABEL)) else { continue };
+        let (project_name, role, receiver) =
+            (project.clone(), role.clone(), flotilla_resources::crew_role_address(project, &context.convoy, vessel, role));
         let Some(project) = projects.iter().find(|project| project.metadata.name == project_name) else { continue };
         let Some(revision) = flotilla_resources::role_cascade::project_charter_revision(project) else { continue };
         // Its brief was rendered from its convoy's frozen workflow cascade.
@@ -447,7 +361,7 @@ async fn reconcile_charter_notifications_from_receivers(
             }
         }
         if !cascades.contains_key(&project_name) {
-            let cascade = ResolvedCascade::load(backend, namespace, &project_name, &project.spec).await?;
+            let cascade = sources.cascade(namespace, &project_name, &project.spec).await?;
             cascades.insert(project_name.clone(), cascade);
         }
         let cascade = cascades.get(&project_name).expect("loaded Project cascade");
@@ -459,7 +373,7 @@ async fn reconcile_charter_notifications_from_receivers(
             .render(
                 CharterBriefInput::builder()
                     .project(project)
-                    .maybe_convoy(if adopted.is_some() { None } else { convoy })
+                    .maybe_convoy(convoy)
                     .holder(&holder.object)
                     .role(&role)
                     .revision(&revision)

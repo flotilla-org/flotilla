@@ -1,7 +1,6 @@
 //! Standing-convoy reconciliation and its complete transaction guard.
 
 use flotilla_resources::canonical_placement_host_ref_from_sources;
-use flotilla_store::ResolvedCascadeStoreExt;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex as StdMutex},
@@ -19,7 +18,7 @@ use flotilla_charter::ops_entry::{
     materialized_workflow_name, ENSURED_FROM_ANNOTATION, ENSURE_PROVENANCE_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
     PRESENTS_AS_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
 };
-use flotilla_protocol::{PlacementTargetHost, PrincipalRef};
+use flotilla_protocol::{NodeId, PlacementTargetHost, PrincipalRef};
 use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention, Sender, Subject};
 use flotilla_resources::convoy::engine::{launch_of, standing_name};
 use flotilla_resources::definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_SOURCE_ANNOTATION};
@@ -29,7 +28,10 @@ use flotilla_resources::{
     ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, ReadResourceObject, Repository, ResourceError, ResourceObject,
     ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
 };
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    CascadeSources, StoreQuery,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -132,10 +134,32 @@ fn ensure_config_hash(spec: &ConvoyEnsureSpec) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(encoded)))
 }
 
+/// What standing-convoy reconciliation reads. Records a name selects are read by name; the
+/// listed kinds are those a pass cannot select by name.
+#[derive(Clone)]
+pub struct EnsureReads {
+    /// Every declared ensure, which a full pass visits; a driverless ensure's home is judged from
+    /// every home's copy of it.
+    pub ensures: Arc<dyn KindListed<ConvoyEnsure>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
+    pub workflows: Arc<dyn KindKeyed<WorkflowTemplate>>,
+    pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
+    /// A driver's or placement's host reference resolves among every Host's names and aliases.
+    pub hosts: Arc<dyn KindListed<ResourceHost>>,
+    /// A role's generations, selected through the launch index.
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
+    /// The cascade a role's workflow resolves through.
+    pub cascade: CascadeSources,
+}
+
 /// Owns standing-convoy retries and serializes periodic, explicit and roll passes.
 #[derive(bon::Builder)]
 pub struct EnsureReconciler {
-    resource_backend: ResourceBackend,
+    reads: EnsureReads,
+    attentions: Arc<dyn Attentions>,
+    /// This home, against which a driverless ensure's copies are judged.
+    home: NodeId,
     teardown: Arc<dyn ConvoyTeardown>,
     clock: Arc<dyn Clock>,
     #[builder(skip)]
@@ -156,9 +180,10 @@ pub struct EnsureReconciler {
 impl EnsureReconciler {
     fn pass<'a>(&'a self, admission: &'a dyn ConvoyEnsureAdmission) -> EnsurePass<'a> {
         EnsurePass::builder()
-            .attentions(self.resource_backend.attentions())
+            .attentions(Arc::clone(&self.attentions))
             .teardown(&self.teardown)
-            .resource_backend(&self.resource_backend)
+            .reads(&self.reads)
+            .home(&self.home)
             .manifest_roots(Arc::clone(&self.manifest_roots))
             .standing_roles(&*self.standing_roles)
             .clock(&self.clock)
@@ -195,7 +220,8 @@ impl EnsureReconciler {
 struct EnsurePass<'a> {
     attentions: Arc<dyn Attentions>,
     teardown: &'a Arc<dyn ConvoyTeardown>,
-    resource_backend: &'a ResourceBackend,
+    reads: &'a EnsureReads,
+    home: &'a NodeId,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     standing_roles: &'a dyn StandingRoles,
     clock: &'a Arc<dyn Clock>,
@@ -249,7 +275,7 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
         self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace).copied()
     }
     async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<StandingRole>, String> {
-        let ensures = self.resource_backend.clone().definitions::<ConvoyEnsure>(namespace).list().await.map_err(|e| e.to_string())?;
+        let ensures = self.reads.ensures.definitions(namespace).await.map_err(|e| e.to_string())?;
         let Some(ensure) = ensures.into_iter().find(|ensure| ensure.spec.project_ref == project && ensure.spec.role == role) else {
             return Ok(None);
         };
@@ -260,16 +286,16 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
 impl EnsureReconciler {
     /// The standing role `ensure` declares, as every host reads it.
     async fn role_of(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<StandingRole, String> {
-        let attentions = self.resource_backend.attentions();
+        let attentions = &self.attentions;
         // Every host reads the role from every home's generations and its admitting home's values;
         // an end not folded in yet reads as folded.
-        let newest = newest_generation(&self.resource_backend, namespace, ensure, true).await?;
+        let newest = newest_generation(&*self.reads.convoys, namespace, ensure, true).await?;
         let mut values = self.standing_roles.get(&ensure.metadata.name).await?.unwrap_or_default();
         if let Some(end) = newest.as_ref().map(generation_end).transpose()?.flatten() {
             values = standing::fold(&values, &end);
         }
         let now = self.clock.now();
-        let (reading, attention, values) = standing_reading(&*attentions, namespace, ensure, newest.as_ref(), &values, now, false).await?;
+        let (reading, attention, values) = standing_reading(&**attentions, namespace, ensure, newest.as_ref(), &values, now, false).await?;
         let live = newest.as_ref().filter(|convoy| !ended(convoy));
         let hold = match reading.decision {
             Decision::Held { .. } => Some(StandingHold::RestartLimit),
@@ -297,7 +323,7 @@ impl EnsureReconciler {
             .map(|convoy| config_changes(&ensure.spec, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref())))
             .filter(|changes| !changes.is_empty())
             .map(|changes| format!("ConfigDrift: {}", changes.join("; ")));
-        let last_failure = declaration_refused(&self.resource_backend, namespace, ensure)
+        let last_failure = declaration_refused(&*self.reads.projects, namespace, ensure)
             .await?
             .map(|refused| format!("DeclarationRefused: {refused}"))
             .or(drift)
@@ -335,14 +361,11 @@ impl EnsurePass<'_> {
         if ensure.metadata.annotations.contains_key(MANIFEST_RECONCILER_ROOT_ANNOTATION) {
             return self.declaring_root_is_local(namespace, &ensure.metadata.annotations).await;
         }
-        let local_root = self.resource_backend.local_root()?;
-        // Read raw sources: the definitions resolver intentionally reports a
-        // merged object as local, including when all its sources are replicas.
-        let sources = self
-            .resource_backend
-            .query_declared::<ConvoyEnsure>(namespace, &StoreQuery::names([ensure.metadata.name.clone()], true))
-            .await?;
-        let live = sources.items.into_iter().filter(|source| source.object.metadata.deletion_timestamp.is_none()).collect::<Vec<_>>();
+        let local_root = self.home;
+        // Read raw sources: a definition read by name reports a merged object as local,
+        // including when all its sources are replicas.
+        let sources = self.reads.ensures.query(namespace, &StoreQuery::names([ensure.metadata.name.clone()], true)).await?;
+        let live = sources.into_iter().filter(|source| source.object.metadata.deletion_timestamp.is_none()).collect::<Vec<_>>();
         // Reads prefer this home's copy, so another home's declared copy shows only here.
         if let Some(declared) =
             live.iter().find(|source| source.object.metadata.annotations.contains_key(MANIFEST_RECONCILER_ROOT_ANNOTATION))
@@ -353,7 +376,7 @@ impl EnsurePass<'_> {
         // substitutes the replica's arrival time. Reapplications create later sources.
         let first = live.into_iter().min_by_key(|source| {
             let origin = match &source.provenance {
-                ResourceProvenance::Local => &local_root,
+                ResourceProvenance::Local => local_root,
                 ResourceProvenance::Replica { origin_root, .. } => origin_root,
             };
             (source.object.metadata.creation_timestamp, origin.clone())
@@ -387,7 +410,7 @@ impl EnsurePass<'_> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
         // Each full pass tells afresh when it next owes work.
         self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(namespace);
-        let ensures = self.resource_backend.clone().definitions::<ConvoyEnsure>(namespace).list().await.map_err(|e| e.to_string())?;
+        let ensures = self.reads.ensures.definitions(namespace).await.map_err(|e| e.to_string())?;
         let ensure_names = ensures.iter().map(|ensure| ensure.metadata.name.clone()).collect::<HashSet<_>>();
         self.ensure_admission_retries
             .lock()
@@ -408,7 +431,7 @@ impl EnsurePass<'_> {
                 }
                 // Only the driver admits. Whether it is known and reachable is read from its Host
                 // records by whoever asks; the ensure keeps no condition of it.
-                let target = match canonical_placement_host_ref(self.resource_backend, namespace, driver_ref).await {
+                let target = match canonical_placement_host_ref(&*self.reads.hosts, namespace, driver_ref).await {
                     Ok(Some(target)) => target,
                     Ok(None) => {
                         debug!(ensure = %ensure.metadata.name, %driver_ref, "standing convoy driver host is unknown");
@@ -443,7 +466,7 @@ impl EnsurePass<'_> {
                         continue;
                     }
                 }
-                match self.resource_backend.definitions::<Project>(namespace).get(&ensure.spec.project_ref).await {
+                match self.reads.projects.get(namespace, &ensure.spec.project_ref).await {
                     Ok(project) if project.metadata.deletion_timestamp.is_none() => {}
                     Ok(_) | Err(ResourceError::NotFound { .. }) => {
                         errors.push(format!("ConvoyEnsure/{}: parent Project/{} is absent", ensure.metadata.name, ensure.spec.project_ref));
@@ -482,8 +505,7 @@ impl EnsurePass<'_> {
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
-        let ensures = self.resource_backend.clone().definitions::<ConvoyEnsure>(namespace);
-        let ensure = ensures.get(name).await.map_err(|error| error.to_string())?;
+        let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
         if ensure.spec.driver_ref.is_some() {
             return self
                 .reconcile_driver_convoy_ensure(namespace, &ensure, backing_inspector, true)
@@ -501,7 +523,7 @@ impl EnsurePass<'_> {
         name: &str,
         scope: EnsureConvoyScope,
     ) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String> {
-        let ensure = match self.resource_backend.clone().definitions::<ConvoyEnsure>(namespace).get(name).await {
+        let ensure = match self.reads.ensures.get(namespace, name).await {
             Ok(ensure) => ensure,
             Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
             Err(error) => return Err(error.to_string()),
@@ -512,11 +534,7 @@ impl EnsurePass<'_> {
         query.fields.insert(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), name.into());
         query.labels = generation_labels(&ensure)?;
         query.include_replicas = matches!(scope, EnsureConvoyScope::IncludingReplicas);
-        self.resource_backend
-            .query_declared::<ResourceConvoy>(namespace, &query)
-            .await
-            .map(|rows| rows.items)
-            .map_err(|error| error.to_string())
+        self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())
     }
 
     /// Explicitly retire a drifted running generation and admit its successor.
@@ -524,7 +542,7 @@ impl EnsurePass<'_> {
     /// interrupt the current crew. The ordinary lifecycle reclaims old backing.
     pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
-        let ensure = self.resource_backend.definitions::<ConvoyEnsure>(namespace).get(name).await.map_err(|error| error.to_string())?;
+        let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
         if self.declaration_refused(namespace, &ensure).await?.is_some() {
             return Err(format!("ConvoyEnsure/{name} has a refused declaration; refresh successfully before rolling"));
         }
@@ -545,7 +563,7 @@ impl EnsurePass<'_> {
         }
         let driver_target = match &ensure.spec.driver_ref {
             Some(driver) => Some(
-                canonical_placement_host_ref(self.resource_backend, namespace, driver)
+                canonical_placement_host_ref(&*self.reads.hosts, namespace, driver)
                     .await?
                     .ok_or_else(|| format!("unknown driver `{driver}`"))?,
             ),
@@ -578,8 +596,7 @@ impl EnsurePass<'_> {
     /// next reconciliation pass can retry immediately.
     async fn ensure_admission_dependency_hash(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<String, String> {
         let mut versions = BTreeMap::new();
-        let projects = self.resource_backend.clone().including_replicas::<Project>(namespace);
-        let project = match projects.get(&ensure.spec.project_ref).await {
+        let project = match self.reads.projects.get_read(namespace, &ensure.spec.project_ref).await {
             Ok(project) => {
                 versions.insert(format!("Project/{}", ensure.spec.project_ref), project.object.metadata.resource_version.clone());
                 Some(project.object)
@@ -590,12 +607,10 @@ impl EnsurePass<'_> {
             }
         };
         if let Some(project) = project {
-            let repositories = self.resource_backend.clone().including_replicas::<Repository>(namespace);
-            let repository_sources = repositories.list_replica_sources().await.map_err(|error| error.to_string())?;
             for repository in &project.spec.repositories {
                 let name = repository.repo.to_string();
                 let mut found = false;
-                for source in repository_sources.items.iter().filter(|source| source.object.metadata.name == name) {
+                for source in self.reads.repositories.get_all(namespace, &name).await.map_err(|error| error.to_string())? {
                     let provenance = match &source.provenance {
                         ResourceProvenance::Local => "local".to_string(),
                         ResourceProvenance::Replica { origin_root, .. } => format!("replica:{origin_root}"),
@@ -608,22 +623,17 @@ impl EnsurePass<'_> {
                 }
             }
         }
-        let projects = self.resource_backend.definitions::<Project>(namespace);
-        let cascade = match projects.get(&ensure.spec.project_ref).await {
-            Ok(project) => {
-                match flotilla_resources::ResolvedCascade::load(self.resource_backend, namespace, &ensure.spec.project_ref, &project.spec)
-                    .await
-                {
-                    Ok(cascade) => {
-                        versions.insert("RoleCascade".into(), serde_json::to_string(&cascade).map_err(|error| error.to_string())?);
-                        Some(cascade)
-                    }
-                    Err(error) => {
-                        versions.insert("RoleCascade".into(), format!("refused:{error}"));
-                        None
-                    }
+        let cascade = match self.reads.projects.get(namespace, &ensure.spec.project_ref).await {
+            Ok(project) => match self.reads.cascade.cascade(namespace, &ensure.spec.project_ref, &project.spec).await {
+                Ok(cascade) => {
+                    versions.insert("RoleCascade".into(), serde_json::to_string(&cascade).map_err(|error| error.to_string())?);
+                    Some(cascade)
                 }
-            }
+                Err(error) => {
+                    versions.insert("RoleCascade".into(), format!("refused:{error}"));
+                    None
+                }
+            },
             Err(_) => None,
         };
         let workflow_ref = if ensure.spec.workflow_ref.is_empty() {
@@ -631,39 +641,33 @@ impl EnsurePass<'_> {
         } else {
             &ensure.spec.workflow_ref
         };
-        let workflows = self.resource_backend.clone().definitions::<WorkflowTemplate>(namespace);
         let mut workflow_names =
             BTreeSet::from([materialized_workflow_name(&ensure.spec.project_ref, workflow_ref), workflow_ref.to_string()]);
         if let Some(cascade) = &cascade {
             workflow_names.extend(cascade.project_chain.iter().map(|owner| materialized_workflow_name(owner, workflow_ref)));
         }
         for name in workflow_names {
-            let version = workflows
-                .get(&name)
+            let version = self
+                .reads
+                .workflows
+                .get(namespace, &name)
                 .await
                 .map(|workflow| workflow.metadata.resource_version)
                 .unwrap_or_else(|error| format!("absent:{error}"));
             versions.insert(format!("WorkflowTemplate/{name}"), version);
         }
         if let Some(name) = &ensure.spec.placement_policy {
-            let kinds = self.resource_backend.including_replicas::<FulfilmentKind>(namespace);
-            match kinds.get(name).await {
+            match self.reads.fulfilment_kinds.get_read(namespace, name).await {
                 Ok(kind) => {
                     versions.insert(format!("FulfilmentKind/{name}"), kind.object.metadata.resource_version.clone());
                     // The harnesses the placement's host publishes for it, as admission reads
                     // them: an adapter refusal ends once they change, and no other host
                     // observation resets the refusals.
-                    let adapters = match crate::convoy_admission::placement_agent_adapters(
-                        self.resource_backend,
-                        namespace,
-                        &kind.object,
-                        false,
-                    )
-                    .await
-                    {
-                        Ok((adapters, detail)) => format!("{adapters:?} ({detail})"),
-                        Err(refused) => format!("refused:{refused}"),
-                    };
+                    let adapters =
+                        match crate::convoy_admission::placement_agent_adapters(&*self.reads.hosts, namespace, &kind.object, false).await {
+                            Ok((adapters, detail)) => format!("{adapters:?} ({detail})"),
+                            Err(refused) => format!("refused:{refused}"),
+                        };
                     versions.insert(format!("PlacementAdapters/{name}"), adapters);
                 }
                 Err(error) => {
@@ -945,7 +949,7 @@ impl EnsurePass<'_> {
         namespace: &str,
         ensure: &ResourceObject<ConvoyEnsure>,
     ) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
-        newest_generation(self.resource_backend, namespace, ensure, false).await
+        newest_generation(&*self.reads.convoys, namespace, ensure, false).await
     }
 
     /// The role's reading, its hold attention and its running values, with the end of `newest`
@@ -981,7 +985,7 @@ impl EnsurePass<'_> {
     ) -> Result<(), String> {
         let changes = config_changes(&ensure.spec, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()));
         // Only the convoy's authority host raises runtime attention.
-        match self.resource_backend.using::<ResourceConvoy>(namespace).get(&convoy.metadata.name).await {
+        match self.reads.convoys.get(namespace, &convoy.metadata.name).await {
             Ok(_) => {}
             Err(ResourceError::NotFound { .. }) => return Ok(()),
             Err(error) => return Err(error.to_string()),
@@ -1032,7 +1036,7 @@ impl EnsurePass<'_> {
 
     /// The refusal the role's project declaration carries, if any: an ensure is refused with it.
     async fn declaration_refused(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<Option<String>, String> {
-        declaration_refused(self.resource_backend, namespace, ensure).await
+        declaration_refused(&*self.reads.projects, namespace, ensure).await
     }
 
     async fn start_ensured_convoy(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<String, String> {
@@ -1085,14 +1089,13 @@ impl EnsurePass<'_> {
             annotations.insert(PRESENTS_AS_ANNOTATION.to_string(), presents_as.clone());
         }
         let name = self.admission.commit(namespace, ensure, admission, annotations).await?;
-        let convoy = self.resource_backend.using::<ResourceConvoy>(namespace).get(&name).await.map_err(|error| error.to_string())?;
+        let convoy = self.reads.convoys.get(namespace, &name).await.map_err(|error| error.to_string())?;
         self.observe_ensure_config_drift(namespace, ensure, &convoy).await?;
         Ok(name)
     }
 
     async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str, force: bool) -> Result<(), String> {
-        let convoys = self.resource_backend.clone().using::<ResourceConvoy>(namespace);
-        let convoy = match convoys.get(convoy_name).await {
+        let convoy = match self.reads.convoys.get(namespace, convoy_name).await {
             Ok(convoy) => convoy,
             Err(ResourceError::NotFound { .. }) => return Ok(()),
             Err(error) => return Err(error.to_string()),
@@ -1104,33 +1107,35 @@ impl EnsurePass<'_> {
     }
 }
 async fn canonical_placement_host_ref(
-    backend: &ResourceBackend,
+    hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     host_ref: &str,
 ) -> Result<Option<PlacementTargetHost>, String> {
-    let hosts = backend.including_replicas::<ResourceHost>(namespace).list().await.map_err(|error| error.to_string())?;
-    canonical_placement_host_ref_from_sources(&hosts.items, host_ref)
+    let hosts = hosts.listed(namespace).await.map_err(|error| error.to_string())?;
+    canonical_placement_host_ref_from_sources(&hosts, host_ref)
 }
 
 /// The role `ensure`'s newest generation homed here, or at every home with `everywhere`, that has
 /// not retired: the live one, or the last ended and still held. A retired generation's end is
 /// folded into the role's values, and it is read no more.
 async fn newest_generation(
-    backend: &ResourceBackend,
+    convoys: &dyn KindListed<ResourceConvoy>,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
     everywhere: bool,
 ) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
-    backend
-        .using::<ResourceConvoy>(namespace)
-        .query_declared(&StoreQuery {
-            fields: BTreeMap::from([(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone())]),
-            labels: generation_labels(ensure)?,
-            include_replicas: everywhere,
-            ..Default::default()
-        })
+    convoys
+        .query(
+            namespace,
+            &StoreQuery {
+                fields: BTreeMap::from([(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone())]),
+                labels: generation_labels(ensure)?,
+                include_replicas: everywhere,
+                ..Default::default()
+            },
+        )
         .await
-        .map(|rows| rows.items.into_iter().map(|source| source.object).max_by_key(|convoy| convoy.spec.generation))
+        .map(|rows| rows.into_iter().map(|source| source.object).max_by_key(|convoy| convoy.spec.generation))
         .map_err(|error| error.to_string())
 }
 
@@ -1182,11 +1187,11 @@ async fn standing_reading(
 
 /// The refusal `ensure`'s project declaration carries, if any: its ensures are refused with it.
 async fn declaration_refused(
-    backend: &ResourceBackend,
+    projects: &dyn KindKeyed<Project>,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
 ) -> Result<Option<String>, String> {
-    match backend.definitions::<Project>(namespace).get(&ensure.spec.project_ref).await {
+    match projects.get(namespace, &ensure.spec.project_ref).await {
         Ok(project) => Ok(project.status.and_then(|status| status.declaration_refused).map(|refused| refused.message)),
         Err(ResourceError::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.to_string()),

@@ -12,7 +12,6 @@ use crate::aggregator_projection::AggregatorProjectionState;
 use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::HostName;
 use flotilla_resources::{Convoy, Project, Repository, ResourceError};
-use flotilla_store::ResourceBackend;
 use futures::future::BoxFuture;
 
 mod aggregator;
@@ -51,7 +50,7 @@ pub fn run(
     issue_polling: IssuePollingHealth,
 ) -> BoxFuture<'_, Result<(), ResourceError>> {
     Box::pin(async move {
-        let (durable, reads) = (context.durable, context.reads);
+        let reads = context.reads;
         let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.convoy_engine, context.lifecycles)
             .with_discovered_checkouts(context.discovered, namespace)
             .with_agent_sessions(context.agent_sessions)
@@ -59,7 +58,7 @@ pub fn run(
             .with_issue_resolver_arc(context.issues)
             .with_issue_polling_health(issue_polling)
             .with_engine_namespace(namespace)
-            .with_attentions(durable.attentions(), namespace)
+            .with_attentions(context.attentions, namespace)
             .with_clock(context.clock);
         aggregator
             .run(
@@ -82,7 +81,8 @@ pub fn run(
 
 /// Runtime inputs for one supervised projection lifetime.
 pub struct AggregatorContext {
-    pub durable: ResourceBackend,
+    /// The open attentions rows and salience read.
+    pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
     /// The generic read surface the Aggregator keeps its resident copies from.
     pub reads: flotilla_read_surface::ResourceReads,
     /// The checkouts this host's refresh discovered.

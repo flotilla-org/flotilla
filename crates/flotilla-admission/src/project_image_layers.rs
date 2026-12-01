@@ -13,13 +13,14 @@ use flotilla_charter::{
     project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION,
 };
 use flotilla_resources::{
-    definition_provenance::WHOLE_REPOSITORY_PROJECT_MANAGER, parse_layer_directory, CharterSource, ConditionValue, HostCondition,
-    ImageLayer, ImageLayerSource, InputMeta, Project, Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL,
+    definition_provenance::WHOLE_REPOSITORY_PROJECT_MANAGER, parse_layer_directory, CharterSource, ConditionValue, Forge, HostCondition,
+    ImageLayerSource, InputMeta, Project, Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{ApplyMeta, KindKeyed};
 use tracing::warn;
 
-use super::project_ops::{repository_transport_url_with_backend, ProjectService};
+use super::project_ops::{repository_transport_url, ProjectService};
+use crate::kinds::own_definition;
 
 /// Where one project's layer directory lives, as seen from this host.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +37,8 @@ pub enum LayerHome {
 /// the declaring repository's default branch. Member order plays no part. A
 /// generated whole-repository project is declared by its one repository.
 pub async fn primary_layer_home(
-    backend: &ResourceBackend,
+    repositories: &dyn KindKeyed<Repository>,
+    forges: &dyn KindKeyed<Forge>,
     namespace: &str,
     project: &ResourceObject<Project>,
     branch: Option<&str>,
@@ -55,12 +57,8 @@ pub async fn primary_layer_home(
             )))
         }
     };
-    let repository = backend
-        .including_replicas::<Repository>(namespace)
-        .get(&declaring)
-        .await
-        .map_err(|error| format!("declaring repository {declaring}: {error}"))?
-        .object;
+    let repository =
+        repositories.get_read(namespace, &declaring).await.map_err(|error| format!("declaring repository {declaring}: {error}"))?.object;
     let member_branch = project
         .spec
         .repositories
@@ -74,7 +72,7 @@ pub async fn primary_layer_home(
     else {
         return Ok(LayerHome::Refused(format!("declaring repository {declaring} has no default branch yet")));
     };
-    let repo = repository_transport_url_with_backend(backend, namespace, &repository.spec).await?;
+    let repo = repository_transport_url(forges, namespace, &repository.spec).await?;
     Ok(LayerHome::Source(CharterSource::Repository { repo, branch, path: PROJECT_IMAGE_LAYER_PATH.to_string() }))
 }
 
@@ -163,17 +161,16 @@ impl ProjectService<'_> {
     pub async fn reconcile_project_image_layers(&self) -> Result<(), String> {
         let namespace = self.namespace.read().expect("provisioning namespace lock poisoned").clone();
         let local = self
-            .resource_backend
-            .using::<Project>(&namespace)
-            .list()
+            .kinds
+            .projects
+            .local(&namespace)
             .await
             .map_err(|error| error.to_string())?
-            .items
             .into_iter()
             .filter(|project| project.metadata.deletion_timestamp.is_none())
             .map(|project| project.metadata.name)
             .collect::<std::collections::BTreeSet<_>>();
-        let projects = self.resource_backend.definitions::<Project>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let projects = self.kinds.projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         self.image_layer_refresh.lock().await.refusals.retain(|(ns, project), _| ns != &namespace || local.contains(project));
         for project in projects {
             if project.metadata.deletion_timestamp.is_some() || !local.contains(&project.metadata.name) {
@@ -209,7 +206,7 @@ impl ProjectService<'_> {
     }
 
     async fn layer_home(&self, namespace: &str, project: &ResourceObject<Project>) -> Result<LayerHome, String> {
-        primary_layer_home(self.resource_backend, namespace, project, None).await
+        primary_layer_home(&*self.kinds.repositories, &*self.kinds.forges, namespace, project, None).await
     }
 
     async fn sync_project_image_layer(&self, namespace: &str, project: &str, source: &CharterSource) -> Result<(), String> {
@@ -222,13 +219,12 @@ impl ProjectService<'_> {
             ),
             None => None,
         };
-        let local = self.resource_backend.using::<ImageLayer>(namespace);
-        let definitions = self.resource_backend.definitions::<ImageLayer>(namespace);
+        let layers = &self.kinds.image_layers;
         let desired_name = desired.as_ref().map(|layer| layer.resource_name());
         if let (Some(layer), Some(snapshot), Some(name)) = (&desired, &snapshot, &desired_name) {
             // One project, one layer source: a charter-authored layer for this
             // project as well is a within-source clash, refused by name.
-            for other in definitions.list().await.map_err(|error| error.to_string())? {
+            for other in layers.definitions(namespace).await.map_err(|error| error.to_string())? {
                 let charter_authored = other.metadata.deletion_timestamp.is_none()
                     && other.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) != Some(PROJECT_IMAGE_MANAGER)
                     && other
@@ -248,9 +244,8 @@ impl ProjectService<'_> {
                 (MATERIALIZED_PROJECT_ANNOTATION.to_string(), project.to_string()),
                 (SOURCE_COMMIT_ANNOTATION.to_string(), snapshot.revision.clone()),
             ]);
-            let current = match local.get(name).await {
-                Ok(current) if current.metadata.deletion_timestamp.is_none() => Some(current),
-                Ok(_) | Err(ResourceError::NotFound { .. }) => None,
+            let current = match own_definition(&**layers, namespace, name).await {
+                Ok(current) => current.filter(|current| current.metadata.deletion_timestamp.is_none()),
                 Err(error) => return Err(error.to_string()),
             };
             if let Some(current) = &current {
@@ -262,15 +257,18 @@ impl ProjectService<'_> {
             // commit to the repository leaves an unchanged layer untouched.
             if current.as_ref().is_none_or(|current| current.spec.current() != Some(layer)) {
                 let meta = InputMeta::builder().name(name.clone()).labels(labels).annotations(annotations).build();
-                definitions.apply(&meta, &layer.clone().into()).await.map_err(|error| format!("apply ImageLayer `{name}`: {error}"))?;
+                layers
+                    .apply(namespace, ApplyMeta::of(&meta), layer.clone().into())
+                    .await
+                    .map_err(|error| format!("apply ImageLayer `{name}`: {error}"))?;
             }
         }
-        for stale in local.list().await.map_err(|error| error.to_string())?.items {
+        for stale in layers.local(namespace).await.map_err(|error| error.to_string())? {
             let owned = stale.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(PROJECT_IMAGE_MANAGER)
                 && stale.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project);
             if owned && stale.metadata.deletion_timestamp.is_none() && desired_name.as_deref() != Some(stale.metadata.name.as_str()) {
-                match definitions.delete(&stale.metadata.name).await {
-                    Ok(()) | Err(ResourceError::NotFound { .. }) => {}
+                match layers.delete(namespace, &stale.metadata.name).await {
+                    Ok(_) | Err(ResourceError::NotFound { .. }) => {}
                     Err(error) => return Err(format!("delete ImageLayer `{}`: {error}", stale.metadata.name)),
                 }
             }

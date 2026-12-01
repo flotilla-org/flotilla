@@ -27,7 +27,8 @@ use flotilla_resources::{
     Host as ResourceHost, ObjectMeta, Project, ReadResourceObject, ResourceProvenance, TerminalSession as ResourceTerminalSession,
     CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
 };
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::kind_ports::KindListed;
+use flotilla_store::StoreQuery;
 use sha2::{Digest, Sha256};
 
 use super::{discover_repo_for_environment, LiveConvoyRecord};
@@ -74,14 +75,11 @@ struct AttachReadContext {
 impl AttachReadContext {
     async fn canonical_host(
         &self,
-        backend: &ResourceBackend,
+        hosts: &dyn KindListed<ResourceHost>,
         namespace: &str,
         host_ref: &str,
     ) -> Result<Option<flotilla_protocol::PlacementTargetHost>, String> {
-        self.canonical_host_with_load(namespace, host_ref, async {
-            backend.including_replicas::<ResourceHost>(namespace).list().await.map(|hosts| hosts.items).map_err(|error| error.to_string())
-        })
-        .await
+        self.canonical_host_with_load(namespace, host_ref, async { hosts.listed(namespace).await.map_err(|error| error.to_string()) }).await
     }
 
     async fn canonical_host_with_load(
@@ -102,7 +100,7 @@ impl AttachReadContext {
 }
 
 pub(super) struct AttachResolver<'a> {
-    pub(super) resource_backend: &'a ResourceBackend,
+    pub(super) resource_reads: &'a flotilla_read_surface::ResourceReads,
     pub(super) discovered_checkouts: &'a flotilla_resources::discovered_checkouts::DiscoveredCheckouts,
     pub(super) aggregator_projection_state: &'a AggregatorProjectionState,
     pub(super) config: &'a ConfigStore,
@@ -220,7 +218,8 @@ impl<'a> AttachResolver<'a> {
         };
         let namespace = self.provisioning_namespace().await;
         let repository_key = flotilla_admission::repository_addressing::resolve_repository_with_lifecycle_reads(
-            self.resource_backend,
+            &*self.resource_reads.listed(),
+            &*self.resource_reads.listed(),
             self.discovered_checkouts,
             &namespace,
             self.environment_manager.local_host_id().as_str(),
@@ -239,16 +238,19 @@ impl<'a> AttachResolver<'a> {
             };
         };
         let projects = self
-            .resource_backend
-            .definitions::<Project>(&namespace)
-            .query_declared(&StoreQuery {
-                fields: BTreeMap::from([("spec.repositories[].repo".into(), repository_key.to_string())]),
-                include_replicas: true,
-                ..Default::default()
-            })
+            .resource_reads
+            .listed::<Project>()
+            .query(
+                &namespace,
+                &StoreQuery {
+                    fields: BTreeMap::from([("spec.repositories[].repo".into(), repository_key.to_string())]),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(|error| error.to_string())?;
-        let mut matches = projects;
+        let mut matches = projects.into_iter().map(|project| project.object).collect::<Vec<_>>();
         let repository_key = repository_key.to_string();
         // The project this repository declares wins; then the one project a manifest declares,
         // which holds no bootstrap repository once it has taken a project over.
@@ -281,8 +283,8 @@ impl<'a> AttachResolver<'a> {
 
     /// The host holding the named convoy's record, when one record names it.
     async fn convoy_home(&self, namespace: &str, name: &str) -> Option<HostName> {
-        let convoys = self.resource_backend.including_replicas::<ResourceConvoy>(namespace).list().await.ok()?.items;
-        let mut named = convoys.iter().filter(|source| source.object.metadata.name == name);
+        let convoys = self.resource_reads.keyed::<ResourceConvoy>().get_all(namespace, name).await.ok()?;
+        let mut named = convoys.iter();
         let source = named.next()?;
         if named.next().is_some() {
             return None;
@@ -482,7 +484,8 @@ impl<'a> AttachResolver<'a> {
             Kind::Convoy => {
                 let namespace = self.provisioning_namespace().await;
                 // A standing launch's record name parses as a convoy address that names no convoy.
-                let record = flotilla_store::subject_record_name(self.resource_backend, &namespace, &address).await?;
+                let record =
+                    flotilla_store::subject_record_name(&*self.resource_reads.listed::<ResourceConvoy>(), &namespace, &address).await?;
                 Ok(record.unwrap_or_else(|| reference.to_owned()))
             }
             Kind::Session => {
@@ -508,15 +511,13 @@ impl<'a> AttachResolver<'a> {
     /// refusal names the addresses of the live convoys it holds, which do.
     async fn project_refusal(&self, project: &str) -> Result<String, String> {
         let namespace = self.provisioning_namespace().await;
-        match self.resource_backend.definitions::<Project>(&namespace).get(project).await {
+        match self.resource_reads.keyed::<Project>().get(&namespace, project).await {
             Ok(_) => {}
             Err(flotilla_resources::ResourceError::NotFound { .. }) => return Ok(format!("no project {project}")),
             Err(error) => return Err(error.to_string()),
         }
-        let convoys =
-            self.resource_backend.including_replicas::<ResourceConvoy>(&namespace).list().await.map_err(|error| error.to_string())?;
+        let convoys = self.resource_reads.listed::<ResourceConvoy>().listed(&namespace).await.map_err(|error| error.to_string())?;
         let addresses = convoys
-            .items
             .iter()
             .filter(|source| source.object.spec.project_ref == project)
             .map(|source| flotilla_store::ConvoyIdentity::of(&source.object))
@@ -548,23 +549,19 @@ impl<'a> AttachResolver<'a> {
     async fn attach_candidate_index(&self, references: &[String]) -> Result<AttachCandidateIndex, String> {
         let namespace = self.provisioning_namespace().await;
         let convoy_sources = self
-            .resource_backend
-            .query_declared::<ResourceConvoy>(&namespace, &convoy_reference_query(references))
+            .resource_reads
+            .listed::<ResourceConvoy>()
+            .query(&namespace, &convoy_reference_query(references))
             .await
-            .map_err(|error| error.to_string())?
-            .items;
+            .map_err(|error| error.to_string())?;
         let mut query = session_reference_query(references);
         if let Some(alternatives) = query.any_of.as_mut() {
             alternatives.extend(convoy_sources.iter().map(|source| {
                 StoreQuery::labels(&BTreeMap::from([(CONVOY_LABEL.into(), source.object.metadata.name.clone())]), false, true)
             }));
         }
-        let durable_sessions = self
-            .resource_backend
-            .query_declared::<ResourceTerminalSession>(&namespace, &query)
-            .await
-            .map_err(|error| error.to_string())?
-            .items;
+        let durable_sessions =
+            self.resource_reads.listed::<ResourceTerminalSession>().query(&namespace, &query).await.map_err(|error| error.to_string())?;
         let convoys = convoy_sources.clone();
         let sessions = durable_sessions.clone();
         let convoy_addresses = convoy_sources
@@ -659,7 +656,7 @@ impl<'a> AttachResolver<'a> {
             self.environment_manager,
             self.discovery,
             self.config,
-            self.resource_backend,
+            &super::ProviderBagReads::of(self.resource_reads),
             &self.provisioning_namespace().await,
             self.local_environment_id,
             self.local_environment_id,
@@ -896,7 +893,7 @@ impl<'a> AttachResolver<'a> {
     }
 
     async fn target_host_with_reads(&self, reads: &AttachReadContext, namespace: &str, host_ref: &str) -> Result<HostName, String> {
-        let canonical_ref = match reads.canonical_host(self.resource_backend, namespace, host_ref).await {
+        let canonical_ref = match reads.canonical_host(&*self.resource_reads.listed(), namespace, host_ref).await {
             Ok(Some(target_host)) => target_host.reference,
             Ok(None) => return Err(format!("references unknown host `{host_ref}`")),
             Err(error) => return Err(error),
@@ -912,7 +909,7 @@ impl<'a> AttachResolver<'a> {
     ) -> Result<Arc<ProviderRegistry>, String> {
         let environment_id = if let Some(host_direct) = environment.spec.host_direct.as_ref() {
             let namespace = self.provisioning_namespace().await;
-            let canonical_ref = match reads.canonical_host(self.resource_backend, &namespace, &host_direct.host_ref).await {
+            let canonical_ref = match reads.canonical_host(&*self.resource_reads.listed(), &namespace, &host_direct.host_ref).await {
                 Ok(Some(target_host)) => target_host.reference,
                 Ok(None) => return Err(format!("references unknown host `{}`", host_direct.host_ref)),
                 Err(error) => return Err(error),
@@ -934,7 +931,7 @@ impl<'a> AttachResolver<'a> {
             self.environment_manager,
             self.discovery,
             self.config,
-            self.resource_backend,
+            &super::ProviderBagReads::of(self.resource_reads),
             &self.provisioning_namespace().await,
             self.local_environment_id,
             &environment_id,
@@ -1327,7 +1324,7 @@ impl AttachCandidateIndex {
                             // A direct TerminalSession name already identifies its parent;
                             // fetch that exact name rather than scanning Convoys for phase.
                             let namespace = resolver.provisioning_namespace().await;
-                            match resolver.resource_backend.including_replicas::<ResourceConvoy>(&namespace).get(name).await {
+                            match resolver.resource_reads.keyed::<ResourceConvoy>().get_read(&namespace, name).await {
                                 Ok(source) => source.object.status.map(|status| attach_convoy_phase(status.phase)),
                                 Err(flotilla_resources::ResourceError::NotFound { .. }) => None,
                                 Err(error) => return Err(AttachIndexError::Other(error.to_string())),

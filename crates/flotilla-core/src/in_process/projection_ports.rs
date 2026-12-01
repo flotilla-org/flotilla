@@ -75,7 +75,6 @@ pub(super) struct MessageReceivers(pub(super) Arc<flotilla_engine_messages::Mess
 impl flotilla_projections::read_projections::MessageReceiverLoader for MessageReceivers {
     async fn load(
         &self,
-        backend: &flotilla_store::ResourceBackend,
         namespace: &str,
         convoys: Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>,
         terminals: Vec<flotilla_resources::ReadResourceObject<flotilla_resources::TerminalSession>>,
@@ -89,12 +88,7 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
         } else {
             Some(primitives.seat_messages(namespace, receivers, named).await.map_err(|e| e.to_string())?)
         };
-        Ok(Box::new(MessageReceiverEvidence(
-            flotilla_messaging::MessageReceiverSnapshot::load_from_observations(backend, namespace, convoys, terminals)
-                .await
-                .map_err(|e| e.to_string())?,
-            messages,
-        )))
+        Ok(Box::new(MessageReceiverEvidence(flotilla_messaging::MessageReceiverSnapshot::from_observations(convoys, terminals), messages)))
     }
 }
 pub(super) struct MessageReceiverEvidence(

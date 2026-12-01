@@ -31,7 +31,7 @@ use flotilla_resources::{
     clone_records::CloneRecords,
     realisation_settings,
 };
-use flotilla_store::{load_metrics::carry, ReplicaReadResolver, ResourceBackend, TypedResolver};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeSources};
 use tracing::{debug, warn};
 
 /// A vessel older than this still waiting for its convoy's snapshot is stuck, not racing admission.
@@ -71,20 +71,30 @@ pub trait WorktreeMetadataResolver: Send + Sync {
     async fn worktree_metadata(&self, env_ref: &str, target: &str) -> Result<flotilla_vcs::vcs::WorktreeMetadata, String>;
 }
 
+/// The records the Vessel controller reads and writes by name, and what a crew's brief reads.
+#[derive(Clone)]
+pub struct VesselPlanningReads {
+    pub vessels: Arc<dyn KindKeyed<Vessel>>,
+    pub convoys: Arc<dyn KindKeyed<Convoy>>,
+    /// The write path: a repository a convoy names that no record yet declares is created here.
+    pub repositories: Arc<dyn KindKeyed<Repository>>,
+    pub kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
+    /// A crew's brief artifact, read wherever it was recorded.
+    pub artifacts: Arc<dyn KindKeyed<Artifact>>,
+    /// A seated agent's brief carries its crew's address book, which lists every convoy and
+    /// terminal session.
+    pub receivers: flotilla_messaging::ReceiverReads,
+    pub cascade: CascadeSources,
+}
+
 pub struct VesselPlanning {
-    backend: ResourceBackend,
+    reads: VesselPlanningReads,
     lifecycle_reads: Arc<dyn LifecycleReads>,
     /// The account kinds' records: a crew whose binding ended waits.
     accounts: Arc<dyn AccountRecords>,
-    convoys: TypedResolver<Convoy>,
-    /// The write path: a repository a convoy names that no record yet declares is created here.
-    repositories: TypedResolver<Repository>,
     /// Keyed and indexed reads of the repositories, the engine's: no pass lists the kind.
     repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
-    kinds: TypedResolver<FulfilmentKind>,
-    artifacts: ReplicaReadResolver<Artifact>,
-    federated_convoys: Option<ReplicaReadResolver<Convoy>>,
-    federated_kinds: Option<ReplicaReadResolver<FulfilmentKind>>,
+    /// Set once a vessel's dependencies may be read from the home that placed it.
     local_host_ref: Option<CanonicalHostId>,
     additional_host_refs: std::collections::BTreeSet<CanonicalHostId>,
     namespace: String,
@@ -100,22 +110,16 @@ struct EnvironmentDependency {
 
 impl VesselPlanning {
     pub fn new(
-        backend: ResourceBackend,
+        reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     ) -> Self {
         Self {
-            backend: backend.clone(),
+            reads,
             lifecycle_reads: Arc::new(NoLifecycleReads),
             accounts,
-            convoys: backend.clone().using::<Convoy>(namespace),
-            repositories: backend.clone().using::<Repository>(namespace),
             repository_records,
-            kinds: backend.clone().using::<FulfilmentKind>(namespace),
-            artifacts: backend.including_replicas::<Artifact>(namespace),
-            federated_convoys: None,
-            federated_kinds: None,
             local_host_ref: None,
             additional_host_refs: Default::default(),
             namespace: namespace.to_string(),
@@ -222,7 +226,7 @@ impl VesselPlanning {
     }
 
     pub fn new_with_config_dir(
-        backend: ResourceBackend,
+        reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
@@ -230,7 +234,7 @@ impl VesselPlanning {
     ) -> Self {
         Self {
             brief_templates: CrewBriefTemplateResolver::with_config_dir(config_dir),
-            ..Self::new(backend, namespace, accounts, repository_records)
+            ..Self::new(reads, namespace, accounts, repository_records)
         }
     }
 
@@ -287,9 +291,7 @@ impl VesselPlanning {
         Ok(mounts)
     }
 
-    pub fn with_federated_dependencies(mut self, backend: &ResourceBackend, local_host_ref: CanonicalHostId) -> Self {
-        self.federated_convoys = Some(backend.including_replicas::<Convoy>(&self.namespace));
-        self.federated_kinds = Some(backend.including_replicas::<FulfilmentKind>(&self.namespace));
+    pub fn with_federated_dependencies(mut self, local_host_ref: CanonicalHostId) -> Self {
         self.local_host_ref = Some(local_host_ref);
         self
     }
@@ -299,23 +301,25 @@ impl VesselPlanning {
         self
     }
 
+    /// `name` as `vessel` reads it: this home's, or the copy of the home that placed it when the
+    /// reads are `federated`.
     async fn dependency<T: Resource>(
-        local: &TypedResolver<T>,
-        federated: Option<&ReplicaReadResolver<T>>,
+        records: &dyn KindKeyed<T>,
+        namespace: &str,
+        federated: bool,
         vessel: &ResourceObject<Vessel>,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
         let Some(origin) = vessel.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) else {
-            return local.get(name).await;
+            return records.get(namespace, name).await;
         };
-        let Some(federated) = federated else {
+        if !federated {
             return Err(ResourceError::not_found(name));
-        };
+        }
         // Every home's copy of the name, by its key; the origin's is the one read.
-        federated
-            .get_all(name)
+        records
+            .get_all(namespace, name)
             .await?
-            .items
             .into_iter()
             .find(|source| {
                 matches!(
@@ -329,17 +333,18 @@ impl VesselPlanning {
 
     /// `name` as this vessel reads it, or, as a placement snapshot, from whichever origin wrote it.
     async fn snapshot_dependency<T: Resource>(
-        local: &TypedResolver<T>,
-        federated: Option<&ReplicaReadResolver<T>>,
+        records: &dyn KindKeyed<T>,
+        namespace: &str,
+        federated: bool,
         vessel: &ResourceObject<Vessel>,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
-        match Self::dependency(local, federated, vessel, name).await {
+        match Self::dependency(records, namespace, federated, vessel, name).await {
             Err(ResourceError::NotFound { .. }) => {
-                let Some(federated) = federated else {
+                if !federated {
                     return Err(ResourceError::not_found(name));
-                };
-                let source = federated.get(name).await?;
+                }
+                let source = records.get_read(namespace, name).await?;
                 if is_prepared_snapshot(&source.object.metadata.labels, PLACEMENT_SNAPSHOT_KIND) {
                     Ok(source.object)
                 } else {
@@ -358,7 +363,7 @@ impl VesselPlanning {
         name: &str,
         decision: Option<&PlacementDecision>,
     ) -> Result<Placement, ResourceError> {
-        let kind = Self::snapshot_dependency(&self.kinds, self.federated_kinds.as_ref(), vessel, name).await?;
+        let kind = Self::snapshot_dependency(&*self.reads.kinds, &self.namespace, self.local_host_ref.is_some(), vessel, name).await?;
         Ok(Placement { kind, instance: decision.and_then(|decision| decision.provider_instance.clone()) })
     }
 
@@ -549,7 +554,8 @@ pub(crate) use seats::{feeder_choice, feeder_name};
 
 impl VesselPlanning {
     async fn prepare_plan(&self, obj: &ResourceObject<Vessel>) -> Result<VesselPrepared, ResourceError> {
-        let convoy = match Self::dependency(&self.convoys, self.federated_convoys.as_ref(), obj, &obj.spec.convoy_ref).await {
+        let federated = self.local_host_ref.is_some();
+        let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.spec.convoy_ref).await {
             Ok(convoy) => convoy,
             Err(ResourceError::NotFound { .. }) => {
                 return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.spec.convoy_ref)))
@@ -775,7 +781,14 @@ impl VesselPlanning {
                     if let Err(message) = repository_spec.verify_key(&convoy_repository.repo_ref) {
                         return Ok(VesselPrepared::failed(message));
                     }
-                    match flotilla_store::ensure_repository(&self.repositories, &convoy_repository.repo_ref, &repository_spec).await {
+                    match flotilla_store::ensure_repository(
+                        &*self.reads.repositories,
+                        &self.namespace,
+                        &convoy_repository.repo_ref,
+                        &repository_spec,
+                    )
+                    .await
+                    {
                         Ok(_) => {}
                         Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
                         Err(error) => return Err(error),
@@ -1175,7 +1188,7 @@ impl VesselPlanner for VesselPlanning {
     /// in its environment. A ready launch is checked for a crew that cannot be seated, which breaks
     /// it; once realised, its crews are seated ([`seats`]), and their sessions are holdings too.
     async fn plan(&self, launch: &str) -> Result<VesselPlan, String> {
-        let obj = self.backend.clone().using::<Vessel>(&self.namespace).get(launch).await.map_err(|error| error.to_string())?;
+        let obj = self.reads.vessels.get(&self.namespace, launch).await.map_err(|error| error.to_string())?;
         let realised_in = match engine_vessel(self.lifecycle_reads.as_ref(), &obj, None)?.map(|record| record.reading) {
             Some(LifecycleReading::Ready { identity }) => Some(identity),
             _ => None,
@@ -1287,21 +1300,26 @@ pub fn launch_env(requirement: &flotilla_resources::VesselRequirement) -> BTreeM
 
 /// The launch env of vessel `vessel`'s environment ([`launch_env`]), read from its convoy's
 /// frozen requirement.
-pub async fn vessel_launch_env(backend: &ResourceBackend, namespace: &str, vessel: &str) -> Result<BTreeMap<String, String>, String> {
-    Ok(launch_env(&vessel_requirement(backend, namespace, vessel).await?))
+pub async fn vessel_launch_env(
+    vessels: &dyn KindKeyed<Vessel>,
+    convoys: &dyn KindKeyed<Convoy>,
+    namespace: &str,
+    vessel: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    Ok(launch_env(&vessel_requirement(vessels, convoys, namespace, vessel).await?))
 }
 
 /// Vessel `vessel`'s requirement in its convoy's frozen workflow snapshot: what its crews run with,
 /// their credential grants among it.
 pub async fn vessel_requirement(
-    backend: &ResourceBackend,
+    vessels: &dyn KindKeyed<Vessel>,
+    convoys: &dyn KindKeyed<Convoy>,
     namespace: &str,
     vessel: &str,
 ) -> Result<flotilla_resources::VesselRequirement, String> {
-    let vessel = backend.using::<Vessel>(namespace).get(vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
-    let convoy = backend
-        .including_replicas::<Convoy>(namespace)
-        .get(&vessel.spec.convoy_ref)
+    let vessel = vessels.get(namespace, vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
+    let convoy = convoys
+        .get_read(namespace, &vessel.spec.convoy_ref)
         .await
         .map_err(|error| format!("read convoy {}: {error}", vessel.spec.convoy_ref))?
         .object;

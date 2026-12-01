@@ -14,7 +14,7 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::Leaf;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 use tokio::{
     sync::{broadcast, Mutex},
     task::JoinHandle,
@@ -22,7 +22,7 @@ use tokio::{
 
 use flotilla_observation::{
     change_request_observer::ChangeRequestRefresher,
-    issue_observer::{IssueKey, IssueObservationSource, IssueRefreshCadence, IssueRefresher},
+    issue_observer::{IssueKey, IssueObservationSource, IssueObserverReads, IssueRefreshCadence, IssueRefresher},
 };
 use turn_delivery::UnavailableTurnDeliveryActuator;
 use wake::ReconcilerWake;
@@ -150,6 +150,37 @@ pub trait TurnDeliveryActuator: Send + Sync {
     async fn hold(&self, request: &CrewTurnIntent, act: &HoldAct, reason: &str) -> Result<(), String>;
 }
 
+/// The records the leaf engine reads and follows, at its home `home`.
+#[derive(Clone)]
+pub struct LeafReads {
+    pub home: flotilla_protocol::NodeId,
+    pub convoys: Arc<dyn KindListed<flotilla_resources::Convoy>>,
+    pub vessels: Arc<dyn KindListed<flotilla_resources::Vessel>>,
+    pub terminals: Arc<dyn KindListed<flotilla_resources::TerminalSession>>,
+    pub change_requests: Arc<dyn KindListed<flotilla_resources::ChangeRequest>>,
+    pub issues: Arc<dyn KindListed<flotilla_resources::Issue>>,
+    pub artifacts: Arc<dyn KindListed<flotilla_resources::Artifact>>,
+    pub forges: Arc<dyn KindListed<flotilla_resources::Forge>>,
+    pub projects: Arc<dyn KindListed<flotilla_resources::Project>>,
+    pub designations: Arc<dyn KindListed<flotilla_resources::FleetDesignation>>,
+    pub crew_defaults: Arc<dyn KindListed<flotilla_resources::CrewDefaults>>,
+    pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
+}
+
+impl LeafReads {
+    fn cascade_sources(&self) -> flotilla_store::CascadeSources {
+        flotilla_store::CascadeSources {
+            projects: Arc::clone(&self.projects),
+            designations: Arc::clone(&self.designations) as _,
+            crew_defaults: Arc::clone(&self.crew_defaults),
+        }
+    }
+
+    fn receiver_reads(&self) -> flotilla_messaging::ReceiverReads {
+        flotilla_messaging::ReceiverReads { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
+    }
+}
+
 /// The engine's Messages and Convoys, which the table reads and writes them through.
 #[derive(Clone)]
 pub struct Engines {
@@ -165,7 +196,7 @@ pub struct LeafSubscriptionTable {
 struct LeafSubscriptionTableInner {
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     clock: Arc<dyn flotilla_resources::Clock>,
-    backend: ResourceBackend,
+    reads: LeafReads,
     watch_views: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<wake::LeafViews>>>>,
     /// The engine's Messages.
     message_path: crate::ports::MessagePath,
@@ -230,41 +261,42 @@ impl LeafSubscriptionTable {
     }
 
     pub fn new(
-        backend: ResourceBackend,
+        reads: LeafReads,
+        issue_reads: IssueObserverReads,
         event_sink: Arc<dyn EventSink>,
         change_requests: ChangeRequestRefresher,
         lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
         engines: Engines,
     ) -> Self {
-        Self::with_episode_limit(backend, event_sink, change_requests, lifecycle_reads, engines, 3)
+        Self::with_episode_limit(reads, issue_reads, event_sink, change_requests, lifecycle_reads, engines, 3)
     }
 
     pub fn with_episode_limit(
-        backend: ResourceBackend,
+        reads: LeafReads,
+        issue_reads: IssueObserverReads,
         event_sink: Arc<dyn EventSink>,
         change_requests: ChangeRequestRefresher,
         lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
         engines: Engines,
         episode_limit: u32,
     ) -> Self {
-        let issues =
-            IssueRefresher::new(backend.clone(), "unavailable".into(), Arc::new(UnavailableIssues), IssueRefreshCadence::default());
-        Self::with_issues_and_episode_limit(backend, event_sink, change_requests, issues, lifecycle_reads, engines, episode_limit)
+        let issues = IssueRefresher::new(issue_reads, "unavailable".into(), Arc::new(UnavailableIssues), IssueRefreshCadence::default());
+        Self::with_issues_and_episode_limit(reads, event_sink, change_requests, issues, lifecycle_reads, engines, episode_limit)
     }
 
     pub fn with_issues(
-        backend: ResourceBackend,
+        reads: LeafReads,
         event_sink: Arc<dyn EventSink>,
         change_requests: ChangeRequestRefresher,
         issues: IssueRefresher,
         lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
         engines: Engines,
     ) -> Self {
-        Self::with_issues_and_episode_limit(backend, event_sink, change_requests, issues, lifecycle_reads, engines, 3)
+        Self::with_issues_and_episode_limit(reads, event_sink, change_requests, issues, lifecycle_reads, engines, 3)
     }
 
     fn with_issues_and_episode_limit(
-        backend: ResourceBackend,
+        reads: LeafReads,
         event_sink: Arc<dyn EventSink>,
         change_requests: ChangeRequestRefresher,
         issues: IssueRefresher,
@@ -282,7 +314,7 @@ impl LeafSubscriptionTable {
             inner: Arc::new(LeafSubscriptionTableInner {
                 lifecycle_reads,
                 clock: Arc::new(flotilla_resources::SystemClock),
-                backend,
+                reads,
                 watch_views: Default::default(),
                 message_path: engines.messages,
                 convoy_engine: engines.convoys,

@@ -46,7 +46,7 @@ pub fn ended_convoys_query() -> crate::StoreQuery {
 /// the convoy was ensured from. A role with no live generation is absent. Every host reads the same
 /// generations, so the answer needs no status of the ensure's own (#3108).
 pub async fn current_generations(
-    backend: &crate::ResourceBackend,
+    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
     namespace: &str,
     ensures: impl IntoIterator<Item = String>,
 ) -> Result<BTreeMap<String, flotilla_resources::ResourceObject<flotilla_resources::Convoy>>, flotilla_resources::ResourceError> {
@@ -54,7 +54,7 @@ pub async fn current_generations(
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows = backend.query_declared::<flotilla_resources::Convoy>(namespace, &generations_query(names)).await?.items;
+    let rows = convoys.query(namespace, &generations_query(names)).await?;
     Ok(newest_live_generations(rows.iter().map(|row| &row.object)).into_iter().map(|(ensure, convoy)| (ensure, convoy.clone())).collect())
 }
 
@@ -154,16 +154,15 @@ impl<'a> ConvoyName<'a> {
     /// [`Self::query`]'s, the ended holders included.
     pub async fn candidates(
         &self,
-        backend: &crate::ResourceBackend,
+        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
-        let live =
-            backend.query_declared::<flotilla_resources::Convoy>(namespace, &self.live_query()).await.map_err(|error| error.to_string())?;
-        let identities: Vec<_> = live.items.iter().map(|row| ConvoyIdentity::of(&row.object)).collect();
+        let live = convoys.query(namespace, &self.live_query()).await.map_err(|error| error.to_string())?;
+        let identities: Vec<_> = live.iter().map(|row| ConvoyIdentity::of(&row.object)).collect();
         if !self.may_name_role() || identities.iter().any(|identity| self.holds_live(identity)) {
-            return Ok(live.items);
+            return Ok(live);
         }
-        Ok(backend.query_declared::<flotilla_resources::Convoy>(namespace, &self.query()).await.map_err(|error| error.to_string())?.items)
+        convoys.query(namespace, &self.query()).await.map_err(|error| error.to_string())
     }
 
     /// Whether `identity` is a live holder of this name's role in its project.
@@ -218,14 +217,14 @@ impl<'a> ConvoyName<'a> {
     /// [`Self::newest_launch`], so a name whose launches have all retired still names its last.
     pub async fn lookup(
         &self,
-        backend: &crate::ResourceBackend,
+        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
-        let project = self.placed(backend, namespace).await?;
+        let project = self.placed(convoys, namespace).await?;
         let placed = ConvoyName { project: project.as_deref(), name: self.name };
-        match placed.lookup_address(backend, namespace).await? {
+        match placed.lookup_address(convoys, namespace).await? {
             Some(found) => Ok(Some(found)),
-            None => placed.newest_launch(backend, namespace).await,
+            None => placed.newest_launch(convoys, namespace).await,
         }
     }
 
@@ -233,22 +232,21 @@ impl<'a> ConvoyName<'a> {
     /// project whose convoys hold the role, live, ended or retired; `None` where none does, so it
     /// can name only a record. `Err` naming each `<name>@<project>` when several projects do.
     /// It reads every launch (no index names a launch by its role): plain names are typed reads.
-    pub async fn placed(&self, backend: &crate::ResourceBackend, namespace: &str) -> Result<Option<String>, String> {
+    pub async fn placed(
+        &self,
+        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        namespace: &str,
+    ) -> Result<Option<String>, String> {
         if let Some(project) = self.project {
             return Ok(Some(project.to_owned()));
         }
         // A launch's name is placed by its record, read by name: no launch is read by its role.
         let mut rows = if !self.may_name_role() {
-            backend
-                .including_replicas::<flotilla_resources::Convoy>(namespace)
-                .get_all(self.name)
-                .await
-                .map_err(|error| error.to_string())?
-                .items
+            convoys.get_all(namespace, self.name).await.map_err(|error| error.to_string())?
         } else {
-            backend.query_declared::<flotilla_resources::Convoy>(namespace, &self.query()).await.map_err(|error| error.to_string())?.items
+            convoys.query(namespace, &self.query()).await.map_err(|error| error.to_string())?
         };
-        rows.extend(self.newest_launch(backend, namespace).await?);
+        rows.extend(self.newest_launch(convoys, namespace).await?);
         let identities: Vec<_> = rows.iter().map(|row| ConvoyIdentity::of(&row.object)).collect();
         self.placed_among(&identities)
     }
@@ -282,7 +280,7 @@ impl<'a> ConvoyName<'a> {
     /// plain name names once no live or unretired launch answers for it.
     pub async fn newest_launch(
         &self,
-        backend: &crate::ResourceBackend,
+        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
         if !self.may_name_role() {
@@ -292,11 +290,7 @@ impl<'a> ConvoyName<'a> {
         if let Some(project) = self.project {
             labels.insert(flotilla_resources::PROJECT_LABEL.to_owned(), project.to_owned());
         }
-        backend
-            .including_replicas::<flotilla_resources::Convoy>(namespace)
-            .newest_labelled(&labels)
-            .await
-            .map_err(|error| error.to_string())
+        convoys.newest_labelled(namespace, &labels).await.map_err(|error| error.to_string())
     }
 
     /// What a convoy address names in `namespace`, read through one indexed query: a live or
@@ -304,19 +298,14 @@ impl<'a> ConvoyName<'a> {
     /// the name read by name, which gives a retired one too.
     pub async fn lookup_address(
         &self,
-        backend: &crate::ResourceBackend,
+        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
-        let rows = self.candidates(backend, namespace).await?;
+        let rows = self.candidates(convoys, namespace).await?;
         if let Some(selected) = self.select(&rows)? {
             return Ok(Some(selected.clone()));
         }
-        let copies = backend
-            .including_replicas::<flotilla_resources::Convoy>(namespace)
-            .get_all(self.name)
-            .await
-            .map_err(|error| error.to_string())?
-            .items;
+        let copies = convoys.get_all(namespace, self.name).await.map_err(|error| error.to_string())?;
         Ok(self.select(&copies)?.cloned())
     }
 }
@@ -383,9 +372,13 @@ impl std::fmt::Display for ConvoyName<'_> {
 
 /// The record name of the convoy `<name>[@<project>]` names in `namespace`, by [`ConvoyName`]:
 /// exact, so a crew command's client completes the name from its context first (#4272).
-pub async fn resolve_convoy_record(backend: &crate::ResourceBackend, namespace: &str, name: &str) -> Result<String, String> {
+pub async fn resolve_convoy_record(
+    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+    namespace: &str,
+    name: &str,
+) -> Result<String, String> {
     let convoy = ConvoyName::parse(name);
-    match convoy.lookup(backend, namespace).await? {
+    match convoy.lookup(convoys, namespace).await? {
         Some(convoy) => Ok(convoy.object.metadata.name),
         None => Err(format!("no convoy matches `{convoy}`")),
     }
@@ -424,12 +417,12 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
 /// subject: [`flotilla_address::record_name`], except for a convoy, whose address names its role
 /// and is looked up by [`ConvoyName`] until #3108.
 pub async fn subject_record_name(
-    backend: &crate::ResourceBackend,
+    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
     namespace: &str,
     address: &flotilla_address::Address,
 ) -> Result<Option<String>, String> {
     if address.kind() == flotilla_address::Kind::Convoy {
-        let convoy = ConvoyName::of(address).lookup_address(backend, namespace).await?;
+        let convoy = ConvoyName::of(address).lookup_address(convoys, namespace).await?;
         return Ok(convoy.map(|convoy| convoy.object.metadata.name));
     }
     Ok(flotilla_address::record_name(address))
@@ -439,11 +432,12 @@ pub async fn subject_record_name(
 /// returns the convoy with the notes as they now stand. See [`flotilla_resources::convoy::engine::note`].
 pub async fn note_convoy<P: flotilla_resources::StatusPatch<flotilla_resources::ConvoyStatus> + ?Sized>(
     path: &flotilla_resources::convoy::engine::EngineConvoyPath,
-    convoys: &crate::TypedResolver<flotilla_resources::Convoy>,
+    convoys: &dyn crate::kind_ports::KindKeyed<flotilla_resources::Convoy>,
+    namespace: &str,
     name: &str,
     patch: &P,
 ) -> Result<flotilla_resources::ResourceObject<flotilla_resources::Convoy>, String> {
-    let convoy = convoys.get(name).await.map_err(|error| error.to_string())?;
+    let convoy = convoys.get(namespace, name).await.map_err(|error| error.to_string())?;
     flotilla_resources::convoy::engine::note(path, &convoy, patch)
 }
 

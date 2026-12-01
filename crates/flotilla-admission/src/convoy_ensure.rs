@@ -85,13 +85,12 @@ pub fn never_provisioned(convoy: &ResourceObject<ResourceConvoy>, launched: bool
 
 /// Default fail-closed inspection of a standing convoy's backing Environment records.
 pub struct ResourceStandingConvoyBackingInspector {
-    pub resource_backend: flotilla_store::ResourceBackend,
     lifecycle_reads: Arc<dyn LifecycleReads>,
 }
 
 impl ResourceStandingConvoyBackingInspector {
-    pub fn new(resource_backend: flotilla_store::ResourceBackend, lifecycle_reads: Arc<dyn LifecycleReads>) -> Self {
-        Self { resource_backend, lifecycle_reads }
+    pub fn new(lifecycle_reads: Arc<dyn LifecycleReads>) -> Self {
+        Self { lifecycle_reads }
     }
 }
 

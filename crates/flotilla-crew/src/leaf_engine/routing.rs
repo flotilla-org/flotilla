@@ -9,9 +9,9 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
     address::{leaf_address, record_name},
-    Artifact, ChangeRequest, Convoy, ForgeSpec, Issue, ReadWatchEvent, Resource, ResourceError, Vessel,
+    ForgeSpec, ReadWatchEvent, Resource, ResourceError,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::KindListed;
 use futures::{
     stream::{BoxStream, SelectAll},
     StreamExt,
@@ -19,7 +19,7 @@ use futures::{
 use tokio::{sync::watch, task::JoinHandle};
 
 use super::subscriptions::LeafWatchRecovery;
-use super::{LeafSubscriptionRow, LeafSubscriptionTable, LeafSubscriptionTableInner, LeafWatcher};
+use super::{LeafReads, LeafSubscriptionRow, LeafSubscriptionTable, LeafSubscriptionTableInner, LeafWatcher};
 use flotilla_observation::issue_observer::IssueKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,13 +148,12 @@ impl SubscriptionRouting {
 type ObjectEvents = SelectAll<BoxStream<'static, Result<ObjectAddress, ResourceError>>>;
 
 async fn object_watch<T: Resource>(
-    backend: &ResourceBackend,
+    records: &dyn KindListed<T>,
     namespace: &str,
     kind: ObjectKind,
 ) -> Result<BoxStream<'static, Result<ObjectAddress, ResourceError>>, ResourceError> {
-    Ok(backend
-        .including_replicas::<T>(namespace)
-        .watch()
+    Ok(records
+        .watch(namespace)
         .await?
         .map(move |event| {
             event.map(|event| {
@@ -171,18 +170,18 @@ async fn object_watch<T: Resource>(
         .boxed())
 }
 
-async fn open_watches(backend: &ResourceBackend, namespace: &str) -> Result<ObjectEvents, ResourceError> {
+async fn open_watches(reads: &LeafReads, namespace: &str) -> Result<ObjectEvents, ResourceError> {
     let mut streams = SelectAll::new();
     // Watches precede addressed reads, buffering changes across initial load/resync.
-    streams.push(object_watch::<Convoy>(backend, namespace, ObjectKind::Convoy).await?);
-    streams.push(object_watch::<Vessel>(backend, namespace, ObjectKind::Vessel).await?);
-    streams.push(object_watch::<ChangeRequest>(backend, namespace, ObjectKind::ChangeRequest).await?);
-    streams.push(object_watch::<Issue>(backend, namespace, ObjectKind::Issue).await?);
-    streams.push(object_watch::<Artifact>(backend, namespace, ObjectKind::Artifact).await?);
+    streams.push(object_watch(&*reads.convoys, namespace, ObjectKind::Convoy).await?);
+    streams.push(object_watch(&*reads.vessels, namespace, ObjectKind::Vessel).await?);
+    streams.push(object_watch(&*reads.change_requests, namespace, ObjectKind::ChangeRequest).await?);
+    streams.push(object_watch(&*reads.issues, namespace, ObjectKind::Issue).await?);
+    streams.push(object_watch(&*reads.artifacts, namespace, ObjectKind::Artifact).await?);
     Ok(streams)
 }
 
-async fn route_events(inner: Weak<LeafSubscriptionTableInner>, backend: ResourceBackend, namespace: String, mut streams: ObjectEvents) {
+async fn route_events(inner: Weak<LeafSubscriptionTableInner>, reads: LeafReads, namespace: String, mut streams: ObjectEvents) {
     let mut recovery = LeafWatchRecovery::default();
     let mut started = tokio::time::Instant::now();
     loop {
@@ -207,7 +206,7 @@ async fn route_events(inner: Weak<LeafSubscriptionTableInner>, backend: Resource
                     // Include watch-open latency in the healthy interval, as
                     // slow store I/O already bounds repeated recovery work.
                     started = tokio::time::Instant::now();
-                    match open_watches(&backend, &namespace).await {
+                    match open_watches(&reads, &namespace).await {
                         Ok(watches) => {
                             streams = watches;
                             let Some(inner) = inner.upgrade() else { return };
@@ -237,7 +236,7 @@ impl LeafSubscriptionTable {
             loop {
                 // As in route_events, the interval starts before opening watches.
                 let started = tokio::time::Instant::now();
-                match open_watches(&self.inner.backend, &row.namespace).await {
+                match open_watches(&self.inner.reads, &row.namespace).await {
                     Ok(streams) => return Ok(streams),
                     Err(ResourceError::WatchExpired { .. }) => {
                         recovery.wait_before_retry(started.elapsed()).await;
@@ -276,7 +275,7 @@ impl LeafSubscriptionTable {
                     };
                     let task = tokio::spawn(route_events(
                         std::sync::Arc::downgrade(&self.inner),
-                        self.inner.backend.clone(),
+                        self.inner.reads.clone(),
                         row.namespace.clone(),
                         streams,
                     ));

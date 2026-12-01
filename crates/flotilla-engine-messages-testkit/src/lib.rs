@@ -1,11 +1,11 @@
 //! The engine Message path for tests (#3108): a home's [`MessagePrimitives`] over a temporary
-//! decided store, installed on the resource backend as its attentions and its Message records the
-//! way the composition root installs it, and the designated fleet whose roles its delivery reads.
+//! decided store, its Message records served through a read surface the way the composition root
+//! serves them, and the designated fleet whose roles its delivery reads.
 
 use std::sync::{Arc, RwLock};
 
 use flotilla_engine_messages::{
-    keyed_reads::RecordPorts,
+    keyed_reads::{MessageKinds, RecordPorts},
     records::MessageRecords,
     roles::FleetRoles,
     sweep::{OpenMessages, SweepReport},
@@ -15,63 +15,36 @@ use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{EngineMessages, Intent};
 pub use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_resources::{
-    attentions::Attentions, lifecycle_reads::LifecycleReads, Clock, Convoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
-    FleetDesignation, FleetDesignationSpec, InputMeta, Message as OldMessage, MessageRelation, Project, ProjectSpec, ReadResourceObject,
-    ResourceError, Selector, VesselRequirement, WorkflowSnapshot, FLEET_DESIGNATION_NAME,
+    attentions::Attentions, lifecycle_reads::LifecycleReads, Clock, FleetDesignation, FleetDesignationSpec, Message as OldMessage,
+    MessageRelation, Project, ProjectSpec, ReadResourceObject, ResourceError, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_store::ResourceBackend;
-
-/// A Message path held with the backend it reads. The path holds its backend weakly, since an
-/// installed path is held by that backend; the composition root holds both, and so does this.
-pub struct Served<T> {
-    path: T,
-    _backend: Box<dyn std::any::Any + Send + Sync>,
-}
-
-impl<T> Served<T> {
-    pub fn new(path: T, backend: ResourceBackend) -> Self {
-        Self::holding(path, backend)
-    }
-
-    /// The path held with `backend`, a value that owns the backend it reads, such as an engine
-    /// home whose store lives as long as it does.
-    pub fn holding(path: T, backend: impl std::any::Any + Send + Sync) -> Self {
-        Self { path, _backend: Box::new(backend) }
-    }
-}
-
-impl<T> std::ops::Deref for Served<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.path
-    }
-}
+use flotilla_read_surface::ResourceReads;
+use flotilla_store::kind_ports::ApplyMeta;
 
 /// One home's engine Message path; the decided store lives as long as this value.
 pub struct EngineMessagesHome {
     primitives: Arc<MessagePrimitives>,
     service: Arc<Service>,
     namespace: String,
-    backend: ResourceBackend,
+    reads: ResourceReads,
     /// The engine reads its lifecycle records come through, when it opened its own.
     _engine: Option<Box<dyn std::any::Any + Send + Sync>>,
     _dir: Option<tempfile::TempDir>,
 }
 
 impl EngineMessagesHome {
-    /// Opens `home`'s Message path on the runtime's time (virtual under paused time) and installs it on `backend`, serving
-    /// Message under `namespace`.
-    pub fn open(home: &str, namespace: &str, backend: &ResourceBackend) -> Self {
-        Self::open_with_clock(home, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
+    /// Opens `home`'s Message path on the runtime's time (virtual under paused time), reading the
+    /// kinds `reads` serves and serving Message through it under `namespace`.
+    pub fn open(home: &str, namespace: &str, reads: &ResourceReads) -> Self {
+        Self::open_with_clock(home, namespace, reads, Arc::new(flotilla_store_testkit::PausedClock::start()))
     }
 
     /// [`Self::open`] on `clock`, reading the engine's lifecycle records over its own store.
-    pub fn open_with_clock(home: &str, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
-        let mut opened = Self::open_unread(home, namespace, backend, clock);
+    pub fn open_with_clock(home: &str, namespace: &str, reads: &ResourceReads, clock: Arc<dyn Clock>) -> Self {
+        let mut opened = Self::open_unread(home, namespace, reads, clock);
         let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&opened.service);
         opened.primitives.install_lifecycle_reads(engine.reads()).expect("lifecycle reads");
         opened._engine = Some(Box::new(engine));
@@ -80,39 +53,46 @@ impl EngineMessagesHome {
 
     /// [`Self::open`] reading the lifecycle records `reads` serves: another home's engine whose
     /// convoys it receives, say.
-    pub fn open_reading(home: &str, namespace: &str, backend: &ResourceBackend, reads: Arc<dyn LifecycleReads>) -> Self {
-        let opened = Self::open_unread(home, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()));
-        opened.primitives.install_lifecycle_reads(reads).expect("lifecycle reads");
+    pub fn open_reading(home: &str, namespace: &str, reads: &ResourceReads, lifecycle: Arc<dyn LifecycleReads>) -> Self {
+        let opened = Self::open_unread(home, namespace, reads, Arc::new(flotilla_store_testkit::PausedClock::start()));
+        opened.primitives.install_lifecycle_reads(lifecycle).expect("lifecycle reads");
         opened
     }
 
     /// [`Self::open_with_clock`] with no lifecycle reads installed, for a caller that installs the
     /// ones it composes (its convoys', say).
-    pub fn open_unread(home: &str, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
+    pub fn open_unread(home: &str, namespace: &str, reads: &ResourceReads, clock: Arc<dyn Clock>) -> Self {
         let dir = tempfile::tempdir().expect("decided store directory");
         let registry = flotilla_provisioning::stored::decided_registry().expect("decided kind registry");
         let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("decided store"));
-        let mut opened = Self::over_with_clock(service, namespace, backend, clock);
+        let mut opened = Self::over_with_clock(service, namespace, reads, clock);
         opened._dir = Some(dir);
         opened
     }
 
     /// The Message path over `service`, a decided store the test holds (one with the kinds of
-    /// other engine readers beside it, say), installed on `backend` as [`Self::open`] installs it.
-    pub fn over(service: Arc<Service>, namespace: &str, backend: &ResourceBackend) -> Self {
-        Self::over_with_clock(service, namespace, backend, Arc::new(flotilla_store_testkit::PausedClock::start()))
+    /// other engine readers beside it, say), served through `reads` as [`Self::open`] serves it.
+    pub fn over(service: Arc<Service>, namespace: &str, reads: &ResourceReads) -> Self {
+        Self::over_with_clock(service, namespace, reads, Arc::new(flotilla_store_testkit::PausedClock::start()))
     }
 
     /// [`Self::over`], its messages stamped by `clock`.
-    pub fn over_with_clock(service: Arc<Service>, namespace: &str, backend: &ResourceBackend, clock: Arc<dyn Clock>) -> Self {
+    pub fn over_with_clock(service: Arc<Service>, namespace: &str, reads: &ResourceReads, clock: Arc<dyn Clock>) -> Self {
         let primitives = Arc::new(
-            MessagePrimitives::open(service.home(), Arc::clone(&service), backend.clone(), Arc::clone(&clock))
+            MessagePrimitives::open(service.home(), Arc::clone(&service), message_kinds(reads), Arc::clone(&clock))
                 .expect("engine Message path"),
         );
         primitives.install_record_ports(record_ports(&service, clock)).expect("record ports");
-        backend.install_attentions(Arc::clone(&primitives) as Arc<dyn Attentions>);
-        backend.install_engine_records(Arc::new(MessageRecords::new(Arc::clone(&primitives), Arc::new(RwLock::new(namespace.to_owned())))));
-        Self { primitives, service, namespace: namespace.to_owned(), backend: backend.clone(), _engine: None, _dir: None }
+        flotilla_provisioning_testkit::serve(
+            reads,
+            Arc::new(MessageRecords::new(Arc::clone(&primitives), Arc::new(RwLock::new(namespace.to_owned())))),
+        );
+        Self { primitives, service, namespace: namespace.to_owned(), reads: reads.clone(), _engine: None, _dir: None }
+    }
+
+    /// The path's attentions.
+    pub fn attentions(&self) -> Arc<dyn Attentions> {
+        Arc::clone(&self.primitives) as Arc<dyn Attentions>
     }
 
     pub fn primitives(&self) -> &Arc<MessagePrimitives> {
@@ -134,7 +114,7 @@ impl EngineMessagesHome {
     /// Every message this home holds, in the old shape the crew reads: listed by the generic
     /// resource verb, each then read in the inbox it names.
     pub async fn views(&self) -> Result<Vec<ReadResourceObject<OldMessage>>, ResourceError> {
-        views(&self.primitives, &self.backend, &self.namespace).await
+        views(&self.primitives, &self.reads, &self.namespace).await
     }
 
     /// One sweep of this home's open messages, now, on from what `open` followed.
@@ -145,6 +125,18 @@ impl EngineMessagesHome {
     /// The path as the crew's Message port.
     pub fn messages(&self) -> Arc<dyn EngineMessages> {
         Arc::clone(&self.primitives) as Arc<dyn EngineMessages>
+    }
+}
+
+/// The kinds a Message path reads, as `reads` serves them.
+pub fn message_kinds(reads: &ResourceReads) -> MessageKinds {
+    MessageKinds {
+        convoys: reads.keyed(),
+        projects: reads.keyed(),
+        project_declarations: reads.listed(),
+        designations: reads.keyed(),
+        ensures: reads.keyed(),
+        ensure_declarations: reads.listed(),
     }
 }
 
@@ -165,13 +157,13 @@ pub fn record_ports(service: &Arc<Service>, clock: Arc<dyn Clock>) -> RecordPort
 }
 
 /// [`EngineMessagesHome::views`] on any home's Message path in `namespace`, such as a daemon's,
-/// listed through `backend`'s generic resource verb.
+/// listed through `reads`.
 pub async fn views(
     primitives: &MessagePrimitives,
-    backend: &ResourceBackend,
+    reads: &ResourceReads,
     namespace: &str,
 ) -> Result<Vec<ReadResourceObject<OldMessage>>, ResourceError> {
-    let listed = backend.using::<OldMessage>(namespace).list().await?.items;
+    let listed = reads.of::<OldMessage>()?.local(namespace).await?;
     let mut views = Vec::with_capacity(listed.len());
     for stored in listed {
         let inbox: Address = stored.spec.receiver.parse().map_err(|error| ResourceError::invalid(format!("{error}")))?;
@@ -222,51 +214,24 @@ pub fn intent(sender: &str, receiver: &str, relation: MessageRelation, body: imp
     Intent::new(party(sender), party(receiver), relation, body)
 }
 
-/// Creates convoy `name` with `spec` in `namespace`, its frozen workflow one vessel, `work`,
-/// crewed by an agent seat for each of `roles`: the snapshot every engine convoy holds from its
-/// admission, through which a seat's vessel is spelled.
-pub async fn crewed_convoy(backend: &ResourceBackend, namespace: &str, name: &str, spec: &ConvoySpec, roles: &[&str]) {
-    let convoys = backend.using::<Convoy>(namespace);
-    let convoy = convoys.create(&InputMeta::builder().name(name.into()).build(), spec).await.expect("convoy");
-    let crew = roles
-        .iter()
-        .map(|role| {
-            CrewSpec::builder()
-                .role((*role).to_owned())
-                .source(CrewSource::Agent { selector: Selector::for_capability("code"), prompt: None, brief_template: None })
-                .build()
-        })
-        .collect();
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            vessels: vec![VesselRequirement::builder().name("work".to_owned()).crew(crew).build()],
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-        }),
-        ..ConvoyStatus::default()
-    };
-    convoys.update_status(name, &convoy.metadata.resource_version, &status).await.expect("convoy snapshot");
-}
-
 /// Declares Project `fleet` in `namespace` and designates it, so the fleet roles the system
 /// sends as resolve.
-pub async fn designate_fleet(backend: &ResourceBackend, namespace: &str) {
-    backend
-        .definitions::<Project>(namespace)
+pub async fn designate_fleet(reads: &ResourceReads, namespace: &str) {
+    reads
+        .keyed::<Project>()
         .apply(
-            &InputMeta::builder().name("fleet".into()).build(),
-            &ProjectSpec::builder().display_name("Fleet".into()).default_workflow_ref("work".into()).repositories(Vec::new()).build(),
+            namespace,
+            ApplyMeta::named("fleet"),
+            ProjectSpec::builder().display_name("Fleet".into()).default_workflow_ref("work".into()).repositories(Vec::new()).build(),
         )
         .await
         .expect("fleet project");
-    backend
-        .definitions::<FleetDesignation>(namespace)
+    reads
+        .keyed::<FleetDesignation>()
         .apply(
-            &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-            &FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            namespace,
+            ApplyMeta::named(FLEET_DESIGNATION_NAME),
+            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
         )
         .await
         .expect("fleet designation");

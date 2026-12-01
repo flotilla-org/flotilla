@@ -7,20 +7,23 @@ use async_trait::async_trait;
 use flotilla_agent::adapter::{
     append_convoy_work_context, build_convoy_crew_brief_with_options, CrewAssignment, CrewBriefMember, CrewBriefTemplateResolver,
 };
+use flotilla_messaging::ReceiverReads;
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_resources::{CrewSource, ResourceError, TerminalSessionSource, VESSEL_LABEL};
-use flotilla_store::ResourceBackend;
+use flotilla_store::CascadeSources;
 
 use flotilla_config::ConfigStore;
 
+/// Renders a changed charter with the crew's address book, read from `receivers` and `cascades`.
 pub struct LiveCharterBriefRenderer {
-    backend: ResourceBackend,
+    receivers: ReceiverReads,
+    cascades: CascadeSources,
     config: Arc<ConfigStore>,
 }
 
 impl LiveCharterBriefRenderer {
-    pub fn new(backend: ResourceBackend, config: Arc<ConfigStore>) -> Self {
-        Self { backend, config }
+    pub fn new(receivers: ReceiverReads, cascades: CascadeSources, config: Arc<ConfigStore>) -> Self {
+        Self { receivers, cascades, config }
     }
 }
 
@@ -85,7 +88,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
         append_convoy_work_context(&mut brief.content, convoy, &repositories, scopes, Some(&input.holder.spec.cwd));
         let address = flotilla_resources::crew_role_address(&input.project.metadata.name, &convoy.metadata.name, vessel, input.role);
-        let book = flotilla_messaging::crew_address_book(&self.backend, &context.namespace, &address).await?;
+        let book = flotilla_messaging::crew_address_book(&self.receivers, &self.cascades, &context.namespace, &address).await?;
         brief.content.push('\n');
         brief.content.push_str(&book.render());
         Ok(brief.content)

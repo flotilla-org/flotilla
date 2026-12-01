@@ -5,7 +5,10 @@
 //! The contract is #3879 (matching), #3881 (plans), #3882 (bindings; selection amended by #3884
 //! to a seeded uniform draw) and #3910's owner rulings.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_agent::{
     account_access::{AccountProvisioners, EnvironmentKind},
@@ -18,10 +21,13 @@ use flotilla_resources::{
         CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, Selection,
     },
     Convoy, ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentKind, FulfilmentKindSpec, Host as ResourceHost,
-    Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject, WorkflowTemplateSpec,
+    Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject, WorkflowTemplate, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Records, State, Timestamp};
-use flotilla_store::{ResourceBackend, StoreQuery};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    StoreQuery,
+};
 
 use crate::random::RandomSource;
 use crate::support::{authoritative_placement_host, is_ssh_host, placement_target_host};
@@ -66,6 +72,17 @@ impl RequesterAlternatives {
 /// The scope a grant permits for the Claude subscription family: the whole account. Core
 /// records it and never computes containment over it (#3881).
 const ACCOUNT_SCOPE: &str = "account";
+
+/// What account access is resolved from: the grants, the credentials and repositories they
+/// name, the placement hosts that hold credentials and the admitted workflows.
+#[derive(Clone)]
+pub struct AccountAccessReads {
+    pub grants: Arc<dyn KindListed<CredentialGrant>>,
+    pub credentials: Arc<dyn KindListed<CredentialSpec>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub hosts: Arc<dyn KindListed<ResourceHost>>,
+    pub templates: Arc<dyn KindKeyed<WorkflowTemplate>>,
+}
 
 /// Who pinned a binding chosen from `convoy start --account`.
 pub const CONVOY_START_PIN: &str = "convoy start --account";
@@ -115,13 +132,13 @@ fn requesters(workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String>
 /// credentials that a registered implementation says supply the requested access. A credential
 /// without an applicable grant is never a candidate; one granted by several grants keeps each.
 pub async fn authorized_alternatives(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    let alternatives = current_alternatives(backend, namespace, project_ref, repositories, workflow).await?;
+    let alternatives = current_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
     if let Some(unauthorized) = alternatives.iter().find(|alternative| alternative.candidates.is_empty()) {
         let requester = &unauthorized.requester;
         return Err(format!(
@@ -135,7 +152,7 @@ pub async fn authorized_alternatives(
 /// Every requester's alternatives as the grants stand now, including requesters no grant
 /// authorizes any longer (an empty candidate set).
 pub async fn current_alternatives(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
@@ -146,8 +163,9 @@ pub async fn current_alternatives(
         return Ok(Vec::new());
     }
     let provisioners = AccountProvisioners::seeded();
-    let grants = backend
-        .query_declared::<CredentialGrant>(
+    let grants = reads
+        .grants
+        .query(
             namespace,
             &crate::convoy_admission::credential_grant_query(
                 project_ref,
@@ -156,26 +174,23 @@ pub async fn current_alternatives(
         )
         .await
         .map_err(|error| format!("list credential grants: {error}"))?
-        .items
         .into_iter()
         // A withdrawn grant (a definition's deletion tombstone) authorizes nothing.
         .filter(|grant| grant.object.metadata.deletion_timestamp.is_none())
         .collect::<Vec<_>>();
-    let specs = backend
-        .query_declared::<CredentialSpec>(
-            namespace,
-            &StoreQuery::names(grants.iter().flat_map(|grant| grant.object.spec.credentials.iter().cloned()), true),
-        )
+    let specs = reads
+        .credentials
+        .query(namespace, &StoreQuery::names(grants.iter().flat_map(|grant| grant.object.spec.credentials.iter().cloned()), true))
         .await
         .map_err(|error| format!("list credential specs: {error}"))?
-        .items
         .into_iter()
         .filter(|source| source.object.metadata.deletion_timestamp.is_none())
         .map(|source| (source.object.metadata.name, source.object.spec))
         .collect::<BTreeMap<_, _>>();
     let all_repositories = repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<BTreeSet<_>>();
-    let trust = backend
-        .query_declared::<Repository>(
+    let trust = reads
+        .repositories
+        .query(
             namespace,
             &StoreQuery::names(
                 all_repositories
@@ -187,7 +202,6 @@ pub async fn current_alternatives(
         )
         .await
         .map_err(|error| format!("list repositories for credential grants: {error}"))?
-        .items
         .into_iter()
         .map(|source| {
             (
@@ -265,32 +279,32 @@ pub fn check_placement(
 /// Resolve alternatives and check them against a fulfilment kind, as admission does for each
 /// candidate placement.
 pub async fn validate_account_access(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
     placement: Option<&ResourceObject<FulfilmentKind>>,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    let mut alternatives = authorized_alternatives(backend, namespace, project_ref, repositories, workflow).await?;
+    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
     if alternatives.is_empty() {
         return Ok(alternatives);
     }
     let Some(placement) = placement else { return Ok(alternatives) };
-    let target = placement_target_host(backend, namespace, placement).await?;
-    check_at_host(backend, namespace, &mut alternatives, &placement.spec, &target, &placement.metadata.name).await?;
+    let target = placement_target_host(&*reads.hosts, namespace, placement).await?;
+    check_at_host(reads, namespace, &mut alternatives, &placement.spec, &target, &placement.metadata.name).await?;
     Ok(alternatives)
 }
 
 async fn check_at_host(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     alternatives: &mut [RequesterAlternatives],
     spec: &FulfilmentKindSpec,
     target: &PlacementTargetHost,
     placement_name: &str,
 ) -> Result<(), String> {
-    let host = authoritative_placement_host(backend, namespace, target, placement_name).await.ok();
+    let host = authoritative_placement_host(&*reads.hosts, namespace, target, placement_name).await.ok();
     let kind = placement_environment_kind(spec, host.as_ref());
     let held = host.as_ref().and_then(|host| host.status.as_ref()).and_then(|status| status.held_credentials().ok());
     check_placement(alternatives, kind, &target.display_name, held.as_ref())
@@ -365,7 +379,7 @@ pub fn binding_record(
 /// `placements` maps each vessel to its placement; a vessel absent from it uses `fallback`.
 #[allow(clippy::too_many_arguments)]
 pub async fn choose_bindings(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     namespace: &str,
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
@@ -377,7 +391,7 @@ pub async fn choose_bindings(
     random: &dyn RandomSource,
     now: Timestamp,
 ) -> Result<Vec<PendingBinding>, String> {
-    let mut alternatives = authorized_alternatives(backend, namespace, project_ref, repositories, workflow).await?;
+    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
     let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
     if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
         return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
@@ -386,7 +400,7 @@ pub async fn choose_bindings(
     for alternative in &mut alternatives {
         let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
         if let Some((spec, decision)) = placement {
-            check_at_host(backend, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
+            check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
         }
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
         let selected = select(alternative, pin, random)?;
@@ -418,7 +432,7 @@ pub enum BindingChange {
 /// A convoy's admitted workflow, as alternatives are resolved against it: the snapshot in its
 /// status, or before the convoy reconciler copies it there, the one admission pinned.
 async fn admitted_workflow(
-    backend: &ResourceBackend,
+    templates: &dyn KindKeyed<WorkflowTemplate>,
     namespace: &str,
     convoy: &ResourceObject<Convoy>,
 ) -> Result<Option<WorkflowTemplateSpec>, String> {
@@ -426,7 +440,7 @@ async fn admitted_workflow(
         return Ok(Some(WorkflowTemplateSpec::builder().vessels(snapshot.vessels.clone()).build()));
     }
     let Some(pinned) = convoy.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION) else { return Ok(None) };
-    match backend.definitions::<flotilla_resources::WorkflowTemplate>(namespace).get(pinned).await {
+    match templates.get(namespace, pinned).await {
         Ok(snapshot) => Ok(Some(snapshot.spec)),
         Err(ResourceError::NotFound { .. }) => Ok(None),
         Err(error) => Err(format!("read admitted workflow `{pinned}`: {error}")),
@@ -451,7 +465,7 @@ pub struct Unbound {
 /// for the same account appends an epoch. Requesters with no binding (a convoy admitted before
 /// bindings existed) are returned for [`bind_unbound`].
 pub async fn reconcile_convoy_bindings(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy: &ResourceObject<Convoy>,
@@ -468,9 +482,8 @@ pub async fn reconcile_convoy_bindings(
         }
         return Ok((changes, Vec::new()));
     }
-    let Some(workflow) = admitted_workflow(backend, namespace, convoy).await? else { return Ok((changes, Vec::new())) };
-    let alternatives =
-        current_alternatives(backend, namespace, Some(&convoy.spec.project_ref), &convoy.spec.repositories, &workflow).await?;
+    let Some(workflow) = admitted_workflow(&*reads.templates, namespace, convoy).await? else { return Ok((changes, Vec::new())) };
+    let alternatives = current_alternatives(reads, namespace, Some(&convoy.spec.project_ref), &convoy.spec.repositories, &workflow).await?;
     for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
         if let Some(change) = reconcile_open_binding(accounts, namespace, binding, &alternatives, now).await? {
             changes.push((binding.name.clone(), change));
@@ -591,7 +604,8 @@ pub async fn bind_unbound(
 /// old copies and start a fresh harness session.
 #[allow(clippy::too_many_arguments)]
 pub async fn rebind(
-    backend: &ResourceBackend,
+    reads: &AccountAccessReads,
+    convoys: &dyn KindKeyed<Convoy>,
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy_name: &str,
@@ -600,13 +614,12 @@ pub async fn rebind(
     random: &dyn RandomSource,
     now: Timestamp,
 ) -> Result<AccountBindingSpec, String> {
-    let convoy =
-        backend.clone().using::<Convoy>(namespace).get(convoy_name).await.map_err(|error| format!("convoy `{convoy_name}`: {error}"))?;
-    let workflow = admitted_workflow(backend, namespace, &convoy)
+    let convoy = convoys.get(namespace, convoy_name).await.map_err(|error| format!("convoy `{convoy_name}`: {error}"))?;
+    let workflow = admitted_workflow(&*reads.templates, namespace, &convoy)
         .await?
         .ok_or_else(|| format!("convoy `{convoy_name}` has no admitted workflow yet"))?;
     let project = Some(convoy.spec.project_ref.as_str());
-    let alternatives = current_alternatives(backend, namespace, project, &convoy.spec.repositories, &workflow).await?;
+    let alternatives = current_alternatives(reads, namespace, project, &convoy.spec.repositories, &workflow).await?;
     let alternative = alternatives
         .iter()
         .find(|alternative| alternative.requester.role == role)

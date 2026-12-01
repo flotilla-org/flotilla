@@ -19,11 +19,11 @@ use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
 use flotilla_resources::{
-    capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialLifecycle, CredentialSource, CredentialSpec,
-    CredentialSpecSpec, Forge, ForgeKind, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError, SystemClock,
-    AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
+    capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialGrant, CredentialLifecycle, CredentialSource,
+    CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, Host, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError,
+    SystemClock, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
 };
-use flotilla_store::ResourceBackend;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::future::BoxFuture;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
@@ -273,8 +273,20 @@ struct AmbientClaudeOauthMetadata {
 type LedgerDeliveryRecord = BTreeMap<String, BTreeMap<String, String>>;
 type GithubAppDeliveryLocks = BTreeMap<(String, String), Weak<Mutex<()>>>;
 
+/// The records credential delivery reads. Delivery runs at command time, so the declarations and
+/// repositories it scans whole are listed.
+#[derive(Clone)]
+pub struct CredentialReads {
+    pub credential_specs: Arc<dyn KindListed<CredentialSpec>>,
+    pub credential_grants: Arc<dyn KindListed<CredentialGrant>>,
+    pub hosts: Arc<dyn KindKeyed<Host>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+}
+
 pub struct CredentialStore {
-    backend: ResourceBackend,
+    reads: CredentialReads,
     namespace: String,
     env: Arc<dyn EnvVars>,
     host_bag: EnvironmentBag,
@@ -693,18 +705,18 @@ impl CredentialStore {
     }
 
     pub fn new(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
         host_runner: Arc<dyn CommandRunner>,
         state_dir: PathBuf,
     ) -> Self {
-        Self::new_with_http(backend, namespace, env, host_bag, host_runner, Arc::new(ReqwestHttpClient::new()), state_dir)
+        Self::new_with_http(reads, namespace, env, host_bag, host_runner, Arc::new(ReqwestHttpClient::new()), state_dir)
     }
 
     pub fn new_with_http(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
@@ -715,7 +727,7 @@ impl CredentialStore {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let github_app_minter = Arc::new(RealGithubAppTokenMinter { env: Arc::clone(&env), http, clock: Arc::clone(&clock) });
         Self::new_with_github_app_minter(
-            backend,
+            reads,
             namespace,
             env,
             host_bag,
@@ -726,7 +738,7 @@ impl CredentialStore {
     }
 
     fn new_with_github_app_minter(
-        backend: ResourceBackend,
+        reads: CredentialReads,
         namespace: &str,
         env: Arc<dyn EnvVars>,
         host_bag: EnvironmentBag,
@@ -735,7 +747,7 @@ impl CredentialStore {
         state_dir: PathBuf,
     ) -> Self {
         Self {
-            backend,
+            reads,
             namespace: namespace.to_string(),
             env,
             host_bag,
@@ -807,10 +819,9 @@ impl CredentialStore {
     pub fn held_credentials(&self) -> BoxFuture<'_, Result<BTreeSet<String>, String>> {
         Box::pin(async move {
             let specs = self
-                .backend
-                .clone()
-                .definitions::<CredentialSpec>(&self.namespace)
-                .list()
+                .reads
+                .credential_specs
+                .definitions(&self.namespace)
                 .await
                 .map_err(|error| format!("list credential declarations: {error}"))?;
             let mut held = BTreeSet::new();
@@ -1302,13 +1313,12 @@ impl CredentialStore {
         repository: &'a str,
     ) -> BoxFuture<'a, Result<RegistryAuth, String>> {
         Box::pin(async move {
-            use flotilla_resources::{CredentialGrant, Host, ImageBuildCapacity};
-            let hosts = self.backend.including_replicas::<Host>(&self.namespace).list().await.map_err(|error| error.to_string())?;
-            let declared_builder = hosts.items.iter().any(|source| {
-                source.object.metadata.name == host
-                    && matches!(source.object.spec.image_build_capacity, Some(ImageBuildCapacity::Builder { slots, .. }) if slots > 0)
-            });
-            let grants = self.backend.definitions::<CredentialGrant>(&self.namespace).list().await.map_err(|error| error.to_string())?;
+            use flotilla_resources::ImageBuildCapacity;
+            let hosts = self.reads.hosts.get_all(&self.namespace, host).await.map_err(|error| error.to_string())?;
+            let declared_builder = hosts.iter().any(
+                |source| matches!(source.object.spec.image_build_capacity, Some(ImageBuildCapacity::Builder { slots, .. }) if slots > 0),
+            );
+            let grants = self.reads.credential_grants.definitions(&self.namespace).await.map_err(|error| error.to_string())?;
             if !grants.iter().any(|grant| {
                 grant.spec.credentials.contains(credential) && grant.spec.selector.matches_host_action(host, action, declared_builder)
             }) {
@@ -1339,11 +1349,11 @@ impl CredentialStore {
     /// never delivered to a crew: the caller hands it only to the build service.
     pub fn build_secret<'a>(&'a self, host: &'a str, credential: &'a str) -> BoxFuture<'a, Result<BuildSecretMaterial, BuildSecretError>> {
         Box::pin(async move {
-            use flotilla_resources::{CredentialGrant, HostImageAction};
+            use flotilla_resources::HostImageAction;
             let grants = self
-                .backend
-                .definitions::<CredentialGrant>(&self.namespace)
-                .list()
+                .reads
+                .credential_grants
+                .definitions(&self.namespace)
                 .await
                 .map_err(|error| BuildSecretError::Unavailable(format!("credential grants unavailable: {error}")))?;
             if !grants.iter().any(|grant| {
@@ -1352,7 +1362,7 @@ impl CredentialStore {
             }) {
                 return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not granted to host {host}")));
             }
-            let spec = match self.backend.clone().definitions::<CredentialSpec>(&self.namespace).get(credential).await {
+            let spec = match self.reads.credential_specs.get(&self.namespace, credential).await {
                 Ok(object) => object.spec,
                 Err(ResourceError::NotFound { .. }) => {
                     return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not a declared credential")))
@@ -1800,9 +1810,13 @@ impl CredentialStore {
 
     async fn resolve_github_app_scope(&self, scope: &GithubAppScope) -> Result<Vec<String>, String> {
         let mut repositories = scope.fixed_repositories.clone();
-        let projects = self.backend.including_replicas::<Project>(&self.namespace);
         for name in &scope.projects {
-            let project = projects.get(name).await.map_err(|error| format!("project `{name}` unavailable: {error}"))?;
+            let project = self
+                .reads
+                .projects
+                .get_read(&self.namespace, name)
+                .await
+                .map_err(|error| format!("project `{name}` unavailable: {error}"))?;
             repositories.extend(project.object.spec.repositories.iter().map(|repository| repository.repo.clone()));
         }
         if repositories.is_empty() {
@@ -1870,21 +1884,15 @@ impl CredentialStore {
     }
 
     async fn spec(&self, name: &str) -> Result<CredentialSpecSpec, String> {
-        self.backend.clone().definitions::<CredentialSpec>(&self.namespace).get(name).await.map(|object| object.spec).map_err(|error| {
-            match error {
-                ResourceError::NotFound { .. } => format!("credential `{name}` declaration not found"),
-                error => format!("credential `{name}` declaration unavailable: {error}"),
-            }
+        self.reads.credential_specs.get(&self.namespace, name).await.map(|object| object.spec).map_err(|error| match error {
+            ResourceError::NotFound { .. } => format!("credential `{name}` declaration not found"),
+            error => format!("credential `{name}` declaration unavailable: {error}"),
         })
     }
 
     async fn forgejo_server_url(&self, forge_ref: &str) -> Result<String, String> {
-        let forge = self
-            .backend
-            .definitions::<Forge>(&self.namespace)
-            .get(forge_ref)
-            .await
-            .map_err(|error| format!("Forge `{forge_ref}` unavailable: {error}"))?;
+        let forge =
+            self.reads.forges.get(&self.namespace, forge_ref).await.map_err(|error| format!("Forge `{forge_ref}` unavailable: {error}"))?;
         if forge.spec.kind != ForgeKind::Forgejo {
             return Err(format!("Forge `{forge_ref}` is not a Forgejo forge"));
         }
@@ -2019,17 +2027,12 @@ impl CredentialStore {
 
     async fn github_repository_names(&self, repository_scope: &BTreeSet<RepositoryKey>) -> Result<Vec<String>, String> {
         let forges =
-            self.backend.definitions::<Forge>(&self.namespace).list().await.map_err(|error| format!("list Forge definitions: {error}"))?;
-        let repositories = self
-            .backend
-            .including_replicas::<Repository>(&self.namespace)
-            .list()
-            .await
-            .map_err(|error| format!("list repository identities: {error}"))?;
+            self.reads.forges.definitions(&self.namespace).await.map_err(|error| format!("list Forge definitions: {error}"))?;
+        let repositories =
+            self.reads.repositories.listed(&self.namespace).await.map_err(|error| format!("list repository identities: {error}"))?;
         let mut names = Vec::new();
         for key in repository_scope {
             let repository = repositories
-                .items
                 .iter()
                 .find(|repository| repository.object.spec.key() == *key)
                 .ok_or_else(|| format!("repository scope references missing repository `{key}`"))?;
