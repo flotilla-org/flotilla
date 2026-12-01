@@ -3,8 +3,9 @@
 //! A harness connector (one crate per harness, such as Codex or Claude Code)
 //! implements [`Connector`]: the segments a choice of it carries, the session
 //! shapes it supports and how each is launched ([`Launcher`]), how its hooks parse, a stream of state readings marked native or
-//! inferred, and, per [`Operation`] and running harness version, which agent
-//! transports it offers and which state signals it trusts.
+//! inferred, per [`Operation`] and running harness version, which agent
+//! transports it offers and which state signals it trusts, and per harness
+//! version its session log ([`SessionLogs`]).
 //!
 //! A host registers [`AgentTransport`]s, the live ways input reaches a
 //! session, and a [`TransportRouter`] picks one per delivery from the
@@ -20,6 +21,7 @@ mod choice;
 mod connector;
 mod declaration;
 mod router;
+mod session_log;
 mod state;
 mod transport;
 
@@ -30,5 +32,8 @@ pub use declaration::{
     TUI_SHAPE,
 };
 pub use router::{Failover, OperationPolicy, Routed, RouterConfig, TransportRouter};
+pub use session_log::{
+    identify, log_set, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, Replacement, SessionLog, SessionLogs, StreamKey, ThreadId,
+};
 pub use state::{arbitrate, AgentState, Confidence, StateReading, StateSignal, StateStream, DEFAULT_STATE_ORDER};
 pub use transport::{AgentTransport, Delivery, DeliveryTarget, SubmissionRef, TransportObservation, TransportOutcome};

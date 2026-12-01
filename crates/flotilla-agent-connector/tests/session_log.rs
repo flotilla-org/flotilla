@@ -1,0 +1,85 @@
+use flotilla_agent_connector::{identify, log_set, LogFilePattern, LogRole, StreamKey, ThreadId};
+use hegel::generators as gs;
+
+fn thread_id() -> hegel::generators::RegexGenerator {
+    gs::from_regex("[a-z0-9][a-z0-9-]{0,40}").fullmatch(true)
+}
+
+fn key(harness: &str, thread: &str) -> StreamKey {
+    StreamKey::new(harness, ThreadId::new(thread).expect("a thread id")).expect("a stream key")
+}
+
+// Chunk keys parse back to their generation and sequence, list in (generation, sequence) order,
+// and are never read as another thread's chunks.
+#[hegel::test]
+fn chunk_keys_parse_back_and_list_in_order(tc: hegel::TestCase) {
+    let thread: String = tc.draw(thread_id());
+    let other: String = tc.draw(thread_id());
+    let stream = key("codex", &thread);
+    let chunks: Vec<(u64, u64)> = tc.draw(gs::vecs(gs::tuples!(gs::integers::<u64>(), gs::integers::<u64>())).max_size(8));
+
+    let mut keys: Vec<String> = chunks.iter().map(|(generation, seq)| stream.chunk(*generation, *seq)).collect();
+    for (key, chunk) in keys.iter().zip(&chunks) {
+        assert!(key.starts_with(&format!("sessions/codex/{thread}/")));
+        assert_eq!(stream.parse_chunk(key), Some(*chunk));
+        if other != thread {
+            assert_eq!(key_of(&other).parse_chunk(key), None);
+        }
+    }
+    keys.sort();
+    let mut ordered = chunks.clone();
+    ordered.sort();
+    assert_eq!(keys.iter().map(|key| stream.parse_chunk(key).unwrap()).collect::<Vec<_>>(), ordered);
+}
+
+fn key_of(thread: &str) -> StreamKey {
+    key("codex", thread)
+}
+
+// What cannot be a store-key segment or a resume argument is refused: an empty id, a path
+// separator, a leading `-`.
+#[test]
+fn a_thread_id_is_one_safe_segment() {
+    for refused in ["", "a/b", "-a", "a_b", "a.b", "..", "a b"] {
+        assert!(ThreadId::new(refused).is_err(), "{refused:?} was accepted");
+    }
+    assert!(StreamKey::new("claude/code", ThreadId::new("a").unwrap()).is_err());
+}
+
+const FILES: &[LogFilePattern] = &[
+    LogFilePattern { role: LogRole::Transcript, pattern: "sessions/????/??/??/rollout-????-??-??T??-??-??-{thread}.jsonl" },
+    LogFilePattern { role: LogRole::Transcript, pattern: "sessions/????/??/??/rollout-????-??-??T??-??-??-{thread}_*.jsonl" },
+    LogFilePattern { role: LogRole::Sidecar, pattern: "projects/*/{thread}/subagents/*" },
+];
+
+// A path made from a pattern is identified as the thread it was made for, with the pattern's
+// role, and the thread's log set holds it and no other thread's file. `{thread}` stops at the
+// first character a thread id cannot hold, so `<thread>_<more>` is the second pattern's.
+#[hegel::test]
+fn a_path_identifies_its_thread_and_role(tc: hegel::TestCase) {
+    let thread: String = tc.draw(thread_id());
+    let other: String = tc.draw(thread_id());
+    tc.assume(other != thread);
+    let stamp = "2026-12-01T20-16-22";
+    let suffix: String = tc.draw(gs::from_regex("[a-z0-9-]{1,12}").fullmatch(true));
+    let slug: String = tc.draw(gs::from_regex("[a-z0-9_.-]{1,20}").fullmatch(true));
+    let paths = vec![
+        format!("sessions/2026/12/01/rollout-{stamp}-{thread}.jsonl"),
+        format!("sessions/2026/12/01/rollout-{stamp}-{thread}_{suffix}.jsonl"),
+        format!("projects/{slug}/{thread}/subagents/agent-{suffix}.jsonl"),
+        format!("sessions/2026/12/01/rollout-{stamp}-{other}.jsonl"),
+        format!("projects/{slug}/{thread}.jsonl"),
+        "config.toml".to_owned(),
+    ];
+    let thread = ThreadId::new(thread).unwrap();
+
+    assert_eq!(identify(FILES, &paths[0]), Some((thread.clone(), LogRole::Transcript)));
+    assert_eq!(identify(FILES, &paths[1]), Some((thread.clone(), LogRole::Transcript)));
+    assert_eq!(identify(FILES, &paths[2]), Some((thread.clone(), LogRole::Sidecar)));
+    assert_eq!(identify(FILES, &paths[4]), None);
+    assert_eq!(identify(FILES, &paths[5]), None);
+    assert_eq!(
+        log_set(FILES, &thread, &paths),
+        vec![(paths[0].clone(), LogRole::Transcript), (paths[1].clone(), LogRole::Transcript), (paths[2].clone(), LogRole::Sidecar)]
+    );
+}
