@@ -225,8 +225,8 @@ class SelectionContract(unittest.TestCase):
         names = {p["id"]: p["name"] for p in metadata["packages"]}
         edges = {(names[a], names[b]) for a, b in reads.edges}
         self.assertNotIn(("flotilla", "flotilla-tracing"), edges)
-        self.assertIn(("flotilla-store-memory", "flotilla-store"), edges)
-        self.assertIn("-p flotilla-store", select(metadata, ["crates/flotilla-store-memory/src/in_memory.rs"], reads))
+        self.assertIn(("flotilla-store-testkit", "flotilla-resources"), edges)
+        self.assertIn("-p flotilla-store-testkit", select(metadata, ["crates/flotilla-resources/examples/review-and-fix.yaml"], reads))
         self.assertEqual(select(metadata, ["crates/flotilla-protocol/Cargo.toml"], reads), "all")
         # The build-graph guard runs in flotilla-build-features' tests, which
         # every native package depends on.

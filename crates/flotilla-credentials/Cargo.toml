@@ -17,7 +17,6 @@ flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 rigging-tls = { workspace = true }
 flotilla-store = { path = "../flotilla-store" }
 flotilla-capability-contract = { path = "../flotilla-capability-contract" }
-flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 async-trait = { workspace = true }
 bon = { workspace = true }

@@ -80,7 +80,6 @@ members = [
     "crates/flotilla-state-machines",
     "crates/flotilla-verbs",
     "crates/flotilla-store",
-    "crates/flotilla-store-memory",
     "crates/flotilla-review-bundle-object-store",
     "crates/flotilla-store-testkit",
     "crates/flotilla-test-support",

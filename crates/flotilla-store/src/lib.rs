@@ -1,25 +1,20 @@
-//! Resource storage, typed resolvers and replica/watch machinery.
+//! Typed views over the engine's records, the read ports controllers and projections take, and the
+//! query, index and watch machinery they share.
 // async_trait's generated future annotation is redundant on Rust 1.99.
 #![allow(clippy::double_must_use)]
 
 use flotilla_resources::*;
-use flotilla_resources::{error, host, resource, retention};
+use flotilla_resources::{error, host, resource};
 
-mod attentions;
-mod backend;
-pub use backend::*;
 mod convoy;
 pub mod load_metrics;
 pub mod occupancy;
 pub use convoy::*;
-mod decoded;
-pub use decoded::*;
+mod typed;
+pub use typed::*;
 mod definition;
-mod engine_feed;
-mod engine_port;
-mod port_reads;
 pub use definition::*;
-pub use engine_port::EnginePort;
+pub use kind_ports::ServesKinds;
 mod convoy_views;
 mod held_listing;
 pub mod kind_ports;
@@ -43,8 +38,6 @@ mod prepared_snapshot;
 pub use prepared_snapshot::*;
 mod project;
 pub use project::*;
-mod project_hierarchy;
-pub use project_hierarchy::*;
 mod registry;
 pub use registry::*;
 pub mod replica;
@@ -55,7 +48,6 @@ pub use role_cascade::*;
 mod status_patch;
 pub use status_patch::*;
 mod view;
-pub mod watch;
 pub use view::*;
 mod view_snapshot;
 pub use view_snapshot::*;
@@ -66,10 +58,6 @@ mod object_index;
 pub use object_index::object_index_keys;
 mod store;
 pub use store::*;
-mod uncomposed_records;
-
-mod serialized_watch;
-pub use serialized_watch::*;
 
 mod projection_helpers;
 

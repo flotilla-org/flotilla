@@ -608,11 +608,7 @@ fn join(reads: &dyn LifecycleReads, record: &VesselRecord, holder: Option<&Check
     }
 }
 
-impl crate::EnginePort for VesselViews {
-    fn install(self: Arc<Self>, backend: &crate::ResourceBackend) {
-        backend.install_engine_kind::<Vessel>(self);
-    }
-
+impl crate::ServesKinds for VesselViews {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<Vessel>(self.clone())]
     }

@@ -18,7 +18,7 @@ import tempfile
 C_FREE_BASE = frozenset({
     "flotilla-address", "flotilla-protocol", "flotilla-transport", "flotilla-paths",
     "flotilla-daemon-api",
-    "flotilla-resources", "flotilla-client", "flotilla-store", "flotilla-store-memory",
+    "flotilla-resources", "flotilla-client", "flotilla-store",
     "flotilla-config", "flotilla-messaging", "flotilla-schema", "flotilla-schema-derive",
     "flotilla-state-machines", "flotilla-agent-connector",
 })
@@ -46,7 +46,7 @@ DISCOVERY_FORBIDDEN = (
 # It never reaches resource types or a store, so connectors stay below the store stack.
 AGENT_CONNECTOR = "flotilla-agent-connector"
 AGENT_CONNECTOR_FORBIDDEN = (
-    "flotilla-resources", "flotilla-store", "flotilla-store-memory",
+    "flotilla-resources", "flotilla-store",
     "flotilla-engine-store", "flotilla-schema-sqlite",
 )
 # #2951 ruling 6: terminal adapters speak terminal values, not resource records.

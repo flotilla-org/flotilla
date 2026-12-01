@@ -302,11 +302,7 @@ impl EngineKinds {
     }
 }
 
-impl flotilla_store::EnginePort for EngineKinds {
-    fn install(self: Arc<Self>, backend: &flotilla_store::ResourceBackend) {
-        backend.install_engine_kind::<FulfilmentKind>(self);
-    }
-
+impl flotilla_store::ServesKinds for EngineKinds {
     fn kind_ports(self: Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort> {
         vec![flotilla_resources::engine_records::KindPort::of::<FulfilmentKind>(self.clone())]
     }

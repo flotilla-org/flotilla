@@ -896,7 +896,7 @@ pub struct EngineIdentity {
 pub struct ComposedEngine {
     pub service: Arc<flotilla_schema_sqlite::stream::Service>,
     /// Installed on the read surface before the daemon composes anything that reads.
-    pub records: Vec<Arc<dyn flotilla_store::EnginePort>>,
+    pub records: Vec<Arc<dyn flotilla_store::ServesKinds>>,
     /// ChangeRequest and Issue, which the forge observers write only on change.
     pub observations: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
     pub observation_failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
@@ -1178,7 +1178,7 @@ impl InProcessDaemon {
         for records in &engine.records {
             install_engine_port(&resource_reads, Arc::clone(records))?;
         }
-        install_engine_port(&resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::EnginePort>)?;
+        install_engine_port(&resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::ServesKinds>)?;
         let attentions = Arc::new(composed_attentions::ComposedAttentions::default());
         let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
@@ -2482,7 +2482,7 @@ impl InProcessDaemon {
         self.change_request_observer.install_lifecycle_reads(Arc::clone(&reads))?;
         // The Clone, Environment, Checkout, ImageBuild, TerminalSession, Vessel and Convoy reads of
         // every reader are served from the engine's records.
-        let views: [Arc<dyn flotilla_store::EnginePort>; 4] = [
+        let views: [Arc<dyn flotilla_store::ServesKinds>; 4] = [
             Arc::new(flotilla_store::LifecycleViews::new(Arc::clone(&reads))),
             Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
             Arc::new(flotilla_store::VesselViews::new(self.listed::<ResourceConvoy>(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
@@ -2564,7 +2564,7 @@ impl InProcessDaemon {
         records: Arc<flotilla_provisioning::engine::observations::EngineObservations>,
         failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
     ) -> Result<(), String> {
-        install_engine_port(&self.resource_reads, Arc::clone(&records) as Arc<dyn flotilla_store::EnginePort>)?;
+        install_engine_port(&self.resource_reads, Arc::clone(&records) as Arc<dyn flotilla_store::ServesKinds>)?;
         self.observation_records.set(records).map_err(|_| "the observation records are already installed".to_owned())?;
         self.change_request_observer.engine().install(Arc::clone(&failures))?;
         self.issue_observer.engine().install(failures)?;
@@ -6642,7 +6642,7 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
 mod admission_composition_tests;
 
 /// Installs `port`'s kinds on the generic read surface, which every reader's ports resolve through.
-fn install_engine_port(reads: &flotilla_read_surface::ResourceReads, port: Arc<dyn flotilla_store::EnginePort>) -> Result<(), String> {
+fn install_engine_port(reads: &flotilla_read_surface::ResourceReads, port: Arc<dyn flotilla_store::ServesKinds>) -> Result<(), String> {
     for kind in port.kind_ports() {
         reads.install_port(&kind).map_err(|error| error.to_string())?;
     }

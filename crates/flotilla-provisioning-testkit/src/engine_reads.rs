@@ -13,7 +13,7 @@ use flotilla_provisioning::engine::{
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{EnginePort, LifecycleViews, TerminalViews, VesselViews};
+use flotilla_store::{LifecycleViews, ServesKinds, TerminalViews, VesselViews};
 use flotilla_store_testkit::PausedClock;
 
 use crate::{other_home_for, put_host_at_its_home, EngineFixture, OtherHome};
@@ -105,7 +105,7 @@ impl EngineReads {
 }
 
 /// Serves `port`'s kinds through `surface`, as the composition root does.
-pub fn serve(surface: &ResourceReads, port: Arc<dyn EnginePort>) {
+pub fn serve(surface: &ResourceReads, port: Arc<dyn ServesKinds>) {
     for kind in port.kind_ports() {
         surface.install_port(&kind).expect("a kind the surface serves");
     }

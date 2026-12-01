@@ -819,21 +819,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-channel"
-version = "0.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d85363c37faeca707aef026efa9f3b34d077bce547e48f770770625c6013679e"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
-
-[[package]]
 name = "crossterm"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2438,7 +2423,6 @@ dependencies = [
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",
  "flotilla-environment",
- "flotilla-protocol",
  "flotilla-provider-runtime",
  "flotilla-provisioning-testkit",
  "flotilla-replay-testkit",
@@ -3463,15 +3447,12 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-store",
- "flotilla-store-testkit",
  "flotilla-tracing",
  "futures",
  "hegeltest",
  "serde",
- "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3980,7 +3961,6 @@ name = "flotilla-store"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
  "bon",
  "bytes",
  "chrono",
@@ -3989,67 +3969,20 @@ dependencies = [
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-hmac",
- "flotilla-build-features-logging",
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-schema",
- "flotilla-store-testkit",
  "flotilla-verbs",
  "futures",
  "hegeltest",
- "indexmap",
- "rstest",
- "rusqlite",
  "serde",
  "serde_json",
  "serde_path_to_error",
- "serde_yml",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-rusqlite",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "flotilla-store-memory"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bon",
- "bytes",
- "chrono",
- "flotilla-build-features",
- "flotilla-build-features-async",
- "flotilla-build-features-base",
- "flotilla-build-features-hmac",
- "flotilla-build-features-logging",
- "flotilla-build-features-os",
- "flotilla-build-features-tracing",
- "flotilla-build-features-types",
- "flotilla-protocol",
- "flotilla-resources",
- "flotilla-store",
- "flotilla-store-testkit",
- "futures",
- "hegeltest",
- "indexmap",
- "rstest",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_yml",
- "sha2",
- "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -4061,7 +3994,6 @@ dependencies = [
  "bon",
  "chrono",
  "flotilla-build-features-logging",
- "flotilla-kind-records-testkit",
  "flotilla-protocol",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
@@ -4070,7 +4002,6 @@ dependencies = [
  "flotilla-store",
  "futures",
  "hegeltest",
- "rstest",
  "serde",
  "serde_json",
  "serde_yml",
@@ -4078,7 +4009,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -7747,17 +7677,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "tokio-rusqlite"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302563ae4a2127f3d2c105f4f2f0bd7cae3609371755600ebc148e0ccd8510d6"
-dependencies = [
- "crossbeam-channel",
- "rusqlite",
- "tokio",
 ]
 
 [[package]]

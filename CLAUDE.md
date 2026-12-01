@@ -19,7 +19,7 @@ A system for improving multi-agent developer workflows. Consists of a daemon mes
 
 ### Plane-A freeze (transition in progress)
 
-Flotilla is consolidating its provider integrations and k8s-isomorphic control plane around resources. Provider refreshes still gather adapter data, while discovered checkout facts are projected into a second, ephemeral `ResourceBackend` by `crates/flotilla-observation/src/observed_resources.rs`. The Aggregator combines observed and durable resources into query result sets for the TUI. The umbrella is flotilla-org/flotilla#604.
+Flotilla is consolidating its provider integrations and k8s-isomorphic control plane around resources. Provider refreshes still gather adapter data, while discovered checkout facts are held in this host's in-memory `DiscoveredCheckouts` by `crates/flotilla-observation/src/observed_resources.rs`. The Aggregator combines them with the engine's records into query result sets for the TUI. The umbrella is flotilla-org/flotilla#604.
 
 **The remaining Plane-A peer layer is bugfix-only.** Do not add net-new features to the peer-merge subsystem (`crates/flotilla-daemon/src/peer/`); it is slated for deletion as multi-host behavior finishes moving to resource-store federation. Bugfixes and tests are fine. New multi-host capability belongs in resource replication and the eventual Tender. If a change feels like it grows peer-merge, stop and ask.
 
@@ -75,7 +75,7 @@ adding dependencies. The build-graph check resolves the full Cargo graph to enfo
 Workspace tests require Python 3.9+ and Cargo on PATH (`python` on Windows, `python3` elsewhere) for this guard.
 
 `flotilla-store-testkit` and `flotilla-crew` collect their integration tests in `tests/integration/main.rs`.
-The store-testkit `watch_allocations` and `decode_cost` targets and the daemon `daemon_allocations` target stay separate because they install process-wide counting allocators.
+The daemon `daemon_allocations` target stays separate because it installs a process-wide counting allocator.
 `flotilla-daemon` uses that target for general integration tests and `tests/request_session_pair/main.rs` for routing scenarios.
 Run `cargo test -p <package> --locked --test integration` for the integration target, and
 `cargo test -p flotilla-daemon --locked --test request_session_pair` for routing scenarios. Append a former target's module name or a test name
@@ -111,9 +111,9 @@ Provider observations and control-plane resources meet at the Aggregator:
 ```
 Providers (git, wt, github, claude, codex, cursor, cmux, zellij, cleat)
   → provider refresh / adapters
-    → observed Checkout resources → ephemeral ResourceBackend ─┐
-                                                            ├→ Aggregator → result sets/events → TUI
-Desired state → durable ResourceBackend → reconcilers/leaf engine ─┘
+    → discovered checkouts (this host's, in memory) ──────┐
+                                                          ├→ Aggregator → result sets/events → TUI
+Desired state → engine records → controllers/leaf engine ─┘
 ```
 
 User actions flow: **TableIntent/UI action → Command → daemon executor → provider or resource operation → refresh/watch update**
@@ -165,22 +165,21 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |
 | `flotilla-projections` | Surface read models, host/fleet views, dispatch board, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |
-| `flotilla-read-surface` | The daemon's generic resource read surface (#4412 E): each kind's engine port, answering the resource API's, the tables' and the CLI resource verbs' list, get, query and watch, the Aggregator's resident views, and each kind's write path for apply, status patch and delete; only projections, executor, core and daemon may depend on it (`ci/build-graph/check.py`), so no controller lists a kind whole |
+| `flotilla-read-surface` | The daemon's generic resource read surface (#4412 E): each kind's engine port, answering the resource API's, the tables' and the CLI resource verbs' list, get, query and watch, the Aggregator's resident views, and each kind's write path for apply, status patch and delete; only projections, executor, core, daemon and the dev-only testkits may depend on it (`ci/build-graph/check.py`), so no controller lists a kind whole |
 | `flotilla-resources` | Resource kinds, lifecycle authority, typed list/watch shapes and shared pure helpers, including convoy-address selection, terminal delivery/attention evidence, unmet-expectation explanations and landing-evidence freshness; no storage dependencies |
 | `flotilla-state-machines` | ADR 0064 engine: machine declarations whose states are values, with typed edge dispatch and stable codes, gated edges at a single writer, judgements and typed reads through a recording handle, and each machine's stored kind; uses `flotilla-schema`'s records, time, codes and edge events and `flotilla-address`'s conditions, and reaches no other workspace crate; its production dependents are the engine-store, inbox and engine-messages crates, `flotilla-core` and `flotilla-daemon` (#3317) |
 | `flotilla-inbox` | Async InboxBackend contract over the Message engine, memory and SQLite implementations; no production callers until #3317 |
 | `flotilla-engine-store` | The engine's storage port: `Log` over `flotilla-schema-sqlite` (creation through `insert`, edges through `apply_edge`, one transaction per write), Message admission in the create transaction, `ReceiptLog` from `Read::about`, `watch` (async following of the decided log, woken by its commits), the decided store's kind registry (Message, AgentSession and the Person consumer, #3938) with its DDL snapshot (#3317), `open_home`, a machine's home restored from the store, `register_crew`, the engine's Vessel and Ensure for the decided store (#3629), and `archive`, ended resources selected from the home's log, bundled (entries plus end-state snapshot) and removed in two writes once shipped (#3939) |
 | `flotilla-engine-messages` | Message on the engine, its only path: `MessagePrimitives` (admission, the SqliteInbox, AgentSession, Person and Service consumer records, awaited replies), engine attentions, fleet roles, the old-shape views and `MessageRecords`; implements `flotilla_messaging::EngineMessages`; below the composition root, beside the capability crates (#3108) |
-| `flotilla-engine-messages-testkit` | Dev-only engine Message path for tests: `EngineMessagesHome` (a home's `MessagePrimitives` over a temporary decided store, installed as the backend's attentions and Message records; `deliver_turn` records a confirmed turn) and `designate_fleet` |
+| `flotilla-engine-messages-testkit` | Dev-only engine Message path for tests: `EngineMessagesHome` (a home's `MessagePrimitives` over a temporary decided store, served through a read surface as its attentions and Message records; `deliver_turn` records a confirmed turn) and `designate_fleet` |
 | `flotilla-engine-convoys` | Convoy on the engine: `Convoys` (the home), `ConvoyEngine` (the old-shape `EngineConvoys` path for notes and edges), `EngineConvoyRecords` (the records `ConvoyViews` compose from), the convoy map and the old-store import; below the composition root over provisioning's engine reads, so crew and testkits seed real launches (#3108) |
-| `flotilla-engine-convoys-testkit` | Dev-only engine Convoy path for tests: `EngineConvoysHome` (a home's `Convoys` over a decided store, served as the backend's Convoy and its `EngineConvoyPath`), `launch` (admits a convoy as admission does, returning the launch's name), `convoy`, `agent` and `single_agent` |
+| `flotilla-engine-convoys-testkit` | Dev-only engine Convoy path for tests: `EngineConvoysHome` (a home's `Convoys` over a decided store, served through a read surface as its Convoy, and its `EngineConvoyPath`), `launch` (admits a convoy as admission does, returning the launch's name), `convoy`, `agent` and `single_agent` |
 | `flotilla-inbox-testkit` | Dev-only shared inbox scenarios, generated claim interleavings and Message race adapter, generic over backend factories |
 | `flotilla-log-testkit` | Dev-only scoped log capture whose dispatchers keep a second one registered, so a callsite another test's thread reached first still logs to the capture |
 | `flotilla-quint-testkit` | Dev-only shared ITF parser, graph walker, trace/stream helpers, Message race mapping, and the vessel and Ensure conformance adaptors over any log, for engine, store and inbox adapters |
 | `flotilla-messaging` | Resource-backed inbox admission, delivery through the agent-connector `TransportRouter`, conditions and receiver/role routing, and the `EngineMessages` port onto the engine's Message path |
-| `flotilla-store` | Object-safe `Store`, typed resolvers, replica/watch machinery, store queries, generic request snapshots and merged definition-catalog reads |
-| `flotilla-store-memory` | In-memory storage and observed replicas; no native persistence dependencies |
-| `flotilla-store-testkit` | Shared backend contracts, fixtures and per-request read counters |
+| `flotilla-store` | The keyed and listed kind ports (`KindKeyed`, `KindListed`) and the shared port bundles (role cascade, occupancy), the views the engine composes for Convoy, Vessel, TerminalSession and the lifecycle kinds, declared queries and their indexes, request snapshots, merged definitions and the registered-kind inventory; holds no records |
+| `flotilla-store-testkit` | Dev-only fixtures, paused and virtual clocks, liveness checks and shared test helpers |
 | `flotilla-schema-derive` | `Stored` generates codecs, descriptors and edge handles; `Describe` generates descriptions only; `Verb` generates a native verb's declaration into `flotilla_verbs`. Shape attributes (`child`, `flatten`, `intern`, `code`) are separate from storage policies (#3320, ADR 0067) |
 | `flotilla-schema` | Backend-neutral `TableSet` descriptions and `Describe` traits for stored kinds and query rows, declared indexes, logical rows codec, the append-only `Records` type, the `EdgeEvent` edge event and inline CBOR documents, typed edge handles and the `Edge` builder, typed index queries (`IndexQuery`), log entries (`Event`, with named field-level `Effect`s) and write origins, timestamps, the kind-code registry and the schema review view (`render_view`); re-exports the derive |
 | `flotilla-verbs` | Native verbs (#4267): `VerbDeclaration`, `VerbEffect` and `ParamType` (declared by `#[derive(Verb)]` from `flotilla-schema-derive`), the `NativeVerb` handler (handed the resolved caller), `Subject`, `Presentation`, `Picks` and the `VerbRegistry` each declaring crate's `register_verbs` fills from the composition root. The daemon serves the catalog, the `verbs` table, invocation and the route, and declares no verbs |
@@ -217,7 +216,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `crates/flotilla-executor/src/executor/` | Executor submodules: checkout, session actions and tests |
 | `crates/flotilla-core/src/model.rs` | `RepoModel` and provider label/name helpers |
 | `crates/flotilla-executor/src/data.rs` | Checkout status inspection |
-| `crates/flotilla-observation/src/observed_resources.rs` | Projects discovered Checkouts into the ephemeral observed-resource store; adopted ones are the engine's Checkout records |
+| `crates/flotilla-observation/src/observed_resources.rs` | Holds this host's discovered checkouts in memory (`DiscoveredCheckouts`); adopted ones are the engine's Checkout records |
 | `crates/flotilla-executor/src/step.rs` | Step planning and execution system |
 | `crates/flotilla-agent/src/adapter.rs` | Agent harness adapters, `AgentAdapterRegistry`, capability table and crew brief rendering |
 | `crates/flotilla-agent/src/hooks.rs`, `crates/flotilla-agent/src/store.rs` | Agent hook handling and state management |
@@ -312,7 +311,7 @@ Concrete environment adapters and Buildx types belong under `crates/flotilla-env
 
 ### Observed resources and aggregation
 
-Provider refreshes publish discovered checkout facts into the daemon's ephemeral observed-resource backend. Durable resources remain authoritative for desired and adopted state. The Aggregator watches both stores, applies durable-over-observed precedence where a resource is present in both, and emits named-query result sets and deltas for surfaces.
+Provider refreshes publish discovered checkout facts into this host's in-memory `DiscoveredCheckouts`. The engine's records remain authoritative for desired and adopted state. The Aggregator follows both, applies durable-over-observed precedence where a checkout is present in both, and emits named-query result sets and deltas for surfaces.
 
 ## Conventions
 

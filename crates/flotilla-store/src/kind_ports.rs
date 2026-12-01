@@ -14,6 +14,12 @@ use crate::StoreQuery;
 /// Has a watch read every change committed so far; resolves once it has, or once the watch ends.
 pub type CatchUp = std::sync::Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
+/// An engine port serving one or more kinds: the port of each, for the daemon's generic read
+/// surface.
+pub trait ServesKinds: Send + Sync {
+    fn kind_ports(self: std::sync::Arc<Self>) -> Vec<flotilla_resources::engine_records::KindPort>;
+}
+
 /// One kind's records read and written by name.
 #[async_trait::async_trait]
 pub trait KindKeyed<R: Resource>: Send + Sync {
