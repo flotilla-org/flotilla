@@ -263,14 +263,19 @@ pub(crate) fn read(
     Ok(TableRead { descriptor: table, rows, sequence })
 }
 
-pub(crate) fn observed(conn: &Connection, kind: &str, home: &str, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
+pub(crate) fn observed(
+    conn: &Connection,
+    kind: &str,
+    home: Option<&str>,
+    name: Option<&str>,
+) -> Result<Vec<(String, String, u64)>, StoreError> {
     let mut statement = conn.prepare(
         "SELECT v.\"from\",v.\"to\",count(*) FROM log_view v \
-         WHERE v.kind=? AND v.home=? AND v.cause='edge' AND (? IS NULL OR v.name=?) \
+         WHERE v.kind=? AND (? IS NULL OR v.home=?) AND v.cause='edge' AND (? IS NULL OR v.name=?) \
          GROUP BY v.\"from\",v.\"to\"",
     )?;
     let edges = statement
-        .query_map(rusqlite::params![kind, home, name, name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map(rusqlite::params![kind, home, home, name, name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
     Ok(edges)
 }

@@ -1434,6 +1434,46 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), address]));
 }
 
+/// The rows a watch with no namespace sends before it is synced, as JSON text.
+async fn watched_rows(router: &Router, table: &str) -> String {
+    let response = call(router, &format!("/tables/{table}/rows?watch"), false).await;
+    assert_eq!(response.status(), StatusCode::OK, "{table}");
+    let mut stream = response.into_body().into_data_stream();
+    let mut rows = String::new();
+    loop {
+        for message in decode(&stream.next().await.unwrap().unwrap(), false) {
+            match message {
+                Message::Rows { rows: sent, .. } => rows.push_str(&serde_json::to_string(&sent).unwrap()),
+                Message::Synced { .. } => return rows,
+                _ => {}
+            }
+        }
+    }
+}
+
+// Behaviour (#4521 acceptance): a rows read that names no namespace filters by none, so a
+// resource view served in a non-default namespace and an engine table both hold their seeded rows,
+// listed and watched; naming a namespace still filters the resource view.
+#[tokio::test(start_paused = true)]
+async fn a_rows_read_with_no_namespace_holds_every_table_s_rows() {
+    let (backend, store) = engine_backend();
+    seed(&backend, "alpha", "yes").await;
+    let terminals = TerminalsFixture::over_service(&store.service);
+    let session = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    let router = router(backend, &store);
+
+    let projects = described(&router, "projects").await;
+    assert!(projects.row_key(&[Wire::Text("alpha".into())]).is_some(), "a resource view lists its rows");
+    let launches = described(&router, "terminal_session").await;
+    assert!(launches.row_key(&[Wire::Text("home".into()), Wire::Text(session.clone())]).is_some(), "an engine table lists its rows");
+
+    assert!(watched_rows(&router, "projects").await.contains("alpha"));
+    assert!(watched_rows(&router, "terminal_session").await.contains(&session));
+
+    let elsewhere = messages(&router, "/tables/projects/rows?namespace=elsewhere", false).await;
+    assert!(!elsewhere.iter().any(|message| matches!(message, Message::Upsert { .. })), "a named namespace still filters");
+}
+
 /// Asserts that the card of `source`'s row keyed `key` is captioned `caption`: its first
 /// `caption` field holds that text.
 fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {

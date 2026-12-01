@@ -201,7 +201,8 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
 
 #[derive(Clone)]
 pub(crate) struct Query {
-    pub(crate) namespace: String,
+    /// The namespace a resource kind's table reads; absent, every namespace.
+    pub(crate) namespace: Option<String>,
     /// Every `scope` and `where`, conjoined and checked against the description.
     pub(crate) filter: Option<rigging_condition::Checked<rigging_condition::Condition>>,
     /// Every `scope`, conjoined: the rows a count's `total` counts.
@@ -228,7 +229,7 @@ pub(crate) struct Query {
 struct Cursor {
     version: u8,
     table: String,
-    namespace: String,
+    namespace: Option<String>,
     sort: Vec<(String, bool)>,
     filter: Option<String>,
     values: Vec<Value>,
@@ -320,7 +321,7 @@ impl Query {
         Ok(Self {
             sort_types,
             keys: table.key.iter().map(|column| column.name.clone()).collect(),
-            namespace: get("namespace").unwrap_or("default").into(),
+            namespace: get("namespace").map(Into::into),
             filter,
             scope,
             clauses,
@@ -613,12 +614,13 @@ impl Catalog {
     /// `namespace` for a kind not yet moved (`flotilla_store::subject_record_name`, whose lookup
     /// decides which addresses name a record). A record name ignores the address's parents, so an
     /// engine row is the subject's only when the address it carries is `address`.
-    pub(crate) async fn subject_row(&self, table: &Table, namespace: &str, address: &Address) -> Result<Option<Row>, String> {
+    pub(crate) async fn subject_row(&self, table: &Table, namespace: Option<&str>, address: &Address) -> Result<Option<Row>, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
+                let namespace = &reads.in_namespace(namespace);
                 let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(None) };
                 let query = StoreQuery::names([record.clone()], false);
                 let document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
@@ -884,7 +886,7 @@ impl TableSource {
             Self::Derived { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
         }
     }
-    pub(crate) async fn diagram(&self, observed: bool, namespace: String, record: Option<String>) -> Result<String, Failure> {
+    pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
         let Self::Decided { service, name, .. } = self else { return Err(bad("no_machine", "resource kind has no declared machine")) };
         let name = name.clone();
         let kind = decided::blocking(service, move |store| {
@@ -904,7 +906,7 @@ impl TableSource {
             return Ok(declared);
         }
         let edges = decided::blocking(service, move |store| {
-            store.observed_edges(&kind.1, &decided::home(&namespace, store.home()), record.as_deref())
+            store.observed_edges(&kind.1, namespace.map(|namespace| decided::home(&namespace, store.home())).as_deref(), record.as_deref())
         })
         .await?;
         let mut diagram = String::from("stateDiagram-v2\n");
@@ -948,7 +950,8 @@ impl TableSource {
                 let queryable = declared.map_or(&[][..], |entry| entry.queryable_fields);
                 // Every home's records this daemon holds, as the kind's own readers read them.
                 let filter = filter::pushdown(query.filter.as_ref(), &query.fields, queryable).with_replicas();
-                let mut document = reads.query(&query.namespace, name, &filter).await.map_err(source_failure)?;
+                let mut document =
+                    reads.query(&reads.in_namespace(query.namespace.as_deref()), name, &filter).await.map_err(source_failure)?;
                 one_per_name(&mut document);
                 Ok(Snapshot {
                     rows: resource_rows(&document, table, subject.as_ref())?.into_iter().filter(|row| query.keeps(row)).collect(),
@@ -1000,7 +1003,10 @@ impl TableSource {
     /// snapshot, so they are opened before it: a change committed during the read wakes a read.
     async fn watched(&self, table: &Table, query: &Query) -> Result<(Snapshot, BoxStream<'static, Result<(), String>>), Failure> {
         if let Self::Resource { reads, name, .. } = self {
-            let watch = reads.watch(&query.namespace, name, now_including_replicas()).await.map_err(source_failure)?;
+            let watch = reads
+                .watch(&reads.in_namespace(query.namespace.as_deref()), name, now_including_replicas())
+                .await
+                .map_err(source_failure)?;
             let snapshot = self.snapshot(table, query).await?;
             return Ok((snapshot, self.resource_events(query, watch.stream)));
         }
@@ -1013,7 +1019,8 @@ impl TableSource {
         opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
     ) -> BoxStream<'static, Result<(), String>> {
         let Self::Resource { reads, name, .. } = self else { unreachable!("a resource table's events") };
-        let (reads, name, namespace) = (reads.clone(), name.clone(), query.namespace.clone());
+        let (reads, name) = (reads.clone(), name.clone());
+        let namespace = reads.in_namespace(query.namespace.as_deref());
         let opener: Opener = Box::new(move || {
             let (reads, name, namespace) = (reads.clone(), name.clone(), namespace.clone());
             Box::pin(async move { reads.watch(&namespace, &name, now_including_replicas()).await })
