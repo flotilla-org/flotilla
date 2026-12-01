@@ -42,6 +42,6 @@ impl Subjects for StoredSubjects {
 
     async fn row(&self, namespace: &str, address: &Address) -> Result<Option<Row>, String> {
         let Some(table) = self.tables.get(&address.kind()) else { return Err(format!("no table serves `{}` subjects", address.kind())) };
-        self.catalog.subject_row(table, Some(namespace), address).await
+        self.catalog.subject_row(table, namespace, address).await
     }
 }

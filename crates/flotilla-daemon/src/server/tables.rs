@@ -614,13 +614,12 @@ impl Catalog {
     /// `namespace` for a kind not yet moved (`flotilla_store::subject_record_name`, whose lookup
     /// decides which addresses name a record). A record name ignores the address's parents, so an
     /// engine row is the subject's only when the address it carries is `address`.
-    pub(crate) async fn subject_row(&self, table: &Table, namespace: Option<&str>, address: &Address) -> Result<Option<Row>, String> {
+    pub(crate) async fn subject_row(&self, table: &Table, namespace: &str, address: &Address) -> Result<Option<Row>, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
-                let namespace = &reads.in_namespace(namespace);
                 let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(None) };
                 let query = StoreQuery::names([record.clone()], false);
                 let document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;

@@ -1471,7 +1471,11 @@ async fn a_rows_read_with_no_namespace_holds_every_table_s_rows() {
     assert!(watched_rows(&router, "terminal_session").await.contains(&session));
 
     let elsewhere = messages(&router, "/tables/projects/rows?namespace=elsewhere", false).await;
-    assert!(!elsewhere.iter().any(|message| matches!(message, Message::Upsert { .. })), "a named namespace still filters");
+    let sent = elsewhere.iter().filter_map(|message| match message {
+        Message::Rows { rows, .. } => Some(rows.len()),
+        _ => None,
+    });
+    assert_eq!(sent.sum::<usize>(), 0, "a named namespace still filters");
 }
 
 /// Asserts that the card of `source`'s row keyed `key` is captioned `caption`: its first
