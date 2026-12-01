@@ -1,7 +1,10 @@
 //! The Claude Code connector: a session in its TUI (the default), or a conversation through the
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
-use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionShape, ShapeId, TUI_SHAPE};
+use flotilla_agent_connector::{
+    Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, SessionLog, SessionLogs, SessionShape, ShapeId,
+    ThreadId, TUI_SHAPE,
+};
 
 pub const HARNESS: &str = "claude-code";
 pub const SDK_SHAPE: &str = "sdk";
@@ -28,16 +31,57 @@ impl Launcher for ClaudeCode {
         if shape.as_str() != SDK_SHAPE {
             return Err(format!("{HARNESS} launches only its {SDK_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
         }
-        let mut args =
-            vec!["--new".to_owned(), "--session-id".to_owned(), request.session.clone(), "--cwd".to_owned(), request.cwd.clone()];
-        if let Some(model) = &request.model {
-            args.extend(["--model".to_owned(), model.clone()]);
+        let args = vec!["--new".to_owned(), "--session-id".to_owned(), request.session.clone()];
+        Ok(feeder(args, request, &request.session))
+    }
+}
+
+fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> LaunchPlan {
+    args.extend(["--cwd".to_owned(), request.cwd.clone()]);
+    if let Some(model) = &request.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    if request.autonomous {
+        args.extend(["--permission-mode".to_owned(), "bypassPermissions".to_owned()]);
+    }
+    args.extend(request.args.iter().cloned());
+    LaunchPlan { program: SDK_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(thread.to_owned()) }
+}
+
+impl SessionLogs for ClaudeCode {
+    fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
+        match version {
+            "2.1.287" => Some(&V2_1_287),
+            _ => None,
         }
-        if request.autonomous {
-            args.extend(["--permission-mode".to_owned(), "bypassPermissions".to_owned()]);
+    }
+}
+
+/// Claude Code 2.1.287, recorded in `tests/fixtures/claude-code-2.1.287.json`. A thread is a
+/// session, its transcript under the project directory named from the session's working
+/// directory, which a long path shortens with a digest, so the directory is matched, not derived.
+/// A resume finds the transcript by session id alone. A sub-agent's `.meta.json` beside its
+/// transcript is one JSON document with no closing newline, which a stream cut at line ends never
+/// carries, so it is not part of the log.
+struct V2_1_287;
+
+impl SessionLog for V2_1_287 {
+    fn files(&self) -> &'static [LogFilePattern] {
+        &[
+            LogFilePattern { role: LogRole::Transcript, pattern: "projects/*/{thread}.jsonl" },
+            LogFilePattern { role: LogRole::Sidecar, pattern: "projects/*/{thread}/subagents/*.jsonl" },
+        ]
+    }
+
+    fn traits(&self) -> FormatTraits {
+        FormatTraits { resume_appends: true, fork: Fork::Copies, compaction_appends: true, replacements: Vec::new() }
+    }
+
+    fn resume(&self, shape: &ShapeId, thread: &ThreadId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
+        if shape.as_str() != SDK_SHAPE {
+            return Err(format!("{HARNESS} resumes only its {SDK_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
         }
-        args.extend(request.args.iter().cloned());
-        Ok(LaunchPlan { program: SDK_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(request.session.clone()) })
+        Ok(feeder(vec!["--session".to_owned(), thread.to_string()], request, thread.as_str()))
     }
 }
 
@@ -71,5 +115,20 @@ mod tests {
             ]
         );
         assert!(ClaudeCode.launch(&ShapeId::new(TUI_SHAPE), &request).is_err());
+    }
+
+    #[test]
+    fn the_sdk_feeder_resumes_a_session_by_its_id() {
+        let log = ClaudeCode.session_log("2.1.287").expect("declared");
+        let thread = ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id");
+        let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
+        let plan = log.resume(&ShapeId::new(SDK_SHAPE), &thread, &request).expect("sdk resumes");
+        assert_eq!(plan.program, SDK_FEEDER);
+        assert_eq!(
+            plan.args,
+            ["--session", "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10", "--cwd", "/workspace", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(plan.thread.as_deref(), Some(thread.as_str()));
+        assert!(log.resume(&ShapeId::new(TUI_SHAPE), &thread, &request).is_err());
     }
 }

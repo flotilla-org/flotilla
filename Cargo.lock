@@ -2277,6 +2277,8 @@ dependencies = [
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-session-log-testkit",
+ "serde_json",
 ]
 
 [[package]]
@@ -2287,6 +2289,8 @@ dependencies = [
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-session-log-testkit",
+ "serde_json",
 ]
 
 [[package]]
@@ -3938,6 +3942,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tracing",
+]
+
+[[package]]
+name = "flotilla-session-log-testkit"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

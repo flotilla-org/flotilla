@@ -1,4 +1,4 @@
-# The Codex connector (#3546): so far its segments, its shapes and how each launches.
+# The Codex connector (#3546): so far its segments, its shapes, how each launches, and its session log.
 [package]
 name = "flotilla-connector-codex"
 version = "0.1.0"
@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
@@ -16,3 +17,7 @@ workspace = true
 flotilla-build-features = { path = "../flotilla-build-features" }
 flotilla-build-features-base = { path = "../flotilla-build-features-base" }
 flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+
+[dev-dependencies]
+flotilla-session-log-testkit = { path = "../flotilla-session-log-testkit" }
+serde_json = { workspace = true }

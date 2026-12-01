@@ -1,0 +1,224 @@
+//! The session-log aspect: which files under a harness home hold a thread's log, how the harness
+//! changes them, which of them a resume needs, and the command that resumes a thread.
+//!
+//! A log is shipped as one stream per thread, keyed by the harness and the thread's id alone, so a
+//! later session resuming the thread keeps appending to the same stream.
+
+use std::{collections::BTreeSet, fmt};
+
+use crate::connector::{LaunchPlan, LaunchRequest, ShapeId};
+
+/// A harness's own id for a conversation thread. It becomes a segment of a store key and a
+/// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ThreadId(String);
+
+impl ThreadId {
+    pub fn new(id: impl Into<String>) -> Result<Self, String> {
+        let id = id.into();
+        if !is_segment(&id) {
+            return Err(format!("`{id}` is not a thread id: it needs ASCII letters, digits and `-`, not starting with `-`"));
+        }
+        Ok(Self(id))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ThreadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn is_segment_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-'
+}
+
+fn is_segment(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('-') && s.chars().all(is_segment_char)
+}
+
+/// Where one thread's log stream lives in object storage:
+/// `sessions/<harness>/<thread>/<generation>/<seq>`. Generation and sequence are zero-padded to
+/// the width of a `u64`, so a listing returns a stream's chunks in order.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamKey {
+    harness: String,
+    thread: ThreadId,
+}
+
+const PADDED: usize = 20;
+
+impl StreamKey {
+    pub fn new(harness: &str, thread: ThreadId) -> Result<Self, String> {
+        if !is_segment(harness) {
+            return Err(format!("`{harness}` is not a harness name for a stream key"));
+        }
+        Ok(Self { harness: harness.to_owned(), thread })
+    }
+
+    pub fn harness(&self) -> &str {
+        &self.harness
+    }
+
+    pub fn thread(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    /// Every key of this stream starts with this.
+    pub fn prefix(&self) -> String {
+        format!("sessions/{}/{}/", self.harness, self.thread)
+    }
+
+    pub fn chunk(&self, generation: u64, seq: u64) -> String {
+        format!("{}{generation:0PADDED$}/{seq:0PADDED$}", self.prefix())
+    }
+
+    /// The generation and sequence of one of this stream's chunk keys.
+    pub fn parse_chunk(&self, key: &str) -> Option<(u64, u64)> {
+        let (generation, seq) = key.strip_prefix(&self.prefix())?.split_once('/')?;
+        Some((padded(generation)?, padded(seq)?))
+    }
+}
+
+fn padded(s: &str) -> Option<u64> {
+    (s.len() == PADDED && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+}
+
+/// What a file is to its thread's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogRole {
+    /// The thread's own history. Its bytes are the thread's stream.
+    Transcript,
+    /// A file kept beside the transcript, such as a sub-agent's transcript.
+    Sidecar,
+}
+
+/// One kind of file in threads' logs: a path under the harness home whose `/`-separated
+/// segments may use `*` for any run of characters within the segment, `?` for one character,
+/// and `{thread}`, exactly once, for the thread's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogFilePattern {
+    pub role: LogRole,
+    pub pattern: &'static str,
+}
+
+impl LogFilePattern {
+    /// The thread a path belongs to, where it matches this pattern.
+    pub fn thread(&self, path: &str) -> Option<ThreadId> {
+        let patterns: Vec<&str> = self.pattern.split('/').collect();
+        let segments: Vec<&str> = path.split('/').collect();
+        if patterns.len() != segments.len() {
+            return None;
+        }
+        let mut thread = None;
+        for (pattern, segment) in patterns.iter().zip(&segments) {
+            let pattern: Vec<char> = pattern.chars().collect();
+            let segment: Vec<char> = segment.chars().collect();
+            match glob(&pattern, &segment)? {
+                Some(found) if thread.as_ref().is_some_and(|thread| thread != &found) => return None,
+                Some(found) => thread = Some(found),
+                None => {}
+            }
+        }
+        ThreadId::new(thread?).ok()
+    }
+}
+
+const THREAD: &str = "{thread}";
+
+/// Matches one segment, returning what `{thread}` captured, if the segment has one: the longest
+/// run of thread-id characters that lets the rest of the segment match.
+fn glob(pattern: &[char], segment: &[char]) -> Option<Option<String>> {
+    let thread: Vec<char> = THREAD.chars().collect();
+    match pattern.first() {
+        None => segment.is_empty().then_some(None),
+        Some('*') => (0..=segment.len()).find_map(|skip| glob(&pattern[1..], &segment[skip..])),
+        Some('?') => glob(&pattern[1..], segment.get(1..)?),
+        Some(_) if pattern.starts_with(&thread) => {
+            let run = segment.iter().take_while(|c| is_segment_char(**c)).count();
+            (1..=run).rev().find_map(|take| {
+                let rest = glob(&pattern[thread.len()..], &segment[take..])?;
+                rest.is_none().then(|| Some(segment[..take].iter().collect()))
+            })
+        }
+        Some(c) => (segment.first() == Some(c)).then(|| glob(&pattern[1..], &segment[1..])).flatten(),
+    }
+}
+
+/// How a harness writes its logs, as recorded against the real harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatTraits {
+    /// Resuming a thread appends to its transcript.
+    pub resume_appends: bool,
+    pub fork: Fork,
+    /// Compaction appends its summary to the transcript and keeps the bytes before it.
+    pub compaction_appends: bool,
+    /// The ways the harness stops appending to a transcript and writes another for the same
+    /// thread. Each starts a new generation of the thread's stream.
+    pub replacements: Vec<Replacement>,
+}
+
+/// What a fork writes. Either way the fork is a new thread with a transcript of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fork {
+    /// The fork's transcript repeats the parent's history.
+    Copies,
+    /// The fork's transcript names the parent's for its earlier history, so restoring the fork
+    /// needs the parent's transcript too.
+    References,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replacement {
+    /// A new transcript under a new name, naming the old one for the history it keeps. The old
+    /// one is left as it was.
+    NewFile,
+}
+
+/// A harness home as the restore set reads it: the paths of its files, relative to the home and
+/// `/`-separated, and a file's first line without its newline.
+pub trait HomeFiles {
+    fn paths(&self) -> Vec<String>;
+    fn first_line(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+/// One harness version's session log.
+pub trait SessionLog: Send + Sync {
+    fn files(&self) -> &'static [LogFilePattern];
+    fn traits(&self) -> FormatTraits;
+    /// The files a resume of `thread` needs back under the harness home, by their names there.
+    fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
+        log_set(self.files(), thread, &home.paths())
+            .into_iter()
+            .filter(|(_, role)| *role == LogRole::Transcript)
+            .map(|(path, _)| path)
+            .collect()
+    }
+    /// How to start `shape` again on `thread`, its log restored.
+    fn resume(&self, shape: &ShapeId, thread: &ThreadId, request: &LaunchRequest) -> Result<LaunchPlan, String>;
+}
+
+/// The thread a file under the harness home belongs to and its role there, read from its path
+/// alone, so a stream is keyed as soon as its file appears.
+pub fn identify(files: &[LogFilePattern], path: &str) -> Option<(ThreadId, LogRole)> {
+    files.iter().find_map(|file| Some((file.thread(path)?, file.role)))
+}
+
+/// The files of `thread`'s log among `paths`.
+pub fn log_set(files: &[LogFilePattern], thread: &ThreadId, paths: &[String]) -> Vec<(String, LogRole)> {
+    paths
+        .iter()
+        .filter_map(|path| identify(files, path).filter(|(owner, _)| owner == thread).map(|(_, role)| (path.clone(), role)))
+        .collect()
+}
+
+/// A connector's session logs, declared per harness version.
+pub trait SessionLogs: Send + Sync {
+    /// The log of a harness version recorded against the real harness. Another version has
+    /// none: its files are not assumed to keep a recorded shape.
+    fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog>;
+}
