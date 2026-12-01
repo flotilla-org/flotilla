@@ -344,7 +344,9 @@ async fn undeclared_driverless_ensure_has_one_acting_home() {
 // ADR 0064: arbitrary repeated host passes preserve one acting home, both
 // after declaration and while undeclared, for successful and refused admissions.
 // Each case draws one variant; the pinned tests above run every variant.
-#[hegel::test]
+// Hegel charges each case's store scenario to generation time, and CPU scheduling is not a
+// generation-cost oracle; keep the other health checks.
+#[hegel::test(suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn generated_driverless_ensure_has_one_acting_home(tc: hegel::TestCase) {
     use hegel::generators as gs;
     let declared = tc.draw(gs::booleans());
