@@ -27,11 +27,9 @@ use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
     environment_records::EnvironmentRecord,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads, RecordSet},
+    ownership::{OwnerRule, Ownership},
     Checkout, ClonePhase, CloneStatus, Environment, EnvironmentPhase, EnvironmentStatus, ImageBuild, Resource,
 };
-
-/// What the generic verbs say of a write.
-const WRITTEN_BY: &str = "the provisioning reconcilers write it for a convoy's vessels; see them with `flotilla convoy explain`";
 
 /// What the generic verbs say of any image build verb.
 const IMAGE_BUILDS_HELD_AS: &str = "the engine holds image builds as demands and launches, not resources; \
@@ -244,20 +242,13 @@ trait LifecycleKind: Resource<Spec: PartialEq, Status: PartialEq> + Sized {
         Ok(None)
     }
 
-    /// Why a write of `name` is refused.
-    fn written(name: &str) -> String {
-        format!("{} {name} is not written through the resource commands; {WRITTEN_BY}", Self::API_PATHS.kind)
-    }
-
-    /// Why a status write of `name` is refused.
-    fn status_written(name: &str) -> String {
-        format!("{} {name}'s status is the engine's lifecycle reading; {WRITTEN_BY}", Self::API_PATHS.kind)
-    }
-
-    /// Why a delete of `name` is refused.
-    fn deleted(name: &str) -> String {
-        format!("{} {name} is released with its vessels, not deleted; {WRITTEN_BY}", Self::API_PATHS.kind)
-    }
+    /// Who writes its records: never the resource commands.
+    const OWNERSHIP: Ownership = Ownership::written_by(
+        Self::API_PATHS.kind,
+        OwnerRule::Home,
+        "the provisioning reconcilers",
+        "they write it for a convoy's vessels and release it with them; see them with `flotilla convoy explain`",
+    );
 }
 
 #[async_trait::async_trait]
@@ -379,17 +370,7 @@ impl LifecycleKind for ImageBuild {
         Err(format!("{} is not read through the resource commands; {IMAGE_BUILDS_HELD_AS}", Self::API_PATHS.kind))
     }
 
-    fn written(name: &str) -> String {
-        format!("{} {name} is not written through the resource commands; {IMAGE_BUILDS_HELD_AS}", Self::API_PATHS.kind)
-    }
-
-    fn status_written(name: &str) -> String {
-        format!("{} {name}'s status is not written through the resource commands; {IMAGE_BUILDS_HELD_AS}", Self::API_PATHS.kind)
-    }
-
-    fn deleted(name: &str) -> String {
-        format!("{} {name} is not deleted through the resource commands; {IMAGE_BUILDS_HELD_AS}", Self::API_PATHS.kind)
-    }
+    const OWNERSHIP: Ownership = Ownership::written_by(Self::API_PATHS.kind, OwnerRule::Home, "the engine", IMAGE_BUILDS_HELD_AS);
 }
 
 /// Each clone's newest launch at each home.
@@ -517,8 +498,8 @@ impl<R: LifecycleKind> KindRecords<R> for LifecycleViews {
         R::SET.is_some()
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        R::OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -575,7 +556,7 @@ impl<R: LifecycleKind> KindRecords<R> for LifecycleViews {
         _annotations: &BTreeMap<String, String>,
         _spec: &R::Spec,
     ) -> Result<Record<R>, WriteError> {
-        Err(R::written(name).into())
+        Err(R::OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(
@@ -584,11 +565,11 @@ impl<R: LifecycleKind> KindRecords<R> for LifecycleViews {
         _version: u64,
         _status: &R::Status,
     ) -> Result<Record<R>, flotilla_resources::engine_records::WriteError> {
-        Err(R::status_written(name).into())
+        Err(R::OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(R::deleted(name))
+        Err(R::OWNERSHIP.refusal(name, &[]))
     }
 
     /// A tick at each clone, environment or checkout change at any home.

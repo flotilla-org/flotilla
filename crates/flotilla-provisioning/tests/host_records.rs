@@ -201,13 +201,13 @@ async fn a_host_is_written_only_at_its_home() {
     let hosts = reads.keyed::<Host>();
     let meta = |name: &str| InputMeta { name: name.into(), ..Default::default() };
     let error = hosts.create(NS, &meta("feta"), HostSpec::default()).await.expect_err("feta's own daemon is its home");
-    assert!(error.to_string().contains("homed at its own daemon"), "{error}");
+    assert!(error.to_string().contains("Host feta is written only at its home `feta`"), "{error}");
     let owned = HostSpec {
         connection: HostConnection::SshHost { owning_daemon: "feta".into(), destination: "crew@b2".into() },
         ..HostSpec::default()
     };
     let error = hosts.create(NS, &meta("b2"), owned).await.expect_err("feta owns b2");
-    assert!(error.to_string().contains("owning daemon `feta`"), "{error}");
+    assert!(error.to_string().contains("Host b2 is written only at its home `feta`"), "{error}");
     assert!(hosts.set_status(NS, "feta", "0", &HostStatus::default()).await.is_err());
 
     let kiwi = hosts.create(NS, &meta("kiwi"), HostSpec { max_vessels: Some(2), ..HostSpec::default() }).await.expect("kiwi's own");

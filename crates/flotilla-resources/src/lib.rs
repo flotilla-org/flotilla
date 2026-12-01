@@ -90,6 +90,7 @@ pub mod manifest_roots;
 pub mod message;
 mod message_inbox;
 pub mod observation_records;
+pub mod ownership;
 #[doc(hidden)]
 pub mod placement;
 mod platform;

@@ -902,9 +902,9 @@ pub struct ComposedEngine {
     pub observation_failures: Arc<dyn flotilla_resources::engine_records::ObservationFailures>,
     /// The change requests the forge observers found on their repositories' own branches (#3108).
     pub change_request_branches: Arc<dyn flotilla_resources::engine_records::ChangeRequestBranches>,
-    /// Which sources this daemon observes, which the observation records consult before a write:
-    /// the daemon installs its judgement once composed.
-    pub source_observers: Arc<flotilla_resources::engine_records::LateSourceObservers>,
+    /// The owners of records, which the observation records consult before a write: the daemon
+    /// installs its resolver once composed.
+    pub owners: Arc<flotilla_resources::ownership::LateOwners>,
     pub accounts: Arc<dyn flotilla_resources::account_access::AccountRecords>,
     pub forges: Arc<dyn flotilla_resources::forge_records::ForgeRecords>,
     pub repositories: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
@@ -1655,7 +1655,7 @@ impl InProcessDaemon {
         daemon.install_message_path(
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>
         )?;
-        engine.source_observers.install(Arc::new(flotilla_observation::forge_observation::DaemonSourceObservers::new(
+        engine.owners.install(Arc::new(flotilla_observation::forge_observation::DaemonOwners::new(
             ownership,
             Arc::clone(&daemon.provisioning_namespace),
         )))?;

@@ -364,11 +364,11 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     fn reads(&self) -> bool {
         true
     }
-    /// Whether the resource commands write the kind's records here. A port that refuses every
-    /// spec and status write says no, so a write is refused for that reason, which no version
-    /// check is made before: a record that moved since its reader read it is no conflict there.
-    fn writes(&self) -> bool {
-        true
+    /// Who writes the kind's records, and where. A port the resource commands do not write
+    /// through refuses every spec and status write, with no version check made first: a record
+    /// that moved since its reader read it is no conflict there.
+    fn ownership(&self) -> crate::ownership::Ownership {
+        crate::ownership::Ownership::home(R::API_PATHS.kind)
     }
     /// This home: the writer of the records it holds.
     fn home(&self) -> String;
@@ -474,36 +474,6 @@ impl std::fmt::Debug for KindPort {
 pub trait ObservationFailures: Send + Sync + std::fmt::Debug {
     /// Marks this home's record `name` of `kind` as failing, unless it already is; absent is done.
     async fn failing(&self, kind: &str, name: &str) -> Result<(), String>;
-}
-
-/// Which forge sources this home observes: a source's observer is the single writer of its
-/// change requests' and issues' records (#3108), so a write from any other home is refused.
-#[async_trait::async_trait]
-pub trait SourceObservers: Send + Sync + std::fmt::Debug {
-    /// Whether this home observes `(service, scope)`, as the observers judge it; true when no
-    /// home is known to observe it.
-    async fn observes(&self, service: &str, scope: &str) -> Result<bool, String>;
-}
-
-/// [`SourceObservers`] installed once the daemon that judges them is composed, after the records
-/// that consult them are opened. Before then every write is refused: no home is known to observe.
-#[derive(Debug, Default)]
-pub struct LateSourceObservers(std::sync::OnceLock<std::sync::Arc<dyn SourceObservers>>);
-
-impl LateSourceObservers {
-    pub fn install(&self, observers: std::sync::Arc<dyn SourceObservers>) -> Result<(), String> {
-        self.0.set(observers).map_err(|_| "the source observers are already installed".to_owned())
-    }
-}
-
-#[async_trait::async_trait]
-impl SourceObservers for LateSourceObservers {
-    async fn observes(&self, service: &str, scope: &str) -> Result<bool, String> {
-        match self.0.get() {
-            Some(observers) => observers.observes(service, scope).await,
-            None => Err(format!("the observers of {service} {scope} are not known yet")),
-        }
-    }
 }
 
 /// A change request the forge observer found merging from a branch of its own repository

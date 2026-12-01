@@ -32,6 +32,7 @@ use flotilla_protocol::{
 use flotilla_resources::{
     engine_records::{CommitMark, KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
     host_records::{HostChange, HostFacts, HostRecords, HOST_CHANGES},
+    ownership::Ownership,
     CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
     AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
     HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
@@ -512,11 +513,9 @@ impl EngineHosts {
     fn homed_here(&self, name: &str, spec: &HostSpec) -> Result<(), String> {
         match &spec.connection {
             HostConnection::Daemon if name == self.own_host => Ok(()),
-            HostConnection::Daemon => Err(format!("{KIND} {name} is homed at its own daemon; apply it there")),
+            HostConnection::Daemon => Err(Ownership::home(KIND).refusal(name, &[name])),
             HostConnection::SshHost { owning_daemon, .. } if *owning_daemon == self.own_host => Ok(()),
-            HostConnection::SshHost { owning_daemon, .. } => {
-                Err(format!("{KIND} {name} is homed at its owning daemon `{owning_daemon}`; apply it there"))
-            }
+            HostConnection::SshHost { owning_daemon, .. } => Err(Ownership::home(KIND).refusal(name, &[owning_daemon])),
         }
     }
 

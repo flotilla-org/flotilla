@@ -307,14 +307,18 @@ async fn another_homes_values_are_confirmed_when_that_home_was_last_heard() {
     assert_eq!(alpha_records.list().await.expect("list").len(), 1);
 }
 
-/// Observes every source, or none.
+/// Every source is observed at one home.
 #[derive(Debug)]
-struct Observes(bool);
+struct ObservedAt(&'static str);
 
 #[async_trait::async_trait]
-impl flotilla_resources::engine_records::SourceObservers for Observes {
-    async fn observes(&self, _: &str, _: &str) -> Result<bool, String> {
-        Ok(self.0)
+impl flotilla_resources::ownership::Owners for ObservedAt {
+    async fn owner(
+        &self,
+        _: &flotilla_resources::ownership::Ownership,
+        _: flotilla_resources::ownership::Subject<'_>,
+    ) -> Result<Option<String>, String> {
+        Ok(Some(self.0.to_owned()))
     }
 }
 
@@ -331,7 +335,7 @@ async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_ob
     flotilla_provisioning::stored::forge_observation::register(&mut kinds).expect("register");
     let alpha = Arc::new(Service::open(&directory.path().join("alpha.sqlite"), "alpha", kinds).expect("store"));
     let alpha_records = Arc::new(
-        EngineObservations::open(Arc::clone(&alpha), clock.clone() as Arc<dyn Clock>).expect("open").observed_by(Arc::new(Observes(false))),
+        EngineObservations::open(Arc::clone(&alpha), clock.clone() as Arc<dyn Clock>).expect("open").owned_by(Arc::new(ObservedAt("beta"))),
     );
     let reads = surface(alpha_records.clone());
 
@@ -347,7 +351,7 @@ async fn a_home_that_does_not_observe_the_source_writes_nothing_and_reads_the_ob
     let cr_2 = record_name(&cr_spec(2, "alpha").address(&[]).expect("address")).expect("record name");
     let refused = change_requests.create(NS, &InputMeta::builder().name(cr_2).build(), cr_spec(2, "alpha")).await;
     let error = refused.expect_err("a home that does not observe the source writes no record of it").to_string();
-    assert!(error.contains("written only by the observer of github.com flotilla-org/flotilla"), "{error}");
+    assert!(error.contains("is written only by its forge source's observer at `beta`"), "{error}");
     let branch = flotilla_resources::engine_records::BranchChangeRequest {
         name: cr_1(),
         home: "alpha".into(),

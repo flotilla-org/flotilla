@@ -404,9 +404,9 @@ async fn another_homes_definition_reads_as_that_homes_and_is_written_only_there(
     assert!(matches!(&homed.provenance, ResourceProvenance::Replica { origin_root, .. } if *origin_root == beta_root));
 
     let refused = alpha_reads.apply(NS, document("second")).await.expect_err("not this home's to write");
-    assert!(refused.to_string().contains("WorkflowTemplate homed is homed at `beta`; write it there"), "{refused}");
+    assert!(refused.to_string().contains("WorkflowTemplate homed is written only at its home `beta`"), "{refused}");
     let refused = alpha_reads.delete(NS, "WorkflowTemplate", "homed").await.expect_err("not this home's to delete");
-    assert!(refused.to_string().contains("WorkflowTemplate homed is homed at `beta`; delete it there"), "{refused}");
+    assert!(refused.to_string().contains("WorkflowTemplate homed is written only at its home `beta`"), "{refused}");
     assert!(templates.local(NS).await.expect("local").iter().all(|template| template.metadata.name != "homed"), "no copy here");
 
     beta_reads.apply(NS, document("second")).await.expect("its home edits it");
