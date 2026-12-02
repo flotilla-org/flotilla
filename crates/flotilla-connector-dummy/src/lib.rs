@@ -32,7 +32,11 @@ impl Launcher for Dummy {
         if shape.as_str() != FEEDER_SHAPE {
             return Err(format!("{HARNESS} launches only its {FEEDER_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
         }
-        let args = vec!["--thread".to_owned(), request.session.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
+        let mut args = vec!["--thread".to_owned(), request.session.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
+        // As the other connectors do; the test feeder serves no model, so it refuses one at start.
+        if let Some(model) = &request.model {
+            args.extend(["--model".to_owned(), model.clone()]);
+        }
         Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(request.session.clone()) })
     }
 }

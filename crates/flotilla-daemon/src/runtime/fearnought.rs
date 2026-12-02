@@ -171,6 +171,16 @@ done"#;
         self.sh(script).await.map(drop)
     }
 
+    /// The end of its log, where its feeders' stderr goes: what a feeder that failed said last.
+    async fn log_tail(&self) -> String {
+        self.sh(r#"tail -n 20 "$1/log""#).await.unwrap_or_else(|error| format!("its log is unreadable: {error}"))
+    }
+
+    /// `failed`, with what the server's log ends with.
+    async fn failure(&self, failed: String) -> String {
+        format!("{failed}; its server's log ends:\n{}", self.log_tail().await.trim_end())
+    }
+
     /// Whether its recorded process still runs.
     async fn running(&self) -> bool {
         self.sh(r#"kill -0 "$(cat "$1/pid")" 2>/dev/null"#).await.is_ok()
@@ -366,7 +376,7 @@ impl FearnoughtServers {
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
         drop(held);
         if let FeederState::Exited { why } = &started.state {
-            return Err(format!("the feeder exited before it declared a thread: {why}"));
+            return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
         }
         let declared = started.threads.iter().map(|declared| declared.thread_id.as_str());
         let thread = match plan.thread {
@@ -469,7 +479,10 @@ impl FeederProvider for FearnoughtServers {
         };
         match feeders(&local).await {
             Ok(entries) => match entries.into_iter().find(|entry| entry.id.to_string() == feeder) {
-                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => exit_liveness(&why),
+                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match exit_liveness(&why) {
+                    FeederLiveness::Failed(failed) => FeederLiveness::Failed(place.failure(failed).await),
+                    ended => ended,
+                },
                 Some(_) => FeederLiveness::Running,
                 // A server started again knows none of its predecessor's feeders.
                 None => FeederLiveness::ServerGone,

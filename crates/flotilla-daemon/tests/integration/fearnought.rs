@@ -121,6 +121,32 @@ async fn a_freshly_started_feeder_takes_its_brief_as_its_first_run() {
     );
 }
 
+// A feeder that exits before it declares its thread fails its launch with its exit and what it
+// wrote last, which its Process and its convoy carry.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_that_exits_at_start_fails_with_its_exit_and_last_output() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    // The test feeder serves no model, so it refuses one and exits.
+    let started = start(&daemon, "dies", &kind, "coding=dummy:no-model:feeder").await;
+    let CommandValue::ConvoyStarted { name: convoy, .. } = started else { panic!("the convoy was refused: {started:?}") };
+    let said = |message: &str| message.contains("exit status: 2") && message.contains("test feeder: unknown argument --model");
+    daemon
+        .wait_row("the feeder's launch failed", "process", "", |row| text(row, "state") == "GaveUp" && said(text(row, "cause_detail")))
+        .await;
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()), name: convoy };
+    let mut explained = None;
+    for _ in 0..600 {
+        let CommandValue::ConvoyExplanation(explanation) = daemon.execute(explain.clone()).await else { panic!("an explanation") };
+        if explanation.message.as_deref().is_some_and(said) {
+            return;
+        }
+        explained = Some(explanation.message);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("the convoy failed with the feeder's exit and output: {explained:?}");
+}
+
 // A role in the terminal shape, on a host that could run feeders, runs as it does without them:
 // its vessel starts no Fearnought server and holds no Process, and Tender lists no server.
 #[tokio::test(start_paused = true)]
