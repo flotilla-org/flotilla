@@ -11,7 +11,7 @@ Pin on hover and floating cards, ⤡ back to the row on an expanded card, and
 × elsewhere. Its controls are section-header controls: the same glyphs,
 quiet style and minimum hit width. The card body is information only. There
 is no Float or Dock under source control: a card floats or docks under its
-source by dragging, and drags from its title line.
+source by dragging, and drags from its title line or its cap's background.
 Pinned-area and card header rows use the ordinary section-header text size
 and muted style. Descriptive tooltips use the main text font.
 Dragging past ten points releases the card from its hover anchor. Sidebar drops
@@ -136,10 +136,10 @@ locale/newline test and all 28 native sidebar ABI tests pass. The ten native
 diagnostic groups pass: shared UI, terminal selection, sidebar, scroll region,
 preview, terminal links, tooltip, panel, managed content and terminal glyphs.
 
-The hover-card diagnostic drives the real cap controls and the title drag
-handle through press/motion/release frames (it drove the Float control and
-grip before the cap replaced them). It covers detached mouse-out persistence,
-Escape press/release, outside-click focus return, neutral surfaces, child focus
+The hover-card diagnostic drives the real cap controls, the cap's background
+and the title drag handle through press/motion/release frames (it drove the
+Float control and grip before the cap replaced them). It covers detached
+mouse-out persistence, Escape press/release, outside-click focus return, neutral surfaces, child focus
 feedback, inline measured height, source removal, the pinned View's measured body
 and clipped hit geometry, duplicate-pin reveal, moving between areas, copied-layout
 deduplication, saved-layout serialization/reload, missing-subject display, explicit

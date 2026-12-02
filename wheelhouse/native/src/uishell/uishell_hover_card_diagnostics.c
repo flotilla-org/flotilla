@@ -1746,6 +1746,65 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         if(frame == 3) { CardCheck(drag_pin->cap_shown, "a pinned card's cap stays while the pointer is on its body"); }
       }
     }
+    // Its cap's background drags it too (#339), as a float's does; Escape
+    // cancels that drag and leaves it pinned for the drags below.
+    {
+      ui_kill_action();
+      Vec2F32 grab = {0}, origin = {0};
+      for(U64 frame = 0; frame < 5; frame++)
+      {
+        Vec2F32 pointer = frame == 0 ? v2f32(center_2f32(drag_pin->rect).x, drag_pin->rect.y1-4) : frame == 1 ? grab : add_2f32(grab, v2f32(40, 30));
+        UI_EventList events = {0};
+        if(frame == 1)
+        {
+          WM_Event raw = {.kind = WM_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = pointer};
+          if(!uishell_sidebar_card_wm_event(ws, &raw))
+          {
+            UI_Event event = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = pointer};
+            ui_event_list_push(test->arena, &events, &event);
+          }
+        }
+        if(frame == 4)
+        {
+          WM_Event esc = {.kind = WM_EventKind_Press, .key = WM_Key_Esc};
+          CardCheck(uishell_sidebar_card_wm_event(ws, &esc), "Escape cancels a pinned card's cap drag");
+          esc.kind = WM_EventKind_Release;
+          uishell_sidebar_card_wm_event(ws, &esc);
+        }
+        ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+        test->mouse = pointer;
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+        {
+          uishell_sidebar_cards_ui_at(ws, now_time_us(), 1, 1);
+          WheelhouseCore *drag_core = fixture.core; fixture.core = 0;
+          Temp panel_scratch = scratch_begin(0, 0);
+          UIShell_WorkspaceMount mount = uishell_workspace_mount_from_sidebar(panel_scratch.arena, window);
+          mount.arrangement = rd_arrangement_copy(panel_scratch.arena, drag_layout);
+          mount.panel_tree = rd_panel_tree_from_arrangement(panel_scratch.arena, mount.owner, mount.arrangement);
+          UIShell_RegsScope(.window = window->id)
+          { rd_panel_area_ui(panel_scratch, r2f32p(0, 0, 1000, 700), r2f32p(0, 0, 1000, 700), ws, &mount, 1, 0, 0, 0, 0); }
+          scratch_end(panel_scratch);
+          fixture.core = drag_core;
+        }
+        uishell_sidebar_drag_finish(ws);
+        ui_end_build();
+        // Its left end holds no controls.
+        if(frame == 0)
+        {
+          CardCheck(drag_pin->cap_shown && dim_2f32(drag_pin->cap.rect).y > 0, "a pinned card shows its cap before its cap is grabbed");
+          grab = v2f32(drag_pin->cap.rect.x0+8, center_2f32(drag_pin->cap.rect).y); origin = drag_pin->rect.p0;
+        }
+        if(frame == 2 || frame == 3)
+        {
+          CardCheck(drag_pin->moving && rd_drag_is_active() && length_2f32(sub_2f32(drag_pin->rect.p0, add_2f32(origin, v2f32(40, 30)))) < 1.f,
+                    "dragging a pinned card's cap moves the card");
+        }
+      }
+      CardCheck(drag_pin->open && !drag_pin->moving && !rd_drag_is_active() && drag_pin->placement == UIShell_CardPlacement_Pinned &&
+                uishell_sidebar_pin_find(window, uishell_sidebar_card_entity(entity)),
+                "a cancelled cap drag leaves the card pinned");
+      ui_kill_action();
+    }
     Vec2F32 pinned_drag_start = {0}, pinned_drag_size = {0};
     for(U64 frame = 0; frame < 5; frame++)
     {

@@ -815,8 +815,8 @@ uishell_sidebar_card_outline_end(UI_Box *outline, Rng2F32 rect, Vec2F32 origin, 
 // ×. Built at `origin` in its parent's space with the card's corner `radius`,
 // it overlays what's beyond the card, so nothing reflows. It slides out from
 // the card as `reveal` goes from 0 to 1, and takes the pointer only while
-// `live`. A floating card drags from its background. Returns the action
-// clicked.
+// `live`. Its background drags the card, whatever its placement (#339), as
+// the title line does. Returns the action clicked.
 internal F32
 uishell_sidebar_card_cap_height(void)
 {
@@ -927,7 +927,7 @@ uishell_sidebar_card_cap(UIShell_SidebarState *state, UIShell_HoverCard *card, U
   // Its background takes clicks, so they never reach what it covers.
   cap->flags |= UI_BoxFlag_MouseClickable;
   UI_Signal sig = ui_signal_from_box(cap);
-  if(card->placement == UIShell_CardPlacement_Float) { uishell_sidebar_card_drag_from(card, sig); }
+  uishell_sidebar_card_drag_from(card, sig);
   return action;
 }
 

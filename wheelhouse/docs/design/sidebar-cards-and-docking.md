@@ -85,8 +85,8 @@ they fall back to a footer), ⓘ for details until profiles absorb it, Pin on
 hover and floating cards, ⤡ back to the row on an expanded card, and × on the
 rest. Its controls are section-header controls: one glyph set and one minimum
 hit width. There is no Float control (dragging floats a card) and no Dock
-under source (see `drag-model.md`, decision 2). A floating card also drags
-from its cap's background, and a dragged card keeps its cap.
+under source (see `drag-model.md`, decision 2). Every card also drags from
+its cap's background (#339), and a dragged card keeps its cap.
 
 How the cap is revealed (hover the title, hover anywhere, a modifier, always)
 and which cards expand inline rather than overflow are candidate card
