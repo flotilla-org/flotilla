@@ -23,7 +23,10 @@ threads the feeder has declared with a `Hello`, each `{"threadId", "parent"}`
 thread declared again keeps its place. The reply to `POST` comes as the
 feeder starts, so it lists what is declared by then, which may be nothing;
 `GET` has the rest. This is how a caller learns a thread id only the harness
-knows.
+knows. With `"until": "declared"`, the reply waits for the feeder's first
+thread, or for its exit (its entry then says why), so a caller can give that
+thread a run as soon as the reply comes: a thread takes no run before its
+feeder declares it, and a feeder may load its harness for a while first.
 
 ## stdout
 

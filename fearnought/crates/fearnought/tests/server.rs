@@ -80,6 +80,29 @@ fn a_feeder_added_to_a_running_server_is_served() {
     served.until("/threads", "the second added feeder's thread", |v| v.as_array().is_some_and(|t| t.len() == 2));
 }
 
+// A feeder slow to start is listed starting with no thread; asked to wait,
+// the reply lists the thread it declared, which then takes a run at once.
+// One that exits first is listed exited.
+#[test]
+fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
+    let served = Served::start(&[], &[]);
+    let slow = |thread: &str| json!([test_feeder_path(), "--start-after", "300", "--thread", thread]);
+    let (status, added) = served.post("/feeders", json!({"argv": slow("early")}));
+    assert_eq!(status, 201, "{added}");
+    assert_eq!((added["state"].clone(), added["threads"].clone()), (json!("starting"), json!([])));
+    let (status, added) = served.post("/feeders", json!({"argv": slow("late"), "until": "declared"}));
+    assert_eq!(status, 201, "{added}");
+    assert_eq!((added["state"].clone(), added["threads"].clone()), (json!("running"), json!([{"threadId": "late"}])));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "late");
+    assert_eq!(prompt(&endpoint, "late", "hello"), PostStatus::Accepted);
+    watcher.until_event("its echo", is_text("echo: hello"));
+    let (status, exited) = served.post("/feeders", json!({"argv": ["sh", "-c", "exit 4"], "until": "declared"}));
+    assert_eq!(status, 201, "{exited}");
+    assert_eq!(exited["state"], "exited");
+    assert!(exited["why"].as_str().unwrap().contains('4'), "{exited}");
+}
+
 #[test]
 fn a_feeder_sees_the_env_it_was_added_with_and_another_does_not() {
     let served = Served::start(&[], &[]);

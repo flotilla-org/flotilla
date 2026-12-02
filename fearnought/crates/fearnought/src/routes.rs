@@ -265,6 +265,17 @@ struct AddFeeder {
     /// Added to the server's environment for this feeder only.
     #[serde(default)]
     env: HashMap<String, String>,
+    #[serde(default)]
+    until: Option<Until>,
+}
+
+/// What the reply to `POST /feeders` waits for.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Until {
+    /// The feeder's first thread, or its exit: a caller can then give that
+    /// thread a run.
+    Declared,
 }
 
 async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeeder>) -> Response {
@@ -277,7 +288,12 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
         _ => return refuse(StatusCode::BAD_REQUEST, "name the feeder by argv or command, one of them"),
     };
     match Feeder::spawn(&server, argv, asked.cwd, asked.env) {
-        Ok(feeder) => (StatusCode::CREATED, Json(feeder.entry())).into_response(),
+        Ok(feeder) => {
+            if let Some(Until::Declared) = asked.until {
+                feeder.until_declared().await;
+            }
+            (StatusCode::CREATED, Json(feeder.entry())).into_response()
+        }
         Err(error) => refuse(StatusCode::BAD_REQUEST, format!("the feeder didn't start: {error}")),
     }
 }

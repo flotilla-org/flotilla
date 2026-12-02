@@ -42,6 +42,8 @@ pub struct Feeder {
     state: Mutex<FeederState>,
     /// The threads it has declared, in the order it first did.
     threads: Mutex<Vec<DeclaredThread>>,
+    /// How many threads it has declared, for whoever waits on the first.
+    declared: watch::Sender<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +101,7 @@ impl Feeder {
             next_control: AtomicU64::new(1),
             state: Mutex::new(FeederState::Starting),
             threads: Mutex::default(),
+            declared: watch::channel(0).0,
         });
         server.add_feeder(feeder.clone());
         if let Some(mut stdin) = stdin {
@@ -254,6 +257,17 @@ impl Feeder {
         match threads.iter_mut().find(|t| t.thread_id == thread_id) {
             Some(thread) => thread.parent = parent.cloned().or(thread.parent.take()),
             None => threads.push(DeclaredThread { thread_id: thread_id.to_owned(), parent: parent.cloned() }),
+        }
+        self.declared.send_replace(threads.len());
+    }
+
+    /// Returns once the feeder has declared a thread, or has exited and its
+    /// threads are settled.
+    pub async fn until_declared(&self) {
+        let (mut declared, mut done) = (self.declared.subscribe(), self.done.subscribe());
+        select! {
+            _ = declared.wait_for(|count| *count > 0) => {}
+            _ = done.wait_for(|done| *done) => {}
         }
     }
 
