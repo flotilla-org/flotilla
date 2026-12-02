@@ -387,7 +387,10 @@ impl FearnoughtServers {
         if let FeederState::Exited { why } = &started.state {
             return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
         }
-        let brief = self.brief_feeder(record, &vessel, &role, &local, &started, plan.thread).await;
+        let brief = match thread(&started, plan.thread) {
+            Ok(thread) => self.brief_feeder(record, &vessel, &role, &local, &started, thread).await,
+            Err(failed) => Err(place.failure(failed).await),
+        };
         if let Err(error) = brief {
             // A feeder that failed its launch is not left running: its Process holds no identity
             // to release it by.
@@ -407,14 +410,8 @@ impl FearnoughtServers {
         role: &str,
         local: &Path,
         started: &FeederEntry,
-        planned: Option<String>,
+        thread: String,
     ) -> Result<(), String> {
-        let declared = started.threads.iter().map(|declared| declared.thread_id.as_str());
-        let thread = match planned {
-            Some(thread) if declared.clone().any(|declared| declared == thread) => thread,
-            Some(thread) => return Err(format!("the feeder declared {:?}, not its thread {thread}", declared.collect::<Vec<_>>())),
-            None => declared.clone().next().ok_or("the feeder declared no thread")?.to_owned(),
-        };
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread) = (session.clone(), record.harness.clone(), thread.clone());
@@ -576,6 +573,16 @@ impl FeederProvider for FearnoughtServers {
             Err(error) => return Err(error),
         }
         self.stop_if_idle(record).await
+    }
+}
+
+/// The thread a started feeder takes its brief on: the one planned for it, or else its first.
+fn thread(started: &FeederEntry, planned: Option<String>) -> Result<String, String> {
+    let declared = started.threads.iter().map(|declared| declared.thread_id.as_str());
+    match planned {
+        Some(thread) if declared.clone().any(|declared| declared == thread) => Ok(thread),
+        Some(thread) => Err(format!("the feeder declared {:?}, not its thread {thread}", declared.collect::<Vec<_>>())),
+        None => declared.clone().next().map(str::to_owned).ok_or_else(|| "the feeder declared no thread".to_owned()),
     }
 }
 
