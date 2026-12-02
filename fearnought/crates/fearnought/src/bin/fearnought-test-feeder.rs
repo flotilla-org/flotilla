@@ -2,7 +2,7 @@
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
-//!   [--title-env VAR] [--ignore-term]
+//!   [--title-env VAR] [--ignore-term] [--start-after MS]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open;
@@ -191,6 +191,7 @@ fn title(thread: &str, env: Option<&str>) -> String {
 
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
+    let mut start_after = 0;
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -200,6 +201,14 @@ fn main() {
             // Titles the threads with this variable's value, to show what the feeder inherited.
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
+            // Writes nothing for this long, as a feeder loading its harness's SDK.
+            "--start-after" => match args.next().and_then(|ms| ms.parse().ok()) {
+                Some(ms) => start_after = ms,
+                None => {
+                    eprintln!("test feeder: --start-after takes milliseconds");
+                    exit(2);
+                }
+            },
             _ => {
                 eprintln!("test feeder: unknown argument {arg}");
                 exit(2);
@@ -217,6 +226,7 @@ fn main() {
     if threads.is_empty() {
         threads.push("t1".to_owned());
     }
+    sleep(Duration::from_millis(start_after));
     if watch_only {
         // A root that would search, were the feeder taking controls.
         write(&json!({"type": "Hello", "contract": 2, "capabilities": {"input": false, "roots": [{"path": "/w", "search": true}]}}));
