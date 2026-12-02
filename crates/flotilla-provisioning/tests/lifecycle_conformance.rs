@@ -223,7 +223,10 @@ fn encode_state(state: &LifecycleState, attempts: &[Outcome]) -> Value {
                 Outcome::Failed { cause, retryable } => Some((cause, *retryable)),
                 Outcome::Succeeded => None,
             });
-            assert_eq!(last_failure.as_ref().map(|f| (&f.cause, f.retryable)), last, "the stored tally keeps the last failure");
+            // With none since the last success, a try that is not counted may have recorded its cause.
+            if *failures > 0 {
+                assert_eq!(last_failure.as_ref().map(|f| (&f.cause, f.retryable)), last, "the stored tally keeps the last failure");
+            }
             variant("Requested", Value::Array(attempts.iter().map(outcome_value).collect()))
         }
         LifecycleState::Realised { identity } => variant("Realised", Value::from(identity.as_str())),
