@@ -8,7 +8,7 @@
 //! changes only by listing, it asks the observer to poll once. It makes no
 //! vendor calls of its own.
 use super::*;
-use module::{ByteStream, Exec, ExportOperation, GuestFiles, Operations, ProvisionResult, Provisioned, SuspendResume};
+use module::{ByteStream, Exec, ExportOperation, GuestFiles, Mounts, Operations, ProvisionResult, Provisioned, SuspendResume};
 use std::time::Duration;
 use tokio::{sync::Notify, time::Instant};
 
@@ -231,6 +231,9 @@ impl Provider for Added {
         if ops.export.is_some() {
             ops.export = Some(self);
         }
+        if ops.mounts.is_some() {
+            ops.mounts = Some(self);
+        }
         ops
     }
     /// What the operations guarantee with drydockd's additions.
@@ -346,6 +349,20 @@ impl GuestFiles for Added {
         let port = self.inner.operations().files.ok_or_else(|| refused("file upload is not supported"))?;
         self.guard(id)?;
         port.put(id, file, bytes, c).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Mounts for Added {
+    async fn attach(&self, id: &str, mount: Mount, c: &Credentials) -> Result<bool> {
+        let port = self.inner.operations().mounts.ok_or_else(|| refused("attach is not supported"))?;
+        self.guard(id)?;
+        port.attach(id, mount, c).await
+    }
+    async fn detach(&self, id: &str, target: &str, c: &Credentials) -> Result<()> {
+        let port = self.inner.operations().mounts.ok_or_else(|| refused("detach is not supported"))?;
+        self.guard(id)?;
+        port.detach(id, target, c).await
     }
 }
 

@@ -61,6 +61,7 @@ fn sandbox(provider: &str, state: Observation, vendor: &str) -> Environment {
         egress_policy: None,
         timestamp: None,
         vendor: Some(VendorState { state: vendor.into(), reason: None, tags: Some([(OWNER_TAG.to_owned(), provider.to_owned())].into()) }),
+        mounts: None,
     }
 }
 #[async_trait::async_trait]
@@ -113,6 +114,7 @@ fn provision(daemon: &Arc<Daemon>) -> tokio::task::JoinHandle<Result<Provisioned
         size: Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(3 << 30) },
         egress: EgressRequest::Open,
         ssh_public_key: Some("ssh-ed25519 AAAA".into()),
+        mounts: vec![],
     };
     let daemon = daemon.clone();
     tokio::spawn(async move { ProviderApi::provision(&*daemon, "daytona", &request).await })

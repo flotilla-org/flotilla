@@ -229,9 +229,8 @@ export default namespaceModule();
 
 class Namespace implements Provider {
   capabilities: Types["Capabilities"] = {
-    material_modes: ["frozen"],
-    checkout_strategies: ["clone_in_vessel"],
     workspace_root: "/workspace",
+    storage: [],
     suspend_resume: true,
     // A label is the client's name for what it made: every provision creates.
     exclusive_label: false,

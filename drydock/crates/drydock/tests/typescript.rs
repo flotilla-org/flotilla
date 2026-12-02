@@ -102,6 +102,7 @@ settings = {{ seed_unlabelled = true }}
             size,
             egress: EgressRequest::Open,
             ssh_public_key: None,
+            mounts: vec![],
         },
         // Managed private UDS is filesystem-authorized; network authentication is
         // covered by main serving tests. Exec-based host fixtures wait for #85, and
@@ -119,6 +120,7 @@ settings = {{ seed_unlabelled = true }}
         echo_relay: false,
         reach_probe: None,
         egress_probe: None,
+        storage: vec![],
     };
     let report = conformance::run(&client, "a", &options).await;
     let _ = stop.send(());

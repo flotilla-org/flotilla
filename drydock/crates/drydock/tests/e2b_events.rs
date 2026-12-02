@@ -53,6 +53,7 @@ fn listed() -> Environment {
         egress_policy: None,
         timestamp: None,
         vendor: Some(VendorState { state: "running".into(), reason: None, tags: Some(tags) }),
+        mounts: None,
     }
 }
 

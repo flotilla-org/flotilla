@@ -326,6 +326,7 @@ impl Tensorlake {
             // Tensorlake's rows say when the sandbox was made, not when it got to its state.
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: reason(v.outcome, v.termination_reason), tags }),
+            mounts: None,
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -719,6 +720,7 @@ impl Provider for Tensorlake {
             egress_policy: None,
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: None, tags: self.tags(Some(&name)) }),
+            mounts: None,
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.
@@ -1003,6 +1005,7 @@ mod tests {
             size: Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(10 * GIB) },
             egress: EgressRequest::Open,
             ssh_public_key: None,
+            mounts: vec![],
         };
         let made = provider.provision(request.clone(), &credentials()).await.unwrap();
         let Provisioned::Created(made) = made else { panic!("{made:?}") };

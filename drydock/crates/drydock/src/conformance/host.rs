@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub(super) async fn fixture(client: &Client, provider: &str, id: &str, args: &[String]) -> Result<Value> {
     let mut command = vec!["drydock-fixture".into()];
     command.extend_from_slice(args);
-    let mut stream = client.exec(provider, id, &ExecRequest { command }).await.map_err(SafeError::category)?;
+    let mut stream = client.exec(provider, id, &ExecRequest { command, user: None }).await.map_err(SafeError::category)?;
     let mut bytes = vec![];
     tokio::time::timeout(Duration::from_secs(5), (&mut stream).take(65537).read_to_end(&mut bytes))
         .await
@@ -194,7 +194,7 @@ pub async fn error_contract(client: &Client, base: &Configuration, report: &mut 
 pub async fn stream_contract(client: &Client, provider: &str, id: &str, timeouts: &Timeouts) -> Result<()> {
     for exec in [false, true] {
         let mut stream = if exec {
-            client.exec(provider, id, &ExecRequest { command: vec!["cat".into()] }).await
+            client.exec(provider, id, &ExecRequest { command: vec!["cat".into()], user: None }).await
         } else {
             client.relay(provider, id).await
         }
@@ -220,8 +220,10 @@ pub async fn stream_contract(client: &Client, provider: &str, id: &str, timeouts
         .map_err(SafeError::category)?;
         result?;
     }
-    let mut stream =
-        client.exec(provider, id, &ExecRequest { command: vec!["echo".into(), "hello".into()] }).await.map_err(SafeError::category)?;
+    let mut stream = client
+        .exec(provider, id, &ExecRequest { command: vec!["echo".into(), "hello".into()], user: None })
+        .await
+        .map_err(SafeError::category)?;
     let mut bytes = vec![];
     tokio::time::timeout(Duration::from_secs(timeouts.probe_seconds), (&mut stream).take(100).read_to_end(&mut bytes))
         .await
@@ -496,6 +498,7 @@ pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &st
                     size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
                     egress: EgressRequest::default(),
                     ssh_public_key: None,
+                    mounts: vec![],
                 };
                 let row = client.provision(name, &request).await.map_err(SafeError::category)?;
                 let created = matches!(row, Provisioned::Created(_));

@@ -323,8 +323,6 @@ impl drydock_host::module::PushAccessOperation for PullingProvider {
 impl Provider for PullingProvider {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            material_modes: vec![MaterialMode::Frozen],
-            checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
             workspace_root: "/workspace".into(),
             suspend_resume: false,
             suspend_preserves_memory: None,
@@ -358,6 +356,8 @@ impl Provider for PullingProvider {
             reach_ways: vec![],
             semantics: Default::default(),
             carries: vec![],
+            remaps_users: None,
+            storage: vec![],
         }
     }
     fn ways_in(&self) -> Vec<WayIn> {

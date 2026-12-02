@@ -3,7 +3,7 @@
 //! that makes, and a user's exec and the agent's TCP token on top. A module
 //! supplies only [`Guest::run`].
 use super::{Vendor, shell_command};
-use crate::module::{ByteStream, Credentials, Result};
+use crate::module::{ByteStream, Credentials, Result, refused};
 use async_trait::async_trait;
 use drydock_protocol::*;
 use std::collections::BTreeMap;
@@ -77,8 +77,12 @@ pub trait Guest: Send + Sync {
     async fn run_argv(&self, id: &str, argv: &[String], env: BTreeMap<&str, String>, c: &Credentials) -> Result<GuestOutput> {
         self.run(id, &shell_command(argv), env, c).await
     }
-    /// A user's command, as the exec port runs it.
+    /// A user's command, as the exec port runs it: as root, so one asking
+    /// for another user is refused.
     async fn exec(&self, id: &str, request: ExecRequest, c: &Credentials) -> Result<ByteStream> {
+        if let Some(user) = request.user {
+            return Err(refused(format!("{} runs commands as root, not as {}", self.vendor(), String::from(user))));
+        }
         Ok(self.run_argv(id, &request.command, BTreeMap::new(), c).await?.success(self.vendor())?.into_stream())
     }
     /// The token the guest's agent serves its TCP listener with.

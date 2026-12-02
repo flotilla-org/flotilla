@@ -157,7 +157,8 @@ impl Harness {
             size: size.clone(),
         };
         let prepared = self.api.prepare(name, &request).await.unwrap();
-        let request = ProvisionRequest { label: label.into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None };
+        let request =
+            ProvisionRequest { label: label.into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None, mounts: vec![] };
         self.api.provision(name, &request).await.unwrap().into_inner()
     }
 }

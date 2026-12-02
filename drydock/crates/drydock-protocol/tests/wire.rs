@@ -346,3 +346,15 @@ fn guest_file_paths_and_modes() {
         assert!(file(path, mode).is_err(), "{path:?} {mode:o}");
     }
 }
+
+// A user is two decimal numbers around one colon; anything else, names
+// included, is refused at decoding and never reaches a module.
+#[test]
+fn users_are_uid_and_gid_in_numbers() {
+    let exec = |user: &str| serde_json::from_value::<ExecRequest>(json!({"command": ["id"], "user": user}));
+    assert_eq!(exec("1000:100").unwrap().user, Some(User { uid: 1000, gid: 100 }));
+    fixture::<ExecRequest>(json!({"command": ["id"], "user": "0:0"}));
+    for user in ["root", "1000", "1000:", ":100", "1000:100:1", "-1:0", "+1:0", " 1:0", "1:0 ", "4294967296:0", "1;rm:0"] {
+        assert!(exec(user).is_err(), "{user:?}");
+    }
+}

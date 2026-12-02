@@ -74,6 +74,8 @@ pub struct Provider {
     pub events: Option<EventsConfiguration>,
     /// The instance whose machine this one's endpoint is on.
     pub parent: Option<Parent>,
+    /// The machine whose filesystem this instance's `host_path` storage is.
+    pub storage_host: Option<String>,
 }
 /// A registry drydock can copy images into and providers can pull them from.
 #[derive(Clone, Deserialize)]
@@ -124,6 +126,7 @@ impl Provider {
             events: self.events.clone(),
             parent: self.parent.clone(),
             endpoint: None,
+            storage_host: self.storage_host.clone(),
         }
     }
 }

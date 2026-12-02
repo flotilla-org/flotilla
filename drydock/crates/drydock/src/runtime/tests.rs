@@ -372,6 +372,7 @@ mod operation_tests {
             egress_policy: None,
             timestamp: None,
             vendor: None,
+            mounts: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -422,6 +423,7 @@ mod operation_tests {
             egress_measured: true,
             egress_policy: Some("policy-a".into()),
             vendor: None,
+            mounts: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -806,7 +808,7 @@ mod semantics_layer {
             tools_digest: "tools".into(),
         };
         let prepared = api.prepare("a", &prepare).await.unwrap();
-        ProvisionRequest { label: "vessel".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None }
+        ProvisionRequest { label: "vessel".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None, mounts: vec![] }
     }
     fn environment(owner: &str, state: serde_json::Value) -> Environment {
         serde_json::from_value(serde_json::json!({
@@ -825,7 +827,7 @@ mod semantics_layer {
     async fn by_id(host: &Runtime) -> Vec<std::result::Result<(), crate::client::Error>> {
         let token = ResumeToken { token: Secret::new("e") };
         let file = GuestFile { path: "/f".into(), mode: 0o644 };
-        let exec = ExecRequest { command: vec!["true".into()] };
+        let exec = ExecRequest { command: vec!["true".into()], user: None };
         vec![
             ProviderApi::reach(host, "a", "e").await.map(drop),
             ProviderApi::relay(host, "a", "e").await.map(drop),
@@ -871,7 +873,7 @@ mod semantics_layer {
         let host = serve(&vendor, serde_json::json!({"semantics": {"settle": false}, "events": {"poll_seconds": 3600}})).await;
         let request = vessel(&host).await;
         ProviderApi::provision(&host, "a", &request).await.unwrap();
-        let exec = ExecRequest { command: vec!["true".into()] };
+        let exec = ExecRequest { command: vec!["true".into()], user: None };
         assert!(!refused(&ProviderApi::exec(&host, "a", "e", &exec).await.map(drop)));
         assert_eq!(calls(&vendor), ["exec"]);
     }

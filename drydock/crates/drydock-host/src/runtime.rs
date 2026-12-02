@@ -299,6 +299,7 @@ impl Runtime {
             egress_policy: None,
             timestamp: timestamp.map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.stop_reason, tags: v.labels }),
+            mounts: None,
         })
     }
     async fn image(&self, name: &str, c: &Credentials) -> Result<Option<Image>> {
@@ -740,7 +741,14 @@ mod tests {
                 tools_digest: "tools".into(),
             };
             let size = Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(4 * GIB) };
-            let request = ProvisionRequest { label: "crew-1".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None };
+            let request = ProvisionRequest {
+                label: "crew-1".into(),
+                prepared,
+                size,
+                egress: EgressRequest::Open,
+                ssh_public_key: None,
+                mounts: vec![],
+            };
             let Provisioned::Created(e) = runtime.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!((e.id.as_str(), e.label.as_deref(), &e.state), (ID, Some("crew-1"), &kit::starting()));
             assert_eq!(e.vendor.unwrap().state, "starting");
@@ -876,7 +884,7 @@ mod tests {
         let script =
             Arc::new(Script { answers: Mutex::new(vec![(200, r#"{"exitCode":0,"stdout":"","timedOut":false}"#)]), ..Script::default() });
         let runtime = configure(Ownership::OwnedAccount, json!({"exec_seconds": 60}), script.clone()).await.unwrap();
-        let request = ExecRequest { command: vec!["true".into()] };
+        let request = ExecRequest { command: vec!["true".into()], user: None };
         assert!(matches!(runtime.operations().exec.unwrap().exec(ID, request, &key()).await, Err(ProtocolError::Internal { .. })));
         assert_eq!(script.asked.lock().unwrap()[0].2["timeoutMs"], 60_000);
         assert_eq!(*script.deadlines.lock().unwrap(), [Some(Duration::from_secs(60) + EXEC_MARGIN)]);

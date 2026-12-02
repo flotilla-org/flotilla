@@ -56,6 +56,24 @@ pub fn resolve_route(requested: Option<ImageRouteKind>, declared: &[ImageRoute])
     }
 }
 
+/// A mount, refused unless the module's declared storage takes its kind at
+/// `at`, read-only too when it asks for that.
+pub fn check_mount(capabilities: &Capabilities, mount: &Mount, at: Attach) -> Result<()> {
+    let kind = mount.storage.kind();
+    let declared = capabilities.storage(kind).ok_or_else(|| refused(format!("{kind} storage: the provider mounts none")))?;
+    if !declared.attach.contains(&at) {
+        let when = match at {
+            Attach::Provision => "in a provision",
+            Attach::Running => "to a running environment",
+        };
+        return Err(refused(format!("{kind} storage: the provider cannot attach it {when}")));
+    }
+    if mount.read_only && !declared.read_only {
+        return Err(refused(format!("{kind} storage: the provider cannot mount it read-only")));
+    }
+    Ok(())
+}
+
 /// Modules always receive a declared platform and image route: the requested
 /// ones, or the first of each. Both the server and hosts resolve them.
 pub async fn prepare_for_platform(p: &dyn Provider, mut r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
@@ -188,6 +206,24 @@ pub struct Operations<'a> {
     pub push_access: Option<&'a dyn PushAccessOperation>,
     pub events: Option<&'a dyn VendorEvents>,
     pub streams: Option<&'a dyn Streams>,
+    /// Present exactly when some declared storage kind attaches while running.
+    pub mounts: Option<&'a dyn Mounts>,
+}
+/// Attaches storage to a running environment and detaches it. Detaching
+/// never deletes the storage.
+#[async_trait]
+pub trait Mounts: Send + Sync {
+    /// False when the same mount is already at its target; a different mount
+    /// there is a conflict.
+    async fn attach(&self, id: &str, mount: Mount, c: &Credentials) -> Result<bool>;
+    /// Not found, as [`Missing::Mount`], when nothing is mounted at `target`.
+    async fn detach(&self, id: &str, target: &str, c: &Credentials) -> Result<()>;
+}
+pub fn mount_conflict(target: &str) -> ProtocolError {
+    ProtocolError::Conflict { reason: format!("another mount is at {target}") }
+}
+pub fn nothing_mounted(target: &str) -> ProtocolError {
+    ProtocolError::NotFound { reason: format!("nothing is mounted at {target}"), missing: Some(Missing::Mount) }
 }
 /// Opens streams to endpoints on the provider's machine, for the instances it
 /// is the parent of. An endpoint of a form not in [`Capabilities::carries`],

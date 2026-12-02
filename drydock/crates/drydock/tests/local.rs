@@ -109,7 +109,8 @@ async fn a_failed_provision_names_what_it_left() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = start(dir.path()).await;
     let (prepared, size) = daemon.prepare("broken", &LaunchOptions::default()).await.unwrap();
-    let request = ProvisionRequest { label: "left".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None };
+    let request =
+        ProvisionRequest { label: "left".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None, mounts: vec![] };
     let failure = daemon.provision("broken", &request).await.unwrap_err();
     let Left::Made { provider, id } = failure.left else { panic!("{failure}") };
     assert_eq!(provider, "broken");

@@ -118,6 +118,7 @@ async fn binary_sigterm_drains_and_removes_socket() {
         size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
         egress: EgressRequest::Open,
         ssh_public_key: None,
+        mounts: vec![],
     };
     let environment = client.provision("a", &request).await.unwrap().into_inner();
     let mut stream = client.relay("a", &environment.id).await.unwrap();
@@ -218,6 +219,7 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
         ways_in: Some(vec![WayIn::Poll { interval_ms: 3_600_000 }]),
         endpoint: None,
         parent: None,
+        storage_host: None,
     };
     let provisions = Arc::new(AtomicUsize::new(0));
     let hello = serde_json::json!({
@@ -265,6 +267,7 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
         size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
         egress: EgressRequest::Open,
         ssh_public_key: None,
+        mounts: vec![],
     };
     let failure = host.client.provision("p", &request).await.unwrap_err();
     assert_eq!(failure.left, Left::Unknown);

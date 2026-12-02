@@ -34,6 +34,10 @@ pub struct Service {
     pub environment: BTreeMap<String, String>,
     #[serde(default)]
     pub output: ServiceOutput,
+    /// Who the service runs as, `uid:gid`; absent, as the agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^[0-9]+:[0-9]+$")]
+    pub user: Option<crate::User>,
 }
 /// Where a service's stdout and stderr go. Its stdin is always `/dev/null`.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]

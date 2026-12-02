@@ -264,7 +264,7 @@ async fn labelled_on(h: &Harness, provider: &str, label: &str, ssh_public_key: O
         size: size.clone(),
     };
     let prepared = h.api.prepare(provider, &request).await.unwrap();
-    ProvisionRequest { label: label.into(), prepared, size, egress: EgressRequest::Open, ssh_public_key }
+    ProvisionRequest { label: label.into(), prepared, size, egress: EgressRequest::Open, ssh_public_key, mounts: vec![] }
 }
 
 // A client that provisions under its own label and names no key gets one drydock

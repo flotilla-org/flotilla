@@ -151,8 +151,6 @@ pub fn check_socket(dir: &Path, setting: &str) -> Result<()> {
 /// the module, and nothing pulled.
 pub fn capabilities(platforms: Vec<Platform>, workspace_root: String) -> Capabilities {
     Capabilities {
-        material_modes: vec![MaterialMode::Frozen],
-        checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
         workspace_root,
         suspend_resume: true,
         suspend_preserves_memory: Some(false),
@@ -230,6 +228,7 @@ impl<M: Machine> Vessels<M> {
             egress_policy: None,
             timestamp: None,
             vendor: found.vendor,
+            mounts: None,
         }
     }
     /// Start the vessel's agent and return once it answers hello.

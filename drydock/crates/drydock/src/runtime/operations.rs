@@ -5,7 +5,7 @@ use crate::{
     client::{Error, ProvisionError},
 };
 use module::{
-    ByteStream,
+    ByteStream, check_mount,
     egress::{normal_cidr, normal_host},
     prepare_for_platform,
 };
@@ -44,6 +44,7 @@ impl Runtime {
             ways_in: Some(i.ways_in.clone()),
             endpoint: i.config.endpoint.clone(),
             parent: None,
+            storage_host: i.config.storage_host.clone(),
         }
     }
 }
@@ -104,6 +105,12 @@ impl ProviderApi for Runtime {
             return Err(refused("invalid size, label or prepared provider").into());
         }
         let instance = self.instance(p).await?;
+        for (n, mount) in r.mounts.iter().enumerate() {
+            check_mount(&instance.capabilities, mount, Attach::Provision)?;
+            if r.mounts[..n].iter().any(|m| m.target == mount.target) {
+                return Err(refused(format!("two mounts at {}", mount.target)).into());
+            }
+        }
         let r = ProvisionRequest { egress: normal(&r.egress), ..r.clone() };
         let _held = match &instance.labels {
             Some(labels) => Some(labels.hold(&r.label).await),
@@ -204,6 +211,32 @@ impl ProviderApi for Runtime {
                 self.credential.clone(),
                 |p, c| async move { operation_port(p.operations().exec)?.exec(&id, command, &c).await },
             )
+            .await?)
+    }
+    async fn attach(&self, p: &str, id: &str, mount: &Mount) -> ApiResult<Provisioned<Mount>> {
+        let instance = self.instance(p).await?;
+        check_mount(&instance.capabilities, mount, Attach::Running)?;
+        let (id, asked) = (id.to_owned(), mount.clone());
+        let attached = instance
+            .call(Gate::Mounts, self.credential.clone(), |p, c| async move {
+                operation_port(p.operations().mounts)?.attach(&id, asked, &c).await
+            })
+            .await?;
+        Ok(Provisioned::new(attached, mount.clone()))
+    }
+    async fn detach(&self, p: &str, id: &str, target: &str) -> ApiResult<()> {
+        let instance = self.instance(p).await?;
+        if !is_normal_path(target) {
+            return Err(refused(format!("a mount's target is an absolute, normal path, not {target:?}")).into());
+        }
+        if !instance.capabilities.attaches_running() {
+            return Err(refused(format!("{p} attaches and detaches storage only when it makes an environment")).into());
+        }
+        let (id, target) = (id.to_owned(), target.to_owned());
+        Ok(instance
+            .call(Gate::Mounts, self.credential.clone(), |p, c| async move {
+                operation_port(p.operations().mounts)?.detach(&id, &target, &c).await
+            })
             .await?)
     }
     async fn stream(&self, p: &str, endpoint: &Carried) -> ApiResult<ByteStream> {

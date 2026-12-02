@@ -343,6 +343,7 @@ impl DockerSandboxes {
                 reason: v.failure.and_then(|f| f.message.or(Some(f.code)).filter(|r| !r.is_empty())),
                 tags: core.labels,
             }),
+            mounts: None,
         }
     }
 }

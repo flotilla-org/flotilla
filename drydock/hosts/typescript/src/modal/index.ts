@@ -315,9 +315,8 @@ export default modalModule();
  * drydockd's, as the declared semantics leave them. */
 class Modal implements Provider {
   capabilities: Types["Capabilities"] = {
-    material_modes: ["frozen"],
-    checkout_strategies: ["clone_in_vessel"],
     workspace_root: "/workspace",
+    storage: [],
     suspend_resume: false,
     // Create and terminate answer once Modal accepted them, a terminate of an
     // ended or unknown sandbox gets Modal's own answer, and list and terminate

@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "16"
+    "version": "17"
   },
   "paths": {
     "/v1/config": {
@@ -1827,6 +1827,194 @@
         }
       }
     },
+    "/v1/providers/{provider}/environments/{id}/mounts": {
+      "put": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "attach",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Mount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The same mount is already at its target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mount"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Attached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "description": "A different mount is at the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolError"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "detach",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "The absolute guest path the mount is at.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Detached; the storage stays"
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/environments/{id}/reach": {
       "post": {
         "tags": [
@@ -2888,6 +3076,13 @@
   },
   "components": {
     "schemas": {
+      "Attach": {
+        "type": "string",
+        "enum": [
+          "provision",
+          "running"
+        ]
+      },
       "BootstrapRoute": {
         "type": "string",
         "description": "How a vessel's agent gets into it. On Upload a provider with the files and\nexec ports has drydockd put the agent in each vessel and start it, after\nprovision and resume: its module starts none, so a caller that bypasses\ndrydockd gets a vessel without one. One without those ports places and\nstarts its own.",
@@ -2905,8 +3100,6 @@
       "Capabilities": {
         "type": "object",
         "required": [
-          "material_modes",
-          "checkout_strategies",
           "workspace_root",
           "suspend_resume",
           "export",
@@ -2941,12 +3134,6 @@
             },
             "description": "The endpoints on its machine the provider opens streams to, for the\ninstances it is the parent of; nonempty exactly when it has the\n`streams` port."
           },
-          "checkout_strategies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CheckoutStrategy"
-            }
-          },
           "egress": {
             "$ref": "#/components/schemas/EgressCapability"
           },
@@ -2975,12 +3162,6 @@
             },
             "description": "How a vessel image reaches this provider, preferred first. A prepare\nrequest that names no route gets the first; one naming another is refused."
           },
-          "material_modes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MaterialMode"
-            }
-          },
           "platforms": {
             "type": "array",
             "items": {
@@ -2998,9 +3179,23 @@
             },
             "description": "The ways, beyond the guest's own egress, that a vessel can reach a\ndestination, preferred first. A client chooses among them per\ndestination; the guest's own egress (public destinations, under the\negress policy) stays described by `egress`."
           },
+          "remaps_users": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the engine maps the guest's users to others on its machine,\nas the engine states it; absent where it does not say."
+          },
           "semantics": {
             "$ref": "#/components/schemas/Semantics",
             "description": "What the module's operations guarantee by themselves."
+          },
+          "storage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageDeclaration"
+            },
+            "description": "The kinds of storage a request may mount, one entry each. Empty: the\nmodule mounts nothing."
           },
           "suspend_preserves_memory": {
             "type": [
@@ -3069,14 +3264,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "CheckoutStrategy": {
-        "type": "string",
-        "enum": [
-          "host_worktree",
-          "host_clone",
-          "clone_in_vessel"
-        ]
       },
       "Cidr": {
         "type": "string",
@@ -3450,6 +3637,16 @@
             ],
             "description": "Unlabelled resources are listable, inspectable and destroyable."
           },
+          "mounts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Mounted"
+            },
+            "description": "What the engine or vendor reports mounted; absent where the module\ncannot observe mounts."
+          },
           "platform": {
             "oneOf": [
               {
@@ -3813,6 +4010,14 @@
               }
             ],
             "minItems": 1
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the process runs as, `uid:gid`; absent, root in the vessel.",
+            "pattern": "^[0-9]+:[0-9]+$"
           }
         }
       },
@@ -4525,14 +4730,6 @@
         ],
         "description": "How a client is handed an end drydock makes on its machine: an exposure's,\nor an instance's endpoint carried by its parent. Drydock chooses it; only a\nUnix socket for now."
       },
-      "MaterialMode": {
-        "type": "string",
-        "enum": [
-          "frozen",
-          "pushed",
-          "shared"
-        ]
-      },
       "Missing": {
         "type": "string",
         "description": "What a `not_found` did not find.",
@@ -4541,6 +4738,60 @@
           "environment",
           "mount"
         ]
+      },
+      "Mount": {
+        "type": "object",
+        "description": "Storage at a guest path. The target identifies the mount within its environment.",
+        "required": [
+          "storage",
+          "target"
+        ],
+        "properties": {
+          "read_only": {
+            "type": "boolean"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/Storage"
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        }
+      },
+      "Mounted": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Mount"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "others": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "The other environments it is attached to."
+              },
+              "owner": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Owner",
+                    "description": "The storage's owner."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A mount as the engine or vendor reports it."
       },
       "Observation": {
         "oneOf": [
@@ -4826,6 +5077,25 @@
           },
           "guest": {
             "$ref": "#/components/schemas/Guest"
+          }
+        }
+      },
+      "Owner": {
+        "type": "object",
+        "required": [
+          "uid",
+          "gid"
+        ],
+        "properties": {
+          "gid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -5365,6 +5635,13 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "storage_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The machine whose filesystem this instance's `host_path` storage is,\nas the operator names it. drydock checks it against nothing."
           }
         },
         "additionalProperties": false
@@ -5424,6 +5701,13 @@
           "readiness": {
             "$ref": "#/components/schemas/Readiness"
           },
+          "storage_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The configured [`ProviderConfiguration::storage_host`]."
+          },
           "ways_in": {
             "type": [
               "array",
@@ -5462,6 +5746,13 @@
           "label": {
             "type": "string",
             "minLength": 1
+          },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "description": "Storage to mount, each already made, in the module's terms."
           },
           "prepared": {
             "$ref": "#/components/schemas/Prepared"
@@ -6025,6 +6316,14 @@
           },
           "program": {
             "type": "string"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the service runs as, `uid:gid`; absent, as the agent runs.",
+            "pattern": "^[0-9]+:[0-9]+$"
           }
         },
         "additionalProperties": false
@@ -6117,6 +6416,21 @@
           }
         ]
       },
+      "Sharing": {
+        "type": "object",
+        "required": [
+          "read_write",
+          "read_only"
+        ],
+        "properties": {
+          "read_only": {
+            "type": "boolean"
+          },
+          "read_write": {
+            "type": "boolean"
+          }
+        }
+      },
       "Size": {
         "type": "object",
         "required": [
@@ -6167,6 +6481,93 @@
           "suspended_by_request",
           "paused_by_provider",
           "guest_halted"
+        ]
+      },
+      "Storage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A path on the engine's or host's machine: the provider's `storage_host`.",
+            "required": [
+              "path",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "host_path"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "volume"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        ],
+        "description": "Storage that already exists, named in the engine's or vendor's terms."
+      },
+      "StorageDeclaration": {
+        "type": "object",
+        "description": "One kind of storage a module mounts, and how.",
+        "required": [
+          "kind",
+          "attach",
+          "read_only"
+        ],
+        "properties": {
+          "attach": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attach"
+            },
+            "description": "When it can be attached."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StorageKind"
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Whether a read-only mount is honoured."
+          },
+          "shared": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Sharing",
+                "description": "Whether several environments may mount it at once; absent where the\nengine or vendor does not document it."
+              }
+            ]
+          }
+        }
+      },
+      "StorageKind": {
+        "type": "string",
+        "enum": [
+          "host_path",
+          "volume"
         ]
       },
       "String": {

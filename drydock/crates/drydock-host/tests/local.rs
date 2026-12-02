@@ -84,6 +84,7 @@ async fn request(p: &dyn Provider, label: &str) -> ProvisionRequest {
         size: Size { cpus: 1., memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) },
         egress: EgressRequest::Open,
         ssh_public_key: None,
+        mounts: vec![],
     }
 }
 async fn provision(p: &dyn Provider, label: &str) -> Environment {
@@ -625,7 +626,14 @@ async fn local_passes_conformance() {
         .await
         .unwrap();
     let options = Options {
-        request: ProvisionRequest { label: "conformance".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None },
+        request: ProvisionRequest {
+            label: "conformance".into(),
+            prepared,
+            size,
+            egress: EgressRequest::Open,
+            ssh_public_key: None,
+            mounts: vec![],
+        },
         scenarios: conformance::Scenario::ALL
             .iter()
             .copied()
@@ -639,6 +647,7 @@ async fn local_passes_conformance() {
         echo_relay: false,
         reach_probe: None,
         egress_probe: None,
+        storage: vec![],
     };
     let report = conformance::run(&client, "a", &options).await;
     assert!(report.passed(), "{}", serde_json::to_string_pretty(&report).unwrap());

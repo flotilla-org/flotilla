@@ -11,10 +11,10 @@ use utoipa::ToSchema;
 pub mod openapi;
 pub mod service;
 pub mod validation;
-pub use validation::{Cidr, HostAddress, Port, Timestamp};
+pub use validation::{Cidr, HostAddress, Port, Timestamp, is_normal_path};
 
 /// Increment when making an incompatible wire change. A mismatch is not ready.
-pub const PROTOCOL_VERSION: &str = "16";
+pub const PROTOCOL_VERSION: &str = "17";
 
 /// Secret wire string. Debug output is redacted; serialization deliberately exposes the value.
 /// PartialEq is for wire-value comparisons, NOT constant-time authentication.
@@ -84,6 +84,10 @@ pub struct ProviderConfiguration {
     /// instance's endpoint. A document that sets it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<Local>,
+    /// The machine whose filesystem this instance's `host_path` storage is,
+    /// as the operator names it. drydock checks it against nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_host: Option<String>,
 }
 impl ProviderConfiguration {
     /// The configuration a host receives: without the server-only keys.
@@ -287,6 +291,9 @@ pub struct ProviderDeclaration {
     /// Server only: the instance's parent, configured or carried into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
+    /// The configured [`ProviderConfiguration::storage_host`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_host: Option<String>,
 }
 /// Which optional operations exist.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -396,8 +403,6 @@ impl std::fmt::Display for Readiness {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Capabilities {
-    pub material_modes: Vec<MaterialMode>,
-    pub checkout_strategies: Vec<CheckoutStrategy>,
     pub workspace_root: String,
     pub suspend_resume: bool,
     /// Whether suspend retains running processes/memory, when supported.
@@ -461,14 +466,29 @@ pub struct Capabilities {
     /// `streams` port.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<CarriedKind>,
+    /// The kinds of storage a request may mount, one entry each. Empty: the
+    /// module mounts nothing.
+    #[serde(default)]
+    pub storage: Vec<StorageDeclaration>,
+    /// Whether the engine maps the guest's users to others on its machine,
+    /// as the engine states it; absent where it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaps_users: Option<bool>,
 }
-/// Nothing: no material, checkout, image route or optional port; open egress,
+impl Capabilities {
+    pub fn storage(&self, kind: StorageKind) -> Option<&StorageDeclaration> {
+        self.storage.iter().find(|s| s.kind == kind)
+    }
+    /// Whether some kind can be attached to a running environment.
+    pub fn attaches_running(&self) -> bool {
+        self.storage.iter().any(|s| s.attach.contains(&Attach::Running))
+    }
+}
+/// Nothing: no image route, storage or optional port; open egress,
 /// unfiltered; Bake bootstrap. Modules state what differs.
 impl Default for Capabilities {
     fn default() -> Self {
         Self {
-            material_modes: vec![],
-            checkout_strategies: vec![],
             workspace_root: String::new(),
             suspend_resume: false,
             suspend_preserves_memory: None,
@@ -488,6 +508,8 @@ impl Default for Capabilities {
             reach_ways: vec![],
             semantics: Semantics::default(),
             carries: vec![],
+            storage: vec![],
+            remaps_users: None,
         }
     }
 }
@@ -527,19 +549,124 @@ pub enum ReachWay {
     /// from that host is reachable from the vessel.
     HostNetwork,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MaterialMode {
-    Frozen,
-    Pushed,
-    Shared,
+/// One kind of storage a module mounts, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StorageDeclaration {
+    pub kind: StorageKind,
+    /// When it can be attached.
+    pub attach: Vec<Attach>,
+    /// Whether a read-only mount is honoured.
+    pub read_only: bool,
+    /// Whether several environments may mount it at once; absent where the
+    /// engine or vendor does not document it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Sharing>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum CheckoutStrategy {
-    HostWorktree,
-    HostClone,
-    CloneInVessel,
+pub enum Attach {
+    /// In the provision that makes the environment.
+    Provision,
+    /// To a running environment.
+    Running,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Sharing {
+    pub read_write: bool,
+    pub read_only: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    HostPath,
+    Volume,
+}
+impl std::fmt::Display for StorageKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::HostPath => "host_path",
+            Self::Volume => "volume",
+        })
+    }
+}
+/// Storage that already exists, named in the engine's or vendor's terms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Storage {
+    /// A path on the engine's or host's machine: the provider's `storage_host`.
+    HostPath {
+        #[serde(deserialize_with = "validation::absolute_path")]
+        #[schema(pattern = "^/")]
+        path: String,
+    },
+    Volume {
+        #[serde(deserialize_with = "validation::nonempty_string")]
+        #[schema(min_length = 1)]
+        name: String,
+    },
+}
+impl Storage {
+    pub fn kind(&self) -> StorageKind {
+        match self {
+            Self::HostPath { .. } => StorageKind::HostPath,
+            Self::Volume { .. } => StorageKind::Volume,
+        }
+    }
+}
+impl std::fmt::Display for Storage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HostPath { path } => write!(f, "host_path {path}"),
+            Self::Volume { name } => write!(f, "volume {name}"),
+        }
+    }
+}
+/// Storage at a guest path. The target identifies the mount within its environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Mount {
+    pub storage: Storage,
+    #[serde(deserialize_with = "validation::normal_path")]
+    #[schema(pattern = "^/")]
+    pub target: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+/// A mount as the engine or vendor reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Mounted {
+    #[serde(flatten)]
+    pub mount: Mount,
+    /// The storage's owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+    /// The other environments it is attached to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<String>>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Owner {
+    pub uid: u32,
+    pub gid: u32,
+}
+/// Who a process runs as: `uid:gid`, in numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+}
+impl TryFrom<String> for User {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten();
+        let (uid, gid) = text.split_once(':').ok_or("a user is uid:gid in numbers")?;
+        number(uid).zip(number(gid)).map(|(uid, gid)| Self { uid, gid }).ok_or("a user is uid:gid in numbers")
+    }
+}
+impl From<User> for String {
+    fn from(user: User) -> Self {
+        format!("{}:{}", user.uid, user.gid)
+    }
 }
 /// How a vessel's agent gets into it. On Upload a provider with the files and
 /// exec ports has drydockd put the agent in each vessel and start it, after
@@ -891,6 +1018,9 @@ pub struct ProvisionRequest {
     pub egress: EgressRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_public_key: Option<String>,
+    /// Storage to mount, each already made, in the module's terms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<Mount>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Environment {
@@ -920,6 +1050,10 @@ pub struct Environment {
     /// modules that report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<VendorState>,
+    /// What the engine or vendor reports mounted; absent where the module
+    /// cannot observe mounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounts: Option<Vec<Mounted>>,
 }
 /// An environment in the vendor's own words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1374,6 +1508,10 @@ pub struct ExecRequest {
     #[serde(deserialize_with = "validation::command")]
     #[schema(min_items = 1)]
     pub command: Vec<String>,
+    /// Who the process runs as, `uid:gid`; absent, root in the vessel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^[0-9]+:[0-9]+$")]
+    pub user: Option<User>,
 }
 /// Where the files port puts one file in a guest: an absolute, normal path
 /// (parents are made, an existing file is replaced) and its read, write and

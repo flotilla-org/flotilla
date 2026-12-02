@@ -80,6 +80,18 @@ struct ReferenceSettings {
     /// on most vendors, and each provision creates.
     #[serde(default = "default_exclusive_label")]
     exclusive_label: bool,
+    /// The storage kinds to declare.
+    #[serde(default)]
+    storage: Vec<StorageDeclaration>,
+    /// Storage the modelled vendor does not have: mounting it is refused.
+    #[serde(default)]
+    absent_storage: Vec<Storage>,
+    /// The modelled vendor refuses storage another environment has read-write.
+    #[serde(default)]
+    single_writer: bool,
+    /// The owner the modelled vendor reports of all storage.
+    #[serde(default)]
+    storage_owner: Option<Owner>,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -111,6 +123,7 @@ struct Memory {
     inventory_error: bool,
     running_since: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
     usage: Vec<(Size, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    mounts: BTreeMap<String, Vec<Mount>>,
 }
 
 impl Memory {
@@ -124,7 +137,36 @@ impl Memory {
 }
 impl Reference {
     fn find(&self, id: &str) -> Result<Environment> {
-        self.state.recover().environments.get(id).cloned().ok_or_else(|| ProtocolError::not_found("unknown environment"))
+        let state = self.state.recover();
+        state.environments.get(id).map(|e| self.observed(&state, e)).ok_or_else(|| ProtocolError::not_found("unknown environment"))
+    }
+    /// The row with its mounts, each naming the other environments it is attached to.
+    fn observed(&self, state: &Memory, environment: &Environment) -> Environment {
+        let mounts = (!self.settings.storage.is_empty()).then(|| {
+            let held = state.mounts.get(&environment.id).into_iter().flatten();
+            held.map(|mount| {
+                let others =
+                    state.mounts.iter().filter(|(id, mounts)| **id != environment.id && mounts.iter().any(|m| m.storage == mount.storage));
+                let others = others.map(|(id, _)| id.clone()).collect();
+                Mounted { mount: mount.clone(), owner: self.settings.storage_owner, others: Some(others) }
+            })
+            .collect()
+        });
+        Environment { mounts, ..environment.clone() }
+    }
+    /// The modelled vendor's own refusals of a mount.
+    fn mountable(&self, state: &Memory, id: &str, mount: &Mount) -> Result<()> {
+        if self.settings.absent_storage.contains(&mount.storage) {
+            return Err(refused(format!("{} does not exist", mount.storage)));
+        }
+        let writer =
+            state.mounts.iter().find(|(other, mounts)| *other != id && mounts.iter().any(|m| m.storage == mount.storage && !m.read_only));
+        match writer {
+            Some((other, _)) if self.settings.single_writer && !mount.read_only => {
+                Err(refused(format!("{} is attached read-write to {other}", mount.storage)))
+            }
+            _ => Ok(()),
+        }
     }
     fn check(&self) -> Result<()> {
         if let Some(e) = &self.settings.fault { Err(e.clone()) } else { Ok(()) }
@@ -155,12 +197,11 @@ impl Provider for Reference {
             push_access: None,
             events: None,
             streams: None,
+            mounts: self.capabilities().attaches_running().then_some(self),
         }
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
-            checkout_strategies: vec![CheckoutStrategy::HostWorktree, CheckoutStrategy::HostClone, CheckoutStrategy::CloneInVessel],
             workspace_root: self.settings.workspace_root.clone(),
             suspend_resume: true,
             suspend_preserves_memory: Some(true),
@@ -196,6 +237,8 @@ impl Provider for Reference {
             reach_ways: if self.settings.agent { vec![ReachWay::OutwardExposure] } else { vec![] },
             semantics: Semantics { settles: true, idempotent: true, owner_scoped: !self.settings.owned, token_is_id: false },
             carries: vec![],
+            storage: self.settings.storage.clone(),
+            remaps_users: None,
         }
     }
     async fn prepare(&self, r: PrepareRequest, _: &Credentials) -> Result<Prepared> {
@@ -219,7 +262,7 @@ impl Provider for Reference {
             return Ok(Provisioned::Existing(Environment {
                 egress_measured: true,
                 timestamp: state.provider_timestamp.map(Into::into),
-                ..s.clone()
+                ..self.observed(&state, s)
             }));
         }
         if !state.prepared.values().any(|p| Prepared { tools_digest: r.prepared.tools_digest.clone(), ..p.clone() } == r.prepared) {
@@ -229,8 +272,12 @@ impl Provider for Reference {
             return Err(refused("reference cannot implement direct destinations").into());
         }
         state.next += 1;
+        let id = format!("environment-{}", state.next);
+        for mount in &r.mounts {
+            self.mountable(&state, &id, mount)?;
+        }
         let s = Environment {
-            id: format!("environment-{}", state.next),
+            id,
             label: Some(r.label),
             provider: self.name.clone(),
             state: Observation::Running,
@@ -241,9 +288,12 @@ impl Provider for Reference {
             egress_policy: None,
             timestamp: None,
             vendor: None,
+            mounts: None,
         };
         state.running_since.insert(s.id.clone(), chrono::Utc::now());
         state.environments.insert(s.id.clone(), s.clone());
+        state.mounts.insert(s.id.clone(), r.mounts);
+        let s = self.observed(&state, &s);
         Ok(Provisioned::Created(Environment { egress_measured: true, timestamp: state.provider_timestamp.map(Into::into), ..s }))
     }
     async fn list(&self, _: &Credentials) -> Result<Vec<Environment>> {
@@ -255,8 +305,11 @@ impl Provider for Reference {
         Ok(state
             .environments
             .values()
-            .cloned()
-            .map(|environment| Environment { egress_measured: true, timestamp: state.provider_timestamp.map(Into::into), ..environment })
+            .map(|environment| Environment {
+                egress_measured: true,
+                timestamp: state.provider_timestamp.map(Into::into),
+                ..self.observed(&state, environment)
+            })
             .collect())
     }
     async fn inspect(&self, id: &str, _: &Credentials) -> Result<Environment> {
@@ -272,6 +325,7 @@ impl Provider for Reference {
         state.environments.remove(id);
         state.tokens.remove(id);
         state.tools_generation.remove(id);
+        state.mounts.remove(id);
         Ok(())
     }
     async fn reach(&self, id: &str, _: &Credentials) -> Result<Reach> {
@@ -347,6 +401,7 @@ impl Exec for Reference {
                 "forget" => {
                     state.stop_billing(target);
                     state.environments.remove(target);
+                    state.mounts.remove(target);
                     serde_json::Value::Null
                 }
                 "timestamp" => {
@@ -398,6 +453,39 @@ impl Exec for Reference {
             let _ = server.shutdown().await;
         });
         Ok(Box::new(client))
+    }
+}
+
+#[async_trait::async_trait]
+impl Mounts for Reference {
+    async fn attach(&self, id: &str, mount: Mount, _: &Credentials) -> Result<bool> {
+        self.check()?;
+        let mut state = self.state.recover();
+        if !state.environments.contains_key(id) {
+            return Err(ProtocolError::not_found("unknown environment"));
+        }
+        match state.mounts.get(id).into_iter().flatten().find(|m| m.target == mount.target) {
+            Some(held) if *held == mount => return Ok(false),
+            Some(_) => return Err(mount_conflict(&mount.target)),
+            None => {}
+        }
+        self.mountable(&state, id, &mount)?;
+        state.mounts.entry(id.to_owned()).or_default().push(mount);
+        Ok(true)
+    }
+    async fn detach(&self, id: &str, target: &str, _: &Credentials) -> Result<()> {
+        self.check()?;
+        let mut state = self.state.recover();
+        if !state.environments.contains_key(id) {
+            return Err(ProtocolError::not_found("unknown environment"));
+        }
+        let mounts = state.mounts.entry(id.to_owned()).or_default();
+        let before = mounts.len();
+        mounts.retain(|m| m.target != target);
+        if mounts.len() == before {
+            return Err(nothing_mounted(target));
+        }
+        Ok(())
     }
 }
 

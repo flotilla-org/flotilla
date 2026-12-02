@@ -170,6 +170,9 @@ impl Services {
         if let Some(cwd) = &service.cwd {
             command.current_dir(cwd);
         }
+        if let Some(user) = service.user {
+            command.uid(user.uid).gid(user.gid);
+        }
         command.process_group(0).kill_on_drop(false);
         let mut child = command.spawn().map_err(|e| AgentError::io(OP, &service.program, e))?;
         let Some(pid) = child.id() else {

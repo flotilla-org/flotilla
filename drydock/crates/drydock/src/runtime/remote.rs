@@ -125,6 +125,7 @@ impl Provider for RemoteProvider {
             // The webhook way in is the declaration of this port.
             events: self.declaration.ways_in.iter().flatten().any(|w| matches!(w, WayIn::Webhook { .. })).then_some(self),
             streams: ports.streams.then_some(self),
+            mounts: self.declaration.capabilities.attaches_running().then_some(self),
         }
     }
     async fn prepare(&self, request: PrepareRequest, c: &Credentials) -> Result<Prepared> {
@@ -156,6 +157,16 @@ impl Provider for RemoteProvider {
 impl Streams for RemoteProvider {
     async fn open(&self, endpoint: &Carried, c: &Credentials) -> Result<ByteStream> {
         self.host(c).stream(self.name(), endpoint).await.map_err(error)
+    }
+}
+#[async_trait]
+impl Mounts for RemoteProvider {
+    async fn attach(&self, id: &str, mount: Mount, c: &Credentials) -> Result<bool> {
+        let attached = self.host(c).attach(self.name(), id, &mount).await.map_err(mutation)?;
+        Ok(matches!(attached, crate::api::Provisioned::Created(_)))
+    }
+    async fn detach(&self, id: &str, target: &str, c: &Credentials) -> Result<()> {
+        self.host(c).detach(self.name(), id, target).await.map_err(mutation)
     }
 }
 #[async_trait]

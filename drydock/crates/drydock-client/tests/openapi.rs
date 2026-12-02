@@ -32,6 +32,7 @@ fn serialized_values_match_the_document() {
         egress_policy: Some("raw-policy".into()),
         timestamp: Some("2026-01-01T00:00:00Z".parse().unwrap()),
         vendor: None,
+        mounts: None,
     };
     let size = Size { cpus: 1., memory_bytes: 1024, disk_bytes: None };
     let prepared = Prepared {
@@ -63,13 +64,14 @@ fn serialized_values_match_the_document() {
                 size,
                 egress: EgressRequest::default(),
                 ssh_public_key: None,
+                mounts: vec![],
             })
             .unwrap(),
             serde_json::json!({"label":""}),
         ),
         (
             "ExecRequest",
-            serde_json::to_value(ExecRequest { command: vec!["cat".into(), "".into()] }).unwrap(),
+            serde_json::to_value(ExecRequest { command: vec!["cat".into(), "".into()], user: None }).unwrap(),
             serde_json::json!({"command":[""]}),
         ),
         ("Port", serde_json::json!(65535), serde_json::json!(0)),

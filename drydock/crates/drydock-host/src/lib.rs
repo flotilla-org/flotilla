@@ -68,11 +68,11 @@ impl Host {
     }
     /// Declarations refresh readiness, which can be a provider network call, so
     /// they never run under the bindings lock.
-    async fn declaration(&self, name: String, module: String, p: Arc<dyn Provider>) -> ProviderDeclaration {
+    async fn declaration(&self, name: String, config: ProviderConfiguration, p: Arc<dyn Provider>) -> ProviderDeclaration {
         p.refresh_readiness(&self.credentials).await;
         ProviderDeclaration {
             provider: name,
-            module,
+            module: config.module,
             capabilities: p.capabilities(),
             readiness: p.readiness(&self.credentials),
             rate_limits: p.rate_limits(),
@@ -80,11 +80,12 @@ impl Host {
             ways_in: Some(p.ways_in()),
             endpoint: None,
             parent: None,
+            storage_host: config.storage_host,
         }
     }
-    async fn bindings(&self) -> Vec<(String, String, Arc<dyn Provider>)> {
+    async fn bindings(&self) -> Vec<(String, ProviderConfiguration, Arc<dyn Provider>)> {
         let bindings = self.bindings.read().await;
-        bindings.iter().map(|(name, b)| (name.clone(), b.config.module.clone(), b.provider.clone())).collect()
+        bindings.iter().map(|(name, b)| (name.clone(), b.config.clone(), b.provider.clone())).collect()
     }
 
     pub fn router(&self) -> Router {
@@ -186,12 +187,12 @@ impl ProviderApi for Host {
     }
     async fn providers(&self) -> ApiResult<Vec<ProviderDeclaration>> {
         let bindings = self.bindings().await;
-        Ok(futures::future::join_all(bindings.into_iter().map(|(name, module, p)| self.declaration(name, module, p))).await)
+        Ok(futures::future::join_all(bindings.into_iter().map(|(name, config, p)| self.declaration(name, config, p))).await)
     }
     async fn provider(&self, p: &str) -> ApiResult<ProviderDeclaration> {
         let binding = self.bindings().await.into_iter().find(|(name, ..)| name == p);
-        let (name, module, provider) = binding.ok_or_else(ProtocolError::unknown_provider)?;
-        Ok(self.declaration(name, module, provider).await)
+        let (name, config, provider) = binding.ok_or_else(ProtocolError::unknown_provider)?;
+        Ok(self.declaration(name, config, provider).await)
     }
     async fn prepare(&self, p: &str, r: &PrepareRequest) -> ApiResult<Prepared> {
         Ok(prepare_for_platform(&*self.instance(p).await?, r.clone(), &self.credentials).await?)
@@ -241,6 +242,15 @@ impl ProviderApi for Host {
     async fn exec(&self, p: &str, id: &str, command: &ExecRequest) -> ApiResult<ByteStream> {
         let provider = self.instance(p).await?;
         Ok(port(provider.operations().exec)?.exec(id, command.clone(), &self.credentials).await?)
+    }
+    async fn attach(&self, p: &str, id: &str, mount: &Mount) -> ApiResult<Provisioned<Mount>> {
+        let provider = self.instance(p).await?;
+        let attached = port(provider.operations().mounts)?.attach(id, mount.clone(), &self.credentials).await?;
+        Ok(Provisioned::new(attached, mount.clone()))
+    }
+    async fn detach(&self, p: &str, id: &str, target: &str) -> ApiResult<()> {
+        let provider = self.instance(p).await?;
+        Ok(port(provider.operations().mounts)?.detach(id, target, &self.credentials).await?)
     }
     async fn stream(&self, p: &str, endpoint: &Carried) -> ApiResult<ByteStream> {
         let provider = self.instance(p).await?;

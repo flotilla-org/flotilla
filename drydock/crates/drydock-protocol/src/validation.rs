@@ -163,6 +163,18 @@ pub(crate) fn absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<St
         Err(serde::de::Error::custom("must be an absolute path without NUL"))
     }
 }
+/// Absolute and normal: no empty, `.` or `..` segment, and no NUL.
+pub fn is_normal_path(path: &str) -> bool {
+    path.starts_with('/') && !path.contains('\0') && path.split('/').skip(1).all(|s| !s.is_empty() && s != "." && s != "..")
+}
+pub(crate) fn normal_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if is_normal_path(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("must be an absolute, normal path (no empty, `.` or `..` segment) without NUL"))
+    }
+}
 pub(crate) fn is_platform_part(value: &str) -> bool {
     !value.is_empty() && value.len() <= 32 && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
@@ -198,11 +210,7 @@ pub struct UncheckedGuestFile {
 impl TryFrom<UncheckedGuestFile> for crate::GuestFile {
     type Error = &'static str;
     fn try_from(file: UncheckedGuestFile) -> Result<Self, Self::Error> {
-        let segments = file.path.split('/').skip(1);
-        if !file.path.starts_with('/')
-            || file.path.contains('\0')
-            || segments.clone().any(|segment| segment.is_empty() || segment == "." || segment == "..")
-        {
+        if !is_normal_path(&file.path) {
             return Err("a guest file path is absolute and normal (no empty, `.` or `..` segment), names a file and holds no NUL");
         }
         if file.mode > 0o777 {

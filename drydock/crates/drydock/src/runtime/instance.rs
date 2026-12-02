@@ -97,6 +97,7 @@ pub(super) enum Gate {
     Usage,
     Quota,
     Stream,
+    Mounts,
 }
 impl Gate {
     pub(super) fn name(self) -> &'static str {
@@ -117,6 +118,7 @@ impl Gate {
             Self::Usage => "usage",
             Self::Quota => "quota",
             Self::Stream => "stream",
+            Self::Mounts => "mounts",
         }
     }
     /// Long mutations keep the deadline the Daemon gave its POST routes.
@@ -132,7 +134,15 @@ impl Gate {
     fn mutates(self) -> bool {
         matches!(
             self,
-            Self::Prepare | Self::Provision | Self::Destroy | Self::Suspend | Self::Resume | Self::Export | Self::Exec | Self::Files
+            Self::Prepare
+                | Self::Provision
+                | Self::Destroy
+                | Self::Suspend
+                | Self::Resume
+                | Self::Export
+                | Self::Exec
+                | Self::Files
+                | Self::Mounts
         )
     }
     fn supported(self, c: &Capabilities) -> bool {
@@ -146,6 +156,7 @@ impl Gate {
             Self::Usage => c.usage,
             Self::Quota => c.quota,
             Self::Stream => !c.carries.is_empty(),
+            Self::Mounts => c.attaches_running(),
         }
     }
 }

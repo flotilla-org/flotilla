@@ -538,9 +538,11 @@ impl Daemon {
                 ways_in: None,
                 endpoint: None,
                 parent: None,
+                storage_host: None,
             });
         declaration.endpoint = carrier.map(|c| c.local());
         declaration.parent = parent;
+        declaration.storage_host = self.config.providers.get(name).and_then(|c| c.storage_host.clone());
         if carriage.is_some() {
             // Its capacity is the parent environment's size, which drydockd states.
             declaration.capabilities.quota = true;
@@ -647,6 +649,7 @@ impl Daemon {
             size,
             egress: options.egress.or(self.configured(provider)?.egress).unwrap_or(Egress::Open).request(),
             ssh_public_key: Some(public),
+            mounts: vec![],
         };
         // Retain key and the resolved digests even on an ambiguous provision error.
         // This is launch evidence and key ownership, never desired-state reconciliation.
@@ -981,6 +984,12 @@ impl ProviderApi for Daemon {
     async fn put_file(&self, p: &str, id: &str, file: &GuestFile, bytes: bytes::Bytes) -> Result<(), Error> {
         environment(self.runtime(p)?.put_file(p, id, file, bytes).await)
     }
+    async fn attach(&self, p: &str, id: &str, mount: &Mount) -> Result<crate::api::Provisioned<Mount>, Error> {
+        environment(self.invalidating(p, self.runtime(p)?.attach(p, id, mount).await).await)
+    }
+    async fn detach(&self, p: &str, id: &str, target: &str) -> Result<(), Error> {
+        environment(self.invalidating(p, self.runtime(p)?.detach(p, id, target).await).await)
+    }
     async fn put_provider(&self, name: &str, body: &Carry) -> Result<crate::api::Provisioned<ProviderDeclaration>, ProvisionError> {
         self.carry(name, body).await
     }
@@ -1234,8 +1243,6 @@ fn vessel_platform(asked: Option<&Platform>, environment: &Environment, declared
 // has no unknown variant; Upload is inert while readiness is unavailable.
 fn conservative_capabilities() -> Capabilities {
     Capabilities {
-        material_modes: vec![],
-        checkout_strategies: vec![],
         workspace_root: String::new(),
         suspend_resume: false,
         suspend_preserves_memory: None,
@@ -1255,6 +1262,8 @@ fn conservative_capabilities() -> Capabilities {
         reach_ways: vec![],
         semantics: Default::default(),
         carries: vec![],
+        storage: vec![],
+        remaps_users: None,
     }
 }
 
@@ -1278,6 +1287,7 @@ mod tests {
             egress_policy: None,
             timestamp: None,
             vendor: None,
+            mounts: None,
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);

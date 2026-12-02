@@ -283,7 +283,7 @@ fn step(doing: &'static str) -> impl Fn(Error) -> Error {
 /// A guest command's output, up to 64 KiB, once it has ended.
 async fn run(api: &dyn ProviderApi, provider: &str, id: &str, argv: &[&str]) -> Result<String, Error> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let command = ExecRequest { command: argv.iter().map(|s| s.to_string()).collect() };
+    let command = ExecRequest { command: argv.iter().map(|s| s.to_string()).collect(), user: None };
     let mut stream = api.exec(provider, id, &command).await?;
     // The command reads nothing.
     let _ = stream.shutdown().await;

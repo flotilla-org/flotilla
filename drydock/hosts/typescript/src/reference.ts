@@ -44,9 +44,8 @@ export default reference;
 /** Provider facts only. Daemon derives all public transitions, snapshots and replay. */
 class Memory implements Provider {
   capabilities: Types["Capabilities"] = {
-    material_modes: ["frozen", "pushed", "shared"],
-    checkout_strategies: ["host_worktree", "host_clone", "clone_in_vessel"],
     workspace_root: "/workspace",
+    storage: [],
     suspend_resume: false,
     exclusive_label: true,
     // Its own operations wait, are idempotent and check ownership.

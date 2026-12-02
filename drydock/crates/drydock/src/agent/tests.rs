@@ -33,7 +33,8 @@ async fn provider_with(settings: serde_json::Value) -> (Runtime, String) {
         tools_digest: "sha256:tools".into(),
     };
     let prepared = runtime.prepare("a", &request).await.unwrap();
-    let request = ProvisionRequest { label: "label".into(), prepared, size, egress: EgressRequest::default(), ssh_public_key: None };
+    let request =
+        ProvisionRequest { label: "label".into(), prepared, size, egress: EgressRequest::default(), ssh_public_key: None, mounts: vec![] };
     let environment = runtime.provision("a", &request).await.unwrap().into_inner();
     (runtime, environment.id)
 }

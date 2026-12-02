@@ -157,6 +157,7 @@ async fn a_docker_engine_provision_stating_a_disk_is_refused() {
         size: Size { cpus: 1., memory_bytes: 1 << 30, disk_bytes: Some(0) },
         egress: EgressRequest::Open,
         ssh_public_key: None,
+        mounts: vec![],
     };
     match ProviderApi::provision(&*daemon, "engine", &request).await.map_err(|e| e.error) {
         Err(drydock::client::Error::Protocol(ProtocolError::Refused { reason })) => {

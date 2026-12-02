@@ -29,8 +29,6 @@ const environment: Types["Environment"] = {
   timestamp: "2026-01-01T00:00:00Z",
 };
 const capabilities = {
-  material_modes: [],
-  checkout_strategies: [],
   workspace_root: "/workspace",
   suspend_resume: false,
   suspend_preserves_memory: false,
@@ -173,7 +171,7 @@ test("shared UDS API delegates lifecycle and atomic configuration", async (t) =>
     id = encodeURIComponent(environment.id);
   assert.equal((await stat(f.socketPath)).mode & 0o777, 0o600);
   const hello = await request(f.socketPath, "/v1/hello", undefined, "GET");
-  assert.equal(hello.body.protocol_version, "16");
+  assert.equal(hello.body.protocol_version, "17");
   assert.equal(hello.body.loadable_modules[0].name, f.name);
   assert.equal(
     (await request(f.socketPath, "/v1/hello", undefined, "HEAD")).status,

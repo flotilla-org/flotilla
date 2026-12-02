@@ -230,7 +230,14 @@ async fn routing_environment(daemon: &Daemon, socket: &std::path::Path) -> Envir
         .unwrap();
     host.provision(
         "demo",
-        &ProvisionRequest { label: "routing-fixture".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None },
+        &ProvisionRequest {
+            label: "routing-fixture".into(),
+            prepared,
+            size,
+            egress: EgressRequest::Open,
+            ssh_public_key: None,
+            mounts: vec![],
+        },
     )
     .await
     .unwrap()
@@ -369,6 +376,7 @@ fn generated_provider_lifecycle(tc: hegel::TestCase) {
                         size,
                         egress: EgressRequest::default(),
                         ssh_public_key: None,
+                        mounts: vec![],
                     };
                     let env = api.provision(provider, &request).await.unwrap().into_inner();
                     if let Some(previous) = model.insert((p, label), env.clone()) {
@@ -656,7 +664,7 @@ async fn discovery_contract(api: std::sync::Arc<dyn ProviderApi>, recovered: boo
         matches!(&missing.readiness, Readiness::MissingTool { reason } if reason.len() <= 16384 && reason.contains("optional host protocol version mismatch"))
     );
     assert!(missing.capabilities.platforms.is_empty());
-    assert!(missing.capabilities.material_modes.is_empty());
+    assert!(missing.capabilities.storage.is_empty());
     assert!(!missing.capabilities.agent && !missing.capabilities.quota && !missing.capabilities.usage);
     assert!(matches!(providers[0].readiness, Readiness::Ready));
     if recovered {

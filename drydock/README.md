@@ -430,6 +430,40 @@ answers are the agent's own `Service` and `ServiceInfo`: a repeat `PUT` of the
 same body answers 200, a different body for a running service is refused, and
 an unknown name is 404.
 
+### Named storage
+
+A provision or attach mounts storage that already exists, named in the
+module's terms, and the module's `capabilities.storage` says which kinds it
+takes, when, and whether read-only is honoured:
+
+```text
+POST /v1/providers/feta-docker/environments
+{"label": "x", ..., "mounts": [{"storage": {"kind": "host_path", "path": "/home/robert/dev/wt/x"},
+                                "target": "/home/robert/dev/wt/x"}]}
+
+PUT /v1/providers/b1/environments/b1-4be1c0d2e9f3/mounts
+{"storage": {"kind": "host_path", "path": "/srv/data"}, "target": "/srv/data", "read_only": false}
+201 {...as sent...}
+
+DELETE /v1/providers/b1/environments/b1-4be1c0d2e9f3/mounts?target=/srv/data
+204
+```
+
+A repeat `PUT` of the same mount answers 200, a different mount at its target
+409, and a `DELETE` where nothing is mounted 404 with `missing: mount`. A kind
+the module does not declare, a kind attached when its declaration does not
+allow it, and read-only of a kind that cannot honour it are refused (422) by
+drydockd, in a provision as on attach, before the module is asked. Storage the
+engine or vendor does not have, or will not share, is its own refusal, passed
+through, unchecked, except where the engine would make what it lacks rather
+than refuse: Docker Engine's module looks a named volume up first. drydock
+creates, deletes and chowns no storage, keeps no record of mounts and
+arbitrates no writers: an environment's `mounts` is what its engine
+or vendor reports, absent where the module cannot observe them, and destroy
+detaches without deleting. Whose filesystem `host_path` names is the
+operator's `storage_host` for the instance, reported on its declaration. An
+exec or a service may name its `user` as `uid:gid`.
+
 ## Protocol workspace
 
 `drydock-protocol` contains the JSON types and OpenAPI route descriptions for
@@ -448,6 +482,12 @@ uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator openapi.json
 The drift test compares deterministic generation with the checked-in document.
 Regenerate it whenever wire types or route descriptions change. CI separately
 validates the document against OpenAPI 3.1.
+
+Protocol version 17 adds named storage: `mounts` on a provision and the
+`mounts` routes, `storage` and `remaps_users` in capabilities, `mounts` on an
+environment, `storage_host`, `user` on exec and services, the `conflict` error
+and `missing: mount`. `material_modes` and `checkout_strategies` go from
+capabilities, with their types.
 
 Protocol version 16 adds carried instances and vessel services: the
 server-only `PUT` and `DELETE /v1/providers/{provider}` and `services` routes,
@@ -691,6 +731,12 @@ drydock --config drydock.toml \
 drydock --config drydock.toml \
   conformance --provider daytona --options daytona-probe.json --live
 ```
+
+`storage` in the options names existing storage the run may mount, one of
+each kind: for each kind the provider declares, the `storage` scenario
+provisions with a mount of it, attaches and detaches it where the kind attaches
+while running, and mounts it again in a second environment once the first is
+destroyed. A declared kind the options name nothing of is reported not checked.
 
 The configuration and options files are trusted operator input: probe argv can
 execute local programs or guest commands. The `reference` entrypoint convention

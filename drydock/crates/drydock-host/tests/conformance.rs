@@ -43,6 +43,7 @@ async fn reference_binary_passes_conformance() {
                 size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
+                mounts: vec![],
             },
         )
         .await
@@ -52,7 +53,7 @@ async fn reference_binary_passes_conformance() {
         &client,
         "a",
         &tools_environment.id,
-        &ExecRequest { command: vec!["drydock-fixture".into(), "tools".into()] },
+        &ExecRequest { command: vec!["drydock-fixture".into(), "tools".into()], user: None },
         "reference-model",
         Duration::from_secs(10),
     )
@@ -68,6 +69,7 @@ async fn reference_binary_passes_conformance() {
             // The reference module enforces no egress.
             egress: EgressRequest::Open,
             ssh_public_key: None,
+            mounts: vec![],
         },
         // Policy scenarios run on the server-owned endpoint; TCP adapter
         // authentication is checked separately on the actual private listener.
@@ -85,6 +87,7 @@ async fn reference_binary_passes_conformance() {
         echo_relay: true,
         reach_probe: None,
         egress_probe: None,
+        storage: vec![],
     };
     let report = conformance::run(&client, "a", &options).await;
     assert!(report.passed(), "{}", serde_json::to_string_pretty(&report).unwrap());
@@ -181,6 +184,7 @@ async fn python_report_selection(
             size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
             egress: EgressRequest::Open,
             ssh_public_key: None,
+            mounts: vec![],
         },
         scenarios,
         fixture_configuration: Some(fixture_configuration()),
@@ -195,7 +199,8 @@ async fn python_report_selection(
         timeouts,
         echo_relay: true,
         reach_probe: None,
-        egress_probe: Some(ExecRequest { command: vec!["probe".into()] }),
+        egress_probe: Some(ExecRequest { command: vec!["probe".into()], user: None }),
+        storage: vec![],
     };
     if fault.starts_with("egress-") {
         options.request.egress = EgressRequest::DenyAll {

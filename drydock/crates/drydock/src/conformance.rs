@@ -40,6 +40,10 @@ pub struct Options {
     /// Root guest probe: emit exactly the documented JSON and close the stream.
     /// The exec byte-stream protocol has no process exit-status channel.
     pub egress_probe: Option<ExecRequest>,
+    /// Existing storage the run may mount, at most one of each kind. A
+    /// declared kind with none here is reported as not checked.
+    #[serde(default)]
+    pub storage: Vec<Storage>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +59,7 @@ pub enum Scenario {
     Egress,
     Destroy,
     Metering,
+    Storage,
     HostFixtures,
 }
 impl Scenario {
@@ -70,6 +75,7 @@ impl Scenario {
         Self::Egress,
         Self::Destroy,
         Self::Metering,
+        Self::Storage,
         Self::HostFixtures,
     ];
 }
@@ -394,7 +400,11 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
     .into_iter()
     .any(|scenario| options.selected(scenario));
     let mut options = options.clone();
-    if options.selected(Scenario::Prepare) || needs_environment || options.selected(Scenario::Semantics) {
+    if options.selected(Scenario::Prepare)
+        || needs_environment
+        || options.selected(Scenario::Semantics)
+        || options.selected(Scenario::Storage)
+    {
         let within = Duration::from_secs(options.timeouts.prepare_seconds);
         if let Some(prepared) = report.capture("prepare", prepare(client, provider, &options.request, within).await) {
             options.request.prepared = prepared;
@@ -404,6 +414,9 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
     }
     let target = Target { client, provider, options: &options, caps };
     let mut owned_ids = Resources::new(&options.request.label);
+    if options.selected(Scenario::Storage) {
+        storage::storage(&target, &mut report, &mut owned_ids).await;
+    }
     let mut records = if needs_environment && (options.selected(Scenario::Observation) || options.selected(Scenario::Destroy)) {
         target.initial_observation(&mut report).await
     } else {
@@ -540,11 +553,7 @@ fn capabilities(hello: &Hello, declaration: &ProviderDeclaration) -> Result<()> 
         "provider readiness or loadable module declaration invalid",
     )?;
     require(
-        !c.material_modes.is_empty()
-            && !c.checkout_strategies.is_empty()
-            && c.workspace_root.starts_with('/')
-            && !c.egress.routes.is_empty()
-            && !c.platforms.is_empty(),
+        c.workspace_root.starts_with('/') && !c.egress.routes.is_empty() && !c.platforms.is_empty(),
         "incomplete capability declaration",
     )?;
     require(
@@ -1457,7 +1466,7 @@ mod tests {
     }
     pub(crate) fn capabilities_fixture() -> Capabilities {
         serde_json::from_value(serde_json::json!({
-            "material_modes": [], "checkout_strategies": [], "workspace_root": "/w", "suspend_resume": false, "export": false,
+            "workspace_root": "/w", "suspend_resume": false, "export": false,
             "egress": {"routes": ["open"], "model": {"shapes": ["open"], "enforced": "none", "mutable_while_running": false}},
             "fallback_runner": false, "bootstrap": "bake", "usage": false, "quota": false
         }))
@@ -1572,5 +1581,6 @@ mod host;
 use host::host_fixtures;
 pub use host::{configuration_contract, error_contract, lifecycle_sequence, optional_contract, poll_contract, stream_contract};
 
+mod storage;
 mod tools;
 pub use tools::{ToolsEvidence, vessel_tools};

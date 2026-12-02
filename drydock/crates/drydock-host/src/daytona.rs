@@ -295,6 +295,7 @@ impl Daytona {
             egress_policy: Some(kit::digest(&policy.to_string())),
             timestamp: v.updated_at.or(v.created_at).map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.error_reason, tags: v.labels }),
+            mounts: None,
         })
     }
     /// A route on the region's toolbox.

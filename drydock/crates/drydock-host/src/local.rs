@@ -113,8 +113,6 @@ impl Machine for Local {
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
-            checkout_strategies: vec![CheckoutStrategy::HostWorktree, CheckoutStrategy::HostClone, CheckoutStrategy::CloneInVessel],
             // Vessels are processes on this machine: its network is theirs.
             reach_ways: vec![ReachWay::HostNetwork, ReachWay::OutwardExposure],
             // Vessels share the host's filesystem; a client picks a directory per vessel below this one.

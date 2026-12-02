@@ -416,6 +416,7 @@ impl E2b {
             egress_policy: v.network.as_ref().map(fingerprint),
             timestamp: None,
             vendor: v.state.map(|state| VendorState { state: state.into(), reason: None, tags: v.metadata }),
+            mounts: None,
         })
     }
     async fn template(&self, name: &str, c: &Credentials) -> Result<Option<Template>> {
@@ -932,7 +933,14 @@ mod tests {
                 tools_digest: "tools".into(),
             };
             let size = Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) };
-            let request = ProvisionRequest { label: "crew-1".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None };
+            let request = ProvisionRequest {
+                label: "crew-1".into(),
+                prepared,
+                size,
+                egress: EgressRequest::Open,
+                ssh_public_key: None,
+                mounts: vec![],
+            };
             let Provisioned::Created(e) = e2b.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!(
                 (e.id.as_str(), e.label.as_deref(), &e.state),

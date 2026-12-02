@@ -82,6 +82,10 @@ pub trait ProviderApi: Send + Sync {
     async fn usage(&self, provider: &str, period: &Period) -> Result<Usage, Error>;
     async fn relay(&self, provider: &str, id: &str) -> Result<ByteStream, Error>;
     async fn exec(&self, provider: &str, id: &str, command: &ExecRequest) -> Result<ByteStream, Error>;
+    /// Attach storage to a running environment: Existing when the same mount is already at its target.
+    async fn attach(&self, provider: &str, id: &str, mount: &Mount) -> Result<Provisioned<Mount>, Error>;
+    /// Detach what is mounted at `target`, leaving the storage.
+    async fn detach(&self, provider: &str, id: &str, target: &str) -> Result<(), Error>;
     /// Host only: a stream to an endpoint on the provider's machine, through
     /// its streams port. drydockd opens these for its children alone and does
     /// not serve this.
@@ -246,6 +250,16 @@ impl ProviderApi for Client {
     async fn exec(&self, provider: &str, id: &str, command: &ExecRequest) -> Result<ByteStream, Error> {
         self.upgrade(provider, id, "exec", "drydock-stream", Some(command)).await
     }
+    async fn attach(&self, provider: &str, id: &str, mount: &Mount) -> Result<Provisioned<Mount>, Error> {
+        let request = self.request(Method::PUT, &["v1", "providers", provider, "environments", id, "mounts"])?.json(mount);
+        let (status, mount) = self.execute_response(request).await?;
+        Ok(Provisioned::new(status == 201, mount))
+    }
+    async fn detach(&self, provider: &str, id: &str, target: &str) -> Result<(), Error> {
+        let request = self.request(Method::DELETE, &["v1", "providers", provider, "environments", id, "mounts"])?;
+        self.execute_response::<()>(request.query(&Target { target: target.to_owned() })).await?;
+        Ok(())
+    }
     async fn stream(&self, provider: &str, endpoint: &Carried) -> Result<ByteStream, Error> {
         self.open_stream(provider, endpoint).await
     }
@@ -389,6 +403,7 @@ fn routes() -> OpenApiRouter<Surface> {
         .routes(routes!(reach))
         .routes(routes!(relay))
         .routes(routes!(exec))
+        .routes(routes!(attach, detach))
         .routes(routes!(put_file))
         .routes(routes!(push_access))
         .routes(routes!(event))
@@ -783,6 +798,28 @@ async fn stream(State(s): State<Surface>, Api(api): Api, ApiPath(p): ApiPath<Str
     let ApiJson(endpoint) = ApiJson::<Carried>::from_request(request, &()).await.map_err(|refusal| refusal.0)?;
     let stream = api.stream(&p, &endpoint).await?;
     Ok(switch(on, "drydock-stream", stream, s.stopping))
+}
+#[utoipa::path(put, tag = "host", path = "/v1/providers/{provider}/environments/{id}/mounts",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),
+request_body = Mount,
+responses((status = 201, description = "Attached", body = Mount), (status = 200, description = "The same mount is already at its target", body = Mount), (status = 409, description = "A different mount is at the target", body = ProtocolError), ErrorResponses)
+)]
+async fn attach(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>, ApiJson(mount): ApiJson<Mount>) -> ApiResult<Response> {
+    Ok(answer(api.attach(&p, &id, &mount).await?))
+}
+#[derive(Serialize, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct Target {
+    /// The absolute guest path the mount is at.
+    target: String,
+}
+#[utoipa::path(delete, tag = "host", path = "/v1/providers/{provider}/environments/{id}/mounts",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id"), Target),
+responses((status = 204, description = "Detached; the storage stays"), ErrorResponses)
+)]
+async fn detach(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>, ApiQuery(target): ApiQuery<Target>) -> ApiResult<StatusCode> {
+    api.detach(&p, &id, &target.target).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 /// A file's raw bytes, as the files route takes them.
 #[derive(utoipa::ToSchema)]
