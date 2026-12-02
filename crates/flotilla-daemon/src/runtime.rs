@@ -149,8 +149,6 @@ pub struct DaemonRuntime {
     delivery_stop: Option<Arc<primitives::DeliveryStop>>,
     /// What a graceful stop stops after delivery settles: see [`Self::stop_with_runtime`].
     process_components: Vec<Arc<dyn ProcessComponent>>,
-    /// Other homes' front doors, which operator commands and messages are sent to.
-    pub front_door_calls: Arc<front_door_call::FrontDoorCalls>,
 }
 
 /// How long a graceful stop waits for message delivery to settle its turns: a typed turn's
@@ -190,8 +188,9 @@ impl DaemonRuntime {
         let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         // Messages reach another home at its front door, through this account's Tender.
         let tender = options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned()));
-        let front_door_calls = Arc::new(front_door_call::FrontDoorCalls::new(Arc::new(front_door_call::TenderDoors::new(&daemon, tender))));
-        daemon.install_owner_calls(Arc::clone(&front_door_calls) as _)?;
+        daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(Arc::new(front_door_call::TenderDoors::new(
+            &daemon, tender,
+        )))))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
         let daemon_config = config.load_daemon_config()?;
@@ -603,15 +602,7 @@ impl DaemonRuntime {
                 .build(),
         ));
 
-        Ok(Self {
-            tasks,
-            blob_store,
-            controller_metrics,
-            stop_expected: false,
-            delivery_stop,
-            process_components: vec![daemon_work],
-            front_door_calls,
-        })
+        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components: vec![daemon_work] })
     }
 }
 
