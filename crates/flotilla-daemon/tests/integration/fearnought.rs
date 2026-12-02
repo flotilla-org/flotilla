@@ -84,7 +84,7 @@ async fn a_feeder_starts_its_vessels_server_on_demand_and_the_last_one_gone_stop
     daemon.wait_row("the feeder released", "process", "", |row| text(row, "state") == "Gone" && text(row, "ending") == "Released").await;
     let socket = server.endpoint.clone().expect("a socket");
     servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
-    assert!(!socket.exists(), "the server stopped and its directory went");
+    socket_gone(&socket, "the server stopped and its directory went").await;
 }
 
 // A feeder freshly started, slow to declare its thread as one loading its harness's SDK is, takes
@@ -147,6 +147,30 @@ async fn a_feeder_that_exits_at_start_fails_with_its_exit_and_last_output() {
     panic!("the convoy failed with the feeder's exit and output: {explained:?}");
 }
 
+// The log of a server whose feeder failed, the feeder's stderr with the server's own, is kept as an
+// artifact of the feeder's convoy, which its explanation lists, before the server and its
+// directory go.
+#[tokio::test(start_paused = true)]
+async fn a_failed_feeders_server_log_is_kept_as_an_artifact_of_its_convoy() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "kept", &kind, "coding=dummy:no-model:feeder").await;
+    let CommandValue::ConvoyStarted { name: convoy, .. } = started else { panic!("the convoy was refused: {started:?}") };
+    let record = daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|record| record.spec.role == "kept").expect("convoy");
+    daemon.wait_row("the feeder's launch failed", "process", "", |row| text(row, "state") == "GaveUp").await;
+    let kept = daemon
+        .wait::<flotilla_resources::Artifact>("the server's log kept", |artifact| {
+            artifact.spec.convoy == record.metadata.name && artifact.spec.kind == "server-log"
+        })
+        .await;
+    assert_eq!((kept.spec.producer.as_str(), kept.spec.media_type.as_str()), ("fearnought", "text/plain"));
+    assert!(kept.spec.size > 0, "{kept:?}");
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()), name: convoy };
+    let CommandValue::ConvoyExplanation(explained) = daemon.execute(explain).await else { panic!("an explanation") };
+    assert!(explained.artifacts.iter().any(|artifact| artifact.kind == "server-log"), "{:?}", explained.artifacts);
+    servers_until(&daemon, "the server stopped and withdrawn", |listed| listed.is_empty()).await;
+}
+
 // A role in the terminal shape, on a host that could run feeders, runs as it does without them:
 // its vessel starts no Fearnought server and holds no Process, and Tender lists no server.
 #[tokio::test(start_paused = true)]
@@ -182,9 +206,20 @@ async fn a_feeder_that_exits_stops_its_idle_server_and_stays_stopped() {
         .await;
     assert_eq!(text(&ended, "ending"), "Lost");
     servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
-    assert!(!socket.exists(), "the server stopped");
+    socket_gone(&socket, "the server stopped").await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(daemon.rows("process", "").await.len(), 1, "no next launch");
+}
+
+/// Waits, in virtual time, until the server's socket is gone with its directory.
+async fn socket_gone(socket: &std::path::Path, what: &str) {
+    for _ in 0..600 {
+        if !socket.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{what}: {} is still there", socket.display());
 }
 
 /// Ends feeder `id` on the server at `socket`, as its own exit would.

@@ -5,7 +5,9 @@
 //!   discovery found; a provisioned vessel's runs aboard, from the one on the vessel's PATH,
 //!   started through its vessel agent and reached through the agent's `fearnought` socket.
 //! - **What marks it.** Its directory holds its socket, its process id and its log; nothing about
-//!   it is stored. Whether it runs is asked of its socket, then of its process.
+//!   it is stored. Whether it runs is asked of its socket, then of its process. Its log, where its
+//!   feeders' stderr goes, is kept as an artifact of its vessel's convoy when it stops, as it does
+//!   after its last feeder, a failed launch's included.
 //! - **A feeder.** Its program is its connector's launch of the shape; its environment is the
 //!   role's agent material and the crew's identity. Its launch returns once the feeder has
 //!   declared its thread: the one the host chose, where it chose one. Its AgentSession is
@@ -32,7 +34,10 @@ use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
-use flotilla_resources::{feeder_records::FeederRecord, vessel_records::VesselRecord, TerminalBrief};
+use flotilla_resources::{
+    feeder_records::FeederRecord, vessel_records::VesselRecord, Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief,
+};
+use flotilla_store::kind_ports::KindKeyed;
 use reqwest::{Method, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -51,6 +56,10 @@ use crate::{
     blob_store::{BlobDigest, BlobStore},
     kind_reads::card_records,
 };
+
+/// The kind of the artifact a stopped server's log is kept as, and for how long.
+const SERVER_LOG: &str = "server-log";
+const SERVER_LOG_KEPT_DAYS: i64 = 30;
 
 /// What a feeder's server says of it, from `GET /feeders`.
 #[derive(Clone, Debug, Deserialize)]
@@ -378,8 +387,30 @@ impl FearnoughtServers {
         if let FeederState::Exited { why } = &started.state {
             return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
         }
+        let brief = self.brief_feeder(record, &vessel, &role, &local, &started, plan.thread).await;
+        if let Err(error) = brief {
+            // A feeder that failed its launch is not left running: its Process holds no identity
+            // to release it by.
+            if let Err(stopping) = self::request(&local, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
+                warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
+            }
+            return Err(error);
+        }
+        Ok(started.id.to_string())
+    }
+
+    /// Identifies the feeder's AgentSession with the thread it declared, and gives it its brief.
+    async fn brief_feeder(
+        &self,
+        record: &FeederRecord,
+        vessel: &VesselRecord,
+        role: &str,
+        local: &Path,
+        started: &FeederEntry,
+        planned: Option<String>,
+    ) -> Result<(), String> {
         let declared = started.threads.iter().map(|declared| declared.thread_id.as_str());
-        let thread = match plan.thread {
+        let thread = match planned {
             Some(thread) if declared.clone().any(|declared| declared == thread) => thread,
             Some(thread) => return Err(format!("the feeder declared {:?}, not its thread {thread}", declared.collect::<Vec<_>>())),
             None => declared.clone().next().ok_or("the feeder declared no thread")?.to_owned(),
@@ -393,10 +424,10 @@ impl FearnoughtServers {
                 .map_err(|error| error.to_string())??;
         }
         let mut brief = self.brief(&record.brief).await?;
-        self.tell(&mut brief, record, &vessel, &role).await;
-        run(&local, &thread, &format!("{}-brief", record.name), &brief).await?;
+        self.tell(&mut brief, record, vessel, role).await;
+        run(local, &thread, &format!("{}-brief", record.name), &brief).await?;
         info!(feeder = %record.name, id = started.id, %thread, "started a feeder on its vessel's Fearnought server");
-        Ok(started.id.to_string())
+        Ok(())
     }
 
     /// Adds to a brief what a terminal launch's adds: the crew's capabilities, and what its role
@@ -445,6 +476,37 @@ impl FearnoughtServers {
         }
     }
 
+    /// Keeps the server's log, its feeders' stderr with its own, as an artifact of the vessel's
+    /// convoy, since the server's directory goes with it.
+    async fn keep_log(&self, record: &FeederRecord, place: &Place) -> Result<(), String> {
+        let store = self.state.blob_store.as_ref().ok_or("no blob store")?;
+        let log = place.sh(r#"cat "$1/log""#).await?;
+        let convoy = self.vessel(record).await?.convoy;
+        let digest = store.put_with_media_type(log.as_bytes(), "text/plain").await?;
+        let now = flotilla_resources::clock::now();
+        let artifact = ArtifactSpec::builder()
+            .convoy(convoy)
+            .producer(FEARNOUGHT.to_owned())
+            .kind(SERVER_LOG.to_owned())
+            .subject(record.vessel.clone())
+            .digest(digest.as_str().to_owned())
+            .size(log.len() as u64)
+            .media_type("text/plain".to_owned())
+            .recorded_at(now)
+            .expires_at(now + chrono::Duration::days(SERVER_LOG_KEPT_DAYS))
+            .build();
+        let name = format!("fearnought-log-{}", record.name.replace('#', "-"));
+        let artifacts: Arc<dyn KindKeyed<Artifact>> = self.state.daemon.resource_reads().keyed();
+        match artifacts.create(&self.state.namespace, &InputMeta::builder().name(name).build(), artifact).await {
+            // A server stopped again after this feeder keeps the log first kept.
+            Ok(_) | Err(ResourceError::Conflict { .. }) => Ok(()),
+            Err(error) => {
+                store.unwritten(&digest);
+                Err(error.to_string())
+            }
+        }
+    }
+
     /// Stops the vessel's server once it runs no feeder.
     async fn stop_if_idle(&self, record: &FeederRecord) -> Result<(), String> {
         let lock = self.lock(&record.vessel).await;
@@ -456,6 +518,9 @@ impl FearnoughtServers {
                 return Ok(());
             }
         }
+        if let Err(error) = self.keep_log(record, &place).await {
+            warn!(feeder = %record.name, %error, "the vessel's Fearnought server's log could not be kept");
+        }
         place.stop().await?;
         info!(vessel = %record.vessel, "stopped the vessel's Fearnought server after its last feeder");
         Ok(())
@@ -465,7 +530,11 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<String, LaunchFailure> {
-        self.start_feeder(record).await.map_err(LaunchFailure::refused)
+        let started = self.start_feeder(record).await;
+        if started.is_err() {
+            self.ended(record).await;
+        }
+        started.map_err(LaunchFailure::refused)
     }
 
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {
