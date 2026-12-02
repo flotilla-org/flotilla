@@ -70,9 +70,8 @@ impl TenderDoors {
     }
 
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
-    async fn front_door(&self, home: &str) -> Result<PathBuf, String> {
+    async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
         let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
-        let named = daemon.home_named(home).await;
         let host = daemon.home_host(home).await?;
         let instance = host
             .and_then(|host| host.status.and_then(|status| status.tender_instance))
@@ -103,8 +102,10 @@ impl TenderDoors {
 #[async_trait]
 impl FrontDoors for TenderDoors {
     async fn open(&self, home: &str) -> Result<Arc<dyn DaemonHandle>, String> {
-        let socket = self.front_door(home).await?;
-        let client = flotilla_client::SocketDaemon::connect(&socket).await.map_err(|error| format!("the front door of {home}: {error}"))?;
+        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
+        let named = daemon.home_named(home).await;
+        let socket = self.front_door(&named, home).await?;
+        let client = flotilla_client::SocketDaemon::connect(&socket).await.map_err(|error| format!("{named}'s front door: {error}"))?;
         Ok(client)
     }
 }

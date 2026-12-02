@@ -67,10 +67,23 @@ async fn a_command_whose_home_is_unreachable_is_refused_naming_it() {
     let refused = here.execute(reconcile_now(&convoy)).await;
     assert_eq!(
         refused,
-        CommandValue::Error {
-            message: format!(
-                "Convoy {convoy} runs at its home there, which is unreachable (there's front door: this host holds no Binding of it); nothing was sent"
-            )
+        CommandValue::Unreached {
+            record: format!("Convoy {convoy}"),
+            host: "there".into(),
+            reason: "there's front door: this host holds no Binding of it".into(),
         }
     );
+}
+
+// A home that stops while this host still holds a Binding of its front door is refused as
+// unreachable, by its host's name: the call never reached it, so nothing was sent.
+#[tokio::test(start_paused = true)]
+async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let home = here.wait("the other host recorded", |host: &ResourceObject<Host>| host.spec.display_name == "there").await.metadata.name;
+    let _stopped = there.stop().await;
+    let refused = here.execute(reconcile_now(&convoy)).await;
+    let CommandValue::Unreached { record, host, reason } = &refused else { panic!("refused as unreachable: {refused:?}") };
+    assert_eq!((record.as_str(), host.as_str()), (format!("Convoy {convoy}").as_str(), "there"));
+    assert!(reason.starts_with("there's front door") && !reason.contains(&home), "{reason}");
 }

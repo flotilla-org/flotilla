@@ -2516,7 +2516,7 @@ async fn definition_mutations_from_another_host_run_at_its_home() {
     let id = topology.client.execute(template_mutation(namespace, "stranded-template", false)).await.expect("dispatch the edit");
     let (_, result) = await_command_finished(&mut events, id).await;
     assert!(
-        matches!(&result, CommandValue::Error { message } if message.starts_with("WorkflowTemplate stranded-template runs at its home feta-root, which is unreachable")),
+        matches!(&result, CommandValue::Unreached { record, host, .. } if record == "WorkflowTemplate stranded-template" && host == "feta-root"),
         "{result:?}"
     );
     let error = topology

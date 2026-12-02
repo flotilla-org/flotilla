@@ -1716,6 +1716,9 @@ fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> 
             let entries = if operational_entries.is_empty() { String::new() } else { format!("\n{}", operational_entries.join("\n")) };
             format!("project refreshed: {name} ({members} members, {outcome}){entries}")
         }
+        CommandValue::Unreached { record, host, reason } => {
+            format!("{record} runs at its home {host}, which is unreachable ({reason}); nothing was sent")
+        }
         CommandValue::Unanswered { host, command, within_secs } => {
             format!("sent to {host}, no answer within {within_secs}s: {command} may still run there")
         }
@@ -1750,7 +1753,7 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
                 // Query commands have no repo context — show result directly
                 let ran = match (result, ran_at) {
                     // It ran nowhere yet.
-                    (CommandValue::Unanswered { .. }, _) => return format_command_result(result),
+                    (CommandValue::Unreached { .. } | CommandValue::Unanswered { .. }, _) => return format_command_result(result),
                     (_, Some(flotilla_protocol::RanAt { host, home_of: Some(record) })) => format!("ran at {host}, the home of {record}"),
                     (_, Some(flotilla_protocol::RanAt { host, home_of: None })) => format!("ran at {host}"),
                     (_, None) => format!("ran on {node_id}"),

@@ -1029,7 +1029,7 @@ impl MessagePrimitives {
         } else {
             self.deliver(home, namespace, message_document(namespace, &name, &intent)).await.map_err(|undelivered| match undelivered {
                 ports::Undelivered::Unreachable(reason) => Unanswered::Unreached { home: home.to_owned(), reason },
-                ports::Undelivered::Refused(reason) => Unanswered::Failed(format!("{home} refused it: {reason}")),
+                ports::Undelivered::Refused(reason) => Unanswered::Failed(format!("its home refused it: {reason}")),
             })?
         };
         let message = Address::message(&inbox, &admitted.record).map_err(|error| error.to_string())?.as_str().to_owned();

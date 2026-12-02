@@ -357,11 +357,7 @@ impl RemoteCommandRouter {
                 let host = daemon.home_named(home.as_str()).await;
                 let (node_id, result, ran_at) = match calls.call(home.as_str(), command.action, ANSWER_DEADLINE).await {
                     Called::Answered(value) => (home, *value, Some(RanAt { host, home_of: Some(about.record()) })),
-                    Called::Unreachable(reason) => {
-                        let message =
-                            format!("{} runs at its home {host}, which is unreachable ({reason}); nothing was sent", about.record());
-                        (local, CommandValue::Error { message }, None)
-                    }
+                    Called::Unreachable(reason) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                     Called::Unanswered => {
                         (local, CommandValue::Unanswered { host, command: about.typed(), within_secs: ANSWER_DEADLINE.as_secs() }, None)
                     }

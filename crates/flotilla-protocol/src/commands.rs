@@ -1789,6 +1789,12 @@ pub enum CommandValue {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         operational_entries: Vec<String>,
     },
+    /// `record`'s home `host` is known unreachable, for `reason`: the command about it was not sent.
+    Unreached {
+        record: String,
+        host: String,
+        reason: String,
+    },
     /// `command` was sent to `host`, the home of the record it is about, and no answer came
     /// within `within_secs`: it may still run there.
     Unanswered {

@@ -1255,6 +1255,22 @@ fn a_finished_command_says_where_it_ran() {
     );
 }
 
+// A command refused because its record's home is unreachable ran nowhere: it says so, and names
+// no host it ran at.
+#[test]
+fn an_unreached_command_says_nothing_was_sent_and_no_host_it_ran_at() {
+    let unreached = CommandValue::Unreached {
+        record: "Project wheelhouse".into(),
+        host: "kiwi".into(),
+        reason: "kiwi's front door: no route reaches it".into(),
+    };
+    let here = finished(unreached, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None }));
+    assert_eq!(
+        format_event_human(&here),
+        "Project wheelhouse runs at its home kiwi, which is unreachable (kiwi's front door: no route reaches it); nothing was sent"
+    );
+}
+
 // A command sent to a home that did not answer by the deadline says so, and that it may still run.
 #[test]
 fn an_unanswered_command_says_it_was_sent() {

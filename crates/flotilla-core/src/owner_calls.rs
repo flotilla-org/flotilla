@@ -43,7 +43,9 @@ impl Delivery for CallDelivery {
                 value => Err(Undelivered::Refused(format!("unexpected admission result: {value:?}"))),
             },
             Called::Unreachable(reason) => Err(Undelivered::Unreachable(reason)),
-            Called::Unanswered => Err(Undelivered::Unreachable(format!("{home} did not answer within {}s", ANSWER_DEADLINE.as_secs()))),
+            Called::Unanswered => {
+                Err(Undelivered::Unreachable(format!("its front door did not answer within {}s", ANSWER_DEADLINE.as_secs())))
+            }
         }
     }
 }

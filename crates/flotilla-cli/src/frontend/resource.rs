@@ -37,7 +37,10 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     };
     if matches!(
         result,
-        CommandValue::Error { .. } | CommandValue::CrewEscalationRefused { .. } | CommandValue::FleetPostInstall { failed: true, .. }
+        CommandValue::Error { .. }
+            | CommandValue::Unreached { .. }
+            | CommandValue::CrewEscalationRefused { .. }
+            | CommandValue::FleetPostInstall { failed: true, .. }
     ) {
         std::process::exit(1);
     }
