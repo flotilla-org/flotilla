@@ -102,6 +102,8 @@ fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
     assert_eq!(status, 201, "{exited}");
     assert_eq!(exited["state"], "exited");
     assert!(exited["why"].as_str().unwrap().contains('4'), "{exited}");
+    // Not left asleep where a feeder doesn't die with its server.
+    assert_eq!(served.delete("/feeders/1").0, 200);
 }
 
 #[test]

@@ -202,7 +202,13 @@ fn main() {
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
             // Writes nothing for this long, as a feeder loading its harness's SDK.
-            "--start-after" => start_after = args.next().and_then(|ms| ms.parse().ok()).unwrap_or(0),
+            "--start-after" => match args.next().and_then(|ms| ms.parse().ok()) {
+                Some(ms) => start_after = ms,
+                None => {
+                    eprintln!("test feeder: --start-after takes milliseconds");
+                    exit(2);
+                }
+            },
             _ => {
                 eprintln!("test feeder: unknown argument {arg}");
                 exit(2);
