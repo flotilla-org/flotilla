@@ -718,7 +718,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 [[package]]
 name = "conversation-events"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#d4e86263461bf9170af2fe74912507ac0a6eecfa"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#49d9b2877c5d99b29a265c18df991978fad5c9b6"
 dependencies = [
  "serde",
  "serde_json",
@@ -1475,7 +1475,7 @@ checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
 [[package]]
 name = "fearnought"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#d4e86263461bf9170af2fe74912507ac0a6eecfa"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#49d9b2877c5d99b29a265c18df991978fad5c9b6"
 dependencies = [
  "axum",
  "conversation-events",
@@ -1492,7 +1492,7 @@ dependencies = [
 [[package]]
 name = "fearnought-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#d4e86263461bf9170af2fe74912507ac0a6eecfa"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#49d9b2877c5d99b29a265c18df991978fad5c9b6"
 dependencies = [
  "conversation-events",
  "flotilla-cbor",

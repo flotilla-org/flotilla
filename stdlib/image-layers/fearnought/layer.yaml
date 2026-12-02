@@ -10,11 +10,11 @@ provides: [tool:fearnought, tool:fearnought@0.1.0]
 requires: [toolchain:node, toolchain:rust]
 pins:
   fearnought:
-    version: d4e86263461bf9170af2fe74912507ac0a6eecfa
+    version: 49d9b2877c5d99b29a265c18df991978fad5c9b6
     artifacts:
       any:
-        url: https://github.com/flotilla-org/fearnought/archive/d4e86263461bf9170af2fe74912507ac0a6eecfa.tar.gz
-        sha256: 37b32954c6d33b0d1dac79a7efe287a4e61566b1de42fa8ef0c845c1d3a5cc47
+        url: https://github.com/flotilla-org/fearnought/archive/49d9b2877c5d99b29a265c18df991978fad5c9b6.tar.gz
+        sha256: b75da9c152aa3c8f12074e3c343a587d65836507073459e7dc3a8f648f430559
         unpack: tar.gz
 probe: |
   set -eu
