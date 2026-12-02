@@ -1440,6 +1440,7 @@ impl ProvisionFailure {
         match error {
             ProtocolError::NotFound { .. }
             | ProtocolError::MethodNotAllowed { .. }
+            | ProtocolError::Conflict { .. }
             | ProtocolError::Refused { .. }
             | ProtocolError::ImageRefused { .. }
             | ProtocolError::RateLimited { .. }
@@ -1484,6 +1485,10 @@ pub enum ProtocolError {
         missing: Option<Missing>,
     },
     MethodNotAllowed {
+        reason: String,
+    },
+    /// Something else is already where the request puts its own.
+    Conflict {
         reason: String,
     },
     Refused {
@@ -1537,6 +1542,7 @@ pub enum ProtocolError {
 pub enum Missing {
     Provider,
     Environment,
+    Mount,
 }
 
 #[derive(Deserialize)]
@@ -1567,6 +1573,7 @@ impl ProtocolError {
     pub fn context(mut self, doing: &str) -> Self {
         let (Self::NotFound { reason, .. }
         | Self::MethodNotAllowed { reason }
+        | Self::Conflict { reason }
         | Self::Refused { reason }
         | Self::ImageRefused { reason, .. }
         | Self::Unavailable { reason, .. }
@@ -1584,6 +1591,7 @@ impl ProtocolError {
         match self {
             Self::NotFound { .. } => "not_found",
             Self::MethodNotAllowed { .. } => "method_not_allowed",
+            Self::Conflict { .. } => "conflict",
             Self::Refused { .. } => "refused",
             Self::ImageRefused { .. } => "image_refused",
             Self::Unavailable { .. } => "unavailable",
@@ -1601,6 +1609,7 @@ impl ProtocolError {
             Self::Refused { .. } | Self::ImageRefused { .. } => 422,
             Self::NotFound { .. } => 404,
             Self::MethodNotAllowed { .. } => 405,
+            Self::Conflict { .. } => 409,
             Self::Unavailable { .. } => 503,
             Self::RateLimited { .. } => 429,
             Self::QuotaExhausted { .. } => 402,
@@ -1622,6 +1631,7 @@ impl std::fmt::Display for ProtocolError {
         let reason = match self {
             Self::NotFound { reason, .. }
             | Self::MethodNotAllowed { reason }
+            | Self::Conflict { reason }
             | Self::Refused { reason }
             | Self::ImageRefused { reason, .. }
             | Self::Unavailable { reason, .. }

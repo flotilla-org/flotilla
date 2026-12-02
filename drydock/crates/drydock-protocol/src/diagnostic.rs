@@ -125,6 +125,7 @@ impl DiagnosticMasker {
         let reason = match &mut error {
             ProtocolError::NotFound { reason, .. }
             | ProtocolError::MethodNotAllowed { reason }
+            | ProtocolError::Conflict { reason }
             | ProtocolError::Refused { reason }
             | ProtocolError::ImageRefused { reason, .. }
             | ProtocolError::Unavailable { reason, .. }

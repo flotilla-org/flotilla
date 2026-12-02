@@ -4538,7 +4538,8 @@
         "description": "What a `not_found` did not find.",
         "enum": [
           "provider",
-          "environment"
+          "environment",
+          "mount"
         ]
       },
       "Observation": {
@@ -5079,6 +5080,25 @@
                 "type": "string",
                 "enum": [
                   "method_not_allowed"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Something else is already where the request puts its own.",
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "conflict"
                 ]
               },
               "reason": {
