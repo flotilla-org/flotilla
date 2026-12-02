@@ -43,7 +43,8 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
 }
 
 // The declared capabilities are reported only as far as this adapter
-// implements them; an instance drydock does not serve is not ready.
+// implements them, its checkout its own choice rather than drydock's; an
+// instance drydock does not serve is not ready.
 #[tokio::test]
 async fn readiness_and_capabilities_follow_the_declaration() {
     let fixture = Fixture::new();
@@ -54,7 +55,6 @@ async fn readiness_and_capabilities_follow_the_declaration() {
     fixture.api.declaration.lock().unwrap().readiness = wire::Readiness::Ready;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
     let capabilities = provider.capabilities().expect("drydock declared the instance");
-    assert_eq!(capabilities.material_modes, vec![MaterialMode::Frozen, MaterialMode::Pushed]);
     assert_eq!(capabilities.checkout_strategies, vec![CheckoutStrategy::CloneInVessel]);
     assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
     let absent =
@@ -76,7 +76,7 @@ async fn an_inventory_handle_describes_what_drydock_declares() {
     let descriptor = listed[0].provider_descriptor().expect("a cloud backing describes its provider");
     assert_eq!((descriptor.host_version.as_str(), descriptor.module_version.as_deref()), ("memory-1", Some("module-1")));
     assert_eq!(Some(descriptor.capabilities), fresh.capabilities());
-    assert!(!fresh.capabilities().unwrap().material_modes.is_empty());
+    assert_eq!(fresh.capabilities().unwrap().workspace_root, fixture.workspace);
 }
 
 // Prepare asks drydock directly, with no readiness read first, and reports drydock's refusal.
@@ -247,12 +247,12 @@ async fn a_refused_adoption_is_retried_and_keeps_the_backing() {
     let fixture = Fixture::new();
     let provider = fixture.provider();
     let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
-    *fixture.api.refuse_provision.lock().unwrap() = Some("no key for this backing".into());
+    *fixture.api.refuse_provision.lock().unwrap() = Some(("no key for this backing".into(), wire::Left::None));
     let fresh = provider.provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await.err().expect("refused");
     assert!(matches!(&fresh, EnvironmentProvisionError::Failed(message) if message.contains("no key for this backing")), "{fresh}");
     *fixture.api.refuse_provision.lock().unwrap() = None;
     let first = provider.provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await.unwrap();
-    *fixture.api.refuse_provision.lock().unwrap() = Some("no key for this backing".into());
+    *fixture.api.refuse_provision.lock().unwrap() = Some(("no key for this backing".into(), wire::Left::None));
     let failure = fixture.provider().provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await;
     assert!(failure.is_err(), "another instance's preparation");
     let restarted = fixture.provider();
@@ -263,6 +263,18 @@ async fn a_refused_adoption_is_retried_and_keeps_the_backing() {
         "{failure}"
     );
     assert!(fixture.api.inspect("memory", first.backing_id()).await.is_ok());
+}
+
+// A failed provision names what drydock says it left at the vendor.
+#[tokio::test]
+async fn a_failed_provision_names_what_it_left() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let left = wire::Left::Made { provider: "memory".into(), id: "vendor-7".into() };
+    *fixture.api.refuse_provision.lock().unwrap() = Some(("quota".into(), left));
+    let failure = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.err().expect("refused");
+    assert!(matches!(&failure, EnvironmentProvisionError::Failed(message) if message.contains("vendor-7")), "{failure}");
 }
 
 // An inventory snapshot collected before creation must not override direct
@@ -314,6 +326,7 @@ fn terminal_observations_are_gone(tc: hegel::TestCase) {
         wire::GoneCause::DestroyedAtProvider,
         wire::GoneCause::MissingOnList,
         wire::GoneCause::DestroyedByRequest,
+        wire::GoneCause::ParentGone { provider: "parent".into(), environment: "vessel".into() },
     ];
     let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(causes.len() - 1));
     let mapped = observation(wire::Observation::Gone { cause: causes[index].clone() });
@@ -326,6 +339,31 @@ fn terminal_observations_are_gone(tc: hegel::TestCase) {
         observation(wire::Observation::Unknown { reason: wire::UnknownReason::HostUnreachable }),
         ObservationState::Unknown { reason: UnknownReason::HostUnreachable }
     );
+}
+
+// A size's disk crosses the wire as drydock's optional disk: whatever disk the
+// request states arrives as stated, and a grant that states none decodes as
+// not known, never as 0. The generator spans absent, 0, 1 and u64::MAX.
+#[hegel::test]
+fn an_unstated_disk_is_not_known(tc: hegel::TestCase) {
+    let disk = tc.draw(gs::optional(gs::integers::<u64>()));
+    let memory = tc.draw(gs::integers::<u64>());
+    let mut json = serde_json::json!({"cpus": 1.5, "memory_bytes": memory});
+    if let Some(disk) = disk {
+        json["disk_bytes"] = disk.into();
+    }
+    let size: wire::Size = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(size.disk_bytes, disk);
+    assert_eq!(serde_json::to_value(&size).unwrap(), json);
+}
+
+// The adapter keeps asking drydock for the disk the cloud sandbox spec names.
+#[tokio::test]
+async fn prepare_asks_for_the_specs_disk() {
+    let fixture = Fixture::new();
+    fixture.provider().prepare(&spec(), &Default::default()).await.unwrap();
+    let disk = spec().cloud_sandbox.unwrap().size.disk_bytes;
+    assert_eq!(fixture.api.prepares.lock().unwrap()[0].size.disk_bytes, Some(disk));
 }
 
 /// A provider's refusal reaches the operator with drydock's own description.

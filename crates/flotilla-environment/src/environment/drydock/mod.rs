@@ -334,12 +334,12 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             Ok(provisioned) => provisioned,
             // A backing this label names, whose key drydock does not hold (one an
             // earlier generation provisioned with its own key), keeps its work.
-            Err(ApiError::Protocol { kind: wire::ProtocolErrorKind::Refused, reason, .. })
+            Err(wire::ProvisionError { error: ApiError::Protocol { kind: wire::ProtocolErrorKind::Refused, reason, .. }, .. })
                 if self.list_backings().await.is_ok_and(|backings| backings.iter().any(|b| b.environment_id == id)) =>
             {
                 return Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")));
             }
-            Err(error) => return Err(api_error(error).into()),
+            Err(error) => return Err(error.to_string().into()),
         };
         let (created, environment) = match provisioned {
             wire::Provisioned::Created(environment) => (true, environment),
@@ -408,7 +408,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
 }
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
-    wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
+    wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: Some(s.disk_bytes) }
 }
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {
@@ -416,32 +416,19 @@ fn readiness(r: wire::Readiness) -> ProviderReadiness {
         wire::Readiness::MissingTool { reason } => ProviderReadiness::MissingTool { reason },
         wire::Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason },
         wire::Readiness::Unknown { reason } | wire::Readiness::VersionMismatch { reason } => ProviderReadiness::Unknown { reason },
+        wire::Readiness::ParentNotReady { parent, reason } => {
+            ProviderReadiness::Unknown { reason: format!("parent {parent} not ready: {reason}") }
+        }
     }
 }
 fn capabilities(c: &wire::Capabilities) -> ProviderCapabilities {
     // Report only operations implemented by this adapter, even if a module
     // offers more. Tool delivery uses the native agent on every provision.
     ProviderCapabilities {
-        material_modes: c
-            .material_modes
-            .iter()
-            .filter(|m| !matches!(m, wire::MaterialMode::Shared))
-            .map(|m| match m {
-                wire::MaterialMode::Frozen => MaterialMode::Frozen,
-                wire::MaterialMode::Pushed => MaterialMode::Pushed,
-                wire::MaterialMode::Shared => MaterialMode::Shared,
-            })
-            .collect(),
-        checkout_strategies: c
-            .checkout_strategies
-            .iter()
-            .filter(|s| matches!(s, wire::CheckoutStrategy::CloneInVessel))
-            .map(|s| match s {
-                wire::CheckoutStrategy::HostWorktree => CheckoutStrategy::HostWorktree,
-                wire::CheckoutStrategy::HostClone => CheckoutStrategy::HostClone,
-                wire::CheckoutStrategy::CloneInVessel => CheckoutStrategy::CloneInVessel,
-            })
-            .collect(),
+        // Flotilla's own choices, not drydock's: material arrives through the
+        // vessel agent, and the checkout is cloned in the vessel.
+        material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed],
+        checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
         workspace_root: c.workspace_root.clone().into(),
         reference_root: None,
         suspend_resume: false,
@@ -584,7 +571,9 @@ fn observation(o: wire::Observation) -> ObservationState {
         wire::Observation::Gone { cause } => ObservationState::Gone {
             cause: match cause {
                 wire::GoneCause::LifetimeCapReached => GoneCause::LifetimeCapReached,
-                wire::GoneCause::EvictedByProvider | wire::GoneCause::DestroyedAtProvider => GoneCause::EvictedByProvider,
+                wire::GoneCause::EvictedByProvider | wire::GoneCause::DestroyedAtProvider | wire::GoneCause::ParentGone { .. } => {
+                    GoneCause::EvictedByProvider
+                }
                 wire::GoneCause::HostOutOfMemory => GoneCause::HostOutOfMemory,
                 wire::GoneCause::VmmExited { code } => GoneCause::BackingExited { code },
                 wire::GoneCause::GuestPoweredOff => GoneCause::GuestPoweredOff,

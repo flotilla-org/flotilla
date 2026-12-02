@@ -35,7 +35,7 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
     match error {
         Error::Protocol(error) => {
             let (kind, reason) = match &error {
-                ProtocolError::NotFound { reason } => (ProtocolErrorKind::NotFound, reason.clone()),
+                ProtocolError::NotFound { reason, .. } => (ProtocolErrorKind::NotFound, reason.clone()),
                 ProtocolError::Refused { reason } => (ProtocolErrorKind::Refused, reason.clone()),
                 // Deliberately coarse: the adapter acts only on these two kinds. Any
                 // other error is reported by its description, never matched on.
@@ -46,6 +46,18 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
         Error::NotReady(readiness) => ApiError::NotReady(readiness.to_string()),
         Error::ReadinessTimeout(readiness) => ApiError::ReadinessTimeout(readiness.to_string()),
         other => ApiError::Other(other.to_string()),
+    }
+}
+
+/// Drydock's failed provision, with what it left at the vendor.
+pub fn provision_error(error: drydock::client::ProvisionError) -> flotilla::ProvisionError {
+    match convert(&error.left) {
+        Ok(left) => flotilla::ProvisionError { error: api_error(error.error), left },
+        // Flotilla cannot read what was left, so it cannot say nothing was.
+        Err(unread) => flotilla::ProvisionError {
+            error: ApiError::Other(format!("{}; {unread}", api_error(error.error))),
+            left: flotilla::Left::Unknown,
+        },
     }
 }
 
@@ -65,8 +77,12 @@ impl flotilla::ProviderApi for DrydockApi {
     async fn prepare(&self, provider: &str, request: &flotilla::PrepareRequest) -> ApiResult<flotilla::Prepared> {
         convert(&self.0.prepare(provider, &to_drydock(request)?).await.map_err(api_error)?)
     }
-    async fn provision(&self, provider: &str, request: &flotilla::ProvisionRequest) -> ApiResult<flotilla::Provisioned> {
-        Ok(match self.0.provision(provider, &to_drydock(request)?).await.map_err(api_error)? {
+    async fn provision(
+        &self,
+        provider: &str,
+        request: &flotilla::ProvisionRequest,
+    ) -> Result<flotilla::Provisioned, flotilla::ProvisionError> {
+        Ok(match self.0.provision(provider, &to_drydock(request)?).await.map_err(provision_error)? {
             drydock::api::Provisioned::Created(environment) => flotilla::Provisioned::Created(convert(&environment)?),
             drydock::api::Provisioned::Existing(environment) => flotilla::Provisioned::Existing(convert(&environment)?),
         })

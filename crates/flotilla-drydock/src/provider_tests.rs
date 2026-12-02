@@ -18,7 +18,7 @@ use flotilla_environment::environment::{
     EnvironmentToolAssetKind, ObservationState, PreparedEnvironment, ProvisionOpts,
 };
 use flotilla_protocol::{
-    provider::{AgentConnectionReport, CheckoutStrategy, EgressEnforcement, MaterialMode, ProviderReadiness},
+    provider::{AgentConnectionReport, EgressEnforcement, ProviderReadiness},
     EnvironmentId,
 };
 use tokio::{
@@ -28,7 +28,7 @@ use tokio::{
 
 use crate::{
     agent::DrydockLink,
-    api::{api_error, provider_api},
+    api::{api_error, provider_api, provision_error},
 };
 
 mod conformance_adapter;
@@ -329,10 +329,7 @@ async fn reference_readiness_tracks_credential_delivery() {
     host.ready().await;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
     let capabilities = provider.capabilities().expect("drydock declared the instance");
-    assert!(capabilities.material_modes.contains(&MaterialMode::Pushed));
-    assert!(!capabilities.material_modes.contains(&MaterialMode::Shared));
     assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
-    assert_eq!(capabilities.checkout_strategies, vec![CheckoutStrategy::CloneInVessel]);
 }
 // #3620 / ADR 0070: preparation is instance-owned, provision is idempotent by
 // label, recovery preserves opaque backing IDs, and repeated destroy is safe.
@@ -375,9 +372,10 @@ async fn reference_passes_drydock_conformance() {
         request: wire::ProvisionRequest {
             label: "conformance".into(),
             prepared: serde_json::from_value(serde_json::to_value(api.last_prepared()).unwrap()).unwrap(),
-            size: wire::Size { cpus: f64::from(size.cpus), memory_bytes: size.memory_bytes, disk_bytes: size.disk_bytes },
+            size: wire::Size { cpus: f64::from(size.cpus), memory_bytes: size.memory_bytes, disk_bytes: Some(size.disk_bytes) },
             egress: wire::EgressRequest::Open,
             ssh_public_key: None,
+            mounts: vec![],
         },
         scenarios: vec![
             conformance::Scenario::Capabilities,
@@ -396,6 +394,7 @@ async fn reference_passes_drydock_conformance() {
         echo_relay: true,
         reach_probe: None,
         egress_probe: None,
+        storage: vec![],
     };
     let adapter = Arc::new(conformance_adapter::AdapterHttp {
         provider: provider.clone(),
@@ -725,9 +724,19 @@ fn protocol_errors_keep_the_kinds_the_adapter_acts_on() {
         ApiError::Protocol { kind, reason, .. } => (kind, reason),
         other => panic!("{other:?}"),
     };
-    assert_eq!(kind(wire::ProtocolError::NotFound { reason: "gone".into() }), (ProtocolErrorKind::NotFound, "gone".into()));
+    assert_eq!(kind(wire::ProtocolError::not_found("gone")), (ProtocolErrorKind::NotFound, "gone".into()));
     assert_eq!(kind(wire::ProtocolError::Refused { reason: "no".into() }), (ProtocolErrorKind::Refused, "no".into()));
     assert_eq!(kind(wire::ProtocolError::QuotaExhausted { reason: "full".into() }), (ProtocolErrorKind::Other, String::new()));
     let missing = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert_eq!(api_error(::drydock::client::Error::NotReady(missing.clone())), ApiError::NotReady(missing.to_string()));
+}
+
+/// A failed provision keeps what drydock says it left at the vendor.
+#[test]
+fn a_failed_provision_keeps_what_it_left() {
+    use flotilla_api::{Left, ProtocolErrorKind};
+    let refused = ::drydock::client::ProvisionError::made(wire::ProtocolError::Refused { reason: "no".into() }, "reference", "vendor-7");
+    let failure = provision_error(refused);
+    assert_eq!(failure.left, Left::Made { provider: "reference".into(), id: "vendor-7".into() });
+    assert!(matches!(failure.error, flotilla_api::ApiError::Protocol { kind: ProtocolErrorKind::Refused, .. }), "{failure:?}");
 }
