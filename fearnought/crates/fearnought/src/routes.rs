@@ -289,8 +289,9 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
     };
     match Feeder::spawn(&server, argv, asked.cwd, asked.env) {
         Ok(feeder) => {
-            if let Some(Until::Declared) = asked.until {
-                feeder.until_declared().await;
+            match asked.until {
+                Some(Until::Declared) => feeder.until_declared().await,
+                None => {}
             }
             (StatusCode::CREATED, Json(feeder.entry())).into_response()
         }

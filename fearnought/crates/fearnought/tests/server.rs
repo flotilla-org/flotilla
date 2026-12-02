@@ -86,11 +86,12 @@ fn a_feeder_added_to_a_running_server_is_served() {
 #[test]
 fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
     let served = Served::start(&[], &[]);
-    let slow = |thread: &str| json!([test_feeder_path(), "--start-after", "300", "--thread", thread]);
-    let (status, added) = served.post("/feeders", json!({"argv": slow("early")}));
+    let slow = |thread: &str, ms: &str| json!([test_feeder_path(), "--start-after", ms, "--thread", thread]);
+    // Far slower than any reply, so the reply without the wait is never late enough to list it.
+    let (status, added) = served.post("/feeders", json!({"argv": slow("early", "60000")}));
     assert_eq!(status, 201, "{added}");
     assert_eq!((added["state"].clone(), added["threads"].clone()), (json!("starting"), json!([])));
-    let (status, added) = served.post("/feeders", json!({"argv": slow("late"), "until": "declared"}));
+    let (status, added) = served.post("/feeders", json!({"argv": slow("late", "300"), "until": "declared"}));
     assert_eq!(status, 201, "{added}");
     assert_eq!((added["state"].clone(), added["threads"].clone()), (json!("running"), json!([{"threadId": "late"}])));
     let endpoint = served.endpoint();
