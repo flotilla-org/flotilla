@@ -61,6 +61,15 @@ pub fn provision_error(error: drydock::client::ProvisionError) -> flotilla::Prov
     }
 }
 
+/// The environment a provision made, in flotilla's types. One flotilla cannot
+/// read is still left at the vendor.
+pub fn created(environment: &drydock_protocol::Environment) -> Result<flotilla::Environment, flotilla::ProvisionError> {
+    convert(environment).map_err(|error| flotilla::ProvisionError {
+        error,
+        left: flotilla::Left::Made { provider: environment.provider.clone(), id: environment.id.clone() },
+    })
+}
+
 #[async_trait]
 impl flotilla::ProviderApi for DrydockApi {
     async fn hello(&self) -> ApiResult<flotilla::Hello> {
@@ -83,7 +92,7 @@ impl flotilla::ProviderApi for DrydockApi {
         request: &flotilla::ProvisionRequest,
     ) -> Result<flotilla::Provisioned, flotilla::ProvisionError> {
         Ok(match self.0.provision(provider, &to_drydock(request)?).await.map_err(provision_error)? {
-            drydock::api::Provisioned::Created(environment) => flotilla::Provisioned::Created(convert(&environment)?),
+            drydock::api::Provisioned::Created(environment) => flotilla::Provisioned::Created(created(&environment)?),
             drydock::api::Provisioned::Existing(environment) => flotilla::Provisioned::Existing(convert(&environment)?),
         })
     }

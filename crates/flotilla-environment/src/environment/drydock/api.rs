@@ -102,11 +102,17 @@ pub enum Left {
     /// The vendor made this environment before a later step failed.
     Made { provider: String, id: String },
     /// A carry started this service in its parent environment.
-    Service { provider: String, id: String, name: String },
+    Service(Box<LeftService>),
     /// The vendor made nothing.
     None,
     /// Whether the vendor made anything cannot be known.
     Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftService {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
 }
 /// What a failure's text adds after the error, as drydock words it: nothing
 /// when nothing was left.
@@ -114,7 +120,7 @@ impl std::fmt::Display for Left {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Made { provider, id } => write!(f, "; left environment {id} of provider {provider}"),
-            Self::Service { provider, id, name } => write!(f, "; left service {name} running in environment {id} of provider {provider}"),
+            Self::Service(s) => write!(f, "; left service {} running in environment {} of provider {}", s.name, s.id, s.provider),
             Self::None => Ok(()),
             Self::Unknown => write!(f, "; whether the vendor made an environment is unknown"),
         }

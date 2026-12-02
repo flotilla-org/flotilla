@@ -28,7 +28,7 @@ use tokio::{
 
 use crate::{
     agent::DrydockLink,
-    api::{api_error, provider_api, provision_error},
+    api::{api_error, created, provider_api, provision_error},
 };
 
 mod conformance_adapter;
@@ -739,4 +739,26 @@ fn a_failed_provision_keeps_what_it_left() {
     let failure = provision_error(refused);
     assert_eq!(failure.left, Left::Made { provider: "reference".into(), id: "vendor-7".into() });
     assert!(matches!(failure.error, flotilla_api::ApiError::Protocol { kind: ProtocolErrorKind::Refused, .. }), "{failure:?}");
+}
+
+/// An environment drydock created that flotilla cannot read is still left at
+/// the vendor: here, one stopped for no stated cause.
+#[test]
+fn an_unreadable_created_environment_is_left_made() {
+    let environment = wire::Environment {
+        id: "vendor-7".into(),
+        label: Some("crew".into()),
+        provider: "reference".into(),
+        state: wire::Observation::Stopped { cause: None },
+        granted_size: None,
+        egress: wire::Enforcement::Advisory,
+        platform: None,
+        egress_measured: false,
+        egress_policy: None,
+        timestamp: None,
+        vendor: None,
+        mounts: None,
+    };
+    let failure = created(&environment).expect_err("flotilla reads a stopped environment only with its cause");
+    assert_eq!(failure.left, flotilla_api::Left::Made { provider: "reference".into(), id: "vendor-7".into() });
 }
