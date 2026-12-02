@@ -16,8 +16,8 @@ pub(crate) struct MemoryApi {
     pub cursors: Mutex<Vec<Option<String>>>,
     /// What each observe call returns; an empty queue answers a closed stream error.
     pub streams: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ObservationStream>>,
-    /// Refuse each provision with this reason.
-    pub refuse_provision: Mutex<Option<String>>,
+    /// Refuse each provision with this reason, having left this.
+    pub refuse_provision: Mutex<Option<(String, Left)>>,
     /// Every prepare request, in order.
     pub prepares: Mutex<Vec<PrepareRequest>>,
     pub agent_socket: std::path::PathBuf,
@@ -31,13 +31,7 @@ impl MemoryApi {
         let api = Self {
             declaration: Mutex::new(ProviderDeclaration {
                 module: provider.into(),
-                capabilities: Capabilities {
-                    material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
-                    checkout_strategies: vec![CheckoutStrategy::HostWorktree, CheckoutStrategy::CloneInVessel],
-                    workspace_root: "/workspace".into(),
-                    fallback_runner: false,
-                    host_filesystem: false,
-                },
+                capabilities: Capabilities { workspace_root: "/workspace".into(), fallback_runner: false, host_filesystem: false },
                 readiness: Readiness::Ready,
             }),
             environments: Default::default(),
@@ -89,7 +83,8 @@ impl ProviderApi for MemoryApi {
             Readiness::MissingTool { reason }
             | Readiness::MissingCredential { reason }
             | Readiness::VersionMismatch { reason }
-            | Readiness::Unknown { reason } => return Err(ApiError::NotReady(reason.clone())),
+            | Readiness::Unknown { reason }
+            | Readiness::ParentNotReady { reason, .. } => return Err(ApiError::NotReady(reason.clone())),
         }
         Ok(Prepared {
             provider: provider.into(),
@@ -99,9 +94,9 @@ impl ProviderApi for MemoryApi {
             tools_digest: request.tools_digest.clone(),
         })
     }
-    async fn provision(&self, provider: &str, request: &ProvisionRequest) -> ApiResult<Provisioned> {
-        if let Some(reason) = self.refuse_provision.lock().expect("refusal").clone() {
-            return Err(ApiError::protocol(ProtocolErrorKind::Refused, "refused", reason));
+    async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError> {
+        if let Some((reason, left)) = self.refuse_provision.lock().expect("refusal").clone() {
+            return Err(ProvisionError { error: ApiError::protocol(ProtocolErrorKind::Refused, "refused", reason), left });
         }
         let mut environments = self.environments.lock().expect("environments");
         if let Some(existing) = environments.values().find(|e| e.provider == provider && e.label.as_deref() == Some(&request.label)) {

@@ -18,7 +18,7 @@ pub trait ProviderApi: Send + Sync {
     async fn hello(&self) -> ApiResult<Hello>;
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration>;
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> ApiResult<Prepared>;
-    async fn provision(&self, provider: &str, request: &ProvisionRequest) -> ApiResult<Provisioned>;
+    async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError>;
     async fn list(&self, provider: &str) -> ApiResult<Vec<Environment>>;
     async fn inspect(&self, provider: &str, id: &str) -> ApiResult<Environment>;
     async fn destroy(&self, provider: &str, id: &str) -> ApiResult<()>;
@@ -78,6 +78,55 @@ impl std::fmt::Display for ApiError {
     }
 }
 
+/// A failed provision: the error, and what it left at the vendor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProvisionError {
+    pub error: ApiError,
+    pub left: Left,
+}
+/// A failure before the vendor was asked to create anything.
+impl From<ApiError> for ProvisionError {
+    fn from(error: ApiError) -> Self {
+        Self { error, left: Left::None }
+    }
+}
+impl std::fmt::Display for ProvisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.error, self.left)
+    }
+}
+/// What a failed provision left at the vendor, as drydock reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Left {
+    /// The vendor made this environment before a later step failed.
+    Made { provider: String, id: String },
+    /// A carry started this service in its parent environment.
+    Service(Box<LeftService>),
+    /// The vendor made nothing.
+    None,
+    /// Whether the vendor made anything cannot be known.
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftService {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+}
+/// What a failure's text adds after the error, as drydock words it: nothing
+/// when nothing was left.
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Made { provider, id } => write!(f, "; left environment {id} of provider {provider}"),
+            Self::Service(s) => write!(f, "; left service {} running in environment {} of provider {}", s.name, s.id, s.provider),
+            Self::None => Ok(()),
+            Self::Unknown => write!(f, "; whether the vendor made an environment is unknown"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hello {
     /// Whether the host speaks this build's protocol version.
@@ -99,27 +148,11 @@ pub struct ProviderDeclaration {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Capabilities {
-    pub material_modes: Vec<MaterialMode>,
-    pub checkout_strategies: Vec<CheckoutStrategy>,
     pub workspace_root: String,
     pub fallback_runner: bool,
     /// The vessels share the host's filesystem (drydock's `local` module).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_filesystem: bool,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaterialMode {
-    Frozen,
-    Pushed,
-    Shared,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckoutStrategy {
-    HostWorktree,
-    HostClone,
-    CloneInVessel,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -129,13 +162,16 @@ pub enum Readiness {
     MissingCredential { reason: String },
     VersionMismatch { reason: String },
     Unknown { reason: String },
+    ParentNotReady { parent: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     pub cpus: f64,
     pub memory_bytes: u64,
-    pub disk_bytes: u64,
+    /// In a request, absent asks for no disk; in a grant, absent is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<u64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -230,11 +266,18 @@ pub enum GoneCause {
     LifetimeCapReached,
     EvictedByProvider,
     HostOutOfMemory,
-    VmmExited { code: i32 },
+    VmmExited {
+        code: i32,
+    },
     GuestPoweredOff,
     DestroyedAtProvider,
     MissingOnList,
     DestroyedByRequest,
+    /// The parent environment this environment's instance was carried into went.
+    ParentGone {
+        provider: String,
+        environment: String,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

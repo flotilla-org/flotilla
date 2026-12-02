@@ -35,7 +35,7 @@ impl flotilla_api::ProviderApi for Recording {
         &self,
         provider: &str,
         request: &flotilla_api::ProvisionRequest,
-    ) -> flotilla_api::ApiResult<flotilla_api::Provisioned> {
+    ) -> Result<flotilla_api::Provisioned, flotilla_api::ProvisionError> {
         self.inner.provision(provider, request).await
     }
     async fn list(&self, provider: &str) -> flotilla_api::ApiResult<Vec<flotilla_api::Environment>> {
@@ -108,7 +108,8 @@ impl HttpClient for AdapterHttp {
                         cloud.size = flotilla_resources::CloudSandboxSize {
                             cpus: body.size.cpus as u32,
                             memory_bytes: body.size.memory_bytes,
-                            disk_bytes: body.size.disk_bytes,
+                            // Flotilla's cloud sandbox always asks for disk.
+                            disk_bytes: body.size.disk_bytes.ok_or("a prepare without disk")?,
                         };
                         let prepared = fixture_prepared_spec(&self.provider, input).await;
                         let wire = self.api.last_prepared();
