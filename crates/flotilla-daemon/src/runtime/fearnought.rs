@@ -7,15 +7,14 @@
 //! - **What marks it.** Its directory holds its socket, its process id and its log; nothing about
 //!   it is stored. Whether it runs is asked of its socket, then of its process.
 //! - **A feeder.** Its program is its connector's launch of the shape; its environment is the
-//!   role's agent material and the crew's identity. A thread the host chooses is known before
-//!   launch; any other is read from the feeder's declared threads. Its AgentSession is identified
-//!   with the thread, and its brief is the conversation's first run.
+//!   role's agent material and the crew's identity. Its launch returns once the feeder has
+//!   declared its thread: the one the host chose, where it chose one. Its AgentSession is
+//!   identified with the thread, and its brief is the conversation's first run.
 
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -52,10 +51,6 @@ use crate::{
     blob_store::{BlobDigest, BlobStore},
     kind_reads::card_records,
 };
-
-/// How long a feeder has to declare the thread the harness picked.
-const THREAD_DECLARED_WITHIN: Duration = Duration::from_secs(30);
-const POLL_EVERY: Duration = Duration::from_millis(50);
 
 /// What a feeder's server says of it, from `GET /feeders`.
 #[derive(Clone, Debug, Deserialize)]
@@ -365,12 +360,19 @@ impl FearnoughtServers {
             At::Vessel(_) => plan.program.clone(),
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
-        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
+        // A thread takes no run until its feeder declares it, which a feeder loading its
+        // harness's SDK does only after a while; the reply waits for that, or for its exit.
+        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
         drop(held);
+        if let FeederState::Exited { why } = &started.state {
+            return Err(format!("the feeder exited before it declared a thread: {why}"));
+        }
+        let declared = started.threads.iter().map(|declared| declared.thread_id.as_str());
         let thread = match plan.thread {
-            Some(thread) => thread,
-            None => self.declared_thread(&local, started.id).await?,
+            Some(thread) if declared.clone().any(|declared| declared == thread) => thread,
+            Some(thread) => return Err(format!("the feeder declared {:?}, not its thread {thread}", declared.collect::<Vec<_>>())),
+            None => declared.clone().next().ok_or("the feeder declared no thread")?.to_owned(),
         };
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
@@ -430,24 +432,6 @@ impl FearnoughtServers {
             }
             Ok(None) => {}
             Err(error) => warn!(feeder = %record.name, %error, "failed to read the promises this crew's role has kept"),
-        }
-    }
-
-    /// The thread feeder `id` declared, once it has.
-    async fn declared_thread(&self, local: &Path, id: u64) -> Result<String, String> {
-        let deadline = flotilla_resources::clock::now() + THREAD_DECLARED_WITHIN;
-        loop {
-            let entry = feeders(local).await?.into_iter().find(|entry| entry.id == id).ok_or_else(|| format!("feeder {id} is gone"))?;
-            if let Some(thread) = entry.threads.first() {
-                return Ok(thread.thread_id.clone());
-            }
-            if let FeederState::Exited { why } = &entry.state {
-                return Err(format!("the feeder exited before it declared a thread: {why}"));
-            }
-            if flotilla_resources::clock::now() >= deadline {
-                return Err("the feeder declared no thread".into());
-            }
-            tokio::time::sleep(POLL_EVERY).await;
         }
     }
 

@@ -87,6 +87,40 @@ async fn a_feeder_starts_its_vessels_server_on_demand_and_the_last_one_gone_stop
     assert!(!socket.exists(), "the server stopped and its directory went");
 }
 
+// A feeder freshly started, slow to declare its thread as one loading its harness's SDK is, takes
+// its brief as its conversation's first run: the brief, under the feeder's id, and its agent's
+// answer are its thread's first turn.
+#[tokio::test(start_paused = true)]
+async fn a_freshly_started_feeder_takes_its_brief_as_its_first_run() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "brief", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let session = text(&running, "resource.name").to_owned();
+    let identified = daemon
+        .wait_row("the coder's AgentSession identified", "agent_session", "", |row| {
+            text(row, "resource.name") == session && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    let page = ask(&socket, reqwest::Method::GET, &format!("/threads/{thread}/events?before={}&limit=500", u64::MAX), None).await;
+    let events = page["events"].as_array().expect("events");
+    let turn: Vec<_> = events.iter().skip_while(|event| event["type"] != "RunStarted").collect();
+    let briefed = |event: &&serde_json::Value| event["messageId"].as_str().is_some_and(|id| id.ends_with("-brief"));
+    assert!(
+        turn.iter().any(|event| event["type"] == "TextMessageStart" && event["role"] == "user" && briefed(event)),
+        "the brief opens the first run: {events:?}"
+    );
+    assert!(
+        turn.iter().any(|event| event["delta"].as_str().is_some_and(|delta| delta.starts_with("echo: "))),
+        "the agent answers it: {events:?}"
+    );
+}
+
 // A role in the terminal shape, on a host that could run feeders, runs as it does without them:
 // its vessel starts no Fearnought server and holds no Process, and Tender lists no server.
 #[tokio::test(start_paused = true)]
@@ -232,6 +266,8 @@ async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body
         request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(serde_json::to_vec(&body).expect("json").into());
     }
+    // The server is another process: the runtime waits on it as its own work.
+    let _busy = rigging_process::busy::busy();
     let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
     assert!(response.status().is_success(), "{path}: {} {}", response.status(), String::from_utf8_lossy(response.body()));
     serde_json::from_slice(response.body()).expect("a JSON answer")

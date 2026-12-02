@@ -8,6 +8,9 @@ pub const HARNESS: &str = "dummy";
 pub const FEEDER_SHAPE: &str = "feeder";
 /// Fearnought's test feeder, installed beside `fearnought` where the dummy fleet runs feeders.
 pub const TEST_FEEDER: &str = "fearnought-test-feeder";
+/// How long the test feeder writes nothing after it starts: about as long as the Claude SDK
+/// feeder takes to load the SDK.
+const START_AFTER_MS: &str = "200";
 
 pub struct Dummy;
 
@@ -23,13 +26,13 @@ impl Launcher for Dummy {
         ]
     }
 
-    /// The test feeder serves the thread the host chose. The TUI is launched by its terminal
-    /// adapter.
+    /// The test feeder serves the thread the host chose, declaring it only after a moment, as a
+    /// feeder loading its harness's SDK does. The TUI is launched by its terminal adapter.
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
         if shape.as_str() != FEEDER_SHAPE {
             return Err(format!("{HARNESS} launches only its {FEEDER_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
         }
-        let args = vec!["--thread".to_owned(), request.session.clone()];
+        let args = vec!["--thread".to_owned(), request.session.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
         Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(request.session.clone()) })
     }
 }
