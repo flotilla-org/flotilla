@@ -6,7 +6,7 @@ use std::{
 };
 
 use color_eyre::{eyre::eyre, Result};
-use flotilla_environment::environment::EnvironmentProvider;
+use flotilla_environment::environment::LocalImageCache;
 #[cfg(test)]
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
@@ -35,7 +35,7 @@ pub(super) struct CandidateProbes<'a> {
     pub options: &'a super::ValidationOptions,
     pub inventory: &'a [Value],
     pub runner: std::sync::Arc<dyn CommandRunner>,
-    pub provider: &'a dyn EnvironmentProvider,
+    pub images: &'a dyn LocalImageCache,
 }
 
 impl Probes for CandidateProbes<'_> {
@@ -92,7 +92,7 @@ impl Probes for CandidateProbes<'_> {
         for registry in registries {
             // A location alone is not evidence. Probe with the operator host's
             // configured Docker registry credentials, without building/pulling.
-            match self.provider.local_image_cache().ok_or("validation provider has no image cache")?.registry_available(&registry).await {
+            match self.images.registry_available(&registry).await {
                 Ok(_) => return Ok(()),
                 Err(error) => errors.push(format!("registry manifest {registry}: {error}")),
             }
@@ -104,7 +104,7 @@ impl Probes for CandidateProbes<'_> {
             return Err(format!("image {reference} absent from host digest inventories; {}", errors.join("; ")));
         }
         if !flotilla_resources::is_image_digest(reference) && !reference.contains('@') {
-            let cache = self.provider.local_image_cache().ok_or("validation provider has no image cache")?;
+            let cache = self.images;
             if cache.inspect_reference(reference).await.is_ok_and(|image| image.is_some()) {
                 return Ok(());
             }
@@ -913,11 +913,8 @@ mod tests {
                 local: None,
                 calls: std::sync::Mutex::new(0),
             });
-            let provider = flotilla_environment::environment::command_provider(
-                flotilla_environment::environment::EnvironmentInput::Docker,
-                runner.clone(),
-            );
-            let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), provider: provider.as_ref() };
+            let images = flotilla_environment::environment::command_image_cache(runner.clone());
+            let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), images: images.as_ref() };
             assert_eq!(check_identity(&probes, &local, Some(&registry)).await.is_ok(), cached || published);
             assert_eq!(*runner.calls.lock().expect("calls"), usize::from(!cached));
             if !cached && !published {
@@ -940,12 +937,9 @@ mod tests {
             local: Some(local),
             calls: std::sync::Mutex::new(0),
         });
-        let provider = flotilla_environment::environment::command_provider(
-            flotilla_environment::environment::EnvironmentInput::Docker,
-            runner.clone(),
-        );
+        let images = flotilla_environment::environment::command_image_cache(runner.clone());
         let options = super::super::ValidationOptions::default();
-        let probes = CandidateProbes { options: &options, inventory: &[], runner: runner.clone(), provider: provider.as_ref() };
+        let probes = CandidateProbes { options: &options, inventory: &[], runner: runner.clone(), images: images.as_ref() };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
             assert_eq!(probes.image("crew:test").await.is_ok(), local || registry);
@@ -971,11 +965,8 @@ mod tests {
             local: None,
             calls: std::sync::Mutex::new(0),
         });
-        let provider = flotilla_environment::environment::command_provider(
-            flotilla_environment::environment::EnvironmentInput::Docker,
-            runner.clone(),
-        );
-        let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), provider: provider.as_ref() };
+        let images = flotilla_environment::environment::command_image_cache(runner.clone());
+        let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), images: images.as_ref() };
         assert!(probes.image(&local).await.is_err(), "an uncached local ID is not available");
         assert_eq!(*runner.calls.lock().expect("calls"), 0);
 

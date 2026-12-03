@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use flotilla_resources::is_image_digest;
 use hegel::generators as gs;
 
-use super::{docker::DockerEnvironmentProvider, host_direct::HostDirectEnvironmentProvider, EnvironmentProvider};
+use super::{docker_image::DockerImageCache, LocalImageCache};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
@@ -106,13 +106,10 @@ fn cache_actions_preserve_instance_isolation(tc: hegel::TestCase) {
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     runtime.block_on(async {
-        let providers = [
-            DockerEnvironmentProvider::new(Arc::new(DockerStandIn::default())),
-            DockerEnvironmentProvider::new(Arc::new(DockerStandIn::default())),
-        ];
+        let caches = [DockerImageCache::new(Arc::new(DockerStandIn::default())), DockerImageCache::new(Arc::new(DockerStandIn::default()))];
         let mut expected = [BTreeSet::new(), BTreeSet::new()];
         for (index, op, id) in operations {
-            let cache = providers[index].local_image_cache().expect("Docker cache");
+            let cache = &caches[index];
             let id = digest(id);
             match op {
                 0 => {
@@ -132,21 +129,18 @@ fn cache_actions_preserve_instance_isolation(tc: hegel::TestCase) {
                 }
             }
             for i in 0..2 {
-                assert_eq!(providers[i].local_image_cache().expect("cache").inventory().await.expect("inventory"), expected[i]);
+                assert_eq!(caches[i].inventory().await.expect("inventory"), expected[i]);
             }
         }
-        let direct = HostDirectEnvironmentProvider::new(Arc::new(DockerStandIn::default()), Default::default());
-        assert!(direct.local_image_cache().is_none());
     });
 }
 
 // Runtime errors remain errors; invalid/mutable cache references are rejected
-// before a subprocess. Cacheless providers never advertise image capabilities.
+// before a subprocess.
 #[tokio::test]
 async fn cache_refuses_mutable_references_and_propagates_runtime_failures() {
     let runner = Arc::new(DockerStandIn { fail: true, ..Default::default() });
-    let provider = DockerEnvironmentProvider::new(runner.clone());
-    let cache = provider.local_image_cache().expect("cache");
+    let cache = DockerImageCache::new(runner.clone());
     for reference in ["", "latest", "registry.example/team/image:latest", "sha256:bad"] {
         assert!(cache.pull(reference, None).await.is_err());
         assert!(cache.inspect(reference).await.is_err());
@@ -162,8 +156,7 @@ async fn cache_refuses_mutable_references_and_propagates_runtime_failures() {
 #[tokio::test]
 async fn local_cache_commands_do_not_allocate_registry_configuration() {
     let runner = Arc::new(DockerStandIn { held: Mutex::new(BTreeSet::from([digest(1)])), ..Default::default() });
-    let provider = DockerEnvironmentProvider::new(runner.clone());
-    let cache = provider.local_image_cache().expect("cache");
+    let cache = DockerImageCache::new(runner.clone());
     assert!(cache.inspect(&digest(1)).await.expect("inspect").is_some());
     cache.remove(&digest(1)).await.expect("remove");
     assert!(runner.calls.lock().expect("calls").iter().all(|args| args[0] == "image"));
@@ -184,8 +177,7 @@ async fn cache_inspection_distinguishes_content_from_repository_attestations() {
             repo_digests: attestations.clone(),
             ..Default::default()
         });
-        let provider = DockerEnvironmentProvider::new(runner.clone());
-        let cache = provider.local_image_cache().expect("cache");
+        let cache = DockerImageCache::new(runner.clone());
         let local = cache.inspect(&digest(1)).await.expect("local").expect("held");
         assert_eq!(local.local_image_id, digest(1));
         assert_eq!(local.registry_digest, None);
@@ -198,19 +190,13 @@ async fn cache_inspection_distinguishes_content_from_repository_attestations() {
         }
         assert!(cache.inspect(&format!("registry.example/other/image@{}", digest(9))).await.expect("other repository").is_none());
     }
-    let provider = DockerEnvironmentProvider::new(Arc::new(DockerStandIn {
+    let cache = DockerImageCache::new(Arc::new(DockerStandIn {
         held: Mutex::new(BTreeSet::from([digest(1)])),
         repo_digests: vec![reference.clone()],
         corrupt: true,
         ..Default::default()
     }));
-    assert!(provider
-        .local_image_cache()
-        .expect("cache")
-        .inspect(&reference)
-        .await
-        .expect_err("attestation changed")
-        .contains("different registry digest"));
+    assert!(cache.inspect(&reference).await.expect_err("attestation changed").contains("different registry digest"));
 }
 
 // Subprocess boundary stand-in for read-only Docker inspection. Any pulling,
@@ -258,8 +244,7 @@ fn reference_observation_contract(tc: hegel::TestCase) {
     let registry = tc.draw(gs::booleans());
     let malformed = tc.draw(gs::booleans());
     let launch_error = tc.draw(gs::booleans());
-    let provider = DockerEnvironmentProvider::new(Arc::new(ReferenceProcess { local, registry, malformed, launch_error }));
-    let cache = provider.local_image_cache().expect("owned cache");
+    let cache = DockerImageCache::new(Arc::new(ReferenceProcess { local, registry, malformed, launch_error }));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     runtime.block_on(async {
         let observed = cache.inspect_reference("crew:test").await;

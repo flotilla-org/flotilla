@@ -551,6 +551,8 @@ static NO_PINNED_HARNESSES: BTreeMap<String, String> = BTreeMap::new();
 
 pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) providers: &'a ProviderRegistry,
+    /// The host's local image store; `None` for a host without Docker.
+    pub(super) images: Option<&'a dyn flotilla_environment::environment::LocalImageCache>,
     pub(super) runner: &'a dyn CommandRunner,
     pub(super) env: &'a dyn EnvVars,
     pub(super) scratch: &'a Path,
@@ -740,6 +742,7 @@ pub(super) async fn observe_fulfilment_facts(
                     DetectionTarget {
                         image: image.as_deref(),
                         provider: provider.as_ref(),
+                        images: probe.images,
                         context: probe.observation,
                         harnesses: probe.harnesses,
                         // A host-direct crew runs the pin; an image's crews run what it carries.

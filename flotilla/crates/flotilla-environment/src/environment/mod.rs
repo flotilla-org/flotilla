@@ -482,21 +482,12 @@ pub trait EnvironmentProvider: Send + Sync {
         None
     }
 
-    /// Optional image capability owned by this exact provider instance.
-    fn local_image_cache(&self) -> Option<&dyn LocalImageCache> {
-        None
-    }
     /// Whether this instance's environments receive the host's tools (the
     /// flotilla CLI, cleat and build limits) and run crews in the delivered
     /// cleat pool. Per-vessel (Docker-kind) environments do unless their
     /// instance brings its own crew runtime; host adoption never does.
     fn receives_host_tools(&self) -> bool {
         self.capabilities().is_some_and(|capabilities| capabilities.receives_host_tools)
-    }
-    /// Optional owned build service using the same endpoint as this
-    /// instance's local cache, bound to the host's owned builder settings.
-    fn image_build_service(&self, _builder: OwnedBuilderSettings) -> Option<Arc<dyn ImageBuildService>> {
-        None
     }
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         None
@@ -667,4 +658,11 @@ pub fn command_provider(kind: EnvironmentInput, runner: Arc<dyn CommandRunner>) 
         EnvironmentInput::Docker => Arc::new(docker::DockerEnvironmentProvider::new(runner)),
         EnvironmentInput::HostDirect => Arc::new(host_direct::HostDirectEnvironmentProvider::new(runner, HashMap::new())),
     }
+}
+
+/// Compose the Docker image store for a known command endpoint, for callers
+/// outside the composition root that read an image store without a host
+/// component (candidate validation reads the operator host's).
+pub fn command_image_cache(runner: Arc<dyn CommandRunner>) -> Arc<dyn LocalImageCache> {
+    Arc::new(docker_image::DockerImageCache::new(runner))
 }

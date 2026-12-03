@@ -14,7 +14,6 @@ use flotilla_resources::{
 };
 
 use super::{
-    docker::DockerEnvironmentProvider,
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget, OwnedBuilderSettings},
     image_dockerfile::{generate_build, GeneratedBuild},
     LocalImageCache, RegistryAuth,
@@ -45,8 +44,53 @@ async fn run(runner: &dyn CommandRunner, args: &[&str], auth: Option<&RegistryAu
         .map_err(|text| RegistryAuth::redact(auth, text))
 }
 
+/// The Docker CLI's local image store, reached through one command runner.
+pub struct DockerImageCache {
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl DockerImageCache {
+    pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
+        Self { runner }
+    }
+}
+
+/// The name this host's Docker image store publishes its inventory under.
+pub const DOCKER_IMAGE_STORE: &str = "docker";
+
+/// The host's image builder and local image store. Neither belongs to an
+/// environment provider: both belong to the host that has the Docker CLI.
+#[derive(Clone)]
+pub struct HostImages {
+    /// The instance name the cache's inventory is published under.
+    pub instance: String,
+    pub cache: Arc<dyn LocalImageCache>,
+    /// Absent when the host has Docker but no Buildx.
+    pub builder: Option<Arc<dyn ImageBuildService>>,
+}
+
+impl HostImages {
+    /// Discover the Docker CLI, and Buildx with it, through `runner`.
+    /// `None` when the host has no Docker CLI.
+    pub async fn discover(runner: Arc<dyn CommandRunner>, builder: OwnedBuilderSettings) -> Option<Self> {
+        let probe = |args: &'static [&'static str]| {
+            let runner = Arc::clone(&runner);
+            async move { runner.run("docker", args, Path::new("/"), &ChannelLabel::Default).await.is_ok() }
+        };
+        if !probe(&["--version"]).await {
+            return None;
+        }
+        let builder = if probe(&["buildx", "version"]).await {
+            Some(Arc::new(OwnedBuildKitService::new(Arc::clone(&runner), builder)) as Arc<dyn ImageBuildService>)
+        } else {
+            None
+        };
+        Some(Self { instance: DOCKER_IMAGE_STORE.into(), cache: Arc::new(DockerImageCache::new(runner)), builder })
+    }
+}
+
 #[async_trait]
-impl LocalImageCache for DockerEnvironmentProvider {
+impl LocalImageCache for DockerImageCache {
     async fn inspect(&self, reference: &str) -> Result<Option<PlacedImageIdentity>, String> {
         validate_digest(reference)?;
         // Do not collapse transport/runtime errors into an absent image.
@@ -54,12 +98,9 @@ impl LocalImageCache for DockerEnvironmentProvider {
             // Shared content and archive loads do not attest a repository.
             // Query exact RepoDigests before inspect so these are absence, while
             // transport errors remain errors.
-            let references = run(
-                self.inner.runner.as_ref(),
-                &["image", "ls", "--no-trunc", "--digests", "--format", "{{.Repository}}@{{.Digest}}"],
-                None,
-            )
-            .await?;
+            let references =
+                run(self.runner.as_ref(), &["image", "ls", "--no-trunc", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], None)
+                    .await?;
             references.lines().any(|held| held.trim() == reference)
         } else {
             self.inventory().await?.contains(reference)
@@ -67,7 +108,7 @@ impl LocalImageCache for DockerEnvironmentProvider {
         if !present {
             return Ok(None);
         }
-        let output = run(self.inner.runner.as_ref(), &["image", "inspect", "--format", "{{json .}}", reference], None).await?;
+        let output = run(self.runner.as_ref(), &["image", "inspect", "--format", "{{json .}}", reference], None).await?;
         let value: serde_json::Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
         let local_image_id =
             value["Id"].as_str().filter(|id| is_image_digest(id)).ok_or("Docker inspect has no valid image ID")?.to_string();
@@ -92,8 +133,7 @@ impl LocalImageCache for DockerEnvironmentProvider {
         Ok(Some(PlacedImageIdentity { local_image_id, registry_digest }))
     }
     async fn inspect_reference(&self, reference: &str) -> Result<Option<PlacedImageIdentity>, String> {
-        let output =
-            self.inner.runner.run_output("docker", &["image", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await?;
+        let output = self.runner.run_output("docker", &["image", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await?;
         if !output.success() {
             return Ok(None);
         }
@@ -109,7 +149,7 @@ impl LocalImageCache for DockerEnvironmentProvider {
         }))
     }
     async fn registry_available(&self, reference: &str) -> Result<(), String> {
-        self.inner.runner.run("docker", &["manifest", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await.map(|_| ())
+        self.runner.run("docker", &["manifest", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await.map(|_| ())
     }
     async fn pull(&self, reference: &str, auth: Option<&RegistryAuth>) -> Result<(), String> {
         validate_digest(reference)?;
@@ -119,16 +159,16 @@ impl LocalImageCache for DockerEnvironmentProvider {
         if let Some(auth) = auth {
             auth.validate(reference, HostImageAction::ImagePull)?;
         }
-        run(self.inner.runner.as_ref(), &["pull", reference], auth).await.map(|_| ())
+        run(self.runner.as_ref(), &["pull", reference], auth).await.map(|_| ())
     }
     async fn inventory(&self) -> Result<BTreeSet<String>, String> {
         let output =
-            run(self.inner.runner.as_ref(), &["image", "ls", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None).await?;
+            run(self.runner.as_ref(), &["image", "ls", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None).await?;
         Ok(output.split_whitespace().filter(|s| is_image_digest(s)).map(String::from).collect())
     }
     async fn remove(&self, digest: &str) -> Result<(), String> {
         validate_digest(digest)?;
-        run(self.inner.runner.as_ref(), &["image", "rm", digest], None).await.map(|_| ())
+        run(self.runner.as_ref(), &["image", "rm", digest], None).await.map(|_| ())
     }
 }
 

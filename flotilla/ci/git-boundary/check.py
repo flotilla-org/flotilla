@@ -27,6 +27,7 @@ CONCRETE_RUNTIME_TYPES = {
     "DockerEnvironmentProvider", "DockerEnvironmentProviderInner",
     "DockerProvisionedEnvironment", "DockerEnvironmentRunner",
     "HostDirectEnvironmentProvider", "DummyEnvironmentProvider", "OwnedBuildKitService",
+    "DockerImageCache", "DummyImageCache",
 }
 COMPOSITION_ROOT = "crates/flotilla-daemon/src/runtime.rs"
 

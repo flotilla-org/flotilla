@@ -63,7 +63,7 @@ pub(super) struct ControllerRuntimeState {
     /// Crews' skill trees, fetched on this daemon's host (#3663).
     pub(super) skill_trees: Arc<flotilla_credentials::SkillTrees>,
     pub(super) blob_store: Option<Arc<TieredBlobStore>>,
-    pub(super) image_inventory: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::ProviderImageIo>>>,
+    pub(super) image_inventory: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::HostImageIo>>>,
     /// This host's ADR 0062 image build service, when it can build images.
     pub(super) image_build_service: Option<Arc<dyn flotilla_environment::environment::ImageBuildService>>,
     /// Provisioned environments' handles by backing id; their subscribers wake on
@@ -474,7 +474,7 @@ impl ControllerRuntimeState {
 
     pub(super) fn with_image_inventory(
         mut self,
-        publisher: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::ProviderImageIo>>>,
+        publisher: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::HostImageIo>>>,
     ) -> Self {
         self.image_inventory = publisher;
         self

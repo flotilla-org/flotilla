@@ -64,6 +64,7 @@ async fn display_name_kind_host_refs_receive_this_hosts_facts() {
         &previous,
         FulfilmentProbeContext {
             providers: &detection_registry(runner.clone()),
+            images: None,
             runner: runner.as_ref(),
             env: &TestEnvVars::new([("FLOTILLA_PROBE_MODELS", "")]),
             scratch: Path::new("/tmp/flotilla-probe-test"),
