@@ -21,17 +21,18 @@
 // belong to the process, and the subscription runner that will own them is
 // a host-side crate, not the core (wheelhouse#305).
 //
-// Live (with --andamento_socket), each subscription gets its own ingress
-// endpoint, named after the local one: "<local endpoint>-<subscription ID>",
-// a Unix socket beside it in its private directory or a named pipe, served
-// as ADR 0011 says. Patches arriving there are applied with that
-// subscription as their provider; the local endpoint's (one-off scripts, the
-// git watcher) are the host's own ("wheelhouse"). Wheelhouse runs
-// `flotilla pm connect --wheelhouse-socket <its endpoint>` for each and
-// restarts it when it exits (connector.rs). While a connector is down its
-// provider is stale: its facts are kept and marked, rather than expiring,
-// until it publishes again. Removing a subscription stops its connector and
-// retracts its facts; workspaces open on them are kept, retained.
+// Live (with --andamento_socket), each subscription's Content Provider
+// reads its daemon's described tables (wheelhouse-tables' provider.rs):
+// Flotilla's own on this machine. A daemon elsewhere starts nothing; the
+// subscription keeps the provider's status saying so, which the sidebar's
+// footer shows, and is stale, with no entities.
+// Its facts are stamped with the subscription as their provider; the local
+// endpoint's (one-off scripts, the git watcher) are the host's own
+// ("wheelhouse"). Until its listing and every table's watch are up, and
+// while their connection is down, its provider is stale: its facts are kept
+// and marked, rather than taken for the whole fleet. Removing a
+// subscription stops its provider and retracts its facts; workspaces open
+// on them are kept, retained.
 
 internal void
 uishell_subscription_set_stale(UIShell_Subscription *s, B32 stale)
@@ -48,78 +49,63 @@ uishell_subscription_set_stale(UIShell_Subscription *s, B32 stale)
   rd_request_frame();
 }
 
-// A new core: a subscription that is stale now is stale there too. A
-// connector sends its catalog once, as a snapshot when it starts, then only
-// changes, so a window opened after another gets its facts by restarting the
-// connectors: their snapshots replace each provider's facts in every window.
-// (Until one core serves every window.)
+typedef struct UIShell_SubscriptionCore UIShell_SubscriptionCore;
+struct UIShell_SubscriptionCore
+{
+  UIShell_Subscription *subscription;
+  WheelhouseCore *core;
+};
+
+// A subscription's patch, given to one core alone.
+internal U32
+uishell_subscription_apply_to_core(void *context, const U8 *data, size_t size)
+{
+  UIShell_SubscriptionCore *to = (UIShell_SubscriptionCore *)context;
+  char *error = 0;
+  B32 accepted = wheelhouse_apply_patch_json(to->core, wheelhouse_ingress_now_ms(), uishell_sidebar_text(to->subscription->id),
+    (WheelhouseText){data, size}, &error);
+  if(error) { fprintf(stderr, "Subscription %.*s: %s\n", str8_varg(to->subscription->id), error); }
+  wheelhouse_string_free(error);
+  return accepted ? 1 : 0;
+}
+
+// A new core: a subscription that is stale now is stale there too, and its
+// Content Provider gives it what it has given the others.
 internal void
 uishell_subscriptions_prepare_core(WheelhouseCore *core)
 {
-  B32 others = 0;
-  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
-  { if(ws->sidebar && ws->sidebar->core && ws->sidebar->core != core) { others = 1; } }
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
     if(s->stale) { wheelhouse_provider_set_stale(core, uishell_sidebar_text(s->id), 1, 0); }
-    if(others) { wheelhouse_connector_restart(s->connector); }
+    UIShell_SubscriptionCore to = {s, core};
+    if(s->tables) { wheelhouse_tables_provider_snapshot(s->tables, uishell_subscription_apply_to_core, &to); }
   }
 }
 
-// Its endpoint and connector, when live and of a kind Wheelhouse connects.
+// Its Content Provider, when live and of a kind Wheelhouse connects, or the
+// status it shows instead.
 internal void
 uishell_subscription_connect(UIShell_Subscription *s)
 {
-  UIShell_Subscriptions *subs = &uishell_subscriptions;
-  if(!subs->live || s->ingress || !str8_match(s->kind, str8_lit("flotilla"), 0)) { return; }
-  s->endpoint = push_str8f(s->arena, "%S-%S", subs->local_endpoint, s->id);
-  U8 error[512] = {0};
-  String8 recording = subs->record ? push_str8f(s->arena, "%S/ingress-%S.jsonl", subs->log_dir, s->id) : str8_zero();
-  s->ingress = wheelhouse_ingress_start_recorded(s->endpoint.str, s->endpoint.size, wm_send_wakeup_event,
-    recording.str, recording.size, subs->record_bytes, subs->record_files, error, sizeof(error));
-  if(!s->ingress)
+  if(!uishell_subscriptions.live || s->tables || s->status.size || !str8_match(s->kind, str8_lit("flotilla"), 0)) { return; }
+  char *status = 0;
+  s->tables = wheelhouse_tables_provider_start(uishell_sidebar_text(s->daemon), wm_send_wakeup_event, &status);
+  if(status)
   {
-    s->error = push_str8f(s->arena, "Subscription %S's endpoint: %s", s->id, error);
-    fprintf(stderr, "%.*s\n", str8_varg(s->error));
-    return;
+    s->status = push_str8_copy(s->arena, str8_cstring(status));
+    wheelhouse_string_free(status);
+    fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status));
+    // Nothing it has is the fleet's.
+    uishell_subscription_set_stale(s, 1);
   }
-  Temp scratch = scratch_begin(0, 0);
-  WheelhouseIngressText argv[] =
-  {
-    {subs->flotilla_bin.str, subs->flotilla_bin.size}, {(U8 *)"pm", 2}, {(U8 *)"connect", 7},
-    {(U8 *)"--wheelhouse-socket", 19}, {s->endpoint.str, s->endpoint.size},
-    {(U8 *)"--flotilla-bin", 14}, {subs->flotilla_bin.str, subs->flotilla_bin.size},
-  };
-  // Anything it starts publishes to its endpoint too. Flotilla's default
-  // daemon is the one without FLOTILLA_DAEMON, whatever Wheelhouse has.
-  String8 env[] =
-  {
-    push_str8f(scratch.arena, "WHEELHOUSE_SOCKET=%S", s->endpoint),
-    s->daemon.size ? push_str8f(scratch.arena, "FLOTILLA_DAEMON=%S", s->daemon) : str8_lit("FLOTILLA_DAEMON"),
-  };
-  WheelhouseIngressText envs[ArrayCount(env)] = {0};
-  U64 env_count = 0;
-  for(U64 i = 0; i < ArrayCount(env); i++) { envs[env_count++] = (WheelhouseIngressText){env[i].str, env[i].size}; }
-  String8 log = push_str8f(scratch.arena, "%S/flotilla-%S.log", subs->log_dir, s->id);
-  s->connector = wheelhouse_connector_start(argv, ArrayCount(argv), envs, env_count, (WheelhouseIngressText){log.str, log.size}, 0,
-    wm_send_wakeup_event, error, sizeof(error));
-  if(!s->connector)
-  {
-    s->error = push_str8f(s->arena, "Subscription %S's connector: %s", s->id, error);
-    fprintf(stderr, "%.*s\n", str8_varg(s->error));
-  }
-  scratch_end(scratch);
 }
 
 internal void
 uishell_subscription_disconnect(UIShell_Subscription *s)
 {
-  wheelhouse_connector_stop(s->connector);
-  wheelhouse_ingress_stop(s->ingress);
-  s->connector = 0;
-  s->ingress = 0;
-  s->running = 0;
-  s->starts = 0;
+  wheelhouse_tables_provider_stop(s->tables);
+  s->tables = 0;
+  s->status = str8_zero();
 }
 
 internal UIShell_Subscription *
@@ -137,14 +123,11 @@ uishell_subscription_push(String8 id, String8 kind, String8 daemon)
   return s;
 }
 
-// Stops every subscription's connector and endpoint and forgets them. The
-// connectors stop together, each within its grace (connector.rs), so
-// quitting waits for the slowest rather than their sum.
+// Stops every subscription's provider and forgets them.
 internal void
 uishell_subscriptions_close(void)
 {
   UIShell_Subscriptions *subs = &uishell_subscriptions;
-  for(UIShell_Subscription *s = subs->first; s; s = s->next) { wheelhouse_connector_stop_begin(s->connector); }
   for(UIShell_Subscription *s = subs->first, *next = 0; s; s = next)
   {
     next = s->next;
@@ -205,20 +188,11 @@ uishell_subscriptions_save(void)
   scratch_end(scratch);
 }
 
-// Connects every subscription through endpoints named after the local one.
 internal void
-uishell_subscriptions_go_live(String8 local_endpoint, String8 flotilla_bin, String8 log_dir)
+uishell_subscriptions_go_live(void)
 {
-  UIShell_Subscriptions *subs = &uishell_subscriptions;
-  if(!subs->arena) { subs->arena = arena_alloc(); }
-  arena_clear(subs->arena);
-  if(!flotilla_bin.size) { flotilla_bin = uishell_dashboard_env(subs->arena, "FLOTILLA_BIN"); }
-  if(!flotilla_bin.size) { flotilla_bin = str8_lit("flotilla"); }
-  subs->local_endpoint = push_str8_copy(subs->arena, local_endpoint);
-  subs->flotilla_bin = push_str8_copy(subs->arena, flotilla_bin);
-  subs->log_dir = push_str8_copy(subs->arena, log_dir);
-  subs->live = 1;
-  for(UIShell_Subscription *s = subs->first; s; s = s->next) { uishell_subscription_connect(s); }
+  uishell_subscriptions.live = 1;
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { uishell_subscription_connect(s); }
 }
 
 internal UIShell_Subscription *
@@ -253,7 +227,7 @@ uishell_subscription_from_text(String8 text)
   return 0;
 }
 
-// Stops its connector, retracts its facts from every window's core (a
+// Stops its provider, retracts its facts from every window's core (a
 // workspace open on one keeps it, retained) and forgets it.
 internal void
 uishell_subscription_remove(UIShell_Subscription *s)
@@ -278,25 +252,17 @@ uishell_subscription_remove(UIShell_Subscription *s)
   rd_request_frame();
 }
 
-// Between frames: each endpoint's patches applied as its subscription's,
-// and a connector that went down since makes its provider stale.
+// Between frames: each Content Provider's patches applied as its
+// subscription's, and its provider stale while its tables aren't all read.
 internal void
 uishell_subscriptions_poll(void)
 {
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
-    if(s->connector)
-    {
-      U64 starts = 0;
-      B32 running = wheelhouse_connector_running(s->connector, &starts);
-      // Down now, or down and back since the last poll.
-      if(!s->stale && ((s->running && !running) || (s->starts && starts != s->starts))) { uishell_subscription_set_stale(s, 1); }
-      s->running = running;
-      s->starts = starts;
-    }
-    if(s->ingress) { wheelhouse_ingress_poll_observed(s->ingress, uishell_sidebar_apply_live, uishell_sidebar_retract_live, uishell_sidebar_observed_workdirs, s); }
-    // A connector's endpoint is no Automation Endpoint.
-    if(s->ingress) { wheelhouse_ingress_automation(s->ingress, &(WheelhouseIngressAutomationHost){.mode = WHEELHOUSE_AUTOMATION_OFF}); }
+    if(!s->tables) { continue; }
+    wheelhouse_tables_provider_poll(s->tables, uishell_sidebar_apply_provided, s);
+    B32 stale = !wheelhouse_tables_provider_connected(s->tables);
+    if(stale != s->stale) { uishell_subscription_set_stale(s, stale); }
   }
 }
 

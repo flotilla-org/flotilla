@@ -196,7 +196,7 @@ uishell_sidebar_model_scenario(B32 compact_always)
   Temp scratch = scratch_begin(0, 0);
   U64 saved_floor = uishell_sidebar_model_compact_floor;
   uishell_sidebar_model_compact_floor = compact_always ? 0 : saved_floor;
-  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
   UIShell_SidebarModelRun run = {0};
   run.core = wheelhouse_create(config.str, config.size, 0);
   if(!run.core || !wheelhouse_subscribe(run.core, &run.subscription, 0))

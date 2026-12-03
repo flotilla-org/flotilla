@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Exercise launcher lifecycle with controlled UI and watcher processes.
 
-Wheelhouse runs the Flotilla connector for each Dashboard subscription; the
-launcher only asks for a subscription and names the Flotilla to run, so these
-check what it passes. Connector restarts, backoff and the build-mismatch hint
-are tested with Wheelhouse's supervisor (crates/wheelhouse-ingress/src/connector.rs).
+Wheelhouse reads each Dashboard subscription itself; the launcher only asks
+for a subscription, so these check what it passes.
 """
 import importlib.util
 import itertools
@@ -41,7 +39,6 @@ print('socket=' + path, flush=True)
 with socketserver.UnixStreamServer(path, Handler) as server:
     server.serve_forever()
 '''
-FAKE_FLOTILLA = '#!/bin/sh\nexit 0\n'
 FAKE_WATCHER = '''#!/usr/bin/env python3
 import http.client, os, socket, sys, time
 assert sys.argv[1:3] == ['--transport', 'wheelhouse'], sys.argv
@@ -85,12 +82,11 @@ class WatcherBuildTests(unittest.TestCase):
                 watcher = root / 'supplied watcher' if supplied_watcher else default_watcher
                 if supplied_host:
                     binary = root / 'supplied wheelhouse'
-                flotilla = root / 'flotilla'
-                for path in (binary, watcher, flotilla):
+                for path in (binary, watcher):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                     path.chmod(0o755)
-                environment = {'FLOTILLA_BIN': str(flotilla), 'WHEELHOUSE_DAILY_DIR': str(root / 'state'),
+                environment = {'WHEELHOUSE_DAILY_DIR': str(root / 'state'),
                                'WHEELHOUSE_ANDAMENTO_TARGET_DIR': str(target)}
                 if release_value is not None:
                     environment['release'] = release_value
@@ -128,7 +124,7 @@ class WatcherBuildTests(unittest.TestCase):
                 self.assertEqual(build_commands, expected)
                 self.assertEqual(rustc.call_count, int(not (supplied_watcher or no_git)))
                 launch.assert_called_once()
-                args, actual_binary, _, _, _ = launch.call_args.args
+                args, actual_binary, _, _ = launch.call_args.args
                 self.assertEqual(actual_binary, binary)
                 if not no_git:
                     self.assertEqual(args.watcher, watcher)
@@ -143,13 +139,12 @@ class DailyDriverTests(unittest.TestCase):
         self.directory = Path(self.tmp.name)
         self.state = self.directory / 'saved settings'
         self.app = self.directory / 'fake wheelhouse'
-        self.flotilla = self.directory / 'fake flotilla'
         self.watcher = self.directory / 'fake watcher'
-        for path, content in [(self.app, FAKE_APP), (self.flotilla, FAKE_FLOTILLA), (self.watcher, FAKE_WATCHER)]:
+        for path, content in [(self.app, FAKE_APP), (self.watcher, FAKE_WATCHER)]:
             path.write_text(content)
             path.chmod(0o755)
-        self.env = {**os.environ, 'WHEELHOUSE_BIN': str(self.app), 'WHEELHOUSE_GIT_WATCHER_BIN': str(self.watcher), 'FLOTILLA_BIN': str(self.flotilla),
-                    'HOME': str(self.directory), 'FLOTILLA_ROOT': str(self.directory / 'dev'),
+        self.env = {**os.environ, 'WHEELHOUSE_BIN': str(self.app), 'WHEELHOUSE_GIT_WATCHER_BIN': str(self.watcher),
+                    'HOME': str(self.directory),
                     'WHEELHOUSE_DAILY_DIR': str(self.state), 'WHEELHOUSE_SIDEBAR_CONFIG': str(ROOT / 'data/sidebar/fixture.kdl')}
         self.command = [str(ROOT / 'scripts/run-daily-driver.sh'), '--repo', str(ROOT)]
         self.processes = []
@@ -216,11 +211,10 @@ class DailyDriverTests(unittest.TestCase):
         watcher = self.log('git')
         self.assertIn("'--transport', 'wheelhouse', '--socket'", watcher)
         self.assertIn("'--roots', " + repr(str(ROOT)), watcher)
-        # Wheelhouse subscribes the Dashboard to Flotilla's default daemon
-        # and runs this Flotilla's connector; the launcher starts none.
+        # Wheelhouse subscribes the Dashboard to Flotilla's default daemon;
+        # the launcher starts no Flotilla.
         app = self.log('wheelhouse')
         self.assertIn("'--flotilla_subscription'", app)
-        self.assertIn(repr('--flotilla_bin:' + str(self.flotilla)), app)
         self.assertFalse(list((self.state / 'logs').glob('flotilla*')))
         path = app.split('socket=', 1)[1].splitlines()[0]
         self.assertTrue(Path(path).is_socket())
@@ -272,55 +266,6 @@ class DailyDriverTests(unittest.TestCase):
         self.assertEqual(process.wait(timeout=10), 1)
         self.assertIn('before startup', process.stdout.read())
         self.assertFalse((self.state / 'logs/git.log').exists())
-
-    def install_fleet(self, generation, content=FAKE_FLOTILLA):
-        fleet = self.directory / '.local/opt/flotilla-fleet'
-        binary = fleet / generation / 'bin/flotilla'
-        binary.parent.mkdir(parents=True)
-        binary.write_text(content)
-        binary.chmod(0o755)
-        current = fleet / 'current'
-        current.unlink(missing_ok=True)
-        current.symlink_to(generation)
-        return binary
-
-    def flotilla_bin(self):
-        return self.log('wheelhouse').split("'--flotilla_bin:", 1)[1].split("'", 1)[0]
-
-    def test_fleet_default_follows_current(self):
-        # Wheelhouse runs the fleet's `current`, unresolved, so a connector
-        # restart after a fleet roll runs the new generation.
-        del self.env['FLOTILLA_BIN']
-        self.install_fleet('old')
-        self.install_fleet('new')
-        process = self.start()
-        self.ready(process)
-        self.assertEqual(self.flotilla_bin(), str(self.directory / '.local/opt/flotilla-fleet/current/bin/flotilla'))
-
-    def test_dev_fallback_without_fleet(self):
-        del self.env['FLOTILLA_BIN']
-        binary = Path(self.env['FLOTILLA_ROOT']) / 'target/debug/flotilla'
-        binary.parent.mkdir(parents=True)
-        shutil.copy2(self.flotilla, binary)
-        process = self.start()
-        self.ready(process)
-        self.assertEqual(self.flotilla_bin(), str(binary))
-
-    def test_explicit_override_wins_over_fleet(self):
-        self.install_fleet('old')
-        process = self.start()
-        self.ready(process)
-        self.assertEqual(self.flotilla_bin(), str(self.flotilla))
-
-    def test_missing_flotilla_fails_unless_git_only(self):
-        missing = str(self.directory / 'missing flotilla')
-        process = self.start(FLOTILLA_BIN=missing)
-        self.assertNotEqual(process.wait(timeout=10), 0)
-        self.assertIn('Flotilla binary not found', process.stdout.read())
-        process = self.start(['--git-only'], FLOTILLA_BIN=missing)
-        self.ready(process)
-        os.kill(int(self.log('wheelhouse').split('pid=', 1)[1].splitlines()[0]), signal.SIGUSR1)
-        self.assertEqual(process.wait(timeout=10), 0)
 
     def test_git_producer_failure_stops_app(self):
         repo = self.directory / 'disappearing-repo'

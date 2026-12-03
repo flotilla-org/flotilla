@@ -3709,7 +3709,7 @@ impl ControllerState {
     /// identity and forge templates never leave stale row URLs behind.
     pub fn subject_url(&self, subject: &EntityRef) -> Option<String> {
         let template_key = match subject.kind.as_str() {
-            "change_request" => "flotilla.forge.change_request_url_template",
+            "cr" => "flotilla.forge.change_request_url_template",
             "issue" => "flotilla.forge.issue_url_template",
             _ => return None,
         };
@@ -4444,7 +4444,7 @@ mod tests {
             [("match", vec![convoy.clone(), convoy.clone()]), ("wrong-kind", vec![entity_ref("vessel", &convoy.id)]), ("empty", vec![])]
         {
             state.apply_metadata_patch(MetadataPatch {
-                target: MetadataTarget::Entity(entity_ref("change_request", id)),
+                target: MetadataTarget::Entity(entity_ref("cr", id)),
                 source_id: "test".into(),
                 set: BTreeMap::from([(
                     "flotilla.subject_of".into(),
@@ -4459,7 +4459,7 @@ mod tests {
             r#"
             placement "subjects" {
                 for "convoy" kind="convoy" {
-                    for "subject" kind="change_request" { match "flotilla.subject_of" of="convoy"; }
+                    for "subject" kind="cr" { match "flotilla.subject_of" of="convoy"; }
                 }
             }
         "#,

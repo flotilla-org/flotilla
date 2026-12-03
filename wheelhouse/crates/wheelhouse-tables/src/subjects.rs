@@ -1,0 +1,471 @@
+//! The Dashboard's entities from flotillad's described tables: one entity
+//! per subject (a kind and an address) that rows of the subject tables
+//! name, with its parents, card and opens read from what the tables'
+//! descriptions say, with no code per table.
+//!
+//! [`Subjects`] holds a source per subject and facet table the listing
+//! marks and takes what each table's watch brings. It reads again only the
+//! rows a message changed, and those that refer to a row whose subject
+//! changed, and gives the patches for the entities those rows touch. It
+//! does no I/O; [`crate::Provider`] feeds it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use binnacle_core::Key;
+use binnacle_described::{deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
+use binnacle_format::Value;
+use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
+
+use crate::opens::publish_opens;
+
+/// The source every patch names.
+pub const SOURCE: &str = "flotilla-tables";
+
+/// The row's parents, as references to their subjects.
+pub const KEY_PARENT: &str = "subject.parent";
+/// The row's `state`-role value, as the table has it.
+pub const KEY_STATE: &str = "subject.state";
+/// The row's `badge`-role values, in the description's order.
+pub const KEY_BADGES: &str = "card.badges";
+const KEY_KIND: &str = "entity.kind";
+const KEY_ID: &str = "entity.id";
+const KEY_LABEL: &str = "display.label";
+
+pub(crate) type Facts = BTreeMap<String, MetadataValue>;
+
+/// Every table is read in Flotilla's namespace, which flotillad's resource
+/// tables keep its records in.
+fn scope() -> Scope {
+    Scope::new("flotilla")
+}
+
+/// What an entity is: its kind and its address.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Subject {
+    pub kind: String,
+    pub address: String,
+}
+
+impl Subject {
+    pub(crate) fn entity(&self) -> EntityRef {
+        EntityRef::new("", &self.kind, &self.address)
+    }
+}
+
+/// A listed table, for as long as the listings name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TableId(pub u64);
+
+/// A row: its table and its Key there.
+type RowId = (TableId, Key);
+
+/// A row by its table's name and its primary key's identity, as a key
+/// refers to it, whether or not it has come.
+type RowRef = (String, Vec<u8>);
+
+struct Table {
+    id: TableId,
+    name: String,
+    source: DescribedSource,
+    /// The rows read, as they were.
+    read: HashMap<Key, Read>,
+}
+
+/// What a row said when it was last read.
+struct Read {
+    identity: Vec<u8>,
+    subject: Option<Subject>,
+    label: Option<String>,
+    state: Option<String>,
+    badges: Vec<String>,
+    parent: Option<Subject>,
+    /// The subjects its Facets open.
+    opens: Vec<Subject>,
+    /// The rows its keys refer to.
+    refers: Vec<RowRef>,
+}
+
+/// The entities the subject and facet tables describe, and what was last
+/// given of them.
+pub struct Subjects {
+    tables: Vec<Table>,
+    ids: u64,
+    /// Each subject's rows, and the rows with opens of it.
+    rows_of: BTreeMap<Subject, BTreeSet<RowId>>,
+    opens_of: BTreeMap<Subject, BTreeSet<RowId>>,
+    /// The rows whose keys refer to each row.
+    referred: BTreeMap<RowRef, BTreeSet<RowId>>,
+    /// The rows to read again, and the entities to give again.
+    changed: BTreeSet<RowId>,
+    touched: BTreeSet<Subject>,
+    published: BTreeMap<Subject, Facts>,
+}
+
+impl Subjects {
+    /// A source for each subject and facet table `listing` marks, in its
+    /// order.
+    pub fn new(listing: &Listing) -> Subjects {
+        let mut subjects = Subjects {
+            tables: Vec::new(),
+            ids: 0,
+            rows_of: BTreeMap::new(),
+            opens_of: BTreeMap::new(),
+            referred: BTreeMap::new(),
+            changed: BTreeSet::new(),
+            touched: BTreeSet::new(),
+            published: BTreeMap::new(),
+        };
+        subjects.relist(listing);
+        subjects
+    }
+
+    /// Takes a listing in place of the one before: a table it still marks
+    /// keeps its source and rows, one it no longer marks goes with its
+    /// rows' entities, and one it marks first gets a source. Returns the
+    /// tables gone.
+    pub fn relist(&mut self, listing: &Listing) -> Vec<TableId> {
+        let mut names: Vec<&str> = Vec::new();
+        for name in listing.subject_tables().chain(listing.facet_tables()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut kept = Vec::new();
+        let mut gone = Vec::new();
+        for table in std::mem::take(&mut self.tables) {
+            match names.contains(&table.name.as_str()) {
+                true => kept.push(table),
+                false => {
+                    for (key, read) in &table.read {
+                        self.unindex((table.id, *key), read);
+                        if let Some(referring) = self.referred.get(&(table.name.clone(), read.identity.clone())) {
+                            self.changed.extend(referring.iter().copied());
+                        }
+                    }
+                    gone.push(table.id);
+                }
+            }
+        }
+        for name in names {
+            let at = kept.iter().position(|t| t.name == name);
+            let table = match at {
+                Some(at) => kept.remove(at),
+                None => {
+                    self.ids += 1;
+                    Table {
+                        id: TableId(self.ids),
+                        name: name.to_owned(),
+                        source: DescribedSource::new(name, scope()),
+                        read: HashMap::new(),
+                    }
+                }
+            };
+            self.tables.push(table);
+        }
+        gone
+    }
+
+    /// The tables, in the listing's order.
+    pub fn tables(&self) -> impl Iterator<Item = (TableId, &str)> {
+        self.tables.iter().map(|t| (t.id, t.name.as_str()))
+    }
+
+    /// The watches the sources ask for.
+    pub fn requests(&mut self) -> Vec<(TableId, HostRequest)> {
+        let mut requests = Vec::new();
+        for table in &mut self.tables {
+            while let Some(request) = table.source.poll_request() {
+                requests.push((table.id, request));
+            }
+        }
+        requests
+    }
+
+    pub fn receive(&mut self, id: TableId, message: Message) {
+        let Some(table) = self.tables.iter_mut().find(|t| t.id == id) else { return };
+        let primary = table.source.schema().map(|s| s.primary_key.clone()).unwrap_or_default();
+        // The rows a delta names; a description, a resync's end or rows of
+        // a table with no primary key may change any.
+        let tuples: Option<Vec<Vec<Wire>>> = match &message {
+            Message::Upsert { key, .. } | Message::Delete { key } => Some(vec![key.clone()]),
+            Message::Rows(rows) if !primary.is_empty() => Some(
+                (rows.rows.iter()).map(|row| primary.iter().map(|field| row.get(field).cloned().unwrap_or(Wire::Null)).collect()).collect(),
+            ),
+            _ => None,
+        };
+        let deleted = match &message {
+            Message::Delete { key } => table.source.row_key(key),
+            _ => None,
+        };
+        table.source.receive(message);
+        let source = &table.source;
+        match tuples {
+            Some(tuples) => {
+                self.changed.extend(tuples.iter().filter_map(|tuple| source.row_key(tuple)).chain(deleted).map(|key| (id, key)))
+            }
+            None => self.changed.extend(source.row_keys().iter().chain(table.read.keys()).map(|&key| (id, key))),
+        }
+    }
+
+    /// Table `id`'s watch ended; its source asks to open it again.
+    pub fn ended(&mut self, id: TableId) {
+        if let Some(table) = self.tables.iter_mut().find(|t| t.id == id) {
+            table.source.ended();
+        }
+    }
+
+    /// The patches that bring the core from what was given before to what
+    /// the rows say now: an entity's changed facts set and its lost ones
+    /// unset, and every fact of an entity no row names any longer unset,
+    /// which removes it.
+    pub fn changes(&mut self) -> Vec<MetadataPatch> {
+        let mut rows: Vec<RowId> = std::mem::take(&mut self.changed).into_iter().collect();
+        while let Some(row) = rows.pop() {
+            if let Some(referring) = self.read_again(row) {
+                rows.extend(referring);
+            }
+        }
+        let mut patches = Vec::new();
+        for subject in std::mem::take(&mut self.touched) {
+            let now = self.facts(&subject);
+            let before = self.published.get(&subject);
+            let set: BTreeMap<_, _> = (now.iter().flatten())
+                .filter(|(key, value)| before.and_then(|b| b.get(*key)) != Some(*value))
+                .map(|(key, value)| (key.clone(), update(value.clone())))
+                .collect();
+            let unset: Vec<String> = (before.into_iter().flat_map(|b| b.keys()))
+                .filter(|key| !now.as_ref().is_some_and(|n| n.contains_key(*key)))
+                .cloned()
+                .collect();
+            if !set.is_empty() || !unset.is_empty() {
+                patches.push(patch(&subject, set, unset));
+            }
+            match now {
+                Some(now) => self.published.insert(subject, now),
+                None => self.published.remove(&subject),
+            };
+        }
+        patches
+    }
+
+    /// Every fact given so far, as patches: for a core that has none of
+    /// them.
+    pub fn snapshot(&self) -> Vec<MetadataPatch> {
+        (self.published.iter())
+            .map(|(subject, facts)| {
+                patch(subject, facts.iter().map(|(key, value)| (key.clone(), update(value.clone()))).collect(), Vec::new())
+            })
+            .collect()
+    }
+
+    /// Reads row `row` again, its entities touched as it was and as it is.
+    /// The rows that refer to it, if its subject changed, which reach it
+    /// through its subject.
+    fn read_again(&mut self, (id, key): RowId) -> Option<BTreeSet<RowId>> {
+        let old = (self.tables.iter_mut().find(|t| t.id == id)).and_then(|t| t.read.remove(&key));
+        if let Some(old) = &old {
+            self.unindex((id, key), old);
+        }
+        let new = self.tables.iter().find(|t| t.id == id).and_then(|t| self.read(t, key));
+        if let Some(new) = &new {
+            self.index((id, key), new);
+        }
+        let moved = old.as_ref().map(|r| &r.subject) != new.as_ref().map(|r| &r.subject);
+        let identity = old.as_ref().or(new.as_ref()).map(|r| r.identity.clone());
+        let table = self.tables.iter_mut().find(|t| t.id == id)?;
+        let name = table.name.clone();
+        if let Some(new) = new {
+            table.read.insert(key, new);
+        }
+        if !moved {
+            return None;
+        }
+        let referring = self.referred.get(&(name, identity?))?;
+        Some(referring.iter().copied().filter(|&other| other != (id, key)).collect())
+    }
+
+    fn index(&mut self, row: RowId, read: &Read) {
+        if let Some(subject) = &read.subject {
+            self.rows_of.entry(subject.clone()).or_default().insert(row);
+            self.touched.insert(subject.clone());
+        }
+        for subject in &read.opens {
+            self.opens_of.entry(subject.clone()).or_default().insert(row);
+            self.touched.insert(subject.clone());
+        }
+        for referred in &read.refers {
+            self.referred.entry(referred.clone()).or_default().insert(row);
+        }
+    }
+
+    fn unindex(&mut self, row: RowId, read: &Read) {
+        if let Some(subject) = &read.subject {
+            remove_row(&mut self.rows_of, subject, row);
+            self.touched.insert(subject.clone());
+        }
+        for subject in &read.opens {
+            remove_row(&mut self.opens_of, subject, row);
+            self.touched.insert(subject.clone());
+        }
+        for referred in &read.refers {
+            remove_row(&mut self.referred, referred, row);
+        }
+    }
+
+    /// Row `key` of `table` as it is now, or `None` if it has gone.
+    fn read(&self, table: &Table, key: Key) -> Option<Read> {
+        let source = &table.source;
+        let schema = source.schema()?;
+        let identity = source.row_identity(key)?.to_vec();
+        let subject = (source.row_subject_kind(key).zip(source.row_subject(key)))
+            .map(|(kind, address)| Subject { kind: kind.to_owned(), address: address.to_owned() });
+        let mut refers = Vec::new();
+        let parent = source.row_parent(key).and_then(|parent| self.resolve(&table.name, &parent, &mut refers));
+        let fields = |role| schema.role_fields(role).filter_map(move |f| source.cell(key, source.column_key(&f.name)?));
+        let mut opens = Vec::new();
+        for facet in source.row_facets(key) {
+            let opened = match &facet.of {
+                Some(of) => self.resolve(&table.name, of, &mut refers),
+                None => subject.clone(),
+            };
+            if let Some(opened) = opened.filter(|opened| !opens.contains(opened)) {
+                opens.push(opened);
+            }
+        }
+        if subject.is_none() && opens.is_empty() && refers.is_empty() {
+            return None;
+        }
+        Some(Read {
+            identity,
+            label: subject.as_ref().and_then(|_| fields("caption").find_map(shown)),
+            state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
+            badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
+            subject,
+            parent,
+            opens,
+            refers,
+        })
+    }
+
+    /// The subject of the row `related` refers to from table `from`, once
+    /// that row and its table's description have come; the row it refers
+    /// to is added to `refers` either way, to be read again when it comes. A key refers to a row by its table's primary key; one that
+    /// refers to other fields names no row here.
+    fn resolve(&self, from: &str, related: &Related<'_>, refers: &mut Vec<RowRef>) -> Option<Subject> {
+        let name = related.resource().unwrap_or(from);
+        let tuple: Vec<Wire> = related.values.iter().map(|v| (*v).clone()).collect();
+        refers.push((name.to_owned(), deterministic_cbor(&Wire::Array(tuple.clone()))));
+        let source = &self.tables.iter().find(|t| t.name == name)?.source;
+        if related.key.reference_fields != source.schema()?.primary_key {
+            return None;
+        }
+        let row = source.row_key(&tuple)?;
+        Some(Subject { kind: source.row_subject_kind(row)?.to_owned(), address: source.row_subject(row)?.to_owned() })
+    }
+
+    /// `subject`'s facts, from its rows and the rows with opens of it, or
+    /// `None` if no row names it. Rows with the same subject are one
+    /// entity: it has the first's caption and state, and all their badges
+    /// and parents.
+    fn facts(&self, subject: &Subject) -> Option<Facts> {
+        let rows: Vec<&Read> = self.rows_of.get(subject)?.iter().filter_map(|row| self.read_of(*row)).collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let mut facts = Facts::new();
+        facts.insert(KEY_KIND.into(), text(&subject.kind));
+        facts.insert(KEY_ID.into(), text(&subject.address));
+        if let Some(label) = rows.iter().find_map(|r| r.label.as_deref()) {
+            facts.insert(KEY_LABEL.into(), text(label));
+        }
+        if let Some(state) = rows.iter().find_map(|r| r.state.as_deref()) {
+            facts.insert(KEY_STATE.into(), text(state));
+        }
+        let badges = distinct(rows.iter().flat_map(|r| r.badges.iter().cloned()));
+        if !badges.is_empty() {
+            facts.insert(KEY_BADGES.into(), MetadataValue::StringList(badges));
+        }
+        let parents = distinct(rows.iter().filter_map(|r| r.parent.clone()));
+        if !parents.is_empty() {
+            facts.insert(KEY_PARENT.into(), MetadataValue::EntityRefs(parents.iter().map(Subject::entity).collect()));
+        }
+        // In described order: a subject's own Facets before those of the
+        // rows that are its Facets, each in the tables' order.
+        let (mut own, mut of) = (Vec::new(), Vec::new());
+        for &(id, key) in self.opens_of.get(subject).into_iter().flatten() {
+            let Some(table) = self.tables.iter().find(|t| t.id == id) else { continue };
+            for facet in table.source.row_facets(key) {
+                let opened = match &facet.of {
+                    Some(related) => self.resolve(&table.name, related, &mut Vec::new()),
+                    None => self.read_of((id, key)).and_then(|read| read.subject.clone()),
+                };
+                if opened.as_ref() != Some(subject) {
+                    continue;
+                }
+                match facet.of {
+                    None => own.push(facet),
+                    Some(_) => of.push(facet),
+                }
+            }
+        }
+        publish_opens(own.into_iter().chain(of), &mut facts);
+        Some(facts)
+    }
+
+    fn read_of(&self, (id, key): RowId) -> Option<&Read> {
+        self.tables.iter().find(|t| t.id == id)?.read.get(&key)
+    }
+}
+
+/// Takes `row` from `key`'s entry of `index`, and the entry once it has
+/// no rows.
+fn remove_row<K: Ord>(index: &mut BTreeMap<K, BTreeSet<RowId>>, key: &K, row: RowId) {
+    if let Some(rows) = index.get_mut(key) {
+        rows.remove(&row);
+        if rows.is_empty() {
+            index.remove(key);
+        }
+    }
+}
+
+fn distinct<T: PartialEq>(items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut out = Vec::new();
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// A value as a card shows it: text, a category's label, a number.
+fn shown(value: &Value) -> Option<String> {
+    match value {
+        Value::Category { label: Some(label), .. } => Some(label.clone()),
+        other => compared(other),
+    }
+}
+
+/// A value as it compares: text, a category's value, a number or a boolean.
+pub(crate) fn compared(value: &Value) -> Option<String> {
+    match value {
+        Value::Text(text) => Some(text.clone()),
+        Value::Category { value, .. } => Some(value.clone()),
+        Value::Int(n) => Some(n.to_string()),
+        Value::UInt(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn text(value: &str) -> MetadataValue {
+    MetadataValue::Text(value.into())
+}
+
+fn update(value: MetadataValue) -> MetadataValueUpdate {
+    MetadataValueUpdate { value, ttl_ms: None, precedence: None, ordinal: None }
+}
+
+fn patch(subject: &Subject, set: BTreeMap<String, MetadataValueUpdate>, unset: Vec<String>) -> MetadataPatch {
+    MetadataPatch { target: MetadataTarget::Entity(subject.entity()), source_id: SOURCE.into(), set, unset }
+}

@@ -245,7 +245,7 @@ uishell_sidebar_saved_header_diagnostics(RD_WindowState *ws, UIShell_ControlledS
   cfg_node_unhook(rd_state->cfg, owner, saved_sizing);
   UIShell_SidebarState *saved_sidebar = ws->sidebar;
   UIShell_SidebarState fixture = {.initialized = 1};
-  String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 daily = str8_cstring((char *)uishell_sidebar_subject_config);
   char *error = 0;
   fixture.core = wheelhouse_create(daily.str, daily.size, &error);
   B32 ok = uishell_sidebar_result(&fixture, fixture.core != 0, error);
@@ -350,7 +350,7 @@ uishell_sidebar_close_middle_diagnostics(RD_WindowState *ws, UIShell_ControlledS
   cfg_node_unhook(rd_state->cfg, window, saved_sizing);
   UIShell_SidebarState *saved_sidebar = ws->sidebar;
   UIShell_SidebarState fixture = {.initialized = 1};
-  String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 daily = str8_cstring((char *)uishell_sidebar_subject_config);
   char *error = 0;
   fixture.core = wheelhouse_create(daily.str, daily.size, &error);
   CloseFailure(!uishell_sidebar_result(&fixture, fixture.core != 0, error));
@@ -751,7 +751,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   // A display value crosses to a new core instance in the core's dashboard
   // record, imported before the first delta as at startup.
   UIShell_SidebarState display = {0};
-  String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 daily = str8_cstring((char *)uishell_sidebar_subject_config);
   char *error = 0;
   display.core = wheelhouse_create(daily.str, daily.size, &error);
   DockFailure(!uishell_sidebar_result(&display, display.core != 0, error));

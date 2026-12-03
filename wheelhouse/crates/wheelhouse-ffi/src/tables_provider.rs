@@ -1,0 +1,135 @@
+//! Flotilla's Content Provider (wheelhouse-tables' `Provider`): the
+//! Dashboard's entities read from a flotillad's described tables. The host
+//! gives each patch to its cores as it gives a subscription's.
+use super::*;
+use std::ffi::c_void;
+use wheelhouse_tables::{tables_endpoint, Provider};
+
+/// A host's patch callback: one MetadataPatch as JSON, for `context`.
+/// Returns what the host's ingress apply returns.
+pub type WheelhouseTablesProviderApply = Option<unsafe extern "C" fn(context: *mut c_void, json: *const u8, len: usize) -> u32>;
+
+pub struct WheelhouseTablesProvider {
+    provider: Provider,
+}
+
+/// Starts the provider on the tables of a subscription's daemon (`daemon`,
+/// empty for Flotilla's own on this machine). It calls wake (if not NULL)
+/// from another thread whenever something comes. Returns NULL where the
+/// daemon's tables can't be read from here, writing what the subscription
+/// shows instead to `status_out` (if not NULL; free it with
+/// wheelhouse_string_free). Free the provider with
+/// wheelhouse_tables_provider_stop.
+///
+/// # Safety
+/// `daemon` is valid text for the call; `status_out` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_start(
+    daemon: Text,
+    wake: Option<extern "C" fn()>,
+    status_out: *mut *mut c_char,
+) -> *mut WheelhouseTablesProvider {
+    // SAFETY: the caller's contract.
+    let started = unsafe { daemon.read() }.and_then(|daemon| {
+        let endpoint = tables_endpoint(&daemon, |name| std::env::var_os(name)).map_err(str::to_owned)?;
+        Provider::start(endpoint, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
+    });
+    match started {
+        Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider })),
+        Err(status) => {
+            if !status_out.is_null() {
+                // SAFETY: the caller's contract.
+                unsafe { *status_out = string(status) };
+            }
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Takes what came since the last poll and gives `apply` each patch that
+/// brings a core up to date with it, in order. Returns how many `apply`
+/// accepted (returned 1).
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `apply` and `context` stay valid
+/// for the call.
+#[cfg(feature = "json")]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_poll(
+    provider: *mut WheelhouseTablesProvider,
+    apply: WheelhouseTablesProviderApply,
+    context: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let Some(provider) = (unsafe { provider.as_mut() }) else {
+        return 0;
+    };
+    let patches = provider.provider.poll();
+    // SAFETY: the caller's contract.
+    unsafe { give(&patches, apply, context) }
+}
+
+/// Gives `apply` everything the provider has given so far, as patches,
+/// for a core that has none of it: a new window's. Returns how many `apply`
+/// accepted (returned 1).
+///
+/// # Safety
+/// As wheelhouse_tables_provider_poll.
+#[cfg(feature = "json")]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_snapshot(
+    provider: *const WheelhouseTablesProvider,
+    apply: WheelhouseTablesProviderApply,
+    context: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let Some(provider) = (unsafe { provider.as_ref() }) else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    unsafe { give(&provider.provider.snapshot(), apply, context) }
+}
+
+#[cfg(feature = "json")]
+unsafe fn give(patches: &[MetadataPatch], apply: WheelhouseTablesProviderApply, context: *mut c_void) -> usize {
+    let Some(apply) = apply else {
+        return 0;
+    };
+    let mut accepted = 0;
+    for patch in patches {
+        let json = match serde_json::to_vec(patch) {
+            Ok(json) => json,
+            Err(error) => {
+                eprintln!("tables provider: a patch for {:?} isn't JSON ({error}); the core misses it", patch.target);
+                continue;
+            }
+        };
+        // SAFETY: the caller's contract.
+        if unsafe { apply(context, json.as_ptr(), json.len()) } == 1 {
+            accepted += 1;
+        }
+    }
+    accepted
+}
+
+/// 1 once the listing has come and every listed table's watch is open,
+/// else 0 (wheelhouse-tables' `Provider::connected`): until then the fleet
+/// it gives isn't whole.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_connected(provider: *const WheelhouseTablesProvider) -> u32 {
+    // SAFETY: the caller's contract.
+    unsafe { provider.as_ref() }.is_some_and(|p| p.provider.connected()) as u32
+}
+
+/// # Safety
+/// `provider` is NULL or a live handle, never used again.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_stop(provider: *mut WheelhouseTablesProvider) {
+    if !provider.is_null() {
+        // SAFETY: the caller's contract.
+        drop(unsafe { Box::from_raw(provider) });
+    }
+}

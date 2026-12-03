@@ -772,7 +772,7 @@ fn a_host_following_the_stream_has_what_the_snapshot_presents() {
         // project's convoys, with two more beside the fixture's.
         for id in ["more-1", "more-2"] {
             let convoy = format!(
-                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"{id}"}}}},"source_id":"fixture","set":{{"flotilla.convoy":{{"value":{{"type":"text","value":"{id}"}}}},"flotilla.project":{{"value":{{"type":"text","value":"p"}}}},"display.label":{{"value":{{"type":"text","value":"{id}"}}}}}},"unset":[]}}"#
+                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"{id}"}}}},"source_id":"fixture","set":{{"flotilla.convoy":{{"value":{{"type":"text","value":"{id}"}}}},"subject.parent":{{"value":{{"type":"entity-refs","value":[{{"kind":"project","id":"p"}}]}}}},"display.label":{{"value":{{"type":"text","value":"{id}"}}}}}},"unset":[]}}"#
             );
             assert_eq!(wheelhouse_apply_patch_json(h, 2, text(PROVIDER), text(&convoy), &mut error), 1);
             follow(&mut followed);
@@ -1934,5 +1934,33 @@ fn a_binding_socket_stays_under_the_bindings_directory() {
     for (scope, name) in [("../x", "cleat/../d"), ("vessel/a b", "cleat/\u{7}"), ("vessel/v", &"n".repeat(300))] {
         let path = tender_types::paths::binding_path(runtime, &tender_types::PublicationId::new(scope, name));
         assert_eq!(path.parent(), Some(tender_types::paths::bindings_dir(runtime).as_path()), "{scope:?} {name:?}");
+    }
+}
+
+/// A NULL provider gives nothing, isn't connected, and stops as a no-op.
+#[test]
+fn a_null_tables_provider_gives_nothing() {
+    use crate::tables_provider::*;
+    unsafe extern "C" fn apply(_: *mut std::ffi::c_void, _: *const u8, _: usize) -> u32 {
+        panic!("nothing to apply")
+    }
+    unsafe {
+        assert_eq!(wheelhouse_tables_provider_poll(ptr::null_mut(), Some(apply), ptr::null_mut()), 0);
+        assert_eq!(wheelhouse_tables_provider_snapshot(ptr::null(), Some(apply), ptr::null_mut()), 0);
+        assert_eq!(wheelhouse_tables_provider_connected(ptr::null()), 0);
+        wheelhouse_tables_provider_stop(ptr::null_mut());
+    }
+}
+
+/// A daemon reached over ssh starts no provider: its subscription shows
+/// that its tables can't be read from here.
+#[test]
+fn a_daemon_not_on_this_machine_starts_no_provider_and_says_why() {
+    use crate::tables_provider::*;
+    let mut status: *mut c_char = ptr::null_mut();
+    unsafe {
+        assert!(wheelhouse_tables_provider_start(Text::borrowed("ssh://feta"), None, &mut status).is_null());
+        assert_eq!(std::ffi::CStr::from_ptr(status).to_str().unwrap(), wheelhouse_tables::UNREACHABLE);
+        wheelhouse_string_free(status);
     }
 }

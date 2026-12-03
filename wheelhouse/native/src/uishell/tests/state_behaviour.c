@@ -21,9 +21,9 @@
 // (as --sidebar_subject_fixture), plus what the scenario's producer changes
 // later. A restarted producer reports its current state again.
 //
-// Subscriptions run live: each gets its endpoint, named after
-// --andamento_socket, and its connector, a stand-in for `flotilla pm
-// connect` (--flotilla_bin, written by the script) that publishes over it.
+// Subscriptions run live: the one to Flotilla's own daemon reads the tables
+// of a stand-in for flotillad (--fake_flotillad, written by the script),
+// which the scenario starts and stops.
 
 #define StateCheck(x) do { if(!(x)) { fprintf(stderr, "FAIL state behaviour line %d: %s\n", __LINE__, #x); state_failures++; } } while(0)
 global U32 state_failures;
@@ -427,6 +427,28 @@ state_count_from(UIShell_SidebarState *state, String8 kind, String8 id, String8 
 
 // Frames, with live ingress polled before each as a frame does, until `cond`
 // holds or ten seconds pass.
+// The stand-in for flotillad (--fake_flotillad, a script the test writes)
+// serving its tables on `socket`.
+internal pid_t
+state_flotillad_start(String8 script, String8 socket)
+{
+  Temp scratch = scratch_begin(0, 0);
+  unlink((char *)socket.str);
+  char *argv[] = {"/bin/sh", (char *)push_str8_copy(scratch.arena, script).str, (char *)socket.str, 0};
+  pid_t pid = 0;
+  StateCheck(posix_spawn(&pid, "/bin/sh", 0, 0, argv, environ) == 0);
+  scratch_end(scratch);
+  return pid;
+}
+
+internal void
+state_flotillad_stop(pid_t pid)
+{
+  if(pid <= 0) { return; }
+  kill(pid, SIGTERM);
+  waitpid(pid, 0, 0);
+}
+
 #define StateWaitFor(ws, cond) do \
 { \
   U64 deadline_ = wheelhouse_ingress_now_ms() + 10000; \
@@ -2750,71 +2772,78 @@ entry_point(CmdLine *cmdline)
   }
 
   //- Subscriptions. A Dashboard without any has only local facts. Adding
-  // one saves it in the Dashboard and starts its connector on its own
-  // endpoint; two publishing the same project and vessel make two of each.
+  // one saves it in the Dashboard and starts its Content Provider: the one
+  // to Flotilla's own daemon reads flotillad's tables, and one to a daemon
+  // reached over ssh starts nothing and says so.
   {
     StateCheck(uishell_subscriptions.first == 0);
     String8 local = cmd_line_string(cmdline, str8_lit("andamento_socket"));
     StateCheck(local.size != 0);
-    uishell_subscriptions_go_live(local, cmd_line_string(cmdline, str8_lit("flotilla_bin")), dir);
+    String8 flotillad = cmd_line_string(cmdline, str8_lit("fake_flotillad"));
+    String8 socket = push_str8f(scratch.arena, "%S/flotilla.sock", str8_chop_last_slash(local));
+    setenv("FLOTILLA_DAEMON_SOCKET", (char *)socket.str, 1);
+    uishell_subscriptions_go_live();
     window = cfg_node_from_id(ws->cfg_id);
-    uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("ssh://alpha"));
+    uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("default"));
     uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("ssh://beta"));
     // The same daemon again adds nothing.
     uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("ssh://beta"));
     state_pump();
     StateCheck(uishell_subscriptions.count == 2);
-    UIShell_Subscription *alpha = uishell_subscription_from_text(str8_lit("ssh://alpha"));
+    UIShell_Subscription *own = uishell_subscription_from_text(str8_lit("default"));
     UIShell_Subscription *beta = uishell_subscription_from_text(str8_lit("ssh://beta"));
-    StateCheck(alpha && beta && alpha != beta);
-    String8 alpha_id = push_str8_copy(scratch.arena, alpha->id), beta_id = push_str8_copy(scratch.arena, beta->id);
+    StateCheck(own && beta && own != beta);
+    String8 own_id = push_str8_copy(scratch.arena, own->id), beta_id = push_str8_copy(scratch.arena, beta->id);
     UIShell_WorkspaceId parsed = {0};
-    StateCheck(uishell_workspace_id_from_string(alpha_id, &parsed) && (parsed.v[6] >> 4) == 7);
-    StateCheck(str8_match(alpha->endpoint, push_str8f(scratch.arena, "%S-%S", local, alpha_id), 0));
+    StateCheck(uishell_workspace_id_from_string(own_id, &parsed) && (parsed.v[6] >> 4) == 7);
     String8 saved = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir));
-    StateCheck(str8_find_needle(saved, 0, push_str8f(scratch.arena, "subscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  daemon: \"ssh://alpha\"\n}", alpha_id), 0) < saved.size);
-    StateCheck(str8_find_needle(saved, 0, beta_id, 0) < saved.size);
-    String8 project = str8_lit("project"), fleet = str8_lit("fleet"), vessel = str8_lit("vessel"), fleet_v = str8_lit("fleet-v");
-    StateWaitFor(ws, state_count_from(ws->sidebar, project, fleet, alpha_id, 0) == 1 && state_count_from(ws->sidebar, project, fleet, beta_id, 0) == 1 &&
-                     state_count_from(ws->sidebar, vessel, fleet_v, alpha_id, 0) >= 1 && state_count_from(ws->sidebar, vessel, fleet_v, beta_id, 0) >= 1);
-    StateCheck(file_path_exists(push_str8f(scratch.arena, "%S/flotilla-%S.log", dir, alpha_id)));
-    // Opening alpha's vessel opens a workspace on it, not on beta's.
+    StateCheck(str8_find_needle(saved, 0, push_str8f(scratch.arena, "subscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  daemon: \"ssh://beta\"\n}", beta_id), 0) < saved.size);
+    StateCheck(str8_find_needle(saved, 0, own_id, 0) < saved.size);
+    StateCheck(own->tables != 0 && beta->tables == 0 && str8_match(beta->status, str8_lit("flotillad's tables aren't reachable from here yet"), 0));
+    // The sidebar's footer says so, and beta, which has nothing of the fleet's, is stale.
+    StateCheck(str8_match(uishell_sidebar_notice(scratch.arena, ws->sidebar), str8_lit("ssh://beta: flotillad's tables aren't reachable from here yet"), 0));
+    StateCheck(beta->stale);
+    String8 project = str8_lit("project"), fleet = str8_lit("project:fleet"), session = str8_lit("session");
+    String8 s1 = str8_lit("host:feta/convoy:c1/role:coder/session:s1");
+    // Until flotillad serves its listing, what the provider gives isn't the
+    // fleet: it is stale, with nothing.
+    StateWaitFor(ws, own->stale);
+    StateCheck(state_count_from(ws->sidebar, project, fleet, own_id, 0) == 0);
+    pid_t daemon = state_flotillad_start(flotillad, socket);
+    StateWaitFor(ws, !own->stale && state_count_from(ws->sidebar, project, fleet, own_id, 0) == 1 &&
+                     state_count_from(ws->sidebar, session, s1, own_id, 0) >= 1);
+    StateCheck(state_count_from(ws->sidebar, project, fleet, beta_id, 0) == 0);
+    // Opening its session opens a workspace on the subscription's entity.
     UIShell_SidebarIntent activate = {0};
     for(U64 i = 0; i < uishell_sidebar_node_count(ws->sidebar); i++)
     {
       UIShell_SidebarNode node = {0};
       uishell_sidebar_node(ws->sidebar, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), fleet_v, 0) && str8_match(uishell_sidebar_string(node.entity.provider), alpha_id, 0) &&
-         node.openable) { activate = uishell_sidebar_activate_intent(node); break; }
+      if(str8_match(uishell_sidebar_string(node.entity.id), s1, 0) && node.openable) { activate = uishell_sidebar_activate_intent(node); break; }
     }
     state_click(ws, activate);
     CFG_Node *opened = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
-    StateCheck(str8_match(uishell_workspace_cfg_subject_provider(opened), alpha_id, 0));
-    StateWaitFor(ws, state_count_from(ws->sidebar, vessel, fleet_v, beta_id, 0) >= 1);
+    StateCheck(str8_match(uishell_workspace_cfg_subject_provider(opened), own_id, 0));
     state_write(dir, "subscriptions_two.txt");
 
-    //- A connector going down makes its provider stale: its rows stay,
-    // marked, past their facts' lifetime, until it publishes again.
-    String8 stop_beta = push_str8f(scratch.arena, "%S/stop-beta", dir);
-    StateCheck(write_data_to_file_path(stop_beta, str8_lit("stop\n")));
-    StateWaitFor(ws, beta->stale);
-    U64 until = wheelhouse_ingress_now_ms() + 3000;
-    StateWaitFor(ws, wheelhouse_ingress_now_ms() > until);
+    //- flotillad going down makes the provider stale: its rows stay,
+    // marked, until its tables are read again.
+    state_flotillad_stop(daemon);
+    StateWaitFor(ws, own->stale);
     B32 stale = 0;
-    StateCheck(state_count_from(ws->sidebar, project, fleet, beta_id, &stale) == 1 && stale);
-    StateCheck(!alpha->stale && state_count_from(ws->sidebar, project, fleet, alpha_id, 0) == 1);
+    StateCheck(state_count_from(ws->sidebar, project, fleet, own_id, &stale) == 1 && stale);
     state_write(dir, "subscriptions_stale.txt");
-    StateCheck(delete_file_at_path(stop_beta));
-    StateWaitFor(ws, !beta->stale);
+    daemon = state_flotillad_start(flotillad, socket);
+    StateWaitFor(ws, !own->stale);
     stale = 0;
-    StateCheck(state_count_from(ws->sidebar, project, fleet, beta_id, &stale) == 1 && !stale);
+    StateCheck(state_count_from(ws->sidebar, project, fleet, own_id, &stale) == 1 && !stale);
     state_write(dir, "subscriptions_fresh.txt");
 
     //- A subscription's entity has a hover card, as a local one does: its
     // row's card opens on the entity under the subscription's provider (the
     // same kind and ID from the host's provider is another entity) with its
     // details. Pinned, the pin keeps the provider.
-    WheelhouseEntity fleet_beta = uishell_sidebar_entity(push_str8_copy(scratch.arena, beta_id), project, fleet);
+    WheelhouseEntity fleet_own = uishell_sidebar_entity(push_str8_copy(scratch.arena, own_id), project, fleet);
     String8 fleet_pin = str8_zero();
     {
       UIShell_SidebarNode row = {0};
@@ -2822,26 +2851,26 @@ entry_point(CmdLine *cmdline)
       {
         UIShell_SidebarNode node = {0};
         uishell_sidebar_node(ws->sidebar, i, &node);
-        if(!node.is_section && uishell_sidebar_card_entity_match(node.entity, fleet_beta)) { row = node; break; }
+        if(!node.is_section && uishell_sidebar_card_entity_match(node.entity, fleet_own)) { row = node; break; }
       }
-      StateCheck(uishell_sidebar_card_entity_match(row.entity, fleet_beta));
+      StateCheck(uishell_sidebar_card_entity_match(row.entity, fleet_own));
       // Hovering the row past the open delay, as the sidebar's render reports it.
       UIShell_HoverCard *card = &ws->sidebar->cards[0];
       UI_Box source = {.key = ui_key_make(0x5eb5), .rect = r2f32p(0, 0, 100, 20)};
       UI_Signal hover = {.box = &source, .f = UI_SignalFlag_Hovering};
       uishell_sidebar_card_source_at(ws->sidebar, row, hover, str8_zero(), 0, 1000000);
       uishell_sidebar_card_source_at(ws->sidebar, row, hover, str8_zero(), 0, 1000000+UIShell_HoverCardOpenDelayUS);
-      StateCheck(card->open && uishell_sidebar_card_entity_match(card->subject, fleet_beta));
+      StateCheck(card->open && uishell_sidebar_card_entity_match(card->subject, fleet_own));
       UIShell_SidebarNode found = {0};
       U64 index = card->open ? uishell_sidebar_card_find(ws->sidebar, card->subject, &found) : WHEELHOUSE_NONE;
       WheelhouseCardInfo detail = {0};
       StateCheck(index != WHEELHOUSE_NONE && uishell_sidebar_card_info(ws->sidebar, index, &detail));
-      StateCheck(uishell_sidebar_card_entity_match(detail.entity, fleet_beta) && detail.field_count > 0 &&
-                 str8_match(uishell_sidebar_string(detail.label), str8_lit("Fleet via beta"), 0));
+      StateCheck(uishell_sidebar_card_entity_match(detail.entity, fleet_own) && detail.field_count > 0 &&
+                 str8_match(uishell_sidebar_string(detail.label), str8_lit("Fleet"), 0));
       StateCheck(uishell_sidebar_card_find(ws->sidebar, uishell_sidebar_entity(uishell_sidebar_host_provider, project, fleet), 0) == WHEELHOUSE_NONE);
       // Pin on its hover card.
       UIShell_LocalPin *pinned = uishell_sidebar_card_pin(ws, card, 0);
-      StateCheck(pinned && uishell_sidebar_card_entity_match(uishell_sidebar_pin_entity(pinned), fleet_beta));
+      StateCheck(pinned && uishell_sidebar_card_entity_match(uishell_sidebar_pin_entity(pinned), fleet_own));
       fleet_pin = pinned ? push_str8_copy(scratch.arena, pinned->ghost) : str8_zero();
       uishell_sidebar_card_close(card);
       state_frame(ws);
@@ -2850,56 +2879,57 @@ entry_point(CmdLine *cmdline)
       StateCheck(state_find(ws->sidebar, str8_lit(".ref"), fleet_pin, &ghost));
     }
 
-    //- Removing a subscription stops its connector and retracts its facts;
-    // the workspace open on its vessel stays, retained.
-    uishell_cmd("remove_subscription", .window = window->id, .string = alpha_id);
-    state_pump();
-    StateWaitFor(ws, state_count_from(ws->sidebar, vessel, fleet_v, beta_id, 0) >= 1);
-    StateCheck(uishell_subscriptions.count == 1 && uishell_subscription_from_text(alpha_id) == 0);
-    StateCheck(state_count_from(ws->sidebar, vessel, fleet_v, alpha_id, 0) >= 1);
-    StateCheck(cfg_node_from_id(ws->root_controlled_split_selected_workspace_id) == opened);
-    saved = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir));
-    StateCheck(str8_find_needle(saved, 0, alpha_id, 0) == saved.size && str8_find_needle(saved, 0, beta_id, 0) < saved.size);
-    state_write(dir, "subscriptions_removed.txt");
-
     //- A restart opens the Dashboard's subscriptions again and reconnects them.
     ws = state_restart(ws, &theme, push_str8_copy(scratch.arena, dashboard->dir));
-    StateCheck(uishell_subscriptions.count == 1 && str8_match(uishell_subscriptions.first->id, beta_id, 0));
-    StateWaitFor(ws, state_count_from(ws->sidebar, project, fleet, beta_id, 0) == 1 &&
-                     state_count_from(ws->sidebar, vessel, fleet_v, beta_id, 0) >= 1);
+    StateCheck(uishell_subscriptions.count == 2);
+    own = uishell_subscription_from_text(own_id);
+    StateCheck(own && str8_match(uishell_subscription_from_text(beta_id)->status, str8_lit("flotillad's tables aren't reachable from here yet"), 0));
+    StateWaitFor(ws, !own->stale && state_count_from(ws->sidebar, project, fleet, own_id, 0) == 1);
     state_write(dir, "subscriptions_restarted.txt");
-    // The pin of beta's project survives the restart with its provider, and
+    // The pin of the project survives the restart with its provider, and
     // its card, opened from the saved pin, finds its details.
     {
-      UIShell_LocalPin *pin = uishell_sidebar_pin_find(cfg_node_from_id(ws->cfg_id), fleet_beta);
+      UIShell_LocalPin *pin = uishell_sidebar_pin_find(cfg_node_from_id(ws->cfg_id), fleet_own);
       StateCheck(pin != 0);
       UIShell_HoverCard *pinned = pin ? uishell_sidebar_saved_card(ws, pin) : 0;
       UIShell_SidebarNode found = {0};
-      StateCheck(pinned && uishell_sidebar_card_entity_match(pinned->subject, fleet_beta) &&
+      StateCheck(pinned && uishell_sidebar_card_entity_match(pinned->subject, fleet_own) &&
                  uishell_sidebar_card_find(ws->sidebar, pinned->subject, &found) != WHEELHOUSE_NONE &&
-                 str8_match(uishell_sidebar_string(found.label), str8_lit("Fleet via beta"), 0));
+                 str8_match(uishell_sidebar_string(found.label), str8_lit("Fleet"), 0));
       if(pinned) { uishell_sidebar_card_close(pinned); }
       state_frame(ws);
     }
 
-    //- A window opened while another is open restarts each connector, so
-    // its snapshot (a connector publishes one when it starts, then only
-    // changes) reaches the new window's core. The first window's doesn't.
+    //- A window opened while another is open gets what the provider has
+    // given the first window's core.
     {
-      UIShell_Subscription *beta = uishell_subscriptions.first;
-      U64 before = 0, after = 0;
-      wheelhouse_connector_running(beta->connector, &before);
       char *error = 0;
       WheelhouseCore *core = wheelhouse_create(uishell_sidebar_live_config.str, uishell_sidebar_live_config.size, &error);
       wheelhouse_string_free(error);
       StateCheck(core != 0);
-      if(core) { uishell_subscriptions_prepare_core(core); }
-      for(U32 i = 0; i < 400 && after <= before; i++) { usleep(10000); wheelhouse_connector_running(beta->connector, &after); }
-      StateCheck(after == before+1);
-      if(core) { wheelhouse_destroy(core); }
-      StateWaitFor(ws, state_count_from(ws->sidebar, project, fleet, beta_id, 0) == 1);
+      if(core)
+      {
+        uishell_subscriptions_prepare_core(core);
+        UIShell_SidebarState other = {.initialized = 1, .core = core};
+        uishell_sidebar_refresh(&other);
+        StateCheck(state_count_from(&other, project, fleet, own_id, 0) == 1);
+        wheelhouse_destroy(core);
+      }
     }
+
+    //- Removing a subscription stops its provider and retracts its facts;
+    // the workspace open on its session stays, retained.
+    window = cfg_node_from_id(ws->cfg_id);
+    uishell_cmd("remove_subscription", .window = window->id, .string = own_id);
+    state_pump();
+    state_frame(ws);
+    StateCheck(uishell_subscriptions.count == 1 && uishell_subscription_from_text(own_id) == 0);
+    StateCheck(state_count_from(ws->sidebar, session, s1, own_id, 0) >= 1);
+    saved = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir));
+    StateCheck(str8_find_needle(saved, 0, own_id, 0) == saved.size && str8_find_needle(saved, 0, beta_id, 0) < saved.size);
+    state_write(dir, "subscriptions_removed.txt");
     uishell_subscriptions_close();
+    state_flotillad_stop(daemon);
   }
 
   //- A View's state lives as long as its Slot does in a materialized

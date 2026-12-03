@@ -37,8 +37,8 @@ text resolves directly from the source, including configured transformations,
 without recovering labels or identities from rendered text. Inheritance,
 fragments, overrides and effective KDL dumps preserve these properties.
 
-Bundled detail templates cover `change_request`, `issue`, `convoy`, `role`,
-`project` and `worktree`; other kinds use the generic detail fallback. Bundled
+Bundled detail templates cover `project`, `convoy`, `session`, `cr`, `issue`
+and `worktree`; other kinds use the generic detail fallback. Bundled
 relation fields consume `related.entities`, `flotilla.subject.produces`,
 `flotilla.subject.works_on`, `flotilla.subject_of`, and
 `flotilla.role.current_attempt`. Producers supply `MetadataValue::EntityRefs`;

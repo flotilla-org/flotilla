@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Native Windows pipe, profile-lock and owned-process lifecycle contracts.
 
-Wheelhouse runs the Flotilla connector for each Dashboard subscription; the
-launcher asks for a subscription to the configured daemon and names the
-Flotilla to run. Connector restarts and the job that owns its descendants
-belong to Wheelhouse's supervisor (crates/wheelhouse-ingress/src/connector.rs).
+The launcher asks for a subscription to the configured daemon; Wheelhouse
+reads it, or says its tables can't be read from here.
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -95,10 +93,8 @@ class WindowsDailyDriverTests(unittest.TestCase):
         self.state = self.directory / 'saved settings'
         self.close_app = self.directory / 'close-app'
         self.app = self.wrapper('fake wheelhouse', APP)
-        # Only a path the launcher checks and passes on.
-        self.connector = self.wrapper('fake flotilla', 'raise SystemExit(0)\n')
         self.env = {**os.environ, 'PYTHONUTF8': '1', 'WHEELHOUSE_BIN': str(self.app),
-                    'FLOTILLA_BIN': str(self.connector), 'FLOTILLA_DAEMON': 'ssh://inherited',
+                    'FLOTILLA_DAEMON': 'ssh://inherited',
                     'WHEELHOUSE_DAILY_DIR': str(self.state), 'CLOSE_APP': str(self.close_app),
                     'WHEELHOUSE_SIDEBAR_CONFIG': str(ROOT / 'data/sidebar/fixture.kdl'),
                     'WHEELHOUSE_PYTHON_BIN': sys.executable,
@@ -159,9 +155,8 @@ class WindowsDailyDriverTests(unittest.TestCase):
         process = self.start(['--daemon', endpoint])
         self.ready(process)
         self.assertIn('daemon=' + endpoint, self.log('wheelhouse'))
-        # The Dashboard subscribes to it, and Wheelhouse runs this Flotilla's connector.
+        # The Dashboard subscribes to it.
         self.assertIn(repr('--flotilla_subscription:' + endpoint), self.log('wheelhouse'))
-        self.assertIn(repr('--flotilla_bin:' + str(self.connector.resolve())), self.log('wheelhouse'))
         # #316: the daily driver opens a Dashboard of its profile.
         # resolve() expands the runner's 8.3 temp name (RUNNER~1), as the driver's path does.
         self.assertIn(repr('--dashboard:' + str(self.state.resolve() / 'dashboards' / 'daily')), self.log('wheelhouse'))

@@ -12,6 +12,11 @@ binnacle-format.workspace = true
 binnacle-layout.workspace = true
 binnacle-memory.workspace = true
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+wheelhouse-core.workspace = true
+# The listing, which binnacle's transport doesn't ask for.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
 binnacle-testkit = { workspace = true, features = ["fake-tables"] }

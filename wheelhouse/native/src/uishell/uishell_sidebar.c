@@ -579,9 +579,18 @@ uishell_sidebar_notice(Arena *arena, UIShell_SidebarState *state)
 {
   UIShell_SidebarModel *m = &state->model;
   if(m->diagnostic_count) { return uishell_sidebar_string(m->diagnostics[0]); }
-  if(!m->error_count) { return str8_zero(); }
-  WheelhouseActivationError e = m->errors[0];
-  return push_str8f(arena, "%S:%S: %S", uishell_sidebar_string(e.entity.kind), uishell_sidebar_string(e.entity.id), uishell_sidebar_string(e.message));
+  if(m->error_count)
+  {
+    WheelhouseActivationError e = m->errors[0];
+    return push_str8f(arena, "%S:%S: %S", uishell_sidebar_string(e.entity.kind), uishell_sidebar_string(e.entity.id), uishell_sidebar_string(e.message));
+  }
+  // A subscription that can't be read from here says why, as its rows
+  // would otherwise be missing without a word.
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
+  {
+    if(s->status.size) { return push_str8f(arena, "%S: %S", s->daemon.size ? s->daemon : str8_lit("Flotilla"), s->status); }
+  }
+  return str8_zero();
 }
 
 // Labels borrow the model's text, which a delta or a compaction frees.
@@ -2041,28 +2050,32 @@ uishell_sidebar_store_settle(UIShell_SidebarState *state, CFG_Node *window)
 
 internal void uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state);
 
-// The subject fixture's sidebar (--sidebar_subject_fixture): the daily driver
-// with its convoys' vessels inline under them, as it was before a convoy's row
-// stood for its workspace alone. The daily driver shows no vessels; the
-// fixture's scenarios (state behaviour, chip geometry) still open and nest them.
+// The subject fixture's sidebar (--sidebar_subject_fixture): its template
+// (subject-fixture.kdl) with its convoys' vessels inline under them and
+// related in their tool strips, which the fixture's scenarios (state
+// behaviour, chip geometry) open and nest.
 internal String8
 uishell_sidebar_subject_fixture_config(Arena *arena)
 {
-  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
   String8 issues = str8_lit("    apply-template \"issue/native\"\n  }\n}\n");
   String8 loop = str8_lit("for \"issue\" kind=\"issue\" visibility=\"wheelhouse/activity\" tier=\"medium\" layout=\"inline\"");
+  String8 strip = str8_lit("      for \"session\" kind=\"session\" { match \"subject.parent\" of=\"convoy\"; order \"display.label\"; };\n");
   U64 at = str8_find_needle(config, str8_find_needle(config, 0, loop, 0), issues, 0);
-  if(at >= config.size)
+  U64 strip_at = str8_find_needle(config, 0, strip, 0);
+  if(at >= config.size || strip_at >= at)
   {
-    // The daily driver's issue loop changed: say so here, not in the
-    // scenarios that then find no vessels.
-    fprintf(stderr, "subject fixture: daily-driver.kdl has no issue loop to put vessels after; using it without vessels\n");
+    // The template's issue loop or convoy strip changed: say so here,
+    // not in the scenarios that then find no vessels.
+    fprintf(stderr, "subject fixture: subject-fixture.kdl has no issue loop or convoy strip to put vessels in; using it without vessels\n");
     return config;
   }
   at += issues.size-str8_lit("}\n").size;
-  return push_str8f(arena, "%S  for \"vessel\" kind=\"vessel\" visibility=\"wheelhouse/activity\" layout=\"inline\" {\n"
+  strip_at += strip.size;
+  return push_str8f(arena, "%S      for \"vessel\" kind=\"vessel\" { match \"flotilla.convoy\" of=\"convoy\"; order \"display.label\"; };\n%S"
+    "  for \"vessel\" kind=\"vessel\" visibility=\"wheelhouse/activity\" layout=\"inline\" {\n"
     "    match \"flotilla.convoy\" of=\"convoy\"\n    order \"display.label\"\n    apply-template \"wheelhouse/entry\"\n  }\n%S",
-    str8_prefix(config, at), str8_skip(config, at));
+    str8_prefix(config, strip_at), str8_substr(config, r1u64(strip_at, at)), str8_skip(config, at));
 }
 
 internal UIShell_SidebarState *
@@ -3143,7 +3156,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   F32 em = ui_top_font_size();
   String8 full_label = uishell_sidebar_string(node.label);
   String8 kind = uishell_sidebar_string(node.entity.kind);
-  B32 subject = str8_match(kind, str8_lit("change_request"), 0) || str8_match(kind, str8_lit("issue"), 0);
+  B32 subject = str8_match(kind, str8_lit("cr"), 0) || str8_match(kind, str8_lit("issue"), 0);
   UIShell_SidebarIntent copy_url = subject ? uishell_sidebar_copy_url_intent(node) : (UIShell_SidebarIntent){0};
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), 0);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
@@ -3153,6 +3166,10 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   // A row drag ends in a release; it must not also activate the row.
   B32 row_drag = state->row_drag_key.size != 0;
   if(!menu) { uishell_sidebar_row_drag_from(state, ws, node, node_index, sig); }
+  // A press released within the drag threshold is a click even when the
+  // pointer has left the box it pressed: a row with children has a label only
+  // as wide as its text, which a hand's jitter leaves.
+  B32 clicked = ui_clicked(sig) || (ui_released(sig) && length_2f32(ui_drag_delta()) <= UIShell_DragThresholdPT);
   // A run the window has reordered offers Reset order in the row's menu.
   String8 loop = str8_zero(); B32 ordered = 0;
   if(!menu && (ui_right_clicked(sig) || ui_any_ctx_menu_is_open()))
@@ -3169,13 +3186,13 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   if(swallow && ui_released(sig)) { state->header_click_swallow = ui_key_zero(); }
   if(header && !local_group && can_activate)
   {
-    if(ui_clicked(sig) && !row_drag) { action = uishell_sidebar_activate_intent(node); }
+    if(clicked && !row_drag) { action = uishell_sidebar_activate_intent(node); }
   }
   else if(header)
   {
-    if(ui_clicked(sig) && !row_drag && !swallow) { action = uishell_sidebar_toggle_intent(node); }
+    if(clicked && !row_drag && !swallow) { action = uishell_sidebar_toggle_intent(node); }
   }
-  else if(ui_clicked(sig) && !row_drag)
+  else if(clicked && !row_drag)
   {
     if(can_activate) { action = uishell_sidebar_activate_intent(node); }
     else
@@ -3342,13 +3359,16 @@ uishell_sidebar_action_border(void)
 
 // Inline actions and rows share terminal-state precedence. Project rows keep
 // their own spacer at the call site rather than displaying a workspace marker.
+// flotillad's tables name states as their records do ("Ended"), so a
+// status is matched in any case.
 internal String8
 uishell_sidebar_status_mark(UIShell_SidebarNode node, String8 status)
 {
-  if(str8_match(status, str8_lit("ended"), 0)) { return str8_lit("×"); }
+  StringMatchFlags any = StringMatchFlag_CaseInsensitive;
+  if(str8_match(status, str8_lit("ended"), any)) { return str8_lit("×"); }
   if(node.state == WHEELHOUSE_OPENING) { return str8_lit("…"); }
-  if(str8_match(status, str8_lit("failed"), 0)) { return str8_lit("!"); }
-  if(str8_match(status, str8_lit("waiting"), 0)) { return str8_lit("◷"); }
+  if(str8_match(status, str8_lit("failed"), any)) { return str8_lit("!"); }
+  if(str8_match(status, str8_lit("waiting"), any)) { return str8_lit("◷"); }
   return node.state == WHEELHOUSE_LIVE ? str8_lit("•") : str8_zero();
 }
 
@@ -3359,7 +3379,7 @@ internal String8
 uishell_sidebar_chip_status(UIShell_SidebarState *state, UIShell_SidebarNode node)
 {
   String8 status = uishell_sidebar_node_status(state, node);
-  if(str8_match(status, str8_lit("ended"), 0)) { return status; }
+  if(str8_match(status, str8_lit("ended"), StringMatchFlag_CaseInsensitive)) { return status; }
   String8 activity = uishell_sidebar_string(node.status);
   if(activity.size) { return activity; }
   return status;
@@ -3370,7 +3390,7 @@ uishell_sidebar_chip_status(UIShell_SidebarState *state, UIShell_SidebarNode nod
 internal B32
 uishell_sidebar_kind_is_subject(String8 kind)
 {
-  return str8_match(kind, str8_lit("change_request"), 0) || str8_match(kind, str8_lit("issue"), 0);
+  return str8_match(kind, str8_lit("cr"), 0) || str8_match(kind, str8_lit("issue"), 0);
 }
 
 internal B32
@@ -3385,9 +3405,10 @@ uishell_sidebar_chip_attention(UIShell_SidebarState *state, UIShell_SidebarNode 
   String8 status = uishell_sidebar_chip_status(state, node);
   if(uishell_sidebar_is_subject(node))
   { return str8_match(status, str8_lit("ready_to_merge"), 0) || str8_match(status, str8_lit("ci_failing"), 0); }
+  StringMatchFlags any = StringMatchFlag_CaseInsensitive;
   return node.selected || node.state == WHEELHOUSE_OPENING ||
     (node.state == WHEELHOUSE_LIVE && (node.attention ||
-     str8_match(status, str8_lit("active"), 0) || str8_match(status, str8_lit("working"), 0) || str8_match(status, str8_lit("failed"), 0)));
+     str8_match(status, str8_lit("active"), any) || str8_match(status, str8_lit("working"), any) || str8_match(status, str8_lit("failed"), any)));
 }
 
 internal Vec4F32
@@ -3434,7 +3455,7 @@ uishell_sidebar_icon(String8 icon, String8 kind, B32 *icon_font)
   if(icon.size) { *icon_font = 0; return icon; }
   RD_IconKind fallback = str8_match(kind, str8_lit("project"), 0) ? RD_IconKind_FolderClosedOutline :
     str8_match(kind, str8_lit("convoy"), 0) || str8_match(kind, str8_lit("role"), 0) ? RD_IconKind_Threads :
-    str8_match(kind, str8_lit("change_request"), 0) ? RD_IconKind_Glasses :
+    str8_match(kind, str8_lit("cr"), 0) ? RD_IconKind_Glasses :
     str8_match(kind, str8_lit("issue"), 0) ? RD_IconKind_FileOutline : RD_IconKind_Machine;
   return rd_icon_kind_text_table[fallback];
 }
@@ -3779,7 +3800,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   // Reserve the same trailing slot at every level. Project-wide status
   // belongs here once supplied; workspace state stays on the overview action
   // rather than being duplicated in this slot.
-  B32 change_request = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit("change_request"), 0);
+  B32 change_request = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit("cr"), 0);
   F32 slot_width = floor_f32(ui_top_font_size()*(change_request && r->present ? 10.f : 1.2f));
   // A row with a menu shows ⋯ in its status slot while hovered, or while
   // its menu is open; its status otherwise (as the Claude app's sessions do).
@@ -4880,7 +4901,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             if(f == 0 && value.size) { label = value; }
             // Native Attention templates append context identities after the
             // label/kind/state fields. Match identities without parsing them.
-            if(f >= 3 && value.size && !str8_match(kind, str8_lit("change_request"), 0))
+            if(f >= 3 && value.size && !str8_match(kind, str8_lit("cr"), 0))
             {
               U64 context_start = uishell_sidebar_benchmark_active ? now_time_us() : 0;
               value = uishell_sidebar_context_label(state, nodes, count, value);
@@ -4913,7 +4934,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           F32 indent = (grouped ? 0.3f+0.4f : 0.3f)+level*1.2f;
           // A group's rows sit half an icon in from its title.
           if(owner != WHEELHOUSE_NONE && owner != i) { indent += uishell_sidebar_group_row_inset; }
-          F32 status_width = em*(str8_match(kind, str8_lit("change_request"), 0) ? 10.f : 1.2f);
+          F32 status_width = em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
           F32 row_width = Max(0.f, dim_2f32(region.viewport).x-8.f-side_margin-(owner != WHEELHOUSE_NONE ? 4.f+card_inset : 0.f));
           // Indentation yields before fixed controls at very narrow widths.
           // Keep the status and disclosure inside the row, with room to scroll
@@ -5018,7 +5039,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // selected/open workspaces from producer activity state.
             // daily-driver declares prefix="orphaned:" on the boolean orphan fact.
             B32 orphaned = 0;
-            for(U64 f = 3; str8_match(kind, str8_lit("change_request"), 0) && f < node.field_count; f++)
+            for(U64 f = 3; str8_match(kind, str8_lit("cr"), 0) && f < node.field_count; f++)
             {
               WheelhouseField field = {0}; field = uishell_sidebar_node_field(node, f);
               orphaned |= str8_match(uishell_sidebar_string(field.text), str8_lit("orphaned:true"), 0);
@@ -6501,12 +6522,11 @@ uishell_sidebar_diagnostics(CFG_Node *window)
 }
 
 // Called between frames only: intents from clicks have been applied.
-// A subscription's endpoint (`context`) stamps its patches with that
-// subscription as their provider; the local endpoint's are the host's own. A stale subscription is fresh again once it publishes.
+// Patches from a subscription (`subscription`) are stamped with that
+// subscription as their provider; the local endpoint's are the host's own.
 internal U32
-uishell_sidebar_apply_live(void *context, const U8 *data, size_t size)
+uishell_sidebar_apply_from(UIShell_Subscription *subscription, const U8 *data, size_t size)
 {
-  UIShell_Subscription *subscription = (UIShell_Subscription *)context;
   B32 rejected = 0, unavailable = 0, applied = 0;
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
@@ -6519,34 +6539,22 @@ uishell_sidebar_apply_live(void *context, const U8 *data, size_t size)
     if(!uishell_sidebar_result(state, accepted, error)) { rejected = 1; }
     if(accepted) { state->error[0] = 0; applied = 1; }
   }
-  if(subscription && applied && subscription->stale) { uishell_subscription_set_stale(subscription, 0); }
   rd_request_frame();
   return rejected ? 0 : (unavailable || !applied) ? 2 : 1;
 }
 
-// A snapshot from a subscription's endpoint (`context`) replaces everything
-// that subscription published, in every window, in the same poll as its
-// patches. The local endpoint has several producers under the host's
-// provider, so it takes no snapshots.
+// The local endpoint's patch.
 internal U32
-uishell_sidebar_retract_live(void *context)
+uishell_sidebar_apply_live(void *unused, const U8 *data, size_t size)
 {
-  UIShell_Subscription *subscription = (UIShell_Subscription *)context;
-  if(!subscription) { return 0; }
-  B32 failed = 0;
-  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
-  {
-    UIShell_SidebarState *state = uishell_sidebar_init(ws);
-    if(state->core == 0) { continue; }
-    char *error = 0;
-    if(!uishell_sidebar_result(state, wheelhouse_provider_retract(state->core, uishell_sidebar_text(subscription->id), &error), error))
-    { failed = 1; }
-  }
-  // Publishing again: the subscription is live, even if its catalog is empty.
-  if(subscription->stale) { uishell_subscription_set_stale(subscription, 0); }
-  // A window that kept its old facts must not answer 204: the producer
-  // resends the snapshot.
-  return failed ? 2 : 1;
+  return uishell_sidebar_apply_from(0, data, size);
+}
+
+// A subscription's (`context`) Content Provider's patch.
+internal U32
+uishell_sidebar_apply_provided(void *context, const U8 *data, size_t size)
+{
+  return uishell_sidebar_apply_from((UIShell_Subscription *)context, data, size);
 }
 
 // The same UI-owned inventory feeds producer discovery and core association.
@@ -6585,7 +6593,10 @@ uishell_sidebar_poll_live(void)
   if(uishell_ingress != 0 || uishell_subscriptions.first != 0)
   {
     if(uishell_ingress != 0)
-    { wheelhouse_ingress_poll_observed(uishell_ingress, uishell_sidebar_apply_live, uishell_sidebar_retract_live, uishell_sidebar_observed_workdirs, 0); }
+    {
+      // Its producers share the host's provider, so it takes no snapshots.
+      wheelhouse_ingress_poll_observed(uishell_ingress, uishell_sidebar_apply_live, 0, uishell_sidebar_observed_workdirs, 0);
+    }
     if(now - uishell_sidebar_last_tick >= 250)
     {
       uishell_sidebar_last_tick = now;

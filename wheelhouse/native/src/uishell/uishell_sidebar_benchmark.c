@@ -234,7 +234,7 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
   {
     UIShell_SidebarState state = {.initialized = 1};
     char *error = 0;
-    String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
+    String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
     state.core = wheelhouse_create(config.str, config.size, &error);
     ok &= uishell_sidebar_result(&state, state.core != 0, error);
     if(!state.core) { scratch_end(scratch); return 0; }

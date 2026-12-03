@@ -98,7 +98,7 @@ keys, `of=` compares the bound entity's own kind and ID, rather than a fact
 with the same key. For example, a convoy template can render its subjects:
 
 ```kdl
-for "subject" kind="change_request" layout="row" {
+for "subject" kind="cr" layout="row" {
     match "flotilla.subject_of" of="convoy"
     order "flotilla.subject.number" natural=true
     field "label" key="display.label"

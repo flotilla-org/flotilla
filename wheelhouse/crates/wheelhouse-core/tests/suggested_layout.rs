@@ -59,7 +59,7 @@ fn review_convoy_layout_replays_into_slots_and_an_arrangement_baseline() {
     let mut replay = replay("suggested-layout-review.jsonl");
     let mut sidebar = Sidebar::new(CONFIG).unwrap();
     let root = "/srv/lab/andamento/review-147";
-    let pr = entity("change_request", "github/flotilla-org/andamento!147");
+    let pr = entity("cr", "github/flotilla-org/andamento!147");
 
     assert_eq!(replay.step(&mut sidebar).unwrap(), Some(0));
     let first = layout(&sidebar, "convoy").unwrap();

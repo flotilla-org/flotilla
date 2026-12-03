@@ -14,15 +14,17 @@ The after-restart golden is the restarted state with each line that differs
 from before the restart preceded by a comment naming the known loss and
 where it is decided (docs/roadmap.md, "State model migration"). A difference
 no known loss explains fails the test, as does any golden diff.
-Its subscriptions part runs a stand-in for `flotilla pm connect` (written
-here, given as --flotilla_bin) for each of two Flotilla subscriptions, and
-keeps their rows, as the logical state shows them at each stage, in
+Its subscriptions part runs a stand-in for flotillad (binnacle's fake
+tables, started by the scenario as --fake_flotillad) for the subscription to
+Flotilla's own daemon, beside one to a daemon reached over ssh, and keeps
+their rows, as the logical state shows them at each stage, in
 subscriptions.txt.
 
 Pass --update-goldens to rewrite them after an intended change.
 """
 import argparse
 import difflib
+import json
 import os
 import re
 from pathlib import Path
@@ -76,63 +78,62 @@ command = compiler + [
     '-Wl,--gc-sections', '-o', str(binary)]
 subprocess.run(command, check=True)
 
-# A stand-in for `flotilla pm connect`: it publishes project "fleet" with
-# vessel "fleet-v", labelled with its daemon's host, to the endpoint it is
-# given, every half second (facts last two), until the scenario asks it to
-# stop by making stop-<host> in the run directory.
-FAKE_CONNECTOR = r'''#!/usr/bin/env python3
-import http.client, json, os, socket, sys, time
-args = sys.argv[1:]
-assert args[:2] == ['pm', 'connect'] and '--flotilla-bin' in args, args
-endpoint = args[args.index('--wheelhouse-socket') + 1]
-assert os.environ['WHEELHOUSE_SOCKET'] == endpoint
-host = os.environ.get('FLOTILLA_DAEMON', 'default').split('://')[-1]
-stop = os.path.join(os.environ['STATE_BEHAVIOUR_DIR'], 'stop-' + host)
-def facts(**values):
-    return {key: {'value': {'type': 'text', 'value': value}} for key, value in values.items()}
-patches = [
-    {'type': 'metadata-patch', 'target': {'kind': 'entity', 'value': {'kind': 'project', 'id': 'fleet'}},
-     'source_id': 'fake-connector', 'unset': [],
-     'set': facts(**{'flotilla.project': 'fleet', 'display.label': 'Fleet via ' + host})},
-    {'type': 'metadata-patch', 'target': {'kind': 'entity', 'value': {'kind': 'vessel', 'id': 'fleet-v'}},
-     'source_id': 'fake-connector', 'unset': [],
-     'set': {**facts(**{'flotilla.project': 'fleet', 'flotilla.vessel': 'fleet-v', 'display.label': 'Fleet vessel via ' + host,
-                        'status.state': 'waiting', 'action.primary.recipe': "printf 'Fleet vessel\\n'; exec /bin/sh"}),
-             'status.attention': {'value': {'type': 'bool', 'value': True}}}},
-]
-while not os.path.exists(stop):
-    for patch in patches:
-        connection = http.client.HTTPConnection('localhost', timeout=10)
-        try:
-            connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            connection.sock.connect(endpoint)
-            connection.request('POST', '/v1/metadata/patch', json.dumps(patch), {'Content-Type': 'application/json'})
-            # 503 while the scenario isn't between frames; the next round resends.
-            status = connection.getresponse().status
-            assert status in (204, 503), status
-        except (OSError, http.client.HTTPException) as error:
-            print('publish failed:', error, flush=True)
-        finally:
-            connection.close()
-    time.sleep(.5)
-sys.exit(3)
-'''
+# A stand-in for flotillad: binnacle's fake tables serving project "fleet",
+# its convoy and the convoy's agent session, described as flotillad
+# describes them. The scenario starts it on a socket (its first argument)
+# and stops it.
+def described(fields, key, kind, facets=(), parent=None):
+    schema = {'fields': [{'name': name, 'type': 'string', 'roles': roles} for name, roles in fields],
+              'primaryKey': key, 'subject': {'kind': kind, 'field': 'address'}, 'facets': list(facets)}
+    if parent:
+        schema['foreignKeys'] = [{'fields': [parent[0]], 'reference': {'resource': parent[1], 'fields': ['metadata.name']},
+                                  'relation': 'parent'}]
+    return schema
+
+
+SESSION_SHELL = {'recipe': 'command', 'label': 'Attach', 'presentation': 'terminal', 'argv': ['sh', '-c', "printf 'Fleet session\\n'; exec /bin/sh"]}
+FLOTILLAD_TABLES = {
+    'projects': (described([('metadata.name', []), ('spec.display_name', ['caption']), ('address', [])], ['metadata.name'], 'project'),
+                 [{'metadata.name': 'fleet', 'spec.display_name': 'Fleet', 'address': 'project:fleet'}]),
+    'convoys': (described([('metadata.name', []), ('spec.project_ref', []), ('spec.role', ['caption']), ('status.phase', ['state']),
+                           ('address', [])], ['metadata.name'], 'convoy', parent=('spec.project_ref', 'projects')),
+                [{'metadata.name': 'c1', 'spec.project_ref': 'fleet', 'spec.role': 'coder', 'status.phase': 'Active',
+                  'address': 'project:fleet/convoy:c1'}]),
+    'agent_session': (described([('resource.home', ['key']), ('resource.name', ['key']), ('convoy', []), ('role', ['caption']),
+                                 ('state', ['state']), ('address', [])], ['resource.home', 'resource.name'], 'session',
+                                facets=[SESSION_SHELL], parent=('convoy', 'convoys')),
+                      [{'resource.home': 'feta', 'resource.name': 's1', 'convoy': 'c1', 'role': 'coder', 'state': 'Live',
+                        'address': 'host:feta/convoy:c1/role:coder/session:s1'}]),
+}
+# Built from binnacle's own workspace, wherever Cargo checked it out: this
+# one has binnacle-testkit as a test dependency alone.
+metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version=1', '--locked'], cwd=ROOT, text=True))
+testkit = Path(next(p['manifest_path'] for p in metadata['packages'] if p['name'] == 'binnacle-testkit'))
+subprocess.run(['cargo', 'build', '--manifest-path', str(testkit.parents[2] / 'Cargo.toml'), '-p', 'binnacle-testkit',
+                '--features', 'fake-tables', '--bin', 'fake-tables', '--locked', '--target-dir', str(BUILD / 'fake-tables')], check=True)
+fake_tables = BUILD / 'fake-tables/debug/fake-tables'
 
 # A fresh user file and Dashboard each run: the scenario starts from a first
 # launch, with the Dashboard directory given as --dashboard gives it.
 run_dir = BUILD / 'state_behaviour_run'
 shutil.rmtree(run_dir, ignore_errors=True)
 run_dir.mkdir()
-connector = run_dir / 'fake-flotilla'
-connector.write_text(FAKE_CONNECTOR)
-connector.chmod(0o755)
+fixtures = run_dir / 'flotillad'
+fixtures.mkdir()
+for table, (schema, rows) in FLOTILLAD_TABLES.items():
+    (fixtures / f'rows-{table}.ndjson').write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' +
+                                                    json.dumps({'type': 'rows', 'rows': rows}) + '\n')
+flotillad = run_dir / 'flotillad.sh'
+flotillad.write_text('#!/bin/sh\nexec ' + shlex.join([str(fake_tables), '--socket']) + ' "$1" ' +
+                     ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
+flotillad.chmod(0o755)
 # Unix socket paths are short; a private directory of its own holds the
 # local endpoint's name, which subscriptions' endpoints are named after.
 def run_scenario(directory, *phase):
     with tempfile.TemporaryDirectory(prefix='wh-sb-', dir='/tmp') as sockets:
         subprocess.run([str(binary), '--async_thread_count:1', '--state_dir:'+str(directory),
                         '--user:'+str(directory/'user.wheelhouse'), '--dashboard:'+str(directory/'dashboard-a'),
-                        '--andamento_socket:'+sockets+'/local.sock', '--flotilla_bin:'+str(connector), *phase],
+                        '--andamento_socket:'+sockets+'/local.sock', '--fake_flotillad:'+str(flotillad), *phase],
                        cwd=ROOT, check=True, timeout=90, env={**os.environ, 'STATE_BEHAVIOUR_DIR': str(directory)})
 
 
@@ -225,11 +226,11 @@ HEADER = ('# Generated by tools/test-state-behaviour.py --update-goldens from th
 # Each subscriptions stage: the Dashboard's subscriptions, and the rows and
 # workspaces of a subscription's entities.
 SUBSCRIPTION_STAGES = [
-    ('subscriptions_two.txt', 'two subscriptions publishing the same project and vessel; alpha\'s vessel opened'),
-    ('subscriptions_stale.txt', 'beta\'s connector down: its rows kept, stale'),
-    ('subscriptions_fresh.txt', 'beta\'s connector back and publishing'),
-    ('subscriptions_removed.txt', 'alpha removed: its facts retracted, its open workspace kept'),
-    ('subscriptions_restarted.txt', 'after a restart: beta reconnected from the Dashboard'),
+    ('subscriptions_two.txt', "Flotilla's own daemon's tables read, and a daemon over ssh unreachable from here; a session opened"),
+    ('subscriptions_stale.txt', 'flotillad down: its rows kept, stale'),
+    ('subscriptions_fresh.txt', 'flotillad back: its tables read again'),
+    ('subscriptions_restarted.txt', 'after a restart: both reconnected from the Dashboard'),
+    ('subscriptions_removed.txt', 'the default removed: its facts retracted, its open workspace kept'),
 ]
 subscriptions = []
 for name, title in SUBSCRIPTION_STAGES:

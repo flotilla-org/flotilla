@@ -573,7 +573,7 @@ const SUBJECT_NUMBER: &str = "flotilla.subject.number";
 /// A change request's short reference marks it `!`, an issue's `#`.
 fn subject_mark(kind: &str) -> Option<char> {
     match kind {
-        "change_request" => Some('!'),
+        "cr" => Some('!'),
         "issue" => Some('#'),
         _ => None,
     }

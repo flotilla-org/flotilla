@@ -249,11 +249,11 @@ layout.slot.reviewer.kind     = "command"
 layout.slot.reviewer.argv.0..4 = flotilla attach --host lab review-147/reviewer
 layout.slot.reviewer.cwd      = "/srv/lab/andamento/review-147"
 
-layout.slot.pr.entity         = change_request:github/flotilla-org/andamento!147
+layout.slot.pr.entity         = cr:github/flotilla-org/andamento!147
 layout.slot.pr.facet          = "review"
 layout.slot.pr.presentation   = "web"
 layout.slot.pr.state          = "ready"
-layout.slot.pr.target         = "change_request:github/flotilla-org/andamento!147"
+layout.slot.pr.target         = "cr:github/flotilla-org/andamento!147"
 layout.slot.pr.kind           = "url"
 layout.slot.pr.url            = "https://github.com/flotilla-org/andamento/pull/147"
 

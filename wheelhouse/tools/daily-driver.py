@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Launch Wheelhouse with live git facts and a Flotilla subscription.
 
-Wheelhouse runs and restarts each of its Dashboard's subscriptions' connectors
-(`flotilla pm connect`); the launcher makes sure the Dashboard subscribes to
-the configured daemon (--daemon, else FLOTILLA_DAEMON, else Flotilla's own)
-by passing --flotilla_subscription, and which Flotilla to run.
+Wheelhouse reads each of its Dashboard's subscriptions: Flotilla's own
+daemon's described tables. The launcher makes sure the Dashboard subscribes
+to the configured daemon (--daemon, else FLOTILLA_DAEMON, else Flotilla's
+own) by passing --flotilla_subscription.
 """
 import argparse
 import contextlib
@@ -68,17 +68,6 @@ def dashboard_path(dashboard, state):
     return state / 'dashboards' / dashboard
 
 
-def flotilla_binary():
-    if 'FLOTILLA_BIN' in os.environ:
-        return Path(os.environ['FLOTILLA_BIN']).resolve()
-    fleet = Path.home() / ('.local/opt/flotilla-fleet/current/bin/flotilla' + EXE)
-    if fleet.is_file():
-        # Unresolved, so each connector restart follows `current` after a fleet roll.
-        return Path(os.path.abspath(fleet))
-    root = Path(os.environ.get('FLOTILLA_ROOT', ROOT.parent / 'flotilla'))
-    return (root / ('target/debug/flotilla' + EXE)).resolve()
-
-
 class LocalHTTPConnection(http.client.HTTPConnection):
     def __init__(self, path):
         super().__init__('localhost', timeout=.5)
@@ -124,7 +113,7 @@ def stop(process):
         process.wait()
 
 
-def run(args, binary, template, state, flotilla):
+def run(args, binary, template, state):
     with contextlib.ExitStack() as stack:
         if WINDOWS:
             path = r'\\.\pipe\wheelhouse-daily-' + uuid.uuid4().hex
@@ -158,8 +147,8 @@ def run(args, binary, template, state, flotilla):
             recording_args = ['--ingress_record', '--ingress_record_bytes:' + str(args.ingress_record_bytes),
                               '--ingress_record_files:' + str(args.ingress_record_files)]
         # The Dashboard keeps its subscriptions; this adds one for the configured
-        # daemon unless it has one. Wheelhouse runs and restarts its connector.
-        subscription_args = ['--flotilla_bin:' + str(flotilla)]
+        # daemon unless it has one.
+        subscription_args = []
         if not args.git_only:
             daemon = env.get('FLOTILLA_DAEMON', '')
             subscription_args.append('--flotilla_subscription' + (':' + daemon if daemon else ''))
@@ -178,8 +167,6 @@ def run(args, binary, template, state, flotilla):
             stack.callback(stop_child, process)
             producers.append(('git', process))
         print('Wheelhouse is running. Close the app or press Ctrl-C to stop the daily driver.', flush=True)
-        if not args.git_only:
-            print(f'Wheelhouse runs the Flotilla connector; its log is {logs}/flotilla-<subscription>.log', flush=True)
         while app.poll() is None:
             for name, process in producers:
                 if process.poll() is not None:
@@ -224,13 +211,10 @@ def main():
         parser.error('Windows requires --daemon ssh://host[/path/to/flotilla] or FLOTILLA_DAEMON; no local daemon is hosted')
     args.repo = [] if args.no_git or WINDOWS else [repo.resolve() for repo in (args.repo or [Path.cwd()])]
     binary = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / ('build/wheelhouse' + EXE))).resolve()
-    flotilla = flotilla_binary()
     template = Path(os.environ.get('WHEELHOUSE_SIDEBAR_CONFIG', ROOT / 'data/sidebar/daily-driver.kdl')).resolve()
     state = Path(os.environ.get('WHEELHOUSE_DAILY_DIR', default_state())).resolve()
     if not template.is_file():
         parser.error(f'sidebar template not found: {template}')
-    if not args.git_only and not os.access(flotilla, os.X_OK):
-        parser.error(f'Flotilla binary not found: {flotilla}; build Flotilla with the HTTP sink or set FLOTILLA_BIN')
     for repo in args.repo:
         subprocess.run(['git', '-C', str(repo), 'rev-parse', '--show-toplevel'], check=True, stdout=subprocess.DEVNULL)
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -272,7 +256,7 @@ def main():
         if not os.access(binary, os.X_OK):
             build_hint = 'native/build.bat wheelhouse' if WINDOWS else 'bash native/build.sh wheelhouse'
             parser.error(f'Wheelhouse binary not found: {binary}; run {build_hint}')
-        return run(args, binary, template, state, flotilla)
+        return run(args, binary, template, state)
 
 
 if __name__ == '__main__':

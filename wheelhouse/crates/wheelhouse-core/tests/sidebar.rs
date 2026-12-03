@@ -236,7 +236,7 @@ fn subject_labels_compact_to_the_prefix_unique_in_the_region() {
 region "tree" root-template="title" form="compact" placement="tree"
 template "title" { field "label" source="literal" value="Subjects"; }
 placement "tree" {
-  for "change_request" kind="change_request" { order "flotilla.subject.number" natural=true; apply-template "entry"; }
+  for "cr" kind="cr" { order "flotilla.subject.number" natural=true; apply-template "entry"; }
   for "issue" kind="issue" { order "flotilla.subject.number" natural=true; apply-template "entry"; }
 }
 template "entry" { field "label" key="display.label"; }
@@ -255,12 +255,12 @@ template "entry" { field "label" key="display.label"; }
         sidebar.snapshot().surface.sections[0].nodes.iter().map(|node| node.content.text()).collect()
     };
     let mut sidebar = Sidebar::new(config).unwrap();
-    sidebar.feed(0, [subject("change_request", "flotilla", "2343")]);
+    sidebar.feed(0, [subject("cr", "flotilla", "2343")]);
     assert_eq!(labels(&mut sidebar), ["!2343"]);
-    sidebar.feed(1, [subject("issue", "drydock", "12"), subject("change_request", "rigging", "7")]);
+    sidebar.feed(1, [subject("issue", "drydock", "12"), subject("cr", "rigging", "7")]);
     assert_eq!(labels(&mut sidebar), ["r!7", "f!2343", "d#12"]);
     // An alias that is all prefix of another keeps all of itself.
-    sidebar.feed(2, [subject("change_request", "flotilla-web", "5")]);
+    sidebar.feed(2, [subject("cr", "flotilla-web", "5")]);
     assert_eq!(labels(&mut sidebar), ["flotilla-!5", "r!7", "flotilla!2343", "d#12"]);
     let snapshot = sidebar.snapshot();
     assert_eq!(snapshot.surface.sections[0].nodes[2].label, "flotilla-org/flotilla#2343");

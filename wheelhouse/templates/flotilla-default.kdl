@@ -49,7 +49,7 @@ template "project/line" {
 template "convoy/line" {
   toggle collapsed="▶" expanded="▼"
   field "label" key="display.label"
-  for "subject" kind="change_request" layout="row" {
+  for "subject" kind="cr" layout="row" {
     match "flotilla.subject_of" of="convoy"
     order "flotilla.subject.number" natural=true
     field "label" key="display.label"
@@ -117,7 +117,7 @@ fragment "detail/common" {
 template "flotilla/entity/detail" slot="detail" node-kind="entity" {
   use "detail/common"
 }
-template "flotilla/change_request/detail" slot="detail" node-kind="entity" {
+template "flotilla/cr/detail" slot="detail" node-kind="entity" {
   use "detail/common"
   field "readiness" structured-only=true role="fact" section="facts" label="Readiness" key="flotilla.change_request.readiness"
   field "checks" structured-only=true role="fact" section="facts" label="Checks" key="flotilla.change_request.checks"

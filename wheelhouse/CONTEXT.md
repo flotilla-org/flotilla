@@ -301,7 +301,7 @@ A Tender **Binding** gives a service on another machine a Local Endpoint here (F
 _Avoid_: Socket path (one platform's rendering), pipe name, marker file
 
 **Dashboard**:
-A user's choice of which **Content Providers** to subscribe to, together with the **Grouping Projection**, section, order and display choices that turn their entries into a **Workspace Inventory**. Likely to be called a *flotilla dashboard*, even while the **Core** defines it. It can be shared across devices and frontends, for example through cloud storage. Each Wheelhouse process opens one, as a directory of the core's records (`--dashboard`) and its list of provider subscriptions, each with a subscription ID that is the provider of every entity it publishes. Wheelhouse gives each subscription an ingress endpoint of its own and runs its connector (`flotilla pm connect`, until Flotilla serves a facts stream).
+A user's choice of which **Content Providers** to subscribe to, together with the **Grouping Projection**, section, order and display choices that turn their entries into a **Workspace Inventory**. Likely to be called a *flotilla dashboard*, even while the **Core** defines it. It can be shared across devices and frontends, for example through cloud storage. Each Wheelhouse process opens one, as a directory of the core's records (`--dashboard`) and its list of provider subscriptions, each with a subscription ID that is the provider of every entity it publishes. Wheelhouse reads a Flotilla subscription through a **Content Provider** over its daemon's described tables, when that daemon is on this machine; one elsewhere says its tables aren't reachable from here.
 _Avoid_: Project, RAD project, sidebar config
 
 **Presentation State**:

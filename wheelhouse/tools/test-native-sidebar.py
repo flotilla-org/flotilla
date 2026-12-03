@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check the shipped native template against the core's real typed C ABI."""
+"""Check the sidebar templates against the core's real typed C ABI: the
+fixture's (subject-fixture.kdl), whose facts exercise the host's rows, and
+the shipped daily driver's regions."""
 import ctypes as C
 import faulthandler
 import itertools
@@ -13,6 +15,9 @@ import unittest
 # A crash inside a ctypes call (#336) prints every thread's Python stack.
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[1]
+# The template the fixture's facts are written for: standing roles, vessels,
+# readiness and label tiers, which flotillad's tables don't describe.
+FIXTURE = ROOT / 'data/sidebar/subject-fixture.kdl'
 U32, U64, Size, Ptr = C.c_uint32, C.c_uint64, C.c_size_t, C.c_void_p
 
 class Text(C.Structure):
@@ -133,6 +138,9 @@ def load(path):
 
 def patch(kind, identity, **facts):
     facts = {'entity.kind': kind, 'entity.id': identity, 'display.label': identity, **facts}
+    # A convoy's parent is its project, as flotillad's tables give it.
+    if kind == 'convoy' and 'flotilla.project' in facts:
+        facts.setdefault('subject.parent', [{'kind': 'project', 'id': facts['flotilla.project']}])
     return {'type': 'metadata-patch', 'target': {'kind': 'entity', 'value': {'kind': kind, 'id': identity}},
             'source_id': 'native-test', 'set': {k: {'value': {'type': 'bool' if isinstance(v, bool) else 'entity-refs' if isinstance(v, list) else 'text', 'value': v}}
                                               for k, v in facts.items()}, 'unset': []}
@@ -147,10 +155,9 @@ CONVOY_ISSUES = '''  for "issue" kind="issue" visibility="wheelhouse/activity" t
 
 
 def daily_driver_with_vessels():
-    """The daily driver as it was before a convoy's row stood for its workspace
-    alone: its vessels inline under it. The daily driver shows no vessels; the
-    template mechanisms these tests cover still nest them (fixture.kdl)."""
-    config = (ROOT / 'data/sidebar/daily-driver.kdl').read_text()
+    """The fixture's template with its convoys' vessels inline under them, as
+    the subject fixture nests them (uishell_sidebar_subject_fixture_config)."""
+    config = FIXTURE.read_text()
     assert config.count(CONVOY_ISSUES) == 1
     return config.replace(CONVOY_ISSUES, CONVOY_ISSUES + '''  for "vessel" kind="vessel" visibility="wheelhouse/activity" layout="inline" {
     match "flotilla.convoy" of="convoy"
@@ -166,7 +173,7 @@ class NativeSidebarTests(unittest.TestCase):
         self.assertEqual(lib.wheelhouse_configure(self.core, Text.of(config), None), 1)
 
     def setUp(self):
-        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_bytes()
+        config = FIXTURE.read_bytes()
         error = C.c_char_p()
         self.core = lib.wheelhouse_create(config, len(config), C.byref(error))
         self.assertTrue(self.core, error.value)
@@ -189,12 +196,13 @@ class NativeSidebarTests(unittest.TestCase):
 
     def test_region_hints_match_shipped_order(self):
         # Shipped placement hints preserve today's order across the native ABI.
+        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_text()
+        self.assertEqual(lib.wheelhouse_configure(self.core, Text.of(config), None), 1)
         _, nodes = self.snapshot()
         hints_seen = [(n.key.string(), n.default_host.string(), n.has_order, n.order) for n in nodes if n.is_section]
         # The workspace fallback is always emitted, unhinted; Wheelhouse places it last.
         self.assertEqual(hints_seen, [('tree', 'sidebar', 1, 10), ('sessions', 'sidebar', 1, 20),
-                                     ('attention', 'sidebar', 1, 30), ('git', 'sidebar', 1, 40),
-                                     ('local', 'sidebar', 1, 50),
+                                     ('git', 'sidebar', 1, 40), ('local', 'sidebar', 1, 50),
                                      ('.unplaced', '', 0, 0)])
 
     def open_workspace(self, identity, workspace_id):
@@ -294,14 +302,14 @@ int main(void) {
     def test_subject_fixture_joins_order_and_label_tiers(self):
         self.publish_fixture()
         snapshot, nodes = self.snapshot()
-        subjects = [n for n in self.children(nodes, 'build') if n.entity_kind.string() in ('change_request', 'issue')]
+        subjects = [n for n in self.children(nodes, 'build') if n.entity_kind.string() in ('cr', 'issue')]
         self.assertEqual([n.entity_id.string() for n in subjects], ['pr-281', 'pr-1000', 'no-forge', 'issue-137'])
         self.assertTrue(all(n.layout.string() == 'inline' for n in subjects))
         self.assertEqual([self.values(snapshot, n)[0] for n in subjects], ['!281', 'c!1000', '!2508', '#137'])
         self.assertEqual([self.values(snapshot, n)[:3] for n in subjects], [
-            ['!281', 'change_request', 'ready_to_merge'],
-            ['c!1000', 'change_request', 'ci_failing'],
-            ['!2508', 'change_request', 'awaiting_review_response'],
+            ['!281', 'cr', 'ready_to_merge'],
+            ['c!1000', 'cr', 'ci_failing'],
+            ['!2508', 'cr', 'awaiting_review_response'],
             ['#137', 'issue', 'open']])
         self.assertNotIn('superseded', [n.entity_id.string() for n in nodes])
         self.toggle_variable('Show finished')
@@ -310,7 +318,7 @@ int main(void) {
         self.toggle_variable('Issues')
         _, nodes = self.snapshot()
         self.assertNotIn('issue-137', [n.entity_id.string() for n in nodes])
-        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_text().replace('tier="medium"', 'tier="short"')
+        config = FIXTURE.read_text().replace('tier="medium"', 'tier="short"')
         self.assertTrue(lib.wheelhouse_configure(self.core, Text.of(config), None))
         snapshot, nodes = self.snapshot()
         pr = next(n for n in self.children(nodes, 'build') if n.entity_id.string() == 'pr-1000')
@@ -324,7 +332,7 @@ int main(void) {
         for readiness, state in [('ready_to_merge', 'open'), ('awaiting_review_response', 'open'),
                 ('ci_failing', 'open'), ('conflicting', 'open'), ('draft', 'draft'),
                 ('merged_not_landed', 'merged'), ('closed', 'closed')]:
-            update = patch('change_request', 'pr-281', **{'flotilla.change_request.readiness': readiness,
+            update = patch('cr', 'pr-281', **{'flotilla.change_request.readiness': readiness,
                                                         'flotilla.change_request.state': state})
             # Patch identity/label are omitted, matching producer partial updates.
             for key in ('entity.kind', 'entity.id', 'display.label'):
@@ -424,7 +432,7 @@ int main(void) {
             lib.wheelhouse_snapshot_release(snapshot)
         self.snapshots.clear()
         lib.wheelhouse_destroy(self.core)
-        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_bytes()
+        config = FIXTURE.read_bytes()
         self.core = lib.wheelhouse_create(config, len(config), None)
         self.assertTrue(self.core)
         # These governor scenarios need only a project, unlike the broader setUp fixture.
@@ -877,7 +885,7 @@ int main(void) {
             with self.subTest(scenario=scenario):
                 if scenario == 'restart':
                     lib.wheelhouse_destroy(self.core)
-                    config = (ROOT / 'data/sidebar/daily-driver.kdl').read_bytes()
+                    config = FIXTURE.read_bytes()
                     self.core = lib.wheelhouse_create(config, len(config), None)
                 kind = 'unplaced' if scenario == 'unplaced-kind' else 'vessel'
                 identity = 'missing'
@@ -982,10 +990,14 @@ int main(void) {
         self.assertTrue(find('v').openable)  # one-vessel convoy must not hide its activation
         self.assertTrue(find('session').openable)
         self.assertFalse(find('issue').openable)
-        # A vessel is a workspace subject: it opens without an opening recipe,
-        # its primary Slot unfilled until one arrives.
-        self.assertTrue(find('unavailable').openable)
-        kind, _, _, recipe = self.dispatch(snapshot, find('unavailable').activate)
+        # A session is a workspace subject: it opens without an opening
+        # recipe, its primary Slot unfilled until one arrives.
+        bare = patch('session', 'bare', **{'subject.parent': [{'kind': 'convoy', 'id': 'c'}]})
+        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(bare)), None), 1)
+        snapshot, nodes = self.snapshot()
+        find = lambda identity: next(n for n in nodes if n.entity_id.string() == identity)
+        self.assertTrue(find('bare').openable)
+        kind, _, _, recipe = self.dispatch(snapshot, find('bare').activate)
         self.assertEqual((kind, recipe), (1, ''))
 
     def test_inline_siblings_keep_independent_bindings_when_parent_collapses(self):
@@ -1162,20 +1174,21 @@ int main(void) {
             lib.wheelhouse_strip_free(strip)
 
     def test_shipped_strips_list_related_workspaces_and_linked_items(self):
-        # The hierarchy facts are text ids, as Flotilla publishes them.
-        for item in [patch('vessel', 'v2', **{'display.label': 'a', 'flotilla.project': 'p', 'flotilla.convoy': 'c'}),
+        # A subject names its parent; a standing role names its project's id.
+        for item in [patch('session', 's2', **{'display.label': 'a', 'subject.parent': [{'kind': 'convoy', 'id': 'c'}]}),
+                     patch('session', 's1', **{'display.label': 'b', 'subject.parent': [{'kind': 'convoy', 'id': 'c'}]}),
                      patch('convoy', 'landed', **{'flotilla.project': 'p', 'flotilla.convoy': 'landed', 'flotilla.convoy.phase': 'landed'}),
                      patch('role', 'p/governor', **{'flotilla.project': 'p', 'flotilla.role': 'p/governor'}),
-                     patch('change_request', 'cr', **{'flotilla.subject.number': '12', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c'}]}),
+                     patch('cr', 'cr', **{'flotilla.subject.number': '12', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c'}]}),
                      patch('issue', 'i3', **{'flotilla.subject.number': '3', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c'}]}),
                      patch('issue', 'other', **{'flotilla.subject.number': '1', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c2'}]})]:
             self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(item)), None), 1)
-        # A convoy: its project, its vessels by label, then its PRs and issues.
+        # A convoy: its project, its sessions by label, then its PRs and issues.
         self.assertEqual(self.strip('convoy', 'c'), [
-            ('related', 'project/p'), ('related', 'vessel/v2'), ('related', 'vessel/v'),
-            ('linked', 'change_request/cr'), ('linked', 'issue/i3')])
-        # A vessel: its project and convoy, never its siblings.
-        self.assertEqual(self.strip('vessel', 'v'), [('related', 'project/p'), ('related', 'convoy/c')])
+            ('related', 'project/p'), ('related', 'session/s2'), ('related', 'session/s1'),
+            ('linked', 'cr/cr'), ('linked', 'issue/i3')])
+        # A session: its convoy, never its siblings.
+        self.assertEqual(self.strip('session', 's1'), [('related', 'convoy/c')])
         # A project: its governors, then its convoys that haven't landed.
         self.assertEqual(self.strip('project', 'p'), [
             ('related', 'role/p/governor'), ('related', 'convoy/c'), ('related', 'convoy/c2')])

@@ -78,8 +78,8 @@ Unknown roles are carried through and can be matched like any other value.
 
 Until Flotilla publishes roles, a Slot without one gets a default:
 
-- The `primary` slot's role follows the subject kind: `agent` for a vessel or
-  convoy, `tui` for a project or role.
+- The `primary` slot's role follows the subject kind: `agent` for a vessel,
+  convoy or session, `tui` for a project or role.
 - Otherwise it is empty, and only matchers on facet, presentation or entity
   kind, or `rest`, can place it.
 

@@ -6,17 +6,15 @@
 //! table until the server's Presentations come (#577).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread;
 use std::time::{Duration, SystemTime};
 
 use binnacle_core::{Axis, Grid, Key};
-use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status};
-use binnacle_described_http::{Endpoint, Event, Options, Transport};
+use binnacle_described::{DescribedSource, Received, Scope, Status};
+use binnacle_described_http::{Endpoint, Event, Options};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 
+use crate::watcher::{Came, Watcher};
 use crate::{Align, Cell};
 
 /// Called from the transport's thread whenever an event is waiting.
@@ -100,89 +98,6 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The transport on a thread of its own: it serves the source's requests
-/// and sends back what comes, waking the host once for all the events that
-/// come before it next looks. It serves one watch at a time: a request
-/// replaces the watch before (the source asks again when the `where`
-/// clauses its filter sends change), and that watch's events still queued
-/// are dropped, so the source never takes messages of two streams.
-struct Watcher {
-    requests: Option<tokio::sync::mpsc::UnboundedSender<(u64, HostRequest)>>,
-    /// Each event with the request it is for.
-    events: mpsc::Receiver<(u64, Event)>,
-    /// How many requests were opened: the latest's number.
-    opened: std::cell::Cell<u64>,
-    /// A wake is on its way and the host has not looked since: a snapshot's
-    /// thousands of rows wake it once, not once each.
-    woken: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl Watcher {
-    fn start(options: Options, wake: Wake) -> std::io::Result<Watcher> {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(u64, HostRequest)>();
-        let (events, outgoing) = mpsc::channel();
-        let transport = Transport::new(options);
-        let wake = Arc::new(wake);
-        let woken = Arc::new(AtomicBool::new(false));
-        let pending = woken.clone();
-        let thread = thread::Builder::new().name("wheelhouse-table".into()).spawn(move || {
-            let local = tokio::task::LocalSet::new();
-            local.block_on(&runtime, async move {
-                let mut serving: Option<tokio::task::JoinHandle<()>> = None;
-                while let Some((number, request)) = incoming.recv().await {
-                    if let Some(old) = serving.take() {
-                        old.abort();
-                    }
-                    let (transport, events, wake, pending) = (transport.clone(), events.clone(), wake.clone(), pending.clone());
-                    serving = Some(tokio::task::spawn_local(async move {
-                        transport
-                            .watch(&request, |event| {
-                                if events.send((number, event)).is_ok() && !pending.swap(true, Ordering::AcqRel) {
-                                    wake();
-                                }
-                            })
-                            .await;
-                    }));
-                }
-            });
-            // Not a plain drop, which waits out a name lookup still running
-            // on a blocking thread while the host, closing the table, waits
-            // on this one.
-            runtime.shutdown_background();
-        })?;
-        Ok(Watcher { requests: Some(requests), events: outgoing, opened: std::cell::Cell::new(0), woken, thread: Some(thread) })
-    }
-
-    /// The events of the latest watch that came since the host last looked;
-    /// any that come after wake it again.
-    fn take(&self) -> impl Iterator<Item = Event> + '_ {
-        self.woken.store(false, Ordering::Release);
-        self.events.try_iter().filter_map(|(number, event)| (number == self.opened.get()).then_some(event))
-    }
-
-    /// Serves `request` in place of the watch served before.
-    fn open(&self, request: HostRequest) {
-        if let Some(requests) = &self.requests {
-            let number = self.opened.get() + 1;
-            self.opened.set(number);
-            let _ = requests.send((number, request));
-        }
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        // Closing the channel ends the thread's loop; a watch still
-        // streaming is dropped with its runtime.
-        self.requests.take();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// How the watch stands, beyond what the source's status says.
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Connection {
@@ -224,7 +139,8 @@ impl Described {
     /// columns changed.
     pub fn tick(&mut self, grid: &mut Grid) -> (Option<Duration>, bool) {
         let mut changed = false;
-        for event in self.watcher.take() {
+        for (_, came) in self.watcher.take() {
+            let Came::Event(event) = came else { continue };
             let received = match event {
                 Event::Message(message) => {
                     self.connection = Connection::Open;
@@ -279,7 +195,7 @@ impl Described {
     /// the `where` clauses its filter sends.
     pub fn serve(&mut self) {
         while let Some(request) = self.source.poll_request() {
-            self.watcher.open(request);
+            self.watcher.watch(0, request);
         }
     }
 
@@ -372,21 +288,6 @@ fn text(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_watch_replaced_sends_none_of_its_events_still_queued() {
-        let (events, outgoing) = mpsc::channel();
-        let watcher = Watcher {
-            requests: None,
-            events: outgoing,
-            opened: std::cell::Cell::new(2),
-            woken: Arc::new(AtomicBool::new(false)),
-            thread: None,
-        };
-        events.send((1, Event::Ended)).unwrap();
-        events.send((2, Event::Ended)).unwrap();
-        assert_eq!(watcher.take().count(), 1, "only the latest watch's end");
-    }
 
     #[test]
     fn a_described_table_is_loading_until_its_first_rows_or_synced() {

@@ -1,5 +1,11 @@
 version 1
 
+// Flotilla's entities are what flotillad's described tables say
+// (crates/wheelhouse-tables): each named by its address, with its parents
+// in `subject.parent`, its state in `subject.state` as the table has it,
+// and its caption and badges. Git's and Wheelhouse's own entities keep
+// their producers' facts.
+
 // Workspace subjects: each opens a workspace whether or not its provider has
 // published how to fill it yet; its Slots show what can't connect as
 // unavailable and fill in as it does (docs/design/subject-workspaces.md).
@@ -12,9 +18,9 @@ version 1
 // A kind's `strip` lists what its workspace's tool strip shows besides its
 // subject, layouts and Views (docs/core/sidebar-design/tool-strip.md):
 // the related workspaces and the linked items, each section a list of
-// placement loops with the subject bound by its kind's name. Flotilla's
-// hierarchy facts are text ids, which `in=` can't follow, so each loop
-// matches on the fact both sides carry.
+// placement loops with the subject bound by its kind's name. A subject's
+// parents are references (`subject.parent`), which `in=` follows up and a
+// match follows down.
 // No shell: a project spans repositories and may have no checkout on this
 // machine, so it has no {checkout.path} to open one in.
 workspace kind="project" {
@@ -26,12 +32,10 @@ workspace kind="project" {
   }
   strip {
     related {
-      for "role" kind="role" { match "flotilla.project" of="project"; order "display.label"; };
-      for "convoy" kind="convoy" visibility="wheelhouse/activity" { match "flotilla.project" of="project"; order "display.label"; };
+      for "convoy" kind="convoy" visibility="wheelhouse/activity" { match "subject.parent" of="project"; order "display.label"; };
     };
   }
 }
-workspace kind="role"
 workspace kind="convoy" {
   layout "agents-and-overview" {
     split axis="row" {
@@ -40,7 +44,7 @@ workspace kind="convoy" {
     };
   }
   layout "live-only" {
-    hide { slots role="agent" { match "status.state" value="ended"; }; };
+    hide { slots role="agent" { match "subject.state" value="Ended"; }; };
     split axis="row" {
       tabs id="agents" weight=3 { slots role="agent"; };
       tabs id="overview" weight=2 { slots role="overview"; slots rest=true; };
@@ -48,31 +52,26 @@ workspace kind="convoy" {
   }
   strip {
     related {
-      for "project" kind="project" { match "flotilla.project" of="convoy"; };
-      for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
+      for "project" kind="project" in="subject.parent" of="convoy";
+      for "session" kind="session" { match "subject.parent" of="convoy"; order "display.label"; };
     };
     linked {
-      for "change_request" kind="change_request" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
-      for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
+      for "cr" kind="cr" { match "subject.parent" of="convoy"; order "display.label"; };
+      for "issue" kind="issue" { match "subject.parent" of="convoy"; order "display.label"; };
     };
   }
 }
-workspace kind="vessel" {
-  // A shell in the vessel's checkout, unplaced until shown.
-  slot "shell" role="shell" kind="command" command="exec \"$SHELL\" -l" cwd="{checkout.path}"
+// An agent session: its agent on the left, its other opens beside it.
+workspace kind="session" {
   layout "agent-and-files" {
-    hide { slots role="shell"; };
     split axis="row" {
       tabs id="agents" weight=3 { slots role="agent"; };
       tabs id="files" weight=2 { slots role="files"; slots rest=true; };
     };
   }
-  // Its convoy's change requests and issues aren't the vessel's own facts,
-  // and a strip loop can't reach them through the convoy, so it links none.
   strip {
     related {
-      for "project" kind="project" { match "flotilla.project" of="vessel"; };
-      for "convoy" kind="convoy" { match "flotilla.convoy" of="vessel"; };
+      for "convoy" kind="convoy" in="subject.parent" of="session";
     };
   }
 }
@@ -81,68 +80,24 @@ display-variable "show-issues" type="bool" default=true label="Issues" icon="I" 
 
 display-variable "show-finished" type="bool" default=false label="Show finished" icon="F" persist=true
 
-display-variable "show-role-attempts" type="bool" default=false label="Role history" icon="R" persist=true
-
-// Internal constants let first-match visibility rules express Attention's union.
-display-variable "attention-yes" type="bool" default=true label="Internal" icon="·" persist=false
-display-variable "attention-no" type="bool" default=false label="Internal" icon="·" persist=false
-
-// First matching rule wins: finished tasks/subjects follow Show finished.
-// Standing-role history is placed separately behind Role history.
-// Shared by tree and Attention; hidden open workspaces remain in the fallback.
+// First matching rule wins: finished subjects follow Show finished. Hidden
+// open workspaces remain in the fallback.
 visibility "wheelhouse/activity" {
-  when kind="convoy" visible-when="attention-no" { match "flotilla.role" exists=true; }
-  when kind="vessel" visible-when="show-role-attempts" { match "flotilla.role" exists=true; }
-
-  when kind="change_request" visible-when="show-finished" { match "flotilla.change_request.state" value="merged"; }
-  when kind="change_request" visible-when="show-finished" { match "flotilla.change_request.state" value="closed"; }
-  when kind="change_request" visible-when="show-finished" { match "flotilla.change_request.readiness" value="merged_not_landed"; }
-  when kind="change_request" visible-when="show-finished" { match "flotilla.change_request.readiness" value="closed"; }
-  when kind="issue" visible-when="show-finished" and-visible-when="show-issues" { match "flotilla.issue.state" value="closed"; }
-
-  when kind="convoy" visible-when="show-finished" { match "flotilla.convoy.superseded" value="true"; }
-  when kind="vessel" visible-when="show-finished" { match "flotilla.convoy.superseded" value="true"; }
-  when kind="convoy" visible-when="show-finished" { match "flotilla.convoy.phase" value="landed"; }
-  when kind="vessel" visible-when="show-finished" { match "flotilla.convoy.phase" value="landed"; }
-  when kind="convoy" visible-when="show-finished" { match "flotilla.convoy.phase" value="cancelled"; }
-  when kind="vessel" visible-when="show-finished" { match "flotilla.convoy.phase" value="cancelled"; }
-  when kind="convoy" visible-when="show-finished" { match "flotilla.convoy.phase" value="abandoned"; }
-  when kind="vessel" visible-when="show-finished" { match "flotilla.convoy.phase" value="abandoned"; }
+  when kind="convoy" visible-when="show-finished" { match "subject.state" value="Landed"; }
+  when kind="convoy" visible-when="show-finished" { match "subject.state" value="Abandoned"; }
   when kind="issue" visible-when="show-issues"
-}
-
-visibility "wheelhouse/subject-attention" {
-  when visible-when="attention-yes" { match "flotilla.change_request.readiness" value="ready_to_merge"; }
-  when visible-when="attention-yes" { match "flotilla.change_request.readiness" value="ci_failing"; }
-  when kind="change_request" visible-when="attention-no"
-}
-
-// Keep independent project issues; linked subjects belong under their convoys.
-visibility "wheelhouse/unlinked-issue" {
-  when kind="issue" visible-when="attention-no" { match "flotilla.subject_of" exists=true; }
-  when kind="issue" visible-when="show-finished" and-visible-when="show-issues" { match "flotilla.issue.state" value="closed"; }
-  when kind="issue" visible-when="show-issues"
-}
-
-visibility "wheelhouse/role-attempt" {
-  when kind="convoy" visible-when="show-role-attempts"
 }
 
 region "tree" root-template="wheelhouse/projects" form="compact" placement="tree" default-host="sidebar" order=10
 region "sessions" root-template="wheelhouse/sessions" form="compact" placement="sessions" default-host="sidebar" order=20
-region "attention" root-template="wheelhouse/attention" form="compact" placement="attention" default-host="sidebar" order=30
 
 template "wheelhouse/projects" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Projects"
   control "display-variable" variable="show-issues"
   control "display-variable" variable="show-finished"
-  control "display-variable" variable="show-role-attempts"
 }
 template "wheelhouse/sessions" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Sessions"
-}
-template "wheelhouse/attention" slot="compact" node-kind="entity" {
-  field "label" source="literal" value="Attention"
 }
 
 placement "tree" {
@@ -153,222 +108,101 @@ placement "tree" {
 }
 template "project/native" {
   field "label" key="display.label"
-  use "wheelhouse/chip-presentation"
-  // Standing roles (flotilla#1908) are rows under the project, first, selected
-  // by kind rather than by any convoy or role name: a row is one workspace.
-  for "role" kind="role" {
-    match "flotilla.project" of="project"
-    order "flotilla.role.name"
-    apply-template "role/native"
-  }
-  for "checkout" kind="checkout" {
-    match "flotilla.project" of="project"
-    order "display.label"
-    apply-template "wheelhouse/entry"
-  }
-  // Local workspaces that live with the project (Wheelhouse host entities).
-  for "workspace" kind=".workspace" {
-    match "flotilla.project" of="project"
-    order "display.label"
-    apply-template "wheelhouse/entry"
-  }
+  use "wheelhouse/subject-chip"
   for "convoy" kind="convoy" visibility="wheelhouse/activity" default-collapsed=true {
-    match "flotilla.project" of="project"
+    match "subject.parent" of="project"
     order "display.label"
     apply-template "convoy/native"
   }
-  for "issue" kind="issue" visibility="wheelhouse/unlinked-issue" {
-    match "flotilla.project" of="project"
-    order "flotilla.subject.number" natural=true
-    apply-template "issue/native"
-  }
 }
-template "role/native" {
-  field "label" key="display.label"
-  field "kind" key="entity.kind"
-  field "status" key="status.state"
-  field "phase" key="flotilla.convoy.phase" prefix="Phase: "
-  use "wheelhouse/chip-presentation"
-  for "attempt" kind="convoy" in="flotilla.role.attempts" of="role" visibility="wheelhouse/role-attempt" default-collapsed=true {
-    apply-template "convoy/native"
-  }
-}
-// A convoy's row is its workspace. Its vessels are a detail inside it (the
-// workspace's agents and strip), not rows or chips of their own.
+// A convoy's row is its workspace. Its sessions are a detail inside it (the
+// workspace's agents and strip), not rows of their own; the change requests
+// and issues it links are its chips.
 template "convoy/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
-  use "wheelhouse/chip-presentation"
-  // Reverse entity edges support many repositories and shared generations.
-  // PR relationships (produces/adopts) precede works_on issues; each group is numeric.
-  for "change_request" kind="change_request" visibility="wheelhouse/activity" tier="medium" layout="inline" {
-    match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
-    apply-template "change_request/native"
+  use "wheelhouse/subject-chip"
+  for "cr" kind="cr" tier="medium" layout="inline" {
+    match "subject.parent" of="convoy"
+    order "display.label"
+    apply-template "link/native"
   }
   for "issue" kind="issue" visibility="wheelhouse/activity" tier="medium" layout="inline" {
-    match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
-    apply-template "issue/native"
+    match "subject.parent" of="convoy"
+    order "display.label"
+    apply-template "link/native"
   }
 }
+// Running sessions only: the tables keep ended ones.
 placement "sessions" {
   for "session" kind="session" {
+    match "subject.state" value="Live"
     order "display.label"
-    apply-template "wheelhouse/entry"
+    apply-template "session/native"
   }
 }
-// A subject's chip is its label, coloured by its status: its readiness or
-// state, which it presents too, so the tool strip, which lists subjects the
-// sidebar may not show, colours them alike. A producer's icon is the one
-// the strip draws (and the Attention row), else its kind's.
-template "change_request/native" {
+template "session/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
-  field "readiness" key="flotilla.change_request.readiness"
-  field "orphaned" key="flotilla.orphaned" prefix="orphaned:"
-  use "wheelhouse/subject-presentation"
-  field "tone" key="flotilla.change_request.readiness" presents="status"
+  field "status" key="status.state"
+  use "wheelhouse/subject-chip"
 }
-template "issue/native" {
+template "link/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
-  field "status" key="flotilla.issue.state"
-  use "wheelhouse/subject-presentation"
-  field "tone" key="flotilla.issue.state" presents="status"
-}
-fragment "wheelhouse/subject-presentation" {
-  field "icon" key="presentation.icon" presents="icon"
-  field "attention" key="status.attention" presents="attention"
-}
-placement "attention" {
-  for "change_request" kind="change_request" visibility="wheelhouse/subject-attention" tier="medium" {
-    order "flotilla.subject.number" natural=true
-    apply-template "change_request/native"
-  }
-  for "attention" visibility="wheelhouse/activity" {
-    match "status.attention" value="true"
-    order "display.label"
-    apply-template "wheelhouse/attention-entry"
-  }
+  use "wheelhouse/chip-presentation"
 }
 template "wheelhouse/entry" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
   use "wheelhouse/chip-presentation"
+  field "activity" key="status.state" presents="status"
 }
 
 // Values native rows and chips present by meaning (presents=), not as
 // fields. icon-override is local template policy, a fallback: the first
 // icon with a value wins, so presentation.icon does.
 fragment "wheelhouse/chip-presentation" {
-  field "medium" source="metadata-text" key="display.label.medium" presents="medium-label"
-  field "short" source="metadata-text" key="display.label.short" presents="short-label"
   field "icon" key="presentation.icon" presents="icon"
   field "icon-override" source="literal" value="" presents="icon"
-  field "attention" key="status.attention" presents="attention"
-  field "activity" key="status.state" presents="status"
 }
-
-// Context travels with detached Attention entries; the native renderer resolves
-// these identities to labels when the corresponding project/convoy is present.
-template "wheelhouse/attention-entry" {
-  field "label" key="display.label"
-  field "kind" key="entity.kind"
-  field "status" key="status.state"
-  field "project" key="flotilla.project"
-  field "convoy" key="flotilla.convoy"
+// A table subject's chip, coloured by its state. Its row's `status` is
+// `status.state`, which the core sets to "ended" on a subject its rows
+// left while a workspace keeps it, and which outranks its state.
+fragment "wheelhouse/subject-chip" {
+  use "wheelhouse/chip-presentation"
+  field "activity" key="subject.state" presents="status"
 }
 
 // Detail fields are independent of the compact row composition.
 fragment "wheelhouse/hover-header" {
   field "identity" structured-only=true section="header" role="identity" key="entity.id"
   field "label" structured-only=true section="header" role="title" key="display.label"
-  field "badge" structured-only=true section="header" role="state" key="status.state"
   field "related" structured-only=true section="related" role="relation" key="related.entities"
-  field "produces" structured-only=true section="related" role="relation" key="flotilla.subject.produces"
-  field "works-on" structured-only=true section="related" role="relation" key="flotilla.subject.works_on"
-  field "subject-of" structured-only=true section="related" role="relation" key="flotilla.subject_of"
-  field "attempt-link" structured-only=true section="related" role="relation" key="flotilla.role.current_attempt"
 }
-fragment "wheelhouse/hover-details" {
+fragment "wheelhouse/subject-details" {
   use "wheelhouse/hover-header"
-  field "status" section="facts" role="fact" label="Status" key="status.state" prefix="Status: "
-  field "detail" section="facts" role="fact" label="Detail" key="status.detail"
-  field "phase" section="facts" role="fact" label="Phase" key="flotilla.convoy.phase" prefix="Phase: "
-  field "host" section="facts" role="fact" label="Host" key="flotilla.vessel.host" prefix="Host: "
-  field "repo" section="facts" role="fact" label="Repository" key="vcs.repo" prefix="Repository: "
-  field "branch" section="facts" role="fact" label="Branch" key="checkout.branch" prefix="Branch: "
-  field "path" section="facts" role="fact" label="Path" key="checkout.path" prefix="Path: "
+  field "badge" structured-only=true section="header" role="state" key="subject.state"
+  field "parent" structured-only=true section="related" role="relation" key="subject.parent"
+  field "status" section="facts" role="fact" label="Status" key="subject.state" prefix="Status: "
+  field "badges" section="facts" role="fact" label="Badges" key="card.badges"
 }
 template "project/detail" slot="detail" node-kind="entity" {
-  use "wheelhouse/hover-details"
-  field "convoys" section="facts" role="fact" label="Convoys" source="metadata-display" key="count.convoys" prefix="Convoys: "
-  field "vessels" section="facts" role="fact" label="Vessels" source="metadata-display" key="count.vessels" prefix="Vessels: "
-  field "issues" section="facts" role="fact" label="Issues" source="metadata-display" key="count.issues" prefix="Issues: "
-  field "checkouts" section="facts" role="fact" label="Checkouts" source="metadata-display" key="count.checkouts" prefix="Checkouts: "
-  // Complete membership from the project definition (flotilla#1897), not
-  // inferred from activity. Zero is known-empty; absence is unavailable.
-  field "repositories" section="facts" role="fact" label="Repositories" source="metadata-display" key="flotilla.project.repository_count" prefix="Repositories: "
-  for "repository" kind="project_repository" {
-    match "flotilla.project" of="project"
-    order "display.label"
-    field "repository" section="facts" role="fact" label="" key="display.label" prefix="  "
-    field "subpath" section="facts" role="fact" label="path" key="flotilla.membership.subpath" prefix="    path: "
-  }
-}
-template "role/detail" slot="detail" node-kind="entity" {
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  field "role" section="facts" role="fact" label="Role" key="flotilla.role.name" prefix="Role: "
-  field "presents" section="facts" role="fact" label="Presents as" key="flotilla.role.presents_as" prefix="Presents as: "
-  field "hold" section="facts" role="fact" label="Held" key="flotilla.role.hold" prefix="Held: "
-  field "content" section="facts" role="fact" label="Attachment" key="workspace.primary.state" prefix="Attachment: "
-  for "attempt" kind="convoy" in="flotilla.role.current_attempt" of="role" {
-    field "attempt" section="facts" role="fact" label="Current attempt" key="display.label" prefix="Current attempt: "
-    field "phase" section="facts" role="fact" label="Attempt phase" key="flotilla.convoy.phase" prefix="Attempt phase: "
-  }
-  use "wheelhouse/hover-details"
+  use "wheelhouse/subject-details"
 }
 template "convoy/detail" slot="detail" node-kind="entity" {
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  use "wheelhouse/hover-details"
-}
-template "vessel/detail" slot="detail" node-kind="entity" {
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  use "wheelhouse/hover-details"
-}
-template "checkout/detail" slot="detail" node-kind="entity" {
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  use "wheelhouse/hover-details"
+  use "wheelhouse/subject-details"
 }
 template "session/detail" slot="detail" node-kind="entity" {
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  use "wheelhouse/hover-details"
+  use "wheelhouse/subject-details"
 }
-template "change_request/detail" slot="detail" node-kind="entity" {
-  field "title" section="header" role="title" key="flotilla.change_request.title" prefix="Title: "
-  field "title-at" key="flotilla.change_request.title.observed_at" prefix="Title observed: "
-  field "readiness" section="facts" role="fact" label="Readiness" key="flotilla.change_request.readiness" prefix="Readiness: "
-  field "orphaned" section="facts" role="fact" label="Orphaned" key="flotilla.orphaned" prefix="Orphaned: "
-  field "state" section="header" role="state" key="flotilla.change_request.state" prefix="State: "
-  field "state-at" key="flotilla.change_request.state.observed_at" prefix="State observed: "
-  field "checks" section="facts" role="fact" label="Checks" key="flotilla.change_request.checks" prefix="Checks: "
-  field "checks-at" key="flotilla.change_request.checks.observed_at" prefix="Checks observed: "
-  field "review" section="facts" role="fact" label="Review" key="flotilla.change_request.review_decision" prefix="Review: "
-  field "review-at" key="flotilla.change_request.review_decision.observed_at" prefix="Review observed: "
-  field "mergeable" section="facts" role="fact" label="Mergeable" key="flotilla.change_request.mergeable" prefix="Mergeable: "
-  field "mergeable-at" key="flotilla.change_request.mergeable.observed_at" prefix="Mergeability observed: "
-  use "wheelhouse/hover-header"
+template "cr/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
 }
 template "issue/detail" slot="detail" node-kind="entity" {
-  field "title" section="header" role="title" key="flotilla.issue.title" prefix="Title: "
-  field "state" section="header" role="state" key="flotilla.issue.state" prefix="State: "
-  field "state-at" key="flotilla.issue.state.observed_at" prefix="State observed: "
-  field "updated" key="flotilla.issue.updated_at" prefix="Updated: "
-  field "summary" section="facts" role="fact" label="Summary" key="summary.text"
-  use "wheelhouse/hover-details"
+  use "wheelhouse/subject-details"
 }
 
 // Host-independent git producer contract, shared with andamento-git.kdl.
@@ -399,6 +233,7 @@ template "worktree/native" {
 }
 template "worktree/detail" slot="detail" node-kind="entity" {
   use "wheelhouse/hover-header"
+  field "badge" structured-only=true section="header" role="state" key="status.state"
   field "root" section="facts" role="fact" label="Path" key="git.root" prefix="Path: "
   field "branch" section="facts" role="fact" label="Branch" key="git.branch" prefix="Branch: "
   field "dirty" section="facts" role="fact" label="Dirty" key="git.dirty" prefix="Dirty: "

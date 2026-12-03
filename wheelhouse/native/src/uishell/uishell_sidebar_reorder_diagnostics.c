@@ -200,7 +200,8 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     "template \"title\" slot=\"compact\" node-kind=\"entity\" { field \"label\" source=\"literal\" value=\"Projects\"; }\n"
     "placement \"tree\" { for \"project\" kind=\"project\" { apply-template \"project\"; }; }\n"
     "template \"project\" { field \"label\" key=\"display.label\"; for \"convoy\" kind=\"convoy\" { match \"flotilla.project\" of=\"project\"; apply-template \"convoy\"; }; }\n"
-    "template \"convoy\" { field \"label\" key=\"display.label\"; }\n"
+    "template \"convoy\" { field \"label\" key=\"display.label\"; for \"session\" kind=\"session\" { match \"flotilla.convoy\" of=\"convoy\"; apply-template \"session\"; }; }\n"
+    "template \"session\" { field \"label\" key=\"display.label\"; }\n"
     "region \"local\" root-template=\"local/title\" placement=\"local\"\n"
     "template \"local/title\" slot=\"compact\" node-kind=\"entity\" { field \"label\" source=\"literal\" value=\"Local\"; }\n"
     "placement \"local\" { for \"section\" kind=\".section\" layout=\"section\" { order \".position\" natural=true; apply-template \"section/local\"; }; }\n"
@@ -220,6 +221,13 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
       entities[i][0], entities[i][1], entities[i][1], entities[i][2]);
     ok &= wheelhouse_apply_patch_json(state.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0);
   }
+  // c1 has a session under it; `match` compares the same key on both sides.
+  String8 child = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"session\",\"id\":\"s1\"}},\"source_id\":\"reorder-test\",\"set\":{"
+    "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"s1\"}},\"flotilla.convoy\":{\"value\":{\"type\":\"text\",\"value\":\"c1\"}}},\"unset\":[]}");
+  ok &= wheelhouse_apply_patch_json(state.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(child), 0);
+  String8 own = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"c1\"}},\"source_id\":\"reorder-test\",\"set\":{"
+    "\"flotilla.convoy\":{\"value\":{\"type\":\"text\",\"value\":\"c1\"}}},\"unset\":[]}");
+  ok &= wheelhouse_apply_patch_json(state.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(own), 0);
   uishell_sidebar_refresh(&state);
   UIShell_ControlledSplit split = *host_split;
   MemoryZeroStruct(&split.inventory);
@@ -238,6 +246,19 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   ReorderCheck(!still.started && !still.line, "sub-threshold press stays a click");
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "click keeps order");
   ReorderCheck(state.inspection[0] != 0, "a click activates the row");
+
+  // c1 has a session under it, so its label is only as wide as its text. A
+  // press there that a hand's jitter carries off the label before the release
+  // still activates the row; only a move past the threshold drags it.
+  state.inspection[0] = 0;
+  UIShell_ReorderDrag jitter = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(6, 3), str8_zero(), 0, UIShell_ReorderMode_Drag, str8_zero());
+  ReorderCheck(!jitter.started, "a press, a move within the threshold and a release doesn't drag a row with children");
+  ReorderCheck(state.inspection[0] != 0, "a press, a move within the threshold and a release activates a row with children");
+  state.inspection[0] = 0;
+  UIShell_ReorderDrag past = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(2*UIShell_DragThresholdPT, 0), str8_zero(), 0, UIShell_ReorderMode_Drag, str8_zero());
+  ReorderCheck(past.started, "a move past the threshold drags a row with children");
+  ReorderCheck(state.inspection[0] == 0, "a row's drag doesn't activate it");
+  ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "a drag beside its run keeps order");
 
   // Esc mid-drag, then a release back over the row: no reorder, no activation.
   state.inspection[0] = 0;
@@ -467,6 +488,6 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   ws->sidebar = saved;
   uishell_sidebar_release(&state);
   scratch_end(scratch);
-  fprintf(stderr, "Sidebar reorder diagnostics: %s (threshold, click, cancel, rows and projects, line, snap back, lift, ghost drop, docking-site drop, save, restore and merge, reset)\n", ok ? "passed" : "FAILED");
+  fprintf(stderr, "Sidebar reorder diagnostics: %s (threshold, click, jittered click on a row with children, cancel, rows and projects, line, snap back, lift, ghost drop, docking-site drop, save, restore and merge, reset)\n", ok ? "passed" : "FAILED");
   return ok;
 }

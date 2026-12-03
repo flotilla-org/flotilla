@@ -110,17 +110,6 @@ def wait_ready(path, timeout=10, process=None):
         time.sleep(.01)
 
 
-def alive(pid):
-    """Whether `pid` names a process that has not been reaped."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def patch(kind, identity, facts):
     return {'type': 'metadata-patch', 'target': {'kind': 'entity', 'value': {'kind': kind, 'id': identity}},
             'source_id': 'ingress.test', 'set': {
@@ -288,7 +277,9 @@ class IngressTests(unittest.TestCase):
         replay = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(replay)
         core.wheelhouse_destroy(self.core)
-        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_bytes()
+        # The template the fixture's facts are written for.
+        template = ROOT / 'data/sidebar/subject-fixture.kdl'
+        config = template.read_bytes()
         self.core = core.wheelhouse_create(config, len(config), None)
         self.assertTrue(self.core)
         self.enable_recording(Path(self.dir.name) / 'ingress.jsonl')
@@ -322,14 +313,14 @@ class IngressTests(unittest.TestCase):
         self.assertEqual([r['producer'] for r in patches], [p['source_id'] for p in fixtures])
         self.assertEqual([r['body_utf8'].encode() for r in patches], self.received)
         library = LIBDIR / (PREFIX + 'wheelhouse_ffi' + SUFFIX)
-        direct = list(replay.replay(fixtures, library))
-        captured = list(replay.replay(records, library))
+        direct = list(replay.replay(fixtures, library, template))
+        captured = list(replay.replay(records, library, template))
         self.assertEqual([r['nodes'] for r in captured], [r['nodes'] for r in direct])
         abi, native = replay.native_api(library)
         self.assertEqual(captured[-1]['nodes'], replay.snapshot_nodes(abi, native, self.core))
         self.assertTrue(any(n['kind'] == 'role' for n in captured[-1]['nodes']))
         self.assertTrue(any(n['kind'] == 'convoy' for n in captured[-1]['nodes']))
-        redacted = list(replay.replay(list(replay.redact(records)), library))
+        redacted = list(replay.replay(list(replay.redact(records)), library, template))
         identity = lambda frames: [sorted((n['kind'], n['id'], n['state']) for n in f['nodes']) for f in frames]
         self.assertEqual(identity(redacted), identity(captured))
         # A listener restart begins with fresh state and resets monotonic time.
@@ -337,8 +328,8 @@ class IngressTests(unittest.TestCase):
         restarted = dict(recording_id='next-run', sequence=0, timestamp_ms=0,
                          received_ms=0, path='/v1/metadata/patch', status=204,
                          body=update, body_utf8=json.dumps(update))
-        combined = list(replay.replay(records + [restarted], library))
-        alone = list(replay.replay([restarted], library))
+        combined = list(replay.replay(records + [restarted], library, template))
+        alone = list(replay.replay([restarted], library, template))
         self.assertEqual(combined[-1]['nodes'], alone[-1]['nodes'])
 
     def test_recording_rotation_bounds_at_http_boundary(self):
@@ -1074,67 +1065,6 @@ class IngressTests(unittest.TestCase):
         self.assertIn('observe', reason)
         # The reads still answer.
         self.assertEqual(self.get(path, '/v1/observed/semantic')[0], 200)
-
-    # A stand-in for `flotilla pm connect` that ignores SIGTERM, as does the
-    # child it starts; it appends "<its pid> <child pid>" to $WH_TEST_CONNECTOR.
-    STUBBORN_CONNECTOR = """#!/bin/sh
-trap '' TERM
-sleep 300 &
-echo "$$ $!" >> "$WH_TEST_CONNECTOR"
-wait
-"""
-
-    def start_with_connector(self):
-        """Wheelhouse with one Flotilla subscription run by the stand-in;
-        returns it and the connector's and its child's pids."""
-        flotilla = Path(self.dir.name, 'flotilla')
-        flotilla.write_text(self.STUBBORN_CONNECTOR)
-        flotilla.chmod(0o755)
-        marker = Path(self.dir.name, 'connector.pids')
-        path = os.path.join(self.dir.name, 'native.sock')
-        process, _, _, failure = self.launch(
-            'lifetime', '--andamento_socket:' + path, '--andamento_config:' + str(ROOT / 'data/sidebar/fixture.kdl'),
-            '--flotilla_bin:' + str(flotilla), '--flotilla_subscription:ssh://lifetime', env={'WH_TEST_CONNECTOR': str(marker)})
-        self.serve(path, process, failure)
-        deadline = time.monotonic() + 10
-        while not (marker.exists() and marker.read_text().endswith('\n')):
-            self.assertLess(time.monotonic(), deadline, failure('the connector did not start'))
-            time.sleep(.05)
-        pids = [int(pid) for pid in marker.read_text().splitlines()[-1].split()]
-        self.assertTrue(all(alive(pid) for pid in pids))
-        # Stopping what it started goes no further than its own processes.
-        self.addCleanup(lambda: [os.kill(pid, 9) for pid in pids if alive(pid)])
-        return process, pids, failure
-
-    def assert_gone(self, pids, within, failure):
-        deadline = time.monotonic() + within
-        while any(alive(pid) for pid in pids):
-            left = [pid for pid in pids if alive(pid)]
-            self.assertLess(time.monotonic(), deadline, failure(f'connector processes {left} outlived Wheelhouse'))
-            time.sleep(.05)
-
-    @unittest.skipIf(WINDOWS, 'Windows connectors are held by a job object (connector.rs)')
-    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
-    def test_quitting_stops_the_connector_and_what_it_started(self):
-        # SIGTERM quits as Exit does: Wheelhouse stops its connectors (TERM,
-        # then KILL after 2s) and exits normally.
-        process, pids, failure = self.start_with_connector()
-        process.send_signal(15)
-        try:
-            self.assertEqual(process.wait(timeout=15), 0, failure('Wheelhouse did not quit normally'))
-        except subprocess.TimeoutExpired:
-            self.fail(failure('Wheelhouse did not quit'))
-        self.assert_gone(pids, 1, failure)
-
-    @unittest.skipIf(WINDOWS, 'Windows connectors are held by a job object (connector.rs)')
-    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
-    def test_connector_ends_when_wheelhouse_is_killed(self):
-        # No teardown at all: the connector's lifeline closes and its guardian
-        # ends its process group (TERM, then KILL after 2s).
-        process, pids, failure = self.start_with_connector()
-        process.kill()
-        process.wait()
-        self.assert_gone(pids, 8, failure)
 
     @unittest.skipUnless(WINDOWS, 'Windows protected pipe DACL')
     def test_pipe_dacl_is_protected_and_grants_only_system_and_current_user(self):

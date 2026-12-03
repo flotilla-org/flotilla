@@ -15,6 +15,8 @@ use crate::stream::{StreamView, SubscriptionId, UnknownSubscription};
 use crate::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
+/// The template data/sidebar/fixture.jsonl's facts are written for.
+const SUBJECT_FIXTURE: &str = include_str!("../../../data/sidebar/subject-fixture.kdl");
 
 /// A small fleet with every kind in it: two projects, roles, change
 /// requests, attention, and convoys both active and landed.
@@ -540,7 +542,7 @@ fn a_url_that_arrives_later_reaches_the_stream() {
     let is_forge = |patch: &MetadataPatch| patch.set.contains_key("flotilla.forge.web_url");
     let (forge, rest): (Vec<_>, Vec<_>) = fixture.into_iter().partition(is_forge);
     assert_eq!(forge.len(), 1, "the fixture has one forge");
-    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    let mut sidebar = Sidebar::new(SUBJECT_FIXTURE).unwrap();
     sidebar.apply(1, "fixture", rest).unwrap();
     let id = sidebar.subscribe();
     let mut followed = StreamView::default();

@@ -7,9 +7,15 @@
 
 mod described;
 mod menu;
+mod opens;
+mod provider;
+mod subjects;
+mod watcher;
 
 pub use described::{Link, Wake};
 pub use menu::{Chip, MenuValue, MenuView};
+pub use provider::{tables_endpoint, Provider, NO_HOME, UNREACHABLE};
+pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
 
 use std::borrow::Cow;
 use std::ops::Range;

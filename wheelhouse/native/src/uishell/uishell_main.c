@@ -56,6 +56,7 @@
 #include "uishell/uishell_meta.h"
 #include "uishell/uishell_eval.h"
 #include "uishell/uishell_dashboard.h"
+#include "ingress.h"
 #include "uishell/uishell_subscriptions.h"
 #include "uishell/uishell_workspace_store.h"
 #include "uishell/uishell_dispatch.h"
@@ -346,10 +347,6 @@ entry_point(CmdLine *cmd_line)
           endpoint = str8_zero();
           if(!uishell_advertise_automation_endpoint(0)) { abort_self(1); }
         }
-        // Subscriptions' endpoints record beside it.
-        uishell_subscriptions.record = recording_path.size != 0;
-        uishell_subscriptions.record_bytes = recording_bytes;
-        uishell_subscriptions.record_files = recording_files;
       }
       // A launcher reads where this instance listens from the file it named:
       // empty for nowhere.
@@ -365,12 +362,7 @@ entry_point(CmdLine *cmd_line)
       // (for its daemon, or Flotilla's default) unless it has one already.
       if(cmd_line_has_flag(cmd_line, str8_lit("flotilla_subscription")))
       { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
-      // Each subscription's endpoint is named after the local one.
-      if(socket_path.size != 0)
-      {
-        uishell_subscriptions_go_live(socket_path, cmd_line_string(cmd_line, str8_lit("flotilla_bin")),
-          str8_chop_last_slash(rd_state->log_path));
-      }
+      if(socket_path.size != 0) { uishell_subscriptions_go_live(); }
 #if OS_MAC || OS_LINUX
       if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
       { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }
@@ -523,14 +515,14 @@ entry_point(CmdLine *cmd_line)
                                     "--project:<path>\n"
                                     "Use to specify the location of a project file for app-specific settings.\n\n"
                                     "--andamento_socket:<path> --andamento_config:<KDL path>\n"
-                                    "Accept live metadata over HTTP/UDS using the specified sidebar template. Each of the Dashboard's "
-                                    "subscriptions gets an endpoint of its own named after this one, and its connector is started.\n\n"
+                                    "Accept live metadata over HTTP/UDS using the specified sidebar template, and read each of the Dashboard's "
+                                    "subscriptions: Flotilla's own daemon's described tables.\n\n"
                                     "--automation_socket:<path> --automation_socket_file:<path>\n"
                                     "Listen at this Automation Endpoint (by default each instance has its own, under the runtime directory), "
                                     "and write where it listens to the file, empty for nowhere. Terminals get it as WHEELHOUSE_SOCKET.\n\n"
-                                    "--flotilla_subscription[:<daemon>] --flotilla_bin:<path>\n"
-                                    "Add a Flotilla subscription for this daemon (default: Flotilla's own) to the Dashboard unless it has one; "
-                                    "connectors run this Flotilla (default: $FLOTILLA_BIN, else flotilla).\n\n"
+                                    "--flotilla_subscription[:<daemon>]\n"
+                                    "Add a Flotilla subscription for this daemon (default: Flotilla's own) to the Dashboard unless it has one. "
+                                    "Only Flotilla's own daemon's tables are read from here.\n\n"
                                     "--scroll_region_fixture\nOpen the two-axis scrollbar fixture.\n\n"
                                     "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
                                     "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"

@@ -38,6 +38,7 @@ pub mod slots;
 pub mod stream;
 pub mod strip;
 pub mod tables;
+pub mod tables_provider;
 pub mod text;
 pub use agent_documents::*;
 pub use agent_input::*;

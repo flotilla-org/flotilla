@@ -101,7 +101,7 @@ fn six_kind_native_detail_contract() {
         for line in include_str!("../../../fixtures/typed-detail.jsonl").lines() {
             assert_eq!(wheelhouse_apply_patch_json(h, 42, text(PROVIDER), text(line), ptr::null_mut()), 1);
         }
-        for kind in ["change_request", "issue", "convoy", "role", "project", "worktree"] {
+        for kind in ["cr", "issue", "convoy", "role", "project", "worktree"] {
             let card = acquire(h, kind, &format!("{kind}:identity / #"));
             assert!(!card.is_null(), "{kind} has a card");
             let f = field(card, "summary");

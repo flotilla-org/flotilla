@@ -55,15 +55,15 @@ window 1
         row project/p "Example project" openable collapsed
           row role/p/governor "governor" openable status="running"
           row convoy/build "Ship sidebar subjects" openable status="active" collapsed
-            row change_request/pr-281 "!281" layout=inline openable status="ready_to_merge"
-            row change_request/pr-1000 "c!1000" layout=inline openable status="ci_failing"
-            row change_request/no-forge "!2508" layout=inline status="awaiting_review_response"
+            row cr/pr-281 "!281" layout=inline openable status="ready_to_merge"
+            row cr/pr-1000 "c!1000" layout=inline openable status="ci_failing"
+            row cr/no-forge "!2508" layout=inline status="awaiting_review_response"
             # the status of a subject no producer reports is not recorded (its record keeps the facts placement reads, andamento#151); was row vessel/chip-v "Subject workspace" layout=inline live status="active"
             row vessel/chip-v "Subject workspace" layout=inline live
       region "Sessions"
       region "Attention"
-        row change_request/pr-281 "!281" openable status="ready_to_merge"
-        row change_request/pr-1000 "c!1000" openable status="ci_failing"
+        row cr/pr-281 "!281" openable status="ready_to_merge"
+        row cr/pr-1000 "c!1000" openable status="ci_failing"
         row vessel/v "Example terminal" openable status="waiting"
         row vessel/multi "Example workspace" live status="ended"
         row role/p/governor "governor" openable status="running"

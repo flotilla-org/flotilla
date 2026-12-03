@@ -206,7 +206,7 @@ for measurements, reproduction commands and limits.
 
 The core's tree is the workspace sidebar. Without a producer, it lists local
 workspaces under Workspaces, which opens with a New workspace row; live catalog
-entries appear when connected to `pm connect`. Hovering a row shows detach or
+entries appear when the Dashboard subscribes to Flotilla. Hovering a row shows detach or
 close in the margin beside it; hold it for the row's menu. Workspace previews
 are available on hover, with the full overview and Reveal in the toolbar.
 **Window → Workspace Settings** edits the current workspace's properties,
@@ -283,11 +283,12 @@ scripts/run-daily-driver.sh
 This builds Wheelhouse and the native git watcher, launches its live
 sidebar, discovers git worktrees from configured roots and terminal directories, and
 subscribes its Dashboard to the local Flotilla daemon (see "Dashboard subscriptions"
-below), whose `flotilla pm connect` Wheelhouse runs. It uses Wheelhouse's native
-`data/sidebar/daily-driver.kdl` template. Projects contain checkouts, convoys/vessels,
-and issues; sessions and Git have their own sections. Attention is a second placement of
-the same entities. The project tree is the only sidebar, including when an older saved
-`sidebar_mode` value exists.
+below), whose described tables Wheelhouse reads. It uses Wheelhouse's native
+`data/sidebar/daily-driver.kdl` template. Projects contain their convoys, and each
+convoy shows the change requests and issues it links. A convoy's agent sessions are
+in its workspace's agents and strip, not rows; the Sessions section lists the running
+ones, and Git has its own section. The project tree is the only sidebar, including when an
+older saved `sidebar_mode` value exists.
 
 Use the disclosure arrow to expand a branch. Clicking an entry runs its supplied
 recipe in a native terminal workspace, or focuses its existing workspace, including
@@ -309,25 +310,16 @@ producer's shell recipe opens a terminal in its root. It does not use the legacy
 grouping tree in Andamento's Zellij template, which native snapshots deliberately
 omit.
 
-Use a Flotilla binary with the HTTP/UDS `pm connect` sink. The launcher prefers
-`~/.local/opt/flotilla-fleet/current/bin/flotilla` when installed, passing that path
-unresolved so each connector restart follows `current` to the fleet generation. Without
-a fleet install it uses `${FLOTILLA_ROOT:-../flotilla}/target/debug/flotilla`.
-`FLOTILLA_BIN` overrides both. The launcher passes it to Wheelhouse
-(`--flotilla_bin`) and asks for a subscription to `--daemon`, else `FLOTILLA_DAEMON`,
-else Flotilla's own daemon (`--flotilla_subscription[:<daemon>]`), which Wheelhouse
-adds to the Dashboard unless it has one. It does not rebuild Flotilla or start a
-Zellij session. If a connector reports a wire build mismatch, Wheelhouse notes both
-builds and a `FLOTILLA_BIN` hint in its log and the connector's,
-`logs/flotilla-<subscription ID>.log`.
+The launcher asks for a subscription to `--daemon`, else `FLOTILLA_DAEMON`, else
+Flotilla's own daemon (`--flotilla_subscription[:<daemon>]`), which Wheelhouse adds to
+the Dashboard unless it has one. It starts no Flotilla, and doesn't rebuild one; a
+subject's Attach runs `flotilla` from its terminal's `PATH`.
 
 ```sh
 # Git facts only; adds no Flotilla subscription (ones the Dashboard has still connect).
 scripts/run-daily-driver.sh --git-only
 # Watch several checkouts using existing Wheelhouse and watcher builds.
 scripts/run-daily-driver.sh --no-build --repo ~/dev/wheelhouse --repo ~/dev/flotilla
-# Use a particular Flotilla build.
-FLOTILLA_BIN=/path/to/flotilla scripts/run-daily-driver.sh
 ```
 
 Settings persist in `${XDG_CONFIG_HOME:-~/.config}/wheelhouse/daily-driver`, and
@@ -341,8 +333,7 @@ exiting unexpectedly stops the daily driver and reports its log path. Logs for a
 components in the profile's `logs/` directory are replaced on the next launch; saved
 layouts are retained.
 
-`WHEELHOUSE_BIN` selects an existing binary and skips the build. `FLOTILLA_ROOT`
-overrides the sibling Flotilla checkout. `WHEELHOUSE_SIDEBAR_CONFIG` overrides the KDL
+`WHEELHOUSE_BIN` selects an existing binary and skips the build. `WHEELHOUSE_SIDEBAR_CONFIG` overrides the KDL
 template. `WHEELHOUSE_GIT_WATCHER_BIN` selects an existing watcher and skips its build;
 otherwise the launcher builds the native target of the workspace's `wheelhouse-git-watcher`
 crate. `--no-build` reuses both binaries, and `--no-git` omits the watcher entirely. The
@@ -351,32 +342,32 @@ launcher defaults to debug builds; for release `--no-build` use `WHEELHOUSE_BIN`
 build overrides also apply.
 
 `python3 tools/test-native-sidebar.py /path/to/libwheelhouse_ffi.dylib` (or `.so`) checks
-the shipped hierarchy, opening capability, and shared Open/Focus identity through the
-real C ABI.
+the hierarchy, opening capability, and shared Open/Focus identity through the real C
+ABI, with the subject fixture's facts and template (`data/sidebar/subject-fixture.kdl`),
+and the shipped template's regions. `crates/wheelhouse-tables` checks the shipped
+template with flotillad's tables.
 
 `python3 tools/test-daily-driver.py` checks producer delivery, profile locking, startup
-failure, producer failure, restart, the subscription and Flotilla it asks Wheelhouse
-for, and process cleanup with controlled UI and watcher processes. Real HTTP/UDS
-delivery is covered by `tools/test-ingress.py`; connector restarts and
-cleanup by `crates/wheelhouse-ingress/src/connector.rs`'s tests, and subscriptions end to end by the
-behaviour harness (`tools/test-state-behaviour.py`).
+failure, producer failure, restart, the subscription it asks Wheelhouse for, and
+process cleanup with controlled UI and watcher processes. Real HTTP/UDS delivery is
+covered by `tools/test-ingress.py`, and subscriptions end to end, against binnacle's
+fake tables standing in for flotillad, by the behaviour harness
+(`tools/test-state-behaviour.py`).
 
 ### Daily driver (Windows)
 
-Use CPython 3 (other Python interpreters are unsupported) and an existing
-Flotilla Windows client with the SSH endpoint from
-flotilla#2639. The remote CLI must provide `daemon-bridge`, and the client must
-match the running daemon's protocol fingerprint. The launcher does not rebuild
-Flotilla or upgrade the remote fleet. A remote candidate executable can be selected
-by its absolute path in the endpoint.
+Use CPython 3 (other Python interpreters are unsupported). flotillad doesn't run on
+Windows, and Wheelhouse reads only the tables of a daemon on its own machine, so the
+Dashboard's subscription to a daemon reached over ssh shows that its tables aren't
+reachable from here, and has no Flotilla entities; terminals and workspaces work as
+ever.
 
 ```powershell
 # From a Developer PowerShell with the native build dependencies configured:
 scripts/run-daily-driver.ps1 --daemon ssh://udder
-# Reuse an existing Wheelhouse build and select compatible Flotilla binaries:
+# Reuse an existing Wheelhouse build:
 $env:WHEELHOUSE_BIN = 'C:\dev\wheelhouse\build\wheelhouse.exe'
-$env:FLOTILLA_BIN = 'C:\dev\flotilla-ssh\target\debug\flotilla.exe'
-scripts/run-daily-driver.ps1 --no-build --daemon ssh://udder/home/robert/candidates/flotilla
+scripts/run-daily-driver.ps1 --no-build --daemon ssh://udder
 ```
 
 `--daemon` overrides `FLOTILLA_DAEMON`; the selected endpoint is the daemon the
@@ -396,21 +387,15 @@ retain their existing Windows ACLs. Each launch creates a fresh
 over the pipe with same-user server verification, matching ADR 0011. The app
 and its terminals inherit `WHEELHOUSE_SOCKET` for additional producers.
 
-Wheelhouse runs the connector in a Job Object of its own and restarts it with
-backoff while it stays open. Logs live in the profile's `logs` directory. Closing
-Wheelhouse or pressing Ctrl-C stops the launcher-owned process trees, and with
-Wheelhouse the connector's, including its SSH subprocesses. Windows Job Objects
-also clean up children if the Python launcher is abruptly terminated. Helper
-processes do not create visible console windows. Saved profiles are retained
-across launches; remote daemons remain running.
+Logs live in the profile's `logs` directory. Closing Wheelhouse or pressing Ctrl-C
+stops the launcher-owned process trees. Windows Job Objects also clean up children
+if the Python launcher is abruptly terminated. Helper processes do not create visible
+console windows. Saved profiles are retained across launches; remote daemons remain
+running.
 
-Windows currently publishes the Flotilla catalog only. Local git discovery is
-disabled by default, and `--repo` / `--git-only` are refused until
-[#467](https://github.com/flotilla-org/wheelhouse/issues/467) provides the
-watcher's named-pipe sink. Clickable Windows recipes and remote terminal
-attachment remain [flotilla#2470](https://github.com/flotilla-org/flotilla/issues/2470).
-Permanent connector-error classification remains flotilla#2589; the launcher
-retains the existing retry policy.
+Local git discovery is disabled by default, and `--repo` / `--git-only` are refused
+until [#467](https://github.com/flotilla-org/wheelhouse/issues/467) provides the
+watcher's named-pipe sink.
 
 `python tools/test-daily-driver-windows.py` checks native pipe readiness, profile
 locking, endpoint inheritance and subscription, settings retention, UI closure,
@@ -438,33 +423,42 @@ From another terminal, publish real git facts without Flotilla:
 wheelhouse-git-watcher --transport wheelhouse --socket /path/to/facts.sock --roots /path/to/checkout
 ```
 
-Or use a Flotilla build with the HTTP sink: `flotilla pm connect --wheelhouse-socket
-/path/to/facts.sock`. The transport contract is in
-[docs/protocol/pm-connect.md](docs/protocol/pm-connect.md). Clicking an entry runs its
-supplied recipe in an ordinary Terminal View; Flotilla's recipes use `flotilla attach`
-or `flotilla view`. Resource enumeration and dynamic overflow tabs remain follow-up
-work. A new window receives facts on the producer's next periodic reassertion,
-or, from a subscription connector that sends one snapshot and then only
-changes, from the fresh snapshot it sends when opening the window restarts it.
+The transport contract is in [docs/protocol/pm-connect.md](docs/protocol/pm-connect.md).
+Clicking an entry runs its supplied recipe in an ordinary Terminal View. A new window
+receives a producer's facts on its next periodic reassertion; a subscription gives a
+new window what it has given the others.
 
 #### Dashboard subscriptions
 
 A Dashboard lists the providers it subscribes to in `subscriptions.wheelhouse` in its
 directory: each has a subscription ID (a UUIDv7, made when it is added), a kind
 (`flotilla`) and its daemon endpoint. Every fact a subscription publishes belongs to
-it, so two subscriptions reporting the same project show two projects. With
-`--andamento_socket`, each subscription gets an ingress endpoint of its own, named
-after that one (`<socket>-<subscription ID>`, a socket beside it or a named pipe),
-and Wheelhouse runs `flotilla pm connect --wheelhouse-socket <its endpoint>` for it
-(`--flotilla_bin`, else `FLOTILLA_BIN`, else `flotilla`), restarting it after 1s,
-doubling to 30s, when it exits. While a connector is down its rows stay, marked
-stale, until it publishes again. The `--andamento_socket` endpoint itself, which
-the git watcher and one-off scripts use, is the host's own `wheelhouse` provider
-(`local` is the core's, for the sections, groups and pins it keeps).
+it, so two subscriptions reporting the same project show two projects. The
+`--andamento_socket` endpoint, which the git watcher and one-off scripts use, is the
+host's own `wheelhouse` provider (`local` is the core's, for the sections, groups and
+pins it keeps).
+
+With `--andamento_socket`, a subscription to Flotilla's own daemon (`default`) reads
+its described tables, which hold the whole fleet, over one connection to its socket
+(`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
+`crates/wheelhouse-tables/src/provider.rs`). Wheelhouse reads only a daemon on its own
+machine: a subscription to one reached over ssh starts nothing, and shows that
+flotillad's tables aren't reachable from here yet. Every row of a table the listing
+marks as a subject table is an entity named by its subject address: its kind is the
+table's, or, where the table names none, its address's last segment's. Rows with
+the same subject are one entity, under every row their `parent` keys name, labelled
+by the first's `caption` field, with all their `badge` fields on its card and the
+first's `state` in `subject.state`. Its Facets, and those of the rows that are its
+Facets (an agent's terminal), are its opens: its first command (`flotilla attach`)
+is its primary, and each other is a Slot of its workspace; a terminal opens its Cleat
+session through its Tender publication (`cleat-binding`). Until the listing and every
+table's watch are up, and while their connection is down, the subscription is stale:
+its rows stay, marked. When a watch comes back after losing its connection the
+listing is read again.
 
 The command palette's **Add Flotilla Subscription** takes a daemon endpoint
-(`default` for Flotilla's own) and starts its connector; **Remove Subscription** takes
-a subscription ID or daemon endpoint, stops its connector and retracts its facts.
+(`default` for Flotilla's own) and starts reading it; **Remove Subscription** takes
+a subscription ID or daemon endpoint, stops reading it and retracts its facts.
 Workspaces open on them stay, retained. `--flotilla_subscription[:<daemon>]` adds one
 at launch unless the Dashboard has it.
 

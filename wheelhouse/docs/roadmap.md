@@ -15,9 +15,12 @@ owns the Dashboard's and each Workspace's logical state; the
 [platform direction](design/platform-direction.md) puts web and TUI frontends over
 it beside the native app. The workspace sidebar can run with local workspaces or
 receive facts through HTTP over a Unix socket (a named pipe on Windows) from the
-native git watcher and from `flotilla pm connect`, one connector per Dashboard
-subscription. Flotilla is the first live fleet producer, not a dependency of the
-core. Wheelhouse owns workspace activation and layout.
+native git watcher. A Dashboard subscription's projects, convoys, agent sessions
+and the change requests and issues convoys link come from the local flotillad's
+described tables; a daemon on another machine (Windows today) can't be read from
+here until a Tender Binding gives Wheelhouse a local endpoint for it. Flotilla is
+the first live fleet producer, not a dependency of the core. Wheelhouse owns
+workspace activation and layout.
 
 A subject's workspace (a vessel, convoy or project) holds its Views in Slots, drawn
 through a Slot Host and arranged by a Workspace Layout, with a Tool Strip at the

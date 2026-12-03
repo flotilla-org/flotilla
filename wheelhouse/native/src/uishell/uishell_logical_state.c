@@ -511,9 +511,10 @@ uishell_logical_state_text(Arena *arena)
   U64 number = 1;
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next, number++)
   {
-    uishell_logical_linef(&t, 1, "subscription %I64u %S%S%s", number, s->kind,
+    uishell_logical_linef(&t, 1, "subscription %I64u %S%S%s%S", number, s->kind,
       s->daemon.size ? push_str8f(t.arena, " daemon=%S", uishell_logical_quote(t.arena, s->daemon)) : str8_zero(),
-      s->stale ? " stale" : "");
+      s->stale ? " stale" : "",
+      s->status.size ? push_str8f(t.arena, " status=%S", uishell_logical_quote(t.arena, s->status)) : str8_zero());
   }
   number = 1;
   for(CFG_NodePtrNode *n = windows.first; n; n = n->next, number++)

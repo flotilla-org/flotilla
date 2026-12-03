@@ -40,7 +40,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
   // Nothing is hovered, so no hover card opens.
   ui_state->mouse = v2f32(-100, -100);
   WheelhouseText provider = uishell_sidebar_text(uishell_sidebar_host_provider);
-  String8 glyph_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"change_request\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
+  String8 glyph_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
     "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"\xe2\x98\x85\"}}},\"unset\":[]}");
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(glyph_patch), 0) && ok;
   // chip-v presents an icon its kind wouldn't give it.
@@ -48,7 +48,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
     "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"code\"}}},\"unset\":[]}");
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(code_patch), 0) && ok;
   uishell_sidebar_refresh(fixture);
-  String8 loop = str8_lit("for \"change_request\" kind=\"change_request\" visibility=\"wheelhouse/activity\" tier=\"medium\" layout=\"inline\"");
+  String8 loop = str8_lit("for \"cr\" kind=\"cr\" visibility=\"wheelhouse/activity\" tier=\"medium\" layout=\"inline\"");
   U64 loop_at = str8_find_needle(config, 0, loop, 0);
   ok = loop_at < config.size && ok;
   WheelhouseEntity convoy = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_lit("build"));
@@ -87,8 +87,8 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
     }
     if(phase == 3 && loop_at < config.size)
     {
-      String8 unplaced_config = push_str8f(scratch.arena, "%Sfor \"change_request\" kind=\"unplaced\"%S",
-        str8_prefix(config, loop_at), str8_skip(config, loop_at+str8_lit("for \"change_request\" kind=\"change_request\"").size));
+      String8 unplaced_config = push_str8f(scratch.arena, "%Sfor \"cr\" kind=\"unplaced\"%S",
+        str8_prefix(config, loop_at), str8_skip(config, loop_at+str8_lit("for \"cr\" kind=\"cr\"").size));
       ok = wheelhouse_configure(fixture->core, uishell_sidebar_text(unplaced_config), 0) && ok;
       uishell_sidebar_refresh(fixture);
     }
@@ -175,7 +175,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
         (unsigned long long)phase, (unsigned long long)count, (unsigned long long)compared, vessel_marked, own_compared, glyph_drawn, unplaced); }
     ok = shown && ok;
   }
-  String8 restore = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"change_request\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
+  String8 restore = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
     "\"set\":{},\"unset\":[\"presentation.icon\"]}");
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(restore), 0) && ok;
   String8 active = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
@@ -255,7 +255,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   // first width also exercises a wide-glyph compact subject reference.
   String8 unicode_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"build\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"chip-icon:列車の作業\"}},\"display.label.medium\":{\"value\":{\"type\":\"text\",\"value\":\"chip-status:列車\"}},\"display.label.short\":{\"value\":{\"type\":\"text\",\"value\":\"列車\"}}},\"unset\":[]}");
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
-  unicode_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"change_request\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"漢!281\"}}},\"unset\":[]}");
+  unicode_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"漢!281\"}}},\"unset\":[]}");
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
   uishell_sidebar_refresh(&fixture);
   for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
@@ -408,7 +408,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         {
           String8 patch = push_str8f(scratch.arena,
             "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"%s\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"flotilla.subject_of\"]}",
-            i == 3 ? "issue" : "change_request", ids[i]);
+            i == 3 ? "issue" : "cr", ids[i]);
           ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0) && ok;
         }
         uishell_sidebar_refresh(&fixture);

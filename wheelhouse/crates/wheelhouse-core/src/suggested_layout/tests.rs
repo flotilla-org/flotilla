@@ -40,7 +40,7 @@ fn two_slots() -> FactMap {
         ("layout.slot.shell.argv.0", text("git")),
         ("layout.slot.shell.argv.1", text("status")),
         ("layout.slot.shell.cwd", text("/work")),
-        ("layout.slot.pr.entity", MetadataValue::EntityRefs(vec![entity("change_request", "gh/o/r!1")])),
+        ("layout.slot.pr.entity", MetadataValue::EntityRefs(vec![entity("cr", "gh/o/r!1")])),
         ("layout.slot.pr.facet", text("review")),
         ("layout.slot.pr.state", text("ready")),
         ("layout.slot.pr.target", text("cr:1")),
@@ -121,7 +121,7 @@ fn local_and_facet_slots_parse_without_an_arrangement() {
     assert_eq!(shell.spec.content, Content::Local(command.clone()));
     assert_eq!(shell.resolution, SlotResolution::Ready { target: None, recipe: command });
     let pr = layout.slot("pr").unwrap();
-    assert_eq!(pr.spec.content, Content::ProviderFacet { entity: entity("change_request", "gh/o/r!1"), facet: "review".into() });
+    assert_eq!(pr.spec.content, Content::ProviderFacet { entity: entity("cr", "gh/o/r!1"), facet: "review".into() });
     assert_eq!(
         pr.resolution,
         SlotResolution::Ready { target: Some("cr:1".into()), recipe: LocalRecipe::Url { url: "https://example.test/1".into() } }

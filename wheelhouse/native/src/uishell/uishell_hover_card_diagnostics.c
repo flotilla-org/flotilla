@@ -464,7 +464,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   // Render current detail fields through the production body in both states.
   // A LIVE observation exercises the existing preview demand and drawing box,
   // without starting a test terminal or altering the daily-driver inventory.
-  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
   fixture.core = wheelhouse_create(config.str, config.size, 0);
   CardCheck(fixture.core != 0, "render fixture initializes");
   if(fixture.core)
@@ -867,7 +867,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       uishell_sidebar_card_queue_action(&fixture, action_node, copy_action);
       WheelhouseFact refreshed_title = {.key = uishell_sidebar_text(str8_lit("flotilla.change_request.title")),
                                        .kind = WHEELHOUSE_FACT_TEXT, .text = uishell_sidebar_text(str8_lit("Refreshed title"))};
-      CardCheck(wheelhouse_apply_entity(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("change_request")),
+      CardCheck(wheelhouse_apply_entity(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("cr")),
                 uishell_sidebar_text(str8_lit("pr-281")), uishell_sidebar_text(str8_lit("fixture")), &refreshed_title, 1, 0),
                 "refresh trace updates the selected entity");
       uishell_sidebar_refresh(&fixture);
@@ -882,7 +882,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
                 "Open intent remains distinct from Copy URL intent");
       uishell_sidebar_card_queue_action(&fixture, action_node, copy_action);
       CardCheck(row_copies_url(&fixture, str8_lit("pr-281")) == 1, "a subject's row with a URL offers Copy URL");
-      String8 remove_url = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"change_request\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"flotilla.forge\"]}");
+      String8 remove_url = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"flotilla.forge\"]}");
       CardCheck(wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(remove_url), 0), "refresh trace removes URL metadata");
       uishell_sidebar_refresh(&fixture);
       action_index = uishell_sidebar_card_find(&fixture, fixture.card_action_target, &action_node);
@@ -899,7 +899,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       uishell_sidebar_card_queue_action(&fixture, action_node, 0);
       fixture.error[0] = fixture.inspection[0] = 0;
       uishell_sidebar_cards_dispatch(ws);
-      CardCheck(!fixture.error[0] && str8_match(str8_cstring((char *)fixture.inspection), str8_lit("change_request: pr-281"), 0),
+      CardCheck(!fixture.error[0] && str8_match(str8_cstring((char *)fixture.inspection), str8_lit("cr: pr-281"), 0),
                 "a card's action is applied as its intent, and its effect runs");
       fixture.inspection[0] = 0;
     }
@@ -907,7 +907,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   if(fixture.core)
   {
     struct { char *kind, *id, *title; } cards[] = {
-      {"change_request", "pr-281", "Refreshed title"},
+      {"cr", "pr-281", "Refreshed title"},
       {"issue", "issue-137", "Sidebar subject rows"},
       {"convoy", "build", "Ship sidebar subjects"},
       {"role", "p/governor", "governor"},

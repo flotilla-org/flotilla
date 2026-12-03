@@ -16,7 +16,7 @@ fn replay() -> Replay {
 // future value kinds; malformed known values remain errors.
 #[test]
 fn connector_decodes_refs_and_ignores_unknown_values() {
-    for kind in ["convoy", "change_request", "issue", "forge", "role"] {
+    for kind in ["convoy", "cr", "issue", "forge", "role"] {
         let input = serde_json::json!({
             "target":{"kind":"entity","value":{"kind":kind,"id":"test"}}, "source_id":"test",
             "set":{
@@ -72,8 +72,8 @@ fn subject_click_and_copy_resolve_forge_templates() {
     let mut sidebar = Sidebar::new(include_str!("../../../templates/flotilla-default.kdl")).unwrap();
     replay().advance_to(&mut sidebar, 0).unwrap();
     for (kind, id, url) in [
-        ("change_request", "github/org/b!281", "https://github.com/org/b/pull/281"),
-        ("change_request", "github/org/a!1000", "https://github.com/org/a/pull/1000"),
+        ("cr", "github/org/b!281", "https://github.com/org/b/pull/281"),
+        ("cr", "github/org/a!1000", "https://github.com/org/a/pull/1000"),
         ("issue", "github/org/a#115", "https://github.com/org/a/issues/115"),
     ] {
         let entity = reference(kind, id);
@@ -101,7 +101,7 @@ fn subject_click_and_copy_resolve_forge_templates() {
 fn subject_urls_follow_updates_and_reject_incomplete_forges() {
     let mut sidebar = Sidebar::new(include_str!("../../../templates/flotilla-default.kdl")).unwrap();
     replay().advance_to(&mut sidebar, 0).unwrap();
-    let entity = reference("change_request", "github/org/b!281");
+    let entity = reference("cr", "github/org/b!281");
     for (template, expected) in [
         ("{web_url}/{scope}/merge/{number}", Some("https://github.com/org/b/merge/281")),
         ("javascript:{number}", None),

@@ -78,7 +78,7 @@ pub struct ViewSpec {
 /// kind (docs/core/sidebar-design/workspace-layouts.md#roles).
 pub fn default_primary_role(kind: &str) -> Option<&'static str> {
     match kind {
-        "vessel" | "convoy" => Some("agent"),
+        "vessel" | "convoy" | "session" => Some("agent"),
         "project" | "role" => Some("tui"),
         _ => None,
     }

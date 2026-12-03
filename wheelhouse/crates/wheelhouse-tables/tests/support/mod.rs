@@ -1,0 +1,211 @@
+//! flotillad's described tables as it describes and sends them, and a
+//! core running the daily driver's template that their patches feed.
+#![allow(dead_code)]
+
+use binnacle_described::{Listing, Message};
+use serde_json::{json, Value as Json};
+use wheelhouse_core::presentation::PlacementNode;
+use wheelhouse_core::{EntityRef, MetadataPatch, Sidebar};
+use wheelhouse_tables::{Subjects, TableId};
+
+pub const TEMPLATE: &str = include_str!("../../../../data/sidebar/daily-driver.kdl");
+pub const PROVIDER: &str = "fleet";
+
+/// The listing's marks, as flotillad lists them, with a convoy's linked
+/// change requests and issues among its subject tables.
+pub fn listing() -> Listing {
+    Listing::from_json(&json!({"kinds": [
+        {"kind": "Project", "root": "projects", "tables": ["projects"], "subjects": ["projects"], "facets": ["projects"]},
+        {"kind": "Convoy", "root": "convoys", "tables": ["convoys", "convoy", "convoy_subjects"], "subjects": ["convoys", "convoy_subjects"], "facets": ["convoys"]},
+        {"kind": "AgentSession", "tables": ["agent_session"], "subjects": ["agent_session"], "facets": ["agent_session"]},
+        {"kind": "TerminalSession", "tables": ["terminal_session"], "facets": ["terminal_session"]},
+    ]}))
+    .unwrap()
+}
+
+/// `flotilla attach`, a route to `presentation`: a session's terminal, or
+/// a convoy's or project's agents together.
+pub fn attach(presentation: &str) -> Json {
+    json!({"recipe": "command", "label": "Attach", "presentation": presentation, "argv": ["flotilla", "attach", "{address}"]})
+}
+
+pub fn description(table: &str) -> Json {
+    let field = |name: &str, roles: &[&str]| json!({"name": name, "type": "string", "roles": roles});
+    match table {
+        "projects" => json!({
+            "fields": [field("metadata.name", &[]), field("spec.display_name", &["caption"]), field("status.phase", &["state"]), field("address", &[])],
+            "primaryKey": ["metadata.name"],
+            "subject": {"kind": "project", "field": "address"},
+            "facets": [attach("agents")],
+        }),
+        "convoys" => json!({
+            "fields": [field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.role", &["caption"]), field("status.phase", &["state"]),
+                field("status.message", &["badge"]), field("address", &[])],
+            "primaryKey": ["metadata.name"],
+            "subject": {"kind": "convoy", "field": "address"},
+            "foreignKeys": [{"fields": ["spec.project_ref"], "reference": {"resource": "projects", "fields": ["metadata.name"]}, "relation": "parent"}],
+            "facets": [attach("agents")],
+        }),
+        "agent_session" => json!({
+            "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("convoy", &[]), field("role", &["caption"]),
+                field("state", &["state"]), field("activity", &["badge"]), field("address", &[])],
+            "primaryKey": ["resource.home", "resource.name"],
+            "subject": {"kind": "session", "field": "address"},
+            "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],
+            "facets": [attach("terminal")],
+        }),
+        // A subject table of more than one kind: its description names none.
+        "convoy_subjects" => json!({
+            "fields": [field("resource.home", &["key"]), field("convoy", &["key"]), field("position", &["key"]), field("subject", &["caption"]),
+                field("source", &["badge"])],
+            "primaryKey": ["resource.home", "convoy", "position"],
+            "subject": {"field": "subject"},
+            "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],
+        }),
+        "terminal_session" => json!({
+            "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("agent_session.home", &[]), field("agent_session", &[]),
+                field("identity", &[]), field("scope", &[]), field("name", &[]), field("label", &[]), field("runtime_root", &[]), field("daemon", &[]),
+                field("state", &["state"]), field("ending", &[]), field("source_adapter", &["badge"])],
+            "primaryKey": ["resource.home", "resource.name"],
+            "foreignKeys": [{"fields": ["agent_session.home", "agent_session"],
+                "reference": {"resource": "agent_session", "fields": ["resource.home", "resource.name"]}, "relation": "facet-of"}],
+            "facets": [{"recipe": "cleat-session", "label": "Terminal", "presentation": "terminal", "endpoint": {"scope": "scope", "name": "name", "label": "label",
+                "session": "identity", "host": "resource.home", "runtime_root": "runtime_root", "daemon": "daemon"},
+                "state": "state", "reachable": ["Realised"], "reason": "ending"}],
+        }),
+        other => panic!("no table {other}"),
+    }
+}
+
+pub fn project(name: &str, display: &str) -> Json {
+    json!({"metadata.name": name, "spec.display_name": display, "status.phase": "Active", "address": format!("project:{name}")})
+}
+
+pub fn convoy(name: &str, project: &str, role: &str, phase: &str) -> Json {
+    json!({"metadata.name": name, "spec.project_ref": project, "spec.role": role, "status.phase": phase,
+        "address": format!("project:{project}/convoy:{name}")})
+}
+
+pub fn session(name: &str, convoy: &str, role: &str, state: &str) -> Json {
+    json!({"resource.home": "feta", "resource.name": name, "convoy": convoy, "role": role, "state": state, "activity": "Working",
+        "address": format!("host:feta/convoy:{convoy}/role:{role}/session:{name}")})
+}
+
+pub fn session_address(name: &str, convoy: &str, role: &str) -> String {
+    format!("host:feta/convoy:{convoy}/role:{role}/session:{name}")
+}
+
+/// The `position`th subject `convoy` links, by its address.
+pub fn link(convoy: &str, position: i64, subject: &str, source: &str) -> Json {
+    json!({"resource.home": "feta", "convoy": convoy, "position": position, "subject": subject, "source": source})
+}
+
+/// The provider's subjects, the core they feed, and the time.
+pub struct Fleet {
+    pub subjects: Subjects,
+    pub sidebar: Sidebar,
+    pub now: u64,
+}
+
+impl Fleet {
+    /// Every listed table described, none with rows yet.
+    pub fn new() -> Fleet {
+        let mut fleet = Fleet { subjects: Subjects::new(&listing()), sidebar: Sidebar::new(TEMPLATE).unwrap(), now: 1_000 };
+        let tables: Vec<String> = fleet.subjects.tables().map(|(_, name)| name.to_owned()).collect();
+        for table in tables {
+            fleet.send(&table, json!({"type": "table", "schema": description(&table)}));
+        }
+        fleet
+    }
+
+    pub fn id(&self, table: &str) -> TableId {
+        self.subjects.tables().find(|(_, name)| *name == table).unwrap().0
+    }
+
+    /// One message on `table`'s watch, served as the provider serves it,
+    /// and the patches it gave the core.
+    pub fn send(&mut self, table: &str, message: Json) -> Vec<MetadataPatch> {
+        self.subjects.requests();
+        let id = self.id(table);
+        self.subjects.receive(id, Message::from_json(&message).unwrap());
+        self.subjects.requests();
+        self.now += 10;
+        let patches = self.subjects.changes();
+        self.sidebar.apply(self.now, PROVIDER, patches.clone()).unwrap();
+        patches
+    }
+
+    pub fn rows(&mut self, table: &str, rows: Vec<Json>) -> Vec<MetadataPatch> {
+        self.send(table, json!({"type": "rows", "rows": rows}))
+    }
+
+    pub fn upsert(&mut self, table: &str, key: Json, row: Json) -> Vec<MetadataPatch> {
+        self.send(table, json!({"type": "upsert", "key": key, "row": row}))
+    }
+
+    pub fn tree(&self) -> Vec<(usize, String, String)> {
+        shown(&self.sidebar)
+    }
+
+    pub fn entity(&self, kind: &str, id: &str) -> EntityRef {
+        EntityRef::new(PROVIDER, kind, id)
+    }
+}
+
+/// The tree's nodes as `(depth, kind, label)`, in order.
+pub fn shown(sidebar: &Sidebar) -> Vec<(usize, String, String)> {
+    region(sidebar, "tree")
+}
+
+/// Region `name`'s nodes as `(depth, kind, label)`, in order.
+pub fn region(sidebar: &Sidebar, name: &str) -> Vec<(usize, String, String)> {
+    pub fn walk(nodes: &[std::rc::Rc<PlacementNode>], depth: usize, out: &mut Vec<(usize, String, String)>) {
+        for node in nodes {
+            out.push((depth, node.entity.kind.clone(), node.label.clone()));
+            walk(&node.children, depth + 1, out);
+        }
+    }
+    let snapshot = sidebar.snapshot();
+    let section = snapshot.surface.sections.iter().find(|s| s.name == name).expect("the region");
+    let mut out = Vec::new();
+    walk(&section.nodes, 0, &mut out);
+    out
+}
+
+/// The first node of `kind` labelled `label`, in any region.
+pub fn find(sidebar: &Sidebar, kind: &str, label: &str) -> Option<std::rc::Rc<PlacementNode>> {
+    fn walk(nodes: &[std::rc::Rc<PlacementNode>], kind: &str, label: &str) -> Option<std::rc::Rc<PlacementNode>> {
+        (nodes.iter())
+            .find_map(|n| (n.entity.kind == kind && n.label == label).then(|| n.clone()).or_else(|| walk(&n.children, kind, label)))
+    }
+    let snapshot = sidebar.snapshot();
+    snapshot.surface.sections.iter().find_map(|section| walk(&section.nodes, kind, label))
+}
+
+pub fn tree(nodes: &[(usize, &str, &str)]) -> Vec<(usize, String, String)> {
+    nodes.iter().map(|(d, k, l)| (*d, k.to_string(), l.to_string())).collect()
+}
+
+/// The terminal an agent session runs in, as its launch describes it: in
+/// a vessel, whose Cleat daemon its Tender publication names.
+pub fn terminal(name: &str, session: &str, state: &str) -> Json {
+    json!({"resource.home": "feta", "resource.name": name, "agent_session.home": "feta", "agent_session": session,
+        "identity": format!("cleat-{name}"), "scope": "vessel/v1", "name": "vessel/v1/cleat/default", "label": "cleat",
+        "runtime_root": "/run/cleat", "daemon": "default@3", "state": state, "ending": null, "source_adapter": "claude"})
+}
+
+/// A terminal in no vessel: it has only its host's paths.
+pub fn host_terminal(name: &str, session: &str, state: &str) -> Json {
+    json!({"resource.home": "feta", "resource.name": name, "agent_session.home": "feta", "agent_session": session,
+        "identity": format!("cleat-{name}"), "scope": null, "name": null, "label": null,
+        "runtime_root": "/run/cleat", "daemon": "default@3", "state": state, "ending": null, "source_adapter": "claude"})
+}
+
+/// A project with a convoy and its agent session `s1`.
+pub fn crewed() -> Fleet {
+    let mut fleet = Fleet::new();
+    fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active")]);
+    fleet.rows("agent_session", vec![session("s1", "c1", "coder", "Live")]);
+    fleet
+}

@@ -16,7 +16,7 @@ workspace kind="convoy" {
       for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
     };
     linked {
-      for "change_request" kind="change_request" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
+      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
       for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
     };
   }
@@ -44,8 +44,8 @@ fn sidebar() -> Sidebar {
             vessel("v1", "Bravo", "c"),
             vessel("v2", "Alpha", "c"),
             vessel("v3", "Charlie", "other"),
-            subject_of("change_request", "pr10", "10", "c"),
-            subject_of("change_request", "pr9", "9", "c"),
+            subject_of("cr", "pr10", "10", "c"),
+            subject_of("cr", "pr9", "9", "c"),
             subject_of("issue", "i1", "1", "c"),
             subject_of("issue", "i2", "2", "other"),
         ],
@@ -89,14 +89,7 @@ fn a_convoy_lists_its_project_vessels_and_linked_items_in_order() {
     let sidebar = sidebar();
     assert_eq!(
         listed(&sidebar, entity("convoy", "c")),
-        [
-            related("project/p"),
-            related("vessel/v2"),
-            related("vessel/v1"),
-            linked("change_request/pr9"),
-            linked("change_request/pr10"),
-            linked("issue/i1"),
-        ],
+        [related("project/p"), related("vessel/v2"), related("vessel/v1"), linked("cr/pr9"), linked("cr/pr10"), linked("issue/i1")],
         "ancestors, then children by label; change requests by number before issues; the other convoy's are not listed"
     );
 }
@@ -121,7 +114,7 @@ fn a_kind_without_a_strip_or_an_unknown_subject_lists_nothing() {
     let sidebar = sidebar();
     assert_eq!(listed(&sidebar, entity("project", "p")), []);
     assert_eq!(listed(&sidebar, entity("convoy", "missing")), []);
-    assert_eq!(listed(&sidebar, entity("change_request", "pr9")), []);
+    assert_eq!(listed(&sidebar, entity("cr", "pr9")), []);
 }
 
 #[test]
@@ -248,7 +241,7 @@ template "convoy/row" {
   field "label" key="display.label"
   for "lead" kind="vessel" { match "flotilla.convoy" of="convoy"; match "test.lead" value="true"; apply-template "lead/row"; }
   for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; apply-template "vessel/row"; }
-  for "change_request" kind="change_request" { match "flotilla.subject_of" of="convoy"; apply-template "subject/row"; }
+  for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; apply-template "subject/row"; }
 }
 fragment "chip" {
   field "icon" key="presentation.icon" presents="icon"
@@ -277,7 +270,7 @@ workspace kind="convoy" {
   strip {
     related { for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; }; };
     linked {
-      for "change_request" kind="change_request" { match "flotilla.subject_of" of="convoy"; };
+      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; };
       for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
     };
   }
@@ -306,7 +299,7 @@ fn a_strip_entry_presents_its_entity_as_its_chip_does(tc: hegel::TestCase) {
     let mut expected = vec![];
     for (kind, link, override_icon) in [
         ("vessel", "flotilla.convoy", Some("terminal")),
-        ("change_request", "flotilla.subject_of", None),
+        ("cr", "flotilla.subject_of", None),
         ("issue", "flotilla.subject_of", Some("code")),
     ] {
         let icon = [None, Some("review"), Some("★")][tc.draw(gs::integers::<usize>().max_value(2))];
