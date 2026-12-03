@@ -236,8 +236,7 @@ fn decode_service(service: &str) -> String {
 }
 
 /// The `(service, scope)` stored records carry for a repository address:
-/// `github.com` for the built-in forge and the `forge_id` otherwise. This is
-/// the spelling `flotilla_address::record_name` hashes.
+/// `github.com` for the built-in forge and the `forge_id` otherwise.
 pub fn stored_service_scope(address: &Address) -> Option<(String, String)> {
     let forge = address.get(flotilla_address::Kind::Forge)?;
     let repository = address.get(flotilla_address::Kind::Repo)?;

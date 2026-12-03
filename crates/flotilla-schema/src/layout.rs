@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// The read field holding the address that names a record of a kind named by address.
-pub const NAMED_ADDRESS: &str = "address";
+const NAMED_ADDRESS: &str = "address";
 
 pub struct Layout {
     set: TableSet,
