@@ -87,7 +87,7 @@ impl TenderDoors {
             .find(|binding| front_door_home(&binding.publication.name) == Some(home))
             .and_then(|binding| binding.publication.scope.owner())?;
         let members = control.trusted().await.ok()?;
-        members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name).filter(|name| !name.is_empty())
+        members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name)
     }
 
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
