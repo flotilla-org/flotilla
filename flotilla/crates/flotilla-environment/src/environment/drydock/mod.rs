@@ -252,7 +252,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             return Err(format!("unsupported guest platform {platform}"));
         }
         let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
-        if spec.size.cpus == 0 || spec.size.memory_bytes == 0 || spec.size.disk_bytes == 0 {
+        if spec.size.cpus == 0 || spec.size.memory_bytes == 0 || spec.size.disk_bytes == Some(0) {
             return Err("cloud sandbox size must be positive".into());
         }
         if spec.lifetime_cap_seconds.is_some() {
@@ -408,7 +408,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
 }
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
-    wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: Some(s.disk_bytes) }
+    wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
 }
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {

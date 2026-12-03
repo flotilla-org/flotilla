@@ -56,7 +56,7 @@ async fn contract(reads: &ResourceReads) {
         .expect("snapshot");
     kinds.create(NS, &labelled("host-direct-kiwi", &[]), kind("passthrough", FulfilmentRealisation::HostDirect)).await.expect("operator's");
 
-    let size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: 10 << 30 };
+    let size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) };
     // A literal, the composed image a policy leaves to admission, and the build admission froze.
     for (name, image) in [
         ("cloud-sized", Some(PlacementImageSource::Literal("image@sha256:digest".into()))),

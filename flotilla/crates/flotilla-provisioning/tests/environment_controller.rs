@@ -400,7 +400,7 @@ fn cloud(image: &str, image_build_ref: Option<&str>) -> EnvironmentSpec {
             probe_needs: Default::default(),
             image: image.into(),
             image_build_ref: image_build_ref.map(str::to_owned),
-            size: CloudSandboxSize { cpus: 2, memory_bytes: 1024, disk_bytes: 1024 },
+            size: CloudSandboxSize { cpus: 2, memory_bytes: 1024, disk_bytes: Some(1024) },
             lifetime_cap_seconds: None,
             env: Default::default(),
         }),

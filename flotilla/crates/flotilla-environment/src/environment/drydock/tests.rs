@@ -34,7 +34,7 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
             probe_needs: Default::default(),
             image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
             image_build_ref: None,
-            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: 1024 },
+            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
             lifetime_cap_seconds: None,
             env: Default::default(),
         }),
@@ -357,13 +357,33 @@ fn an_unstated_disk_is_not_known(tc: hegel::TestCase) {
     assert_eq!(serde_json::to_value(&size).unwrap(), json);
 }
 
-// The adapter keeps asking drydock for the disk the cloud sandbox spec names.
-#[tokio::test]
-async fn prepare_asks_for_the_specs_disk() {
+// A sandbox provisions asking drydock for the disk its size states, as stated:
+// a size without a disk asks for none. The generator spans no disk, 1 and u64::MAX.
+#[hegel::test]
+fn a_sandbox_asks_drydock_for_the_disk_its_size_states(tc: hegel::TestCase) {
+    let disk = tc.draw(gs::optional(gs::integers::<u64>().min_value(1)));
+    let mut spec = spec();
+    spec.cloud_sandbox.as_mut().unwrap().size.disk_bytes = disk;
     let fixture = Fixture::new();
-    fixture.provider().prepare(&spec(), &Default::default()).await.unwrap();
-    let disk = spec().cloud_sandbox.unwrap().size.disk_bytes;
-    assert_eq!(fixture.api.prepares.lock().unwrap()[0].size.disk_bytes, Some(disk));
+    let provider = fixture.provider();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    runtime.block_on(async {
+        let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
+        provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    });
+    assert_eq!(fixture.api.prepares.lock().unwrap()[0].size.disk_bytes, disk);
+    assert_eq!(fixture.api.provisions.lock().unwrap()[0].size.disk_bytes, disk);
+}
+
+// A disk of 0 is refused before drydock is asked; no disk is said by asking for none.
+#[tokio::test]
+async fn a_zero_disk_is_refused() {
+    let mut spec = spec();
+    spec.cloud_sandbox.as_mut().unwrap().size.disk_bytes = Some(0);
+    let fixture = Fixture::new();
+    let error = fixture.provider().prepare(&spec, &Default::default()).await.err().expect("refused");
+    assert_eq!(error, "cloud sandbox size must be positive");
+    assert!(fixture.api.prepares.lock().unwrap().is_empty());
 }
 
 /// A provider's refusal reaches the operator with drydock's own description.

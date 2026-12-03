@@ -325,7 +325,7 @@ async fn registry_delivery_uses_the_deterministic_builder() {
 }
 
 const CLOUD_SIZE: flotilla_resources::CloudSandboxSize =
-    flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: 20 << 30 };
+    flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(20 << 30) };
 
 /// Turn the fixture's kind into a cloud sandbox kind that leaves its image to composition.
 async fn make_cloud(fixture: &Fixture) {

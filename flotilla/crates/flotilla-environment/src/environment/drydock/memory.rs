@@ -20,6 +20,7 @@ pub(crate) struct MemoryApi {
     pub refuse_provision: Mutex<Option<(String, Left)>>,
     /// Every prepare request, in order.
     pub prepares: Mutex<Vec<PrepareRequest>>,
+    pub provisions: Mutex<Vec<ProvisionRequest>>,
     pub agent_socket: std::path::PathBuf,
     next: Mutex<u64>,
 }
@@ -41,6 +42,7 @@ impl MemoryApi {
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
             prepares: Default::default(),
+            provisions: Default::default(),
             agent_socket,
             next: Default::default(),
         };
@@ -98,6 +100,7 @@ impl ProviderApi for MemoryApi {
         if let Some((reason, left)) = self.refuse_provision.lock().expect("refusal").clone() {
             return Err(ProvisionError { error: ApiError::protocol(ProtocolErrorKind::Refused, "refused", reason), left });
         }
+        self.provisions.lock().expect("provisions").push(request.clone());
         let mut environments = self.environments.lock().expect("environments");
         if let Some(existing) = environments.values().find(|e| e.provider == provider && e.label.as_deref() == Some(&request.label)) {
             return Ok(Provisioned::Existing(existing.clone()));

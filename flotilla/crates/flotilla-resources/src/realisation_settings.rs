@@ -11,4 +11,4 @@ pub const DOCKER_PULL_POLICY: DockerImagePullPolicy = DockerImagePullPolicy::Alw
 pub const CLOUD_SANDBOX_ARCHITECTURE: &str = "amd64";
 
 /// The size a cloud sandbox is provisioned at when its kind names none.
-pub const CLOUD_SANDBOX_SIZE: CloudSandboxSize = CloudSandboxSize { cpus: 2, memory_bytes: 4 << 30, disk_bytes: 10 << 30 };
+pub const CLOUD_SANDBOX_SIZE: CloudSandboxSize = CloudSandboxSize { cpus: 2, memory_bytes: 4 << 30, disk_bytes: Some(10 << 30) };

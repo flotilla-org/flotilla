@@ -238,7 +238,7 @@ pub(super) fn spec() -> flotilla_resources::EnvironmentSpec {
             probe_needs: Default::default(),
             image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
             image_build_ref: None,
-            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: 1024 },
+            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
             lifetime_cap_seconds: None,
             env: Default::default(),
         }),
@@ -372,7 +372,7 @@ async fn reference_passes_drydock_conformance() {
         request: wire::ProvisionRequest {
             label: "conformance".into(),
             prepared: serde_json::from_value(serde_json::to_value(api.last_prepared()).unwrap()).unwrap(),
-            size: wire::Size { cpus: f64::from(size.cpus), memory_bytes: size.memory_bytes, disk_bytes: Some(size.disk_bytes) },
+            size: wire::Size { cpus: f64::from(size.cpus), memory_bytes: size.memory_bytes, disk_bytes: size.disk_bytes },
             egress: wire::EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],

@@ -220,7 +220,9 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
 pub struct CloudSandboxSize {
     pub cpus: u32,
     pub memory_bytes: u64,
-    pub disk_bytes: u64,
+    /// `None` asks for no disk. A stored integer decodes as `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<u64>,
 }
 
 /// Immutable provider facts recorded when a cloud backing is provisioned.
@@ -686,13 +688,31 @@ mod provider_address_tests {
 mod cloud_schema_tests {
     use super::*;
     use hegel::generators as gs;
-    // #3620's approved additive schema round-trips arbitrary positive sizes,
-    // optional caps and environment values without inventing legacy Docker data.
+    // #3620's approved additive schema round-trips arbitrary positive sizes, with
+    // or without a disk, optional caps and environment values without inventing
+    // legacy Docker data.
+    // #4592: the previous generation stored the disk as a plain integer inside
+    // CBOR documents; it decodes as that disk asked for, from 0 to u64::MAX.
+    #[hegel::test]
+    fn a_stored_integer_disk_decodes_as_asked(tc: hegel::TestCase) {
+        #[derive(Serialize)]
+        struct PreviousSize {
+            cpus: u32,
+            memory_bytes: u64,
+            disk_bytes: u64,
+        }
+        let disk_bytes = tc.draw(gs::integers::<u64>());
+        let limits = flotilla_cbor::DEFAULT_LIMITS;
+        let stored = flotilla_cbor::to_vec(&PreviousSize { cpus: 2, memory_bytes: 4 << 30, disk_bytes }, &limits).unwrap();
+        let size: CloudSandboxSize = flotilla_cbor::from_slice(&stored, &limits).unwrap();
+        assert_eq!(size, CloudSandboxSize { cpus: 2, memory_bytes: 4 << 30, disk_bytes: Some(disk_bytes) });
+    }
+
     #[hegel::test]
     fn cloud_input_roundtrips_without_legacy_fields(tc: hegel::TestCase) {
         let cpus = tc.draw(gs::integers::<u32>().min_value(1));
         let memory_bytes = tc.draw(gs::integers::<u64>().min_value(1));
-        let disk_bytes = tc.draw(gs::integers::<u64>().min_value(1));
+        let disk_bytes = tc.draw(gs::optional(gs::integers::<u64>().min_value(1)));
         let lifetime_cap_seconds = tc.draw(gs::booleans()).then(|| tc.draw(gs::integers::<u64>().min_value(1)));
         let value = tc.draw(gs::text().max_size(30));
         let image_build_ref = tc.draw(gs::booleans()).then(|| "image-abc-amd64-registry".to_string());
