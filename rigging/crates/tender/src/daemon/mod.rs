@@ -2,6 +2,7 @@ mod bindings;
 mod callers;
 mod config;
 mod control;
+mod events;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,6 +45,7 @@ pub use self::config::{Config, ConfiguredGrant, ConfiguredPublication, TrustedFi
 use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
     callers::{Callers, Entry},
+    events::Snapshot,
 };
 #[cfg(target_os = "linux")]
 use crate::runtime::BootClock;
@@ -137,6 +139,8 @@ fn private_directory(path: &Path) -> io::Result<()> {
 
 pub struct Daemon {
     inner: Arc<Inner>,
+    /// Dropped as the daemon stops, which ends every event feed.
+    stopping: Option<watch::Sender<()>>,
     stop_control: Option<oneshot::Sender<()>>,
     control: JoinHandle<io::Result<()>>,
     maintenance: JoinHandle<()>,
@@ -157,6 +161,8 @@ pub(crate) struct Inner {
     /// Told when a publication is reserved because its endpoint did not
     /// answer, so maintenance starts probing it.
     reserved: watch::Sender<()>,
+    /// Closed when the daemon stops.
+    stopped: watch::Receiver<()>,
 }
 
 struct State {
@@ -224,6 +230,7 @@ impl Daemon {
         // maintenance hears of any that went out reserved.
         let leases = server.policy.lease_changes();
         let (reserving, reserved) = watch::channel(());
+        let (stopping, stopped) = watch::channel(());
         let inner = Arc::new(Inner {
             paths,
             epoch: epoch.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -235,6 +242,7 @@ impl Daemon {
             bindings,
             callers,
             reserved: reserving,
+            stopped,
         });
         let (configured, relative): (Vec<_>, Vec<_>) = config
             .publications
@@ -260,7 +268,7 @@ impl Daemon {
         #[cfg(windows)]
         let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Custom(()), stopped));
         let maintenance = spawn(maintain(Arc::downgrade(&inner), leases, reserved));
-        Ok(Self { inner, stop_control: Some(stop_control), control, maintenance })
+        Ok(Self { inner, stopping: Some(stopping), stop_control: Some(stop_control), control, maintenance })
     }
 
     pub fn instance(&self) -> Instance {
@@ -270,6 +278,8 @@ impl Daemon {
     /// Stop serving. Publications become unavailable; the next start
     /// publishes the configured ones again and withdraws the rest.
     pub async fn shutdown(mut self) {
+        // Event feeds end first: the control server waits for open responses.
+        self.stopping.take();
         if let Some(stop) = self.stop_control.take() {
             let _ = stop.send(());
         }
@@ -347,6 +357,17 @@ impl Inner {
 
     pub(crate) fn caller(&self, socket: &Path) -> Option<Caller> {
         self.callers.get(socket)
+    }
+
+    /// Everything the event feed reports. Hosted publications are read
+    /// under the state lock, so a publish is seen with its endpoint.
+    async fn snapshot(&self) -> Snapshot {
+        let publications = self.publications().await.publications;
+        Snapshot {
+            peers: self.peers().into_iter().map(|peer| (peer.fingerprint.clone(), peer)).collect(),
+            publications: publications.into_iter().map(|entry| (entry.publication.id.clone(), entry)).collect(),
+            bindings: self.bindings().into_iter().map(|binding| (binding.publication.clone(), binding)).collect(),
+        }
     }
 
     fn policy(&self) -> &MemoryTender {

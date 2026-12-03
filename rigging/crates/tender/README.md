@@ -94,6 +94,7 @@ closes or the system shuts down.
   | `GET /v1/bindings` | | this machine's `BindingEntry`s |
   | `GET /v1/diagnostics` | | `Diagnostics`, with each member's `PeerStatus` |
   | `GET /v1/callers/<client socket>` | | `Caller` behind one open connection to a published endpoint (see [Who is calling](#who-is-calling)); 404 `unknown_caller` otherwise |
+  | `GET /v1/events` | | a JSON Lines or CBOR sequence of `Event`s: the current state, then each change (see [Events](#events)) |
 
 - **`config.toml`** (read at start) lists `[[publication]]`s, each with an
   optional `scope` (default `tender/<fingerprint>`), `name`, `label`,
@@ -159,6 +160,30 @@ the caller sent.
   process (`GetNamedPipeClientProcessId`), and that is the daemon for every
   connection; a pipe client has no name of its own to look up. The route is
   there and answers 404.
+
+### Events
+
+`GET /v1/events` is one long-lived stream of `api::Event`s, as JSON Lines
+(`application/jsonl`, the default) or a CBOR sequence
+(`application/cbor-seq`), as `Accept` asks. It ends when the daemon stops.
+
+- **Current state first:** `epoch`; a `peer` for each Trusted Group member;
+  a `publication` for each publication this instance hosts; a `binding` for
+  each of this machine's Bindings; then `current`.
+- **Then each change,** as the same events: a member's `PeerStatus` changes
+  (it is reachable while `following`), or it is `peer_removed`; a hosted
+  publication is published, unavailable, withdrawn, taken over at a new
+  generation, or `publication_removed` once forgotten; a Binding appears,
+  changes state or is `binding_removed` after its grace.
+- The feed reads the daemon's state again when the authority or the Bindings
+  change, and sends what differs. Changes in quick succession may arrive as
+  one; the latest state of each thing always arrives.
+- A daemon that starts again has a new `epoch` and has withdrawn every API
+  publication, so a client that reconnects and sees a new epoch publishes
+  again.
+- Liveness is the links': a member goes unreachable when its link closes,
+  such as on SSH keepalive. The feed adds no heartbeat and may stay quiet for
+  a long time, so a client must not set a read timeout on it.
 
 ### Eager Bindings
 

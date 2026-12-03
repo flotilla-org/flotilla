@@ -80,6 +80,9 @@ struct State {
     leases: Vec<(PublicationId, u64, Fingerprint)>,
     /// Told whenever the live leases change, so a lease holder wakes when its lease ends.
     lease_changes: watch::Sender<()>,
+    /// Told whenever watchers are, so a follower of the whole authority
+    /// reads it again.
+    changes: watch::Sender<()>,
 }
 
 impl MemoryTender {
@@ -104,6 +107,7 @@ impl MemoryTender {
                 watchers: Vec::new(),
                 leases: Vec::new(),
                 lease_changes: watch::channel(()).0,
+                changes: watch::channel(()).0,
             })),
         }
     }
@@ -232,6 +236,12 @@ impl MemoryTender {
     /// [`Self::until_expiry`] for the expiry deadline.
     pub(crate) fn lease_changes(&self) -> watch::Receiver<()> {
         self.inner.lock().expect("state lock").lease_changes.subscribe()
+    }
+
+    /// Changes whenever any publication may have, as watchers are told:
+    /// read [`Self::publications`] again.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.inner.lock().expect("state lock").changes.subscribe()
     }
 
     /// When `lease` expires on the hosting clock. Without a lease, the next
@@ -774,6 +784,7 @@ impl State {
             self.leases = leases;
             self.lease_changes.send_replace(());
         }
+        self.changes.send_replace(());
         let snapshots: Vec<_> = self.watchers.iter().map(|(caller, _)| self.visible(caller)).collect();
         self.watchers = self
             .watchers

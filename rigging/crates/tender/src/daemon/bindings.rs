@@ -25,7 +25,10 @@ use rigging_stream::local::LocalListener;
 use tokio::{
     io::copy_bidirectional,
     select, spawn,
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
     task::JoinHandle,
     time::{Instant, sleep},
 };
@@ -72,7 +75,7 @@ pub(super) enum LinkState {
     Failed(String),
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct View {
     pub bindings: Vec<BindingEntry>,
     pub peers: Vec<PeerStatus>,
@@ -84,6 +87,8 @@ pub(super) struct View {
 pub(super) struct Bindings {
     events: UnboundedSender<Event>,
     view: Arc<Mutex<View>>,
+    /// Told whenever the view changes.
+    changes: watch::Sender<()>,
     task: JoinHandle<()>,
     local: JoinHandle<()>,
 }
@@ -128,6 +133,7 @@ impl Bindings {
         // before each rebind, so the backlog stays at a few snapshots.
         let (events, receiver) = unbounded_channel();
         let view = Arc::new(Mutex::new(View::default()));
+        let changes = watch::channel(()).0;
         let own = identity.fingerprint();
         let binder = Binder {
             runtime: runtime.to_owned(),
@@ -142,6 +148,7 @@ impl Bindings {
             bound: BTreeMap::new(),
             events: events.clone(),
             view: view.clone(),
+            changes: changes.clone(),
         };
         let task = spawn(binder.run(receiver));
         let forward = events.clone();
@@ -153,7 +160,7 @@ impl Bindings {
                 }
             }
         });
-        Ok(Self { events, view, task, local })
+        Ok(Self { events, view, changes, task, local })
     }
 
     pub(super) fn trust(&self, members: Vec<TrustedInstance>) {
@@ -171,6 +178,11 @@ impl Bindings {
     pub(super) fn peers(&self) -> Vec<PeerStatus> {
         self.view.lock().expect("view lock").peers.clone()
     }
+
+    /// Changes whenever the Bindings or the members' states may have.
+    pub(super) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
 }
 
 struct Binder {
@@ -186,6 +198,7 @@ struct Binder {
     bound: BTreeMap<PublicationId, Bound>,
     events: UnboundedSender<Event>,
     view: Arc<Mutex<View>>,
+    changes: watch::Sender<()>,
 }
 
 struct Peer {
@@ -403,7 +416,11 @@ impl Binder {
                 .map(|(fingerprint, peer)| PeerStatus { fingerprint: fingerprint.clone(), name: peer.name.clone(), state: peer.status() })
                 .collect(),
         };
-        *self.view.lock().expect("view lock") = view;
+        let mut current = self.view.lock().expect("view lock");
+        if *current != view {
+            *current = view;
+            self.changes.send_replace(());
+        }
     }
 
     fn bind(&mut self, id: &PublicationId) {

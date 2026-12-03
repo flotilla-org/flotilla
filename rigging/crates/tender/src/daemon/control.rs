@@ -4,14 +4,15 @@ use std::{path::PathBuf, sync::Arc};
 
 use axum::{
     Router,
+    body::Body,
     extract::State,
-    http::{StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use rigging_http_wire::{Encoding, Wire};
 
-use super::{Inner, TrustError};
+use super::{Inner, TrustError, events};
 use crate::{
     Error, PublicationId,
     api::{self, Diagnostics, PublishEndpoint, TrustedInstance, Untrust},
@@ -32,6 +33,7 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         // The socket is the rest of the path, which may be empty.
         .route(&format!("{}/", api::CALLERS), get(caller))
         .route(&format!("{}/{{*socket}}", api::CALLERS), get(caller))
+        .route(api::EVENTS, get(feed))
         .with_state(inner)
 }
 
@@ -103,6 +105,14 @@ fn socket_path(bytes: Vec<u8>) -> Option<PathBuf> {
 #[cfg(windows)]
 fn socket_path(bytes: Vec<u8>) -> Option<PathBuf> {
     String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// JSON Lines, or a CBOR sequence when the client asks for one.
+async fn feed(State(inner): Daemon, headers: HeaderMap) -> Response {
+    match Encoding::negotiate_sequence(&headers) {
+        Ok(encoding) => ([(CONTENT_TYPE, encoding.sequence_type())], Body::from_stream(events::feed(&inner, encoding))).into_response(),
+        Err(refused) => refused.respond(&headers),
+    }
 }
 
 async fn diagnostics(State(inner): Daemon, encoding: Encoding) -> Response {

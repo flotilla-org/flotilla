@@ -20,6 +20,8 @@ pub const DIAGNOSTICS: &str = "/v1/diagnostics";
 pub const BINDINGS: &str = "/v1/bindings";
 /// Followed by a client socket's path: see [`caller_path`].
 pub const CALLERS: &str = "/v1/callers";
+/// A JSON Lines or CBOR sequence of [`Event`]s.
+pub const EVENTS: &str = "/v1/events";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct Instance {
@@ -197,6 +199,38 @@ pub fn caller_socket(path: &str) -> Option<Vec<u8>> {
         }
     }
     Some(bytes)
+}
+
+/// One item of `GET /v1/events`. The stream gives the current state first:
+/// the `Epoch`, then a `Peer` for each Trusted Group member, a `Publication`
+/// for each publication this instance hosts and a `Binding` for each of this
+/// machine's Bindings, then `Current`. After that it gives each change, as
+/// the same events, and ends when the daemon stops. Changes in quick
+/// succession may arrive as one, but the latest state of each thing always
+/// arrives.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "event")]
+pub enum Event {
+    /// Always first. A daemon that starts again has a new epoch, and has
+    /// withdrawn every publication made through the API.
+    Epoch { epoch: String },
+    /// A member's state, new or changed. It is reachable while
+    /// [`PeerState::Following`].
+    Peer { peer: PeerStatus },
+    /// A member no longer trusted.
+    PeerRemoved { fingerprint: Fingerprint },
+    /// A publication this instance hosts, new or changed: published,
+    /// unavailable, withdrawn or taken over at a new generation.
+    Publication { entry: PublicationEntry },
+    /// A hosted publication the authority has forgotten.
+    PublicationRemoved { id: PublicationId },
+    /// A Binding on this machine, new or changed, for a publication this
+    /// instance follows or hosts.
+    Binding { binding: BindingEntry },
+    /// A Binding removed, its grace over.
+    BindingRemoved { publication: PublicationId },
+    /// The state above is current; changes follow.
+    Current,
 }
 
 /// The `{"code", "message"}` shape of every error body.

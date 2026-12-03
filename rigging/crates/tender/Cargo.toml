@@ -31,6 +31,7 @@ axum = { workspace = true }
 toml = { workspace = true }
 rigging-http-client = { path = "../rigging-http-client", default-features = false }
 reqwest = { workspace = true }
+futures-util = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

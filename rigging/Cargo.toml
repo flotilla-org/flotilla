@@ -33,4 +33,5 @@ clap = { version = "4", features = ["derive"] }
 toml = "1"
 sha2 = "0.10"
 serde_json = "1"
+futures-util = "0.3"
 windows-sys = "0.61"
