@@ -99,29 +99,12 @@ impl LocalSkillSource {
         Self { supply, selected }
     }
 
-    /// The controller's host-side acquisition, over the real Git CLI. Its Git commands
-    /// skip the host Git config guard, whose probes share a process-wide budget of eight
-    /// that the many launch scenarios running at once would exhaust; the guard has its own
-    /// tests, and these repositories are the test's own.
+    /// The controller's host-side acquisition, over the real Git CLI.
     pub(super) fn trees(root: &Path) -> flotilla_credentials::SkillTrees {
         flotilla_credentials::SkillTrees::new(
-            Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(Arc::new(rigging_process::ProcessRunner::new(OwnRepositories)))),
+            Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(Arc::new(flotilla_provider_runtime::ProcessCommandRunner))),
             root.join("skill-source-cache"),
         )
-    }
-}
-
-/// A guard that admits every command: the launch scenarios' skill sources are repositories
-/// the test created.
-struct OwnRepositories;
-
-#[async_trait]
-impl rigging_process::CommandGuard for OwnRepositories {
-    fn scratch_namespace(&self) -> &str {
-        "flotilla"
-    }
-    async fn check(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
-        Ok(())
     }
 }
 

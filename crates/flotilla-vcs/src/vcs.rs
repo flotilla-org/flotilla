@@ -4722,12 +4722,16 @@ mod tests {
                 let failing = test_fl(&source, Arc::new(FailOrphanProbeRunner), true);
                 let normal_error = failing.remove_materialised_checkout("convoy/work", path).await.expect_err("normal probes fail");
                 assert!(
-                    normal_error.contains("resolve shared Git directory") && normal_error.contains("orphan probe unavailable"),
+                    normal_error
+                        .split_once("; orphaned worktree probe failed: ")
+                        .is_some_and(|(git, probe)| git.contains("fatal:") && probe == "orphan probe unavailable"),
                     "both normal failures must be retained: {normal_error}"
                 );
                 let force_error = failing.force_remove_materialised_checkout("convoy/work", path).await.expect_err("forced probes fail");
                 assert!(
-                    force_error.contains("resolve shared Git directory") && force_error.contains("orphan probe unavailable"),
+                    force_error
+                        .split_once("; orphaned worktree probe failed: ")
+                        .is_some_and(|(git, probe)| git.contains("fatal:") && probe == "orphan probe unavailable"),
                     "both forced failures must be retained: {force_error}"
                 );
                 let expected =

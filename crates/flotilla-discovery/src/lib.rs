@@ -179,8 +179,7 @@ pub struct DiscoveryRuntime {
     pub available_space_probe: Arc<dyn AvailableSpaceProbe>,
     /// The host's budget for blocking filesystem probes: admission's free-space reads and
     /// repository inspection's path resolution. Production shares Rigging's process-wide
-    /// budget; a harness simulating a host supplies an isolated one, which its runner's Git
-    /// config guard should share.
+    /// budget; a harness simulating a host supplies an isolated one.
     #[builder(default)]
     pub blocking_probe: flotilla_provider_runtime::blocking_probe::BlockingProbe,
     /// Outbound HTTP for host-level forge calls, such as GitHub App token minting.
