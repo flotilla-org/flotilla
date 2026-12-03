@@ -1,5 +1,12 @@
 //! Content-addressed blob storage. Fleet stores are caches of the durable local
 //! write path; no caller needs fleet credentials or network availability.
+
+mod fleet;
+#[cfg(test)]
+pub(crate) mod s3_stand_in;
+
+pub use fleet::{FleetStore, S3Credentials};
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -8,18 +15,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use flotilla_config::BlobStoreConfig;
 use flotilla_protocol::BlobSyncStatus;
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::HttpClient;
-use flotilla_provider_runtime::ReqwestHttpClient;
 use flotilla_resources::artifact::{blob_digest_of, is_blob_digest, BLOB_DIGEST_RULE};
-use hmac::{Hmac, Mac};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex, Notify};
-use url::Url;
 
 /// Failed fleet sync passes retried on a backoff before only a queued blob retries.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -253,287 +253,6 @@ impl BlobStore for LocalBlobStore {
     }
 }
 
-#[derive(Deserialize)]
-pub struct S3Credentials {
-    pub access_key_id: String,
-    pub secret_access_key: String,
-    #[serde(default)]
-    pub session_token: Option<String>,
-}
-
-pub struct S3BlobStore {
-    endpoint: Url,
-    bucket: String,
-    prefix: String,
-    region: String,
-    credentials: S3Credentials,
-    client: reqwest::Client,
-    http: Arc<dyn HttpClient>,
-    signing_time: Option<DateTime<Utc>>,
-}
-
-impl S3BlobStore {
-    pub fn from_config(config: &BlobStoreConfig) -> Result<Self, String> {
-        validate_config_transport(config)?;
-        let credentials: S3Credentials = serde_json::from_slice(
-            &std::fs::read(&config.credential_file)
-                .map_err(|error| format!("read S3 credential reference {}: {error}", config.credential_file.display()))?,
-        )
-        .map_err(|error| format!("parse S3 credential reference: {error}"))?;
-        Self::new_with_region(
-            config.endpoint.as_str(),
-            &config.bucket,
-            &config.prefix,
-            &config.region,
-            credentials,
-            Arc::new(ReqwestHttpClient::new()),
-        )
-    }
-    pub fn new(endpoint: &str, bucket: &str, prefix: &str, credentials: S3Credentials, http: Arc<dyn HttpClient>) -> Result<Self, String> {
-        Self::new_with_region(endpoint, bucket, prefix, "us-east-1", credentials, http)
-    }
-    pub fn new_with_region(
-        endpoint: &str,
-        bucket: &str,
-        prefix: &str,
-        region: &str,
-        credentials: S3Credentials,
-        http: Arc<dyn HttpClient>,
-    ) -> Result<Self, String> {
-        let endpoint = Url::parse(endpoint).map_err(|error| format!("invalid S3 endpoint: {error}"))?;
-        if !matches!(endpoint.scheme(), "http" | "https") || endpoint.query().is_some() || endpoint.fragment().is_some() {
-            return Err("S3 endpoint must be an HTTP URL without query or fragment".into());
-        }
-        if bucket.is_empty() || !bucket.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.') {
-            return Err("invalid S3 bucket".into());
-        }
-        if !prefix.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'/')) {
-            return Err("S3 prefix contains unsupported characters".into());
-        }
-        if region.is_empty() || !region.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-            return Err("invalid S3 signing region".into());
-        }
-        if credentials.access_key_id.is_empty() || credentials.secret_access_key.is_empty() {
-            return Err("S3 credentials are empty".into());
-        }
-        let client = rigging_tls::client_builder().build().map_err(|error| format!("build S3 request client: {error}"))?;
-        Ok(Self {
-            endpoint,
-            bucket: bucket.into(),
-            prefix: prefix.trim_matches('/').into(),
-            region: region.into(),
-            credentials,
-            client,
-            http,
-            signing_time: None,
-        })
-    }
-    /// Where the store's objects live, for errors and alerts: endpoint, bucket and prefix.
-    pub fn location(&self) -> String {
-        format!("{}{}/{}", self.endpoint, self.bucket, self.prefix)
-    }
-    #[cfg(test)]
-    pub(crate) fn with_signing_time(mut self, time: DateTime<Utc>) -> Self {
-        self.signing_time = Some(time);
-        self
-    }
-    /// The URL of `key` under the store's prefix. A key is its own canonical path: blob digests
-    /// are hex, and named keys are percent-encoded by their owner ([`S3BlobStore::put_named`]).
-    fn object_url(&self, key: &str) -> Result<Url, String> {
-        let mut url = self.endpoint.clone();
-        let path = format!(
-            "{}/{}/{}{}",
-            self.endpoint.path().trim_end_matches('/'),
-            self.bucket,
-            if self.prefix.is_empty() { String::new() } else { format!("{}/", self.prefix) },
-            key
-        );
-        url.set_path(&path);
-        Ok(url)
-    }
-    fn signed_request(&self, method: reqwest::Method, key: &str, body: Option<&[u8]>) -> Result<reqwest::Request, String> {
-        let url = self.object_url(key)?;
-        let payload_hash = format!("{:x}", Sha256::digest(body.unwrap_or_default()));
-        let now = self.signing_time.unwrap_or_else(flotilla_resources::clock::now);
-        let date = now.format("%Y%m%d").to_string();
-        let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let host = match url.port() {
-            Some(port) => format!("{}:{port}", url.host_str().expect("URL has host")),
-            None => url.host_str().expect("URL has host").to_string(),
-        };
-        let mut headers = format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
-        let mut signed = "host;x-amz-content-sha256;x-amz-date".to_string();
-        if let Some(token) = &self.credentials.session_token {
-            headers.push_str(&format!("x-amz-security-token:{token}\n"));
-            signed.push_str(";x-amz-security-token");
-        }
-        let canonical = format!("{}\n{}\n\n{}\n{}\n{}", method.as_str(), url.path(), headers, signed, payload_hash);
-        let scope = format!("{date}/{}/s3/aws4_request", self.region);
-        let to_sign = format!("AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{:x}", Sha256::digest(canonical.as_bytes()));
-        let key = sign(format!("AWS4{}", self.credentials.secret_access_key).as_bytes(), date.as_bytes())?;
-        let key = sign(&key, self.region.as_bytes())?;
-        let key = sign(&key, b"s3")?;
-        let key = sign(&key, b"aws4_request")?;
-        let signature = hex_lower(&sign(&key, to_sign.as_bytes())?);
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
-            self.credentials.access_key_id
-        );
-        let mut builder = self
-            .client
-            .request(method, url.clone())
-            .header("x-amz-content-sha256", payload_hash)
-            .header("x-amz-date", timestamp)
-            .header("authorization", authorization);
-        if let Some(token) = &self.credentials.session_token {
-            builder = builder.header("x-amz-security-token", token);
-        }
-        if let Some(body) = body {
-            builder = builder.body(body.to_vec());
-        }
-        builder.build().map_err(|error| error.to_string())
-    }
-    async fn request(
-        &self,
-        method: reqwest::Method,
-        digest: &BlobDigest,
-        body: Option<&[u8]>,
-    ) -> Result<http::Response<bytes::Bytes>, String> {
-        let request = self.signed_request(method, digest.as_str(), body)?;
-        self.http.execute(request, &ChannelLabel::Http("blob-store".into())).await
-    }
-    fn check(status: http::StatusCode, expected: &[http::StatusCode]) -> Result<(), String> {
-        if expected.contains(&status) {
-            Ok(())
-        } else {
-            Err(format!("S3 returned HTTP {status}"))
-        }
-    }
-    async fn put_object(&self, bytes: &[u8], media_type: Option<&str>) -> Result<BlobDigest, String> {
-        let digest = BlobDigest::of(bytes);
-        self.put_key(digest.as_str(), bytes, media_type).await?;
-        Ok(digest)
-    }
-    async fn put_key(&self, key: &str, bytes: &[u8], media_type: Option<&str>) -> Result<(), String> {
-        let mut request = self.signed_request(reqwest::Method::PUT, key, Some(bytes))?;
-        if let Some(media_type) = media_type {
-            request
-                .headers_mut()
-                .insert(reqwest::header::CONTENT_TYPE, media_type.parse().map_err(|error| format!("invalid media type: {error}"))?);
-        }
-        let response = self.http.execute(request, &ChannelLabel::Http("blob-store".into())).await?;
-        Self::check(response.status(), &[http::StatusCode::OK, http::StatusCode::CREATED])
-    }
-    fn named_key(key: &str) -> Result<&str, String> {
-        let valid = !key.is_empty()
-            && !key.starts_with('/')
-            && !key.contains("//")
-            && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/' | b'%'));
-        if valid {
-            Ok(key)
-        } else {
-            Err(format!("object key {key:?} is not a canonical path"))
-        }
-    }
-    /// Stores `bytes` under a named key beside the content-addressed blobs: the archive's bundles
-    /// (#3939), named by the identity they hold. `key` must already be percent-encoded.
-    pub async fn put_named(&self, key: &str, bytes: &[u8], media_type: &str) -> Result<(), String> {
-        self.put_key(Self::named_key(key)?, bytes, Some(media_type)).await
-    }
-    /// The object stored under a named key, if any.
-    pub async fn get_named(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
-        let request = self.signed_request(reqwest::Method::GET, Self::named_key(key)?, None)?;
-        let response = self.http.execute(request, &ChannelLabel::Http("blob-store".into())).await?;
-        if response.status() == http::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        Self::check(response.status(), &[http::StatusCode::OK])?;
-        Ok(Some(response.into_body().to_vec()))
-    }
-}
-
-fn validate_config_transport(config: &BlobStoreConfig) -> Result<(), String> {
-    if let Some(base) = &config.view_base_url {
-        let url = Url::parse(base).map_err(|error| format!("invalid view_base_url for store {}: {error}", config.bucket))?;
-        if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
-            return Err(format!("view_base_url for store {} must be an HTTP URL without query or fragment", config.bucket));
-        }
-    }
-    let endpoint = Url::parse(&config.endpoint).map_err(|error| format!("invalid S3 endpoint for store {}: {error}", config.bucket))?;
-    if endpoint.scheme() != "http" {
-        return Ok(());
-    }
-    let loopback = match endpoint.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    };
-    if !loopback && !config.allow_insecure_http {
-        return Err(format!(
-            "blob store {} uses non-loopback HTTP endpoint {}; set allow_insecure_http = true to opt in",
-            config.bucket, config.endpoint
-        ));
-    }
-    tracing::warn!(store = %config.bucket, endpoint = %config.endpoint, "blob store uses insecure HTTP transport");
-    Ok(())
-}
-
-fn sign(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|error| error.to_string())?;
-    mac.update(message);
-    Ok(mac.finalize().into_bytes().to_vec())
-}
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[async_trait]
-impl BlobStore for S3BlobStore {
-    async fn put(&self, bytes: &[u8]) -> Result<BlobDigest, String> {
-        self.put_object(bytes, None).await
-    }
-    async fn put_with_media_type(&self, bytes: &[u8], media_type: &str) -> Result<BlobDigest, String> {
-        self.put_object(bytes, Some(media_type)).await
-    }
-    async fn get(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
-        let response = self.request(reqwest::Method::GET, digest, None).await?;
-        if response.status() == http::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        Self::check(response.status(), &[http::StatusCode::OK])?;
-        let bytes = response.into_body().to_vec();
-        digest.verify(&bytes)?;
-        Ok(Some(bytes))
-    }
-    async fn get_file(&self, digest: &BlobDigest, path: &Path) -> Result<Option<u64>, String> {
-        let request = self.signed_request(reqwest::Method::GET, digest.as_str(), None)?;
-        let status = self.http.execute_to_file(request, &ChannelLabel::Http("blob-store".into()), path).await?;
-        if status == http::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        Self::check(status, &[http::StatusCode::OK])?;
-        let (actual, size) = digest_file(path).await?;
-        if actual != *digest {
-            let _ = tokio::fs::remove_file(path).await;
-            return Err(format!("blob digest mismatch for {}", digest.as_str()));
-        }
-        Ok(Some(size))
-    }
-    async fn has(&self, digest: &BlobDigest) -> Result<bool, String> {
-        let response = self.request(reqwest::Method::HEAD, digest, None).await?;
-        if response.status() == http::StatusCode::NOT_FOUND {
-            return Ok(false);
-        }
-        Self::check(response.status(), &[http::StatusCode::OK])?;
-        Ok(true)
-    }
-    async fn delete(&self, digest: &BlobDigest) -> Result<(), String> {
-        let response = self.request(reqwest::Method::DELETE, digest, None).await?;
-        Self::check(response.status(), &[http::StatusCode::NO_CONTENT, http::StatusCode::OK])
-    }
-}
-
 /// A local write returns as soon as the atomic local put succeeds. Markers are
 /// per fleet target, so a restart can continue uploading only missing copies.
 pub struct TieredBlobStore {
@@ -647,7 +366,7 @@ impl TieredBlobStore {
             .map(|config| {
                 let identity = format!("{}\n{}\n{}\n{}", config.endpoint, config.bucket, config.prefix, config.region);
                 let id = format!("{:x}", Sha256::digest(identity.as_bytes()));
-                S3BlobStore::from_config(config).map(|store| FleetTarget { id, store: Arc::new(store) })
+                FleetStore::connect(config).map(|store| FleetTarget { id, store: Arc::new(store) })
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self::with_targets(state_dir, stores))
@@ -1089,34 +808,9 @@ impl BlobStore for TieredBlobStore {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use flotilla_replay_testkit::{self as replay, Masks};
+    use object_store::{memory::InMemory, ObjectStore as _};
 
-    use super::*;
-
-    #[test]
-    fn configured_http_requires_loopback_or_explicit_opt_in() {
-        let config = |endpoint: &str, allow_insecure_http| BlobStoreConfig {
-            endpoint: endpoint.into(),
-            bucket: "test-bucket".into(),
-            region: "us-east-1".into(),
-            prefix: String::new(),
-            credential_file: PathBuf::from("missing-credentials.json"),
-            allow_insecure_http,
-            view_base_url: None,
-        };
-        for endpoint in ["http://localhost:9000", "http://127.25.1.2:9000", "http://[::1]:9000"] {
-            assert!(validate_config_transport(&config(endpoint, false)).is_ok(), "{endpoint}");
-        }
-        assert!(validate_config_transport(&config("https://storage.example.com", false)).is_ok());
-        assert!(validate_config_transport(&config("http://storage.example.com", true)).is_ok());
-        for endpoint in ["http://storage.example.com", "http://192.168.1.2", "http://[::2]"] {
-            assert!(validate_config_transport(&config(endpoint, false)).expect_err(endpoint).contains("allow_insecure_http"));
-            assert!(S3BlobStore::from_config(&config(endpoint, false)).err().expect(endpoint).contains("allow_insecure_http"));
-        }
-        let mut invalid_view = config("https://storage.example.com", false);
-        invalid_view.view_base_url = Some("https://artifacts.example.test/fleet?token=secret".into());
-        assert!(validate_config_transport(&invalid_view).expect_err("reject viewer query").contains("view_base_url"));
-    }
+    use super::{s3_stand_in::S3StandIn, *};
 
     #[tokio::test]
     async fn concurrent_duplicate_puts_count_one_pending_copy() {
@@ -1220,6 +914,43 @@ mod tests {
         }
     }
 
+    // The fleet store keeps the blob contract over a bare object store, and through the S3
+    // client against the stand-in, which checks each request is signed as S3 requires.
+    #[tokio::test]
+    async fn fleet_contract() {
+        contract(&FleetStore::new(Arc::new(InMemory::new()), &S3StandIn::config())).await;
+        contract(&S3StandIn::new().store(s3_stand_in::SECRET_KEY)).await;
+    }
+
+    // An artifact's media type reaches its fleet copy, so the store serves it as that type.
+    #[tokio::test]
+    async fn fleet_put_keeps_the_media_type() {
+        let s3 = S3StandIn::new();
+        let digest = s3.store(s3_stand_in::SECRET_KEY).put_with_media_type(b"# Explainer", "text/markdown").await.expect("put");
+        assert_eq!(s3.media_type(digest.as_str()).as_deref(), Some("text/markdown"));
+    }
+
+    // A fleet blob read to a file is checked against its digest, and a corrupt copy leaves no
+    // file behind.
+    #[tokio::test]
+    async fn fleet_file_read_verifies_the_body() {
+        let state = tempfile::tempdir().expect("state dir");
+        let objects: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+        let fleet = FleetStore::new(Arc::clone(&objects), &S3StandIn::config());
+        let body = vec![0, 1, 127, 128, 255];
+        let digest = fleet.put(&body).await.expect("put");
+        let destination = state.path().join("body");
+        assert_eq!(fleet.get_file(&digest, &destination).await.expect("get file"), Some(body.len() as u64));
+        assert_eq!(tokio::fs::read(&destination).await.expect("read file"), body);
+
+        let wrong = BlobDigest::of(b"different");
+        let path = object_store::path::Path::from(format!("{}/{}", s3_stand_in::PREFIX, wrong.as_str()));
+        objects.put(&path, body.into()).await.expect("a corrupt copy");
+        assert!(fleet.get_file(&wrong, &destination).await.expect_err("reject corrupt body").contains("digest mismatch"));
+        assert!(!destination.exists(), "corrupt file must be removed");
+        assert_eq!(fleet.get_file(&BlobDigest::of(b"absent"), &destination).await.expect("absent"), None);
+    }
+
     #[tokio::test]
     async fn memory_contract() {
         contract(&MemoryBlobStore::default()).await;
@@ -1245,92 +976,6 @@ mod tests {
         assert!(local.get(&digest).await.expect_err("verify digest").contains("digest mismatch"));
         local.put(b"complete").await.expect("repair corrupt local blob");
         assert_eq!(local.get(&digest).await.expect("read repair"), Some(b"complete".to_vec()));
-    }
-
-    #[tokio::test]
-    async fn s3_contract() {
-        let fixture = format!("{}/src/fixtures/s3_blob_contract.yaml", env!("CARGO_MANIFEST_DIR"));
-        let endpoint = std::env::var("BLOB_S3_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:9000".into());
-        let bucket = "flotilla-blob-contract";
-        let credentials = S3Credentials {
-            access_key_id: "TESTACCESSKEY".into(),
-            secret_access_key: "TestSecretKeyForLocalReplayOnly".into(),
-            session_token: None,
-        };
-        let mut masks = Masks::new();
-        masks.add(&endpoint, "{s3_endpoint}");
-        masks.add(bucket, "{s3_bucket}");
-        masks.add(&credentials.access_key_id, "{s3_access_key}");
-        masks.add(&credentials.secret_access_key, "{s3_secret_key}");
-        let signing_time = if replay::is_live() {
-            // A live S3 service checks the signature against its own real clock.
-            Utc::now()
-        } else {
-            let yaml: serde_yml::Value =
-                serde_yml::from_slice(&std::fs::read(&fixture).expect("read S3 fixture")).expect("parse S3 fixture");
-            let timestamp = yaml["rounds"][0]["interactions"]
-                .as_sequence()
-                .expect("fixture interactions")
-                .iter()
-                .find_map(|interaction| interaction["request_headers"]["x-amz-date"].as_str())
-                .expect("recorded signing date");
-            chrono::NaiveDateTime::parse_from_str(timestamp, "%Y%m%dT%H%M%SZ").expect("signing date").and_utc()
-        };
-        let session = replay::test_session(&fixture, masks);
-        let store = S3BlobStore::new(&endpoint, bucket, "contracts", credentials, replay::test_http_client(&session))
-            .expect("S3 store")
-            .with_signing_time(signing_time);
-        contract(&store).await;
-        session.finish();
-    }
-
-    struct FixedBodyHttp(Vec<u8>);
-
-    struct AssertContentTypeHttp;
-
-    #[async_trait]
-    impl HttpClient for AssertContentTypeHttp {
-        async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-            assert_eq!(request.method(), reqwest::Method::PUT);
-            assert_eq!(request.headers().get(reqwest::header::CONTENT_TYPE).expect("content type"), "text/markdown");
-            http::Response::builder().status(http::StatusCode::OK).body(bytes::Bytes::new()).map_err(|error| error.to_string())
-        }
-    }
-
-    #[tokio::test]
-    async fn s3_put_uses_artifact_media_type() {
-        let credentials = S3Credentials { access_key_id: "access".into(), secret_access_key: "secret".into(), session_token: None };
-        let store =
-            S3BlobStore::new("https://example.test", "artifacts", "fleet", credentials, Arc::new(AssertContentTypeHttp)).expect("S3 store");
-        assert_eq!(store.put_with_media_type(b"# Explainer", "text/markdown").await.expect("put"), BlobDigest::of(b"# Explainer"));
-    }
-
-    #[async_trait]
-    impl HttpClient for FixedBodyHttp {
-        async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-            assert_eq!(request.method(), reqwest::Method::GET);
-            http::Response::builder()
-                .status(http::StatusCode::OK)
-                .body(bytes::Bytes::copy_from_slice(&self.0))
-                .map_err(|error| error.to_string())
-        }
-    }
-
-    #[tokio::test]
-    async fn s3_file_read_verifies_streamed_body() {
-        let state = tempfile::tempdir().expect("state dir");
-        let body = vec![0, 1, 127, 128, 255];
-        let digest = BlobDigest::of(&body);
-        let credentials = S3Credentials { access_key_id: "access".into(), secret_access_key: "secret".into(), session_token: None };
-        let store = S3BlobStore::new("https://example.test", "artifacts", "", credentials, Arc::new(FixedBodyHttp(body.clone())))
-            .expect("S3 store");
-        let destination = state.path().join("body");
-
-        assert_eq!(store.get_file(&digest, &destination).await.expect("get file"), Some(body.len() as u64));
-        assert_eq!(tokio::fs::read(&destination).await.expect("read file"), body);
-        let wrong = BlobDigest::of(b"different");
-        assert!(store.get_file(&wrong, &destination).await.expect_err("reject corrupt body").contains("digest mismatch"));
-        assert!(!destination.exists(), "corrupt file must be removed");
     }
 
     struct SwitchableFleet {

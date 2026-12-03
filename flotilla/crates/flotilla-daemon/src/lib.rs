@@ -4,7 +4,7 @@
 
 mod agent_attention;
 pub mod artifact;
-pub mod blob_store;
+pub mod blobs;
 mod cbor_json;
 mod charter_delegation;
 pub mod cli;

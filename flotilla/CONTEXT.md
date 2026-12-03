@@ -545,7 +545,10 @@ resume or a compaction appends, a fork copies or references its parent's
 history, a replacement starts another transcript), the restore set a resume
 needs and the command that resumes it. It ships as one stream per thread,
 keyed `sessions/<harness>/<thread>/<generation>/<seq>`, so a later
-AgentSession on the same thread appends to the same stream (#3796).
+AgentSession on the same thread appends to the same stream (#3796). Each launch
+writes its part in a generation of its own, starting where the last one ended
+if the file still holds it; a replaced or rewritten transcript starts a
+generation at the file's start, and a launch that ends writes a close marker.
 _Avoid_: Transcript (one file of it), rollout (Codex's name for its transcript),
 history.
 

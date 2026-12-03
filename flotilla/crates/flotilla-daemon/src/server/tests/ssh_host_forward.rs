@@ -87,7 +87,7 @@ impl Fixture {
             .await
             .expect("daemon server");
         let daemon = server.daemon();
-        server.install_blob_store(Arc::new(crate::blob_store::TieredBlobStore::new(tmp.path(), Vec::new()))).expect("blob store");
+        server.install_blob_store(Arc::new(crate::blobs::TieredBlobStore::new(tmp.path(), Vec::new()))).expect("blob store");
         let service = server.environment_socket_service();
         let shutdown = server.shutdown_tx.clone();
         let server_task = tokio::spawn(server.run());

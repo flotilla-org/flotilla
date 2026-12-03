@@ -1,14 +1,11 @@
 //! The archive shipper against an in-process S3 stand-in (#3939), on paused time.
 
 use std::{
-    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use async_trait::async_trait;
 use flotilla_engine_store::{archive::BUNDLE_MEDIA_TYPE, MessageLog};
-use flotilla_provider_runtime::{ChannelLabel, HttpClient};
 use flotilla_resources::{Clock, HostCondition};
 use flotilla_schema::{Address, Kind, KindCode, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
@@ -18,143 +15,13 @@ use flotilla_state_machines::{
     },
     Home, Ref, Resource,
 };
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
 
 use super::{read_by_name, ArchiveShipper, ArchiveTarget, ALERT_AFTER, ARCHIVE_CONDITION, EXPUNGE_GRACE, RETRY_LIMIT};
-use crate::blob_store::{S3BlobStore, S3Credentials};
+use crate::blobs::s3_stand_in::{Behaviour, S3StandIn, SECRET_KEY};
 
 const HOME: &str = "alpha";
 /// A step between the passes these tests drive by hand.
 const STEP: Duration = Duration::from_secs(10 * 60);
-const ENDPOINT: &str = "https://artifacts.example.test";
-const BUCKET: &str = "flotilla-artifacts";
-const PREFIX: &str = "fleet";
-const REGION: &str = "garage";
-const ACCESS_KEY: &str = "GKtestaccess";
-const SECRET_KEY: &str = "test-secret-for-the-stand-in-only";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Behaviour {
-    Healthy,
-    /// Every PUT is refused with 503.
-    RefusePuts,
-    /// PUTs answer 200 but keep nothing, so a read-back finds no bundle.
-    LosePuts,
-}
-
-/// An S3 stand-in holding objects in memory. It refuses any request the real store would: one
-/// not signed with AWS Signature Version 4 by the test credential for this region and service,
-/// a payload whose hash is not the signed `x-amz-content-sha256`, a path outside the bucket and
-/// prefix or not in canonical form, and a bundle PUT without the bundle media type.
-struct S3StandIn {
-    objects: Mutex<BTreeMap<String, Vec<u8>>>,
-    puts: std::sync::atomic::AtomicUsize,
-    behaviour: Mutex<Behaviour>,
-}
-
-impl S3StandIn {
-    fn new() -> Arc<Self> {
-        Arc::new(Self { objects: Mutex::default(), puts: Default::default(), behaviour: Mutex::new(Behaviour::Healthy) })
-    }
-
-    fn set(&self, behaviour: Behaviour) {
-        *self.behaviour.lock().unwrap() = behaviour;
-    }
-
-    fn keys(&self) -> Vec<String> {
-        self.objects.lock().unwrap().keys().cloned().collect()
-    }
-
-    fn verify(request: &reqwest::Request) -> Result<String, String> {
-        let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).ok_or(format!("missing {name}"));
-        let body = request.body().and_then(reqwest::Body::as_bytes).unwrap_or_default();
-        let payload = format!("{:x}", Sha256::digest(body));
-        if header("x-amz-content-sha256")? != payload {
-            return Err("x-amz-content-sha256 is not the payload's hash".into());
-        }
-        let stamp = header("x-amz-date")?;
-        chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").map_err(|_| "x-amz-date is not ISO 8601 basic".to_owned())?;
-        let authorization = header("authorization")?;
-        let fields = authorization.strip_prefix("AWS4-HMAC-SHA256 ").ok_or("not AWS4-HMAC-SHA256")?;
-        let field = |name: &str| {
-            fields.split(", ").find_map(|field| field.strip_prefix(&format!("{name}="))).ok_or(format!("authorization lacks {name}"))
-        };
-        let scope = format!("{}/{REGION}/s3/aws4_request", &stamp[..8]);
-        if field("Credential")? != format!("{ACCESS_KEY}/{scope}") {
-            return Err("credential is not the test key for this date, region and service".into());
-        }
-        let signed = field("SignedHeaders")?;
-        if signed != "host;x-amz-content-sha256;x-amz-date" {
-            return Err(format!("unexpected signed headers {signed}"));
-        }
-        let url = request.url();
-        let path = url.path();
-        let canonical = format!(
-            "{}\n{path}\n{}\nhost:{}\nx-amz-content-sha256:{payload}\nx-amz-date:{stamp}\n\n{signed}\n{payload}",
-            request.method(),
-            url.query().unwrap_or(""),
-            url.host_str().ok_or("no host")?
-        );
-        let to_sign = format!("AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{:x}", Sha256::digest(canonical.as_bytes()));
-        let mac = |key: &[u8], data: &[u8]| {
-            let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
-            mac.update(data);
-            mac.finalize().into_bytes().to_vec()
-        };
-        let mut key = mac(format!("AWS4{SECRET_KEY}").as_bytes(), &stamp.as_bytes()[..8]);
-        for part in [REGION, "s3", "aws4_request"] {
-            key = mac(&key, part.as_bytes());
-        }
-        let expected: String = mac(&key, to_sign.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-        if field("Signature")? != expected {
-            return Err("signature does not verify".into());
-        }
-        let key = path.strip_prefix(&format!("/{BUCKET}/{PREFIX}/")).ok_or("path is outside the bucket and prefix")?;
-        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.~/%".contains(&byte)) {
-            return Err(format!("object key {key} is not canonical"));
-        }
-        Ok(key.to_owned())
-    }
-}
-
-#[async_trait]
-impl HttpClient for S3StandIn {
-    async fn execute(&self, request: reqwest::Request, label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-        assert_eq!(label, &ChannelLabel::Http("blob-store".into()));
-        let respond = |status: http::StatusCode, body: Vec<u8>| {
-            http::Response::builder().status(status).body(bytes::Bytes::from(body)).map_err(|error| error.to_string())
-        };
-        let key = match Self::verify(&request) {
-            Ok(key) => key,
-            Err(error) => return respond(http::StatusCode::FORBIDDEN, error.into_bytes()),
-        };
-        let behaviour = *self.behaviour.lock().unwrap();
-        match request.method().as_str() {
-            "PUT" => {
-                self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let media = request.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
-                if key.starts_with("archive/") && media != Some(BUNDLE_MEDIA_TYPE) {
-                    return respond(http::StatusCode::BAD_REQUEST, b"bundle media type".to_vec());
-                }
-                match behaviour {
-                    Behaviour::RefusePuts => respond(http::StatusCode::SERVICE_UNAVAILABLE, b"SlowDown".to_vec()),
-                    Behaviour::LosePuts => respond(http::StatusCode::OK, Vec::new()),
-                    Behaviour::Healthy => {
-                        let body = request.body().and_then(reqwest::Body::as_bytes).unwrap_or_default().to_vec();
-                        self.objects.lock().unwrap().insert(key, body);
-                        respond(http::StatusCode::OK, Vec::new())
-                    }
-                }
-            }
-            "GET" => match self.objects.lock().unwrap().get(&key) {
-                Some(body) => respond(http::StatusCode::OK, body.clone()),
-                None => respond(http::StatusCode::NOT_FOUND, b"NoSuchKey".to_vec()),
-            },
-            _ => respond(http::StatusCode::METHOD_NOT_ALLOWED, Vec::new()),
-        }
-    }
-}
 
 fn inbox() -> Address {
     "project:fleet/role:infra".parse().expect("inbox")
@@ -204,8 +71,7 @@ impl Harness {
             messages.apply(&message, DropMessage { reason: DropReason::Undeliverable }, &world, now).expect("drop");
         }
         let s3 = S3StandIn::new();
-        let credentials = S3Credentials { access_key_id: ACCESS_KEY.into(), secret_access_key: SECRET_KEY.into(), session_token: None };
-        let client = S3BlobStore::new_with_region(ENDPOINT, BUCKET, PREFIX, REGION, credentials, s3.clone()).expect("S3 store");
+        let client = s3.store(SECRET_KEY);
         let targets: Vec<Arc<dyn ArchiveTarget>> = vec![Arc::new(client)];
         let conditions = Arc::new(Mutex::new(Vec::new()));
         let reported = Arc::clone(&conditions);
@@ -277,7 +143,10 @@ async fn an_ended_message_is_shipped_expunged_and_read_back_by_name() {
     let shipped = harness.after(STEP).await;
     assert_eq!(shipped.shipped.iter().map(|identity| identity.name.as_str()).collect::<Vec<_>>(), [harness.name.as_str()]);
     let key = format!("archive/{HOME}/{}/{}", message_code(), harness.name.replace(':', "%3A").replace('/', "%2F"));
-    assert_eq!(harness.s3.keys(), std::slice::from_ref(&key));
+    // S3 names the object by the key's decoded form.
+    let object = format!("archive/{HOME}/{}/{}", message_code(), harness.name);
+    assert_eq!(harness.s3.keys(), std::slice::from_ref(&object));
+    assert_eq!(harness.s3.media_type(&object).as_deref(), Some(BUNDLE_MEDIA_TYPE));
     assert_eq!(harness.stored(), (true, false), "deleted, its identity kept until the expunge");
     assert_eq!(harness.condition(), None);
 
@@ -314,8 +183,8 @@ async fn failed_uploads_keep_the_resource_and_a_stuck_bundle_alerts_infra() {
     harness.s3.set(Behaviour::RefusePuts);
     let refused = harness.after(Duration::from_secs(7 * 24 * 60 * 60)).await;
     assert_eq!((refused.failed.len(), refused.deferred.len()), (1, 1), "a refusing store is asked once per pass");
-    assert_eq!(harness.s3.puts.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert!(refused.failed[0].1.contains("HTTP 503"), "{:?}", refused.failed);
+    assert_eq!(harness.s3.puts(), 1);
+    assert!(refused.failed[0].1.contains("503"), "{:?}", refused.failed);
     assert_eq!(harness.stored(), (true, true), "a failed upload leaves the resource in place");
     assert_eq!(harness.condition(), None, "not yet a day past due");
 
@@ -376,11 +245,11 @@ async fn failed_passes_retry_a_finite_number_of_times_then_wait_for_a_commit() {
         tokio::time::advance(STEP).await;
         harness.settle().await;
     }
-    let puts = harness.s3.puts.load(std::sync::atomic::Ordering::SeqCst);
+    let puts = harness.s3.puts();
     assert_eq!(puts, 1 + RETRY_LIMIT as usize, "the first pass and each retry ask the store once");
     wake.notify_one();
     harness.settle().await;
-    assert_eq!(harness.s3.puts.load(std::sync::atomic::Ordering::SeqCst), puts + 1, "a commit tries again");
+    assert_eq!(harness.s3.puts(), puts + 1, "a commit tries again");
     task.abort();
 }
 
@@ -401,8 +270,7 @@ fn every_decided_kind_archives() {
 #[tokio::test]
 async fn the_stand_in_refuses_a_request_signed_with_another_secret() {
     let s3 = S3StandIn::new();
-    let credentials = S3Credentials { access_key_id: ACCESS_KEY.into(), secret_access_key: "another-secret".into(), session_token: None };
-    let client = S3BlobStore::new_with_region(ENDPOINT, BUCKET, PREFIX, REGION, credentials, s3.clone()).expect("S3 store");
+    let client = s3.store("another-secret");
     let error = client.put_named("archive/alpha/ms/x", b"bundle", BUNDLE_MEDIA_TYPE).await.expect_err("refused");
     assert!(error.contains("403"), "{error}");
     assert!(s3.keys().is_empty());

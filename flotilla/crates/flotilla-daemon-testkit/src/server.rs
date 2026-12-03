@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch, Mutex, Notify};
 
 use flotilla_daemon::server::{build_remote_command_router, change_stream::StreamHolds, peer_runtime::PeerRuntime};
 use flotilla_daemon::{
-    blob_store::TieredBlobStore,
+    blobs::TieredBlobStore,
     peer::{
         channel_transport::{channel_transport_pair_with_nodes, ChannelTransport},
         transport::{PeerConnectionStatus, PeerSender, PeerTransport},

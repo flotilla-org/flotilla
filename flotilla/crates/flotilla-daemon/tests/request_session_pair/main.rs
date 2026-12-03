@@ -14,7 +14,7 @@ use flotilla_core::command_target::TargetHost;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::ports::WorkCredentialReconciler;
-use flotilla_daemon::blob_store::TieredBlobStore;
+use flotilla_daemon::blobs::TieredBlobStore;
 use flotilla_daemon::runtime::DaemonRuntime;
 use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_api::daemon::DaemonHandle;

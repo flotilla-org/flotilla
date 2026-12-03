@@ -403,7 +403,7 @@ impl EnvironmentFrontDoor {
         }
     }
 
-    pub fn install_blob_store(&self, store: Arc<crate::blob_store::TieredBlobStore>) -> Result<(), String> {
+    pub fn install_blob_store(&self, store: Arc<crate::blobs::TieredBlobStore>) -> Result<(), String> {
         self.router.install_blob_store(store)
     }
 
@@ -492,7 +492,7 @@ impl DaemonServer {
         debug_assert!(installed, "controller metrics registry already installed");
     }
 
-    pub fn install_blob_store(&self, store: Arc<crate::blob_store::TieredBlobStore>) -> Result<(), String> {
+    pub fn install_blob_store(&self, store: Arc<crate::blobs::TieredBlobStore>) -> Result<(), String> {
         self.remote_command_router.install_blob_store(store)
     }
     /// Create a new daemon server.

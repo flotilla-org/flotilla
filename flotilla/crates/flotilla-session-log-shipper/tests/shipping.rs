@@ -1,0 +1,378 @@
+//! The shipper's contract, held against `object_store`'s in-memory and local-filesystem stores
+//! through the crate's public interface.
+
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use flotilla_agent_connector::ThreadId;
+use flotilla_session_log_shipper::{read, spawn, ByteSource, Generation, Settings, SourceFile, Stream, StreamKey};
+use hegel::generators as gs;
+use object_store::{local::LocalFileSystem, memory::InMemory, ObjectStore};
+
+/// A harness home holding one thread's transcripts. It stands in for the files a harness writes;
+/// the byte source over a real home comes with its own tests.
+#[derive(Default)]
+struct Home {
+    current: Option<String>,
+    files: HashMap<String, Vec<u8>>,
+}
+
+#[derive(Default, Clone)]
+struct Transcripts(Arc<Mutex<Home>>);
+
+impl Transcripts {
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let mut home = self.0.lock().unwrap();
+        home.current = Some(path.to_owned());
+        home.files.insert(path.to_owned(), bytes.to_vec());
+    }
+
+    fn append(&self, bytes: &[u8]) {
+        let mut home = self.0.lock().unwrap();
+        let path = home.current.clone().expect("a transcript");
+        home.files.get_mut(&path).expect("the transcript").extend_from_slice(bytes);
+    }
+}
+
+#[async_trait]
+impl ByteSource for Transcripts {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        let home = self.0.lock().unwrap();
+        Ok(home.current.as_ref().map(|path| SourceFile { path: path.clone(), len: home.files[path].len() as u64 }))
+    }
+
+    async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let home = self.0.lock().unwrap();
+        let bytes = home.files.get(&file.path).ok_or(io::ErrorKind::NotFound)?;
+        let start = (offset as usize).min(bytes.len());
+        Ok(bytes[start..(start + len).min(bytes.len())].to_vec())
+    }
+}
+
+fn key() -> StreamKey {
+    StreamKey::new("codex", ThreadId::new("0199a7f2-thread").unwrap()).unwrap()
+}
+
+/// Every store the contract is held against, fresh. The directory lives as long as the store.
+fn stores() -> Vec<(Arc<dyn ObjectStore>, Option<tempfile::TempDir>)> {
+    let directory = tempfile::tempdir().expect("a store directory");
+    let local = LocalFileSystem::new_with_prefix(directory.path()).expect("a local store");
+    vec![(Arc::new(InMemory::new()), None), (Arc::new(local), Some(directory))]
+}
+
+/// What the store should hold, kept by the test from what the harness and the shipper did.
+#[derive(Debug, Clone)]
+struct Expected {
+    launch: String,
+    path: String,
+    /// Which writing of `path` the generation shipped from: a rewrite starts another.
+    lineage: usize,
+    start: u64,
+    end: u64,
+    closed: bool,
+}
+
+struct Model {
+    launch: String,
+    launches: usize,
+    path: String,
+    lineage: usize,
+    /// Each lineage's bytes, by `(path, lineage)`.
+    contents: HashMap<(String, usize), Vec<u8>>,
+    generations: Vec<Expected>,
+    lines: usize,
+}
+
+impl Model {
+    fn content(&self) -> &Vec<u8> {
+        &self.contents[&(self.path.clone(), self.lineage)]
+    }
+
+    fn finished(&self) -> u64 {
+        self.content().iter().rposition(|byte| *byte == b'\n').map_or(0, |newline| newline as u64 + 1)
+    }
+
+    /// A line no other line equals, so bytes of one lineage never pass for another's.
+    fn line(&mut self, payload: usize) -> Vec<u8> {
+        self.lines += 1;
+        format!("{{\"n\":{},\"pad\":\"{}\"}}\n", self.lines, "x".repeat(payload)).into_bytes()
+    }
+
+    fn continues(&self, generation: &Expected) -> bool {
+        generation.path == self.path && generation.lineage == self.lineage && self.content().len() as u64 >= generation.end
+    }
+
+    /// What a flush by the current launch does.
+    fn flush(&mut self) {
+        let finished = self.finished();
+        if let Some(last) = self.generations.last().cloned() {
+            if last.launch == self.launch && !last.closed {
+                if self.continues(&last) {
+                    self.generations.last_mut().unwrap().end = finished.max(last.end);
+                    return;
+                }
+                self.generations.last_mut().unwrap().closed = true;
+            }
+        }
+        let start = match self.generations.last() {
+            Some(last) if self.continues(last) => last.end,
+            _ => 0,
+        };
+        if finished > start {
+            self.generations.push(Expected {
+                launch: self.launch.clone(),
+                path: self.path.clone(),
+                lineage: self.lineage,
+                start,
+                end: finished,
+                closed: false,
+            });
+        }
+    }
+
+    fn new_launch(&mut self) {
+        self.launches += 1;
+        self.launch = format!("agent-session-{}", self.launches);
+    }
+
+    /// The store holds exactly the generations expected, each the bytes of the file it came from.
+    fn check(&self, stored: &[Generation]) {
+        assert_eq!(stored.len(), self.generations.len(), "generations: {stored:#?}\nexpected {:#?}", self.generations);
+        for (number, (stored, expected)) in stored.iter().zip(&self.generations).enumerate() {
+            assert_eq!(stored.number, number as u64);
+            assert_eq!((&stored.launch, &stored.file, stored.start), (&expected.launch, &expected.path, expected.start));
+            assert_eq!(
+                stored.start + stored.bytes.len() as u64,
+                expected.end,
+                "generation {number} ends where its file's last shipped line does"
+            );
+            assert_eq!(stored.closed, expected.closed, "generation {number} closed");
+            let content = &self.contents[&(expected.path.clone(), expected.lineage)];
+            assert_eq!(stored.bytes, content[expected.start as usize..expected.end as usize], "generation {number} holds its file's bytes");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    /// The harness appends finished lines.
+    Lines(usize, usize),
+    /// The harness writes part of a line.
+    Torn(usize),
+    Flush,
+    /// The daemon restarts: the stream is opened again for the same launch.
+    Restart,
+    /// A writer for the same launch (a retry, or a daemon that did not know it was replaced)
+    /// ships first; this one then flushes over the same keys.
+    Race,
+    /// The harness starts another transcript for the thread, as a Codex revert does.
+    Replace,
+    /// The file is rewritten in place, shorter than what was shipped.
+    Rewrite,
+    /// A new launch resumes the thread without the last one closing its generation.
+    Resume,
+    /// The launch closes its generation; the next session on the thread is a new launch.
+    Close,
+}
+
+fn op(tc: &hegel::TestCase) -> Op {
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(10)) {
+        0 | 1 => Op::Lines(
+            tc.draw(gs::integers::<usize>().min_value(1).max_value(3)),
+            tc.draw(gs::integers::<usize>().min_value(0).max_value(40)),
+        ),
+        2 => Op::Torn(tc.draw(gs::integers::<usize>().min_value(1).max_value(30))),
+        3 | 4 => Op::Flush,
+        5 => Op::Restart,
+        6 => Op::Race,
+        7 => Op::Replace,
+        8 => Op::Rewrite,
+        9 => Op::Close,
+        _ => Op::Resume,
+    }
+}
+
+// The stream holds, after every step, each generation as the exact bytes of the file it came
+// from: appended bytes in order, cut at line ends, an unfinished last line held back. A restart
+// carries on in the same generation without a duplicate or a gap; a racing writer's chunk is kept
+// because its bytes are the file's; a replaced or rewritten file starts a new generation at 0; a
+// resumed thread starts a new generation where the last one ended; a close marker ends a launch's
+// generation. Chunk sizes from 8 to 64 bytes put lines both shorter and longer than a chunk.
+fn the_stream_is_the_transcript(tc: hegel::TestCase) {
+    let chunk_bytes = tc.draw(gs::integers::<usize>().min_value(8).max_value(64));
+    let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(24));
+    let ops: Vec<Op> = (0..steps).map(|_| op(&tc)).collect();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    runtime.block_on(async {
+        for (store, _directory) in stores() {
+            let source = Transcripts::default();
+            let mut model = Model {
+                launch: String::new(),
+                launches: 0,
+                path: "sessions/2026/12/01/rollout-a.jsonl".into(),
+                lineage: 0,
+                contents: HashMap::new(),
+                generations: Vec::new(),
+                lines: 0,
+            };
+            model.new_launch();
+            model.contents.insert((model.path.clone(), 0), Vec::new());
+            source.write(&model.path, b"");
+            let open_cut = |launch: String, chunk_bytes: usize| {
+                let store = Arc::clone(&store);
+                async move { Stream::open(store, key(), &launch, chunk_bytes).await.expect("open") }
+            };
+            let open = |launch: String| open_cut(launch, chunk_bytes);
+            let mut stream = open(model.launch.clone()).await;
+            for op in &ops {
+                match *op {
+                    Op::Lines(count, payload) => {
+                        for _ in 0..count {
+                            let line = model.line(payload);
+                            source.append(&line);
+                            let lineage = (model.path.clone(), model.lineage);
+                            model.contents.get_mut(&lineage).unwrap().extend_from_slice(&line);
+                        }
+                    }
+                    Op::Torn(len) => {
+                        let part = vec![b'y'; len];
+                        source.append(&part);
+                        let lineage = (model.path.clone(), model.lineage);
+                        model.contents.get_mut(&lineage).unwrap().extend_from_slice(&part);
+                    }
+                    Op::Flush => {
+                        stream.flush(&source).await.expect("flush");
+                        model.flush();
+                    }
+                    Op::Restart => {
+                        stream = open(model.launch.clone()).await;
+                    }
+                    Op::Race => {
+                        // It cuts its chunks elsewhere, so its chunks are not the ones this writer
+                        // would have written.
+                        open_cut(model.launch.clone(), chunk_bytes * 2 + 3).await.flush(&source).await.expect("the other writer's flush");
+                        stream.flush(&source).await.expect("flush after losing the race");
+                        model.flush();
+                    }
+                    Op::Replace => {
+                        model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lines);
+                        model.lineage += 1;
+                        model.contents.insert((model.path.clone(), model.lineage), Vec::new());
+                        source.write(&model.path, b"");
+                    }
+                    Op::Rewrite => {
+                        model.lineage += 1;
+                        let line = model.line(0);
+                        model.contents.insert((model.path.clone(), model.lineage), line.clone());
+                        source.write(&model.path, &line);
+                        // Shorter than anything shipped from it only if it was shipped past one line.
+                        let shipped = model.generations.last().is_some_and(|last| last.path == model.path && last.end > line.len() as u64);
+                        if !shipped {
+                            // A rewrite the shipper cannot tell from growth is not what this op
+                            // exercises; make it a replacement instead.
+                            model.lineage += 1;
+                            model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lines);
+                            model.contents.insert((model.path.clone(), model.lineage), line.clone());
+                            source.write(&model.path, &line);
+                        }
+                    }
+                    Op::Resume => {
+                        model.new_launch();
+                        stream = open(model.launch.clone()).await;
+                    }
+                    Op::Close => {
+                        stream.close(&source).await.expect("close");
+                        model.flush();
+                        if let Some(last) = model.generations.last_mut().filter(|last| last.launch == model.launch) {
+                            last.closed = true;
+                        }
+                        model.new_launch();
+                        stream = open(model.launch.clone()).await;
+                    }
+                }
+                model.check(&read(store.as_ref(), &key()).await.expect("a well-formed stream"));
+            }
+        }
+    });
+}
+
+#[test]
+fn the_stream_is_the_transcript_property() {
+    hegel::Hegel::new(the_stream_is_the_transcript).settings(hegel::Settings::new().test_cases(200)).run();
+}
+
+fn shipped(stored: &[Generation]) -> Vec<u8> {
+    stored.iter().flat_map(|generation| generation.bytes.clone()).collect()
+}
+
+// Chunks are written once `chunk_bytes` wait, once the flush interval has passed with any
+// waiting, or at a turn's end, whichever comes first; and nothing is written before then.
+// Dropping the handle stops shipping without a close marker, and closing writes one.
+#[tokio::test(start_paused = true)]
+async fn chunks_go_on_size_timer_or_turn_end() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let source = Transcripts::default();
+    source.write("projects/p/t.jsonl", b"");
+    let settings = Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) };
+    let stream = Stream::open(Arc::clone(&store), key(), "launch", settings.chunk_bytes).await.unwrap();
+    let shipping = spawn(stream, Arc::new(source.clone()), settings.clone());
+
+    source.append(b"short line\n");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(read(store.as_ref(), &key()).await.unwrap().is_empty(), "a short line waits for the timer");
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!(shipped(&read(store.as_ref(), &key()).await.unwrap()), b"short line\n", "the timer ships it");
+
+    let long = format!("{}\n", "z".repeat(80));
+    source.append(long.as_bytes());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        shipped(&read(store.as_ref(), &key()).await.unwrap()),
+        format!("short line\n{long}").into_bytes(),
+        "a chunk's worth goes at once"
+    );
+
+    source.append(b"end of turn\n");
+    assert_eq!(shipping.flush().await.unwrap(), 12, "a turn's end ships at once");
+    drop(shipping);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    source.append(b"after the daemon stopped\n");
+    let stored = read(store.as_ref(), &key()).await.unwrap();
+    assert!(!stored[0].closed);
+
+    let stream = Stream::open(Arc::clone(&store), key(), "launch", settings.chunk_bytes).await.unwrap();
+    spawn(stream, Arc::new(source.clone()), settings).close().await.unwrap();
+    let stored = read(store.as_ref(), &key()).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].closed);
+    assert!(stored[0].bytes.ends_with(b"after the daemon stopped\n"));
+}
+
+// A launch taking over a thread counts as waiting only what the last launch left unshipped, so
+// it writes nothing until its own lines reach a chunk's size, the timer or a turn's end; then its
+// generation starts where the last one ended.
+#[tokio::test(start_paused = true)]
+async fn a_new_launch_waits_for_its_own_lines() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let source = Transcripts::default();
+    let earlier = "e".repeat(40) + "\n";
+    source.write("projects/p/t.jsonl", earlier.repeat(3).as_bytes());
+    let settings = Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) };
+    Stream::open(Arc::clone(&store), key(), "first", settings.chunk_bytes).await.unwrap().flush(&source).await.unwrap();
+
+    let stream = Stream::open(Arc::clone(&store), key(), "second", settings.chunk_bytes).await.unwrap();
+    let _shipping = spawn(stream, Arc::new(source.clone()), settings);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    source.append(b"resumed\n");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(read(store.as_ref(), &key()).await.unwrap().len(), 1, "nothing of its own has waited long enough");
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let stored = read(store.as_ref(), &key()).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!((stored[1].start, stored[1].bytes.as_slice()), (earlier.len() as u64 * 3, b"resumed\n".as_slice()));
+}

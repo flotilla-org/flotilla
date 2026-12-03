@@ -5456,7 +5456,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     forged_task.await.unwrap();
 
     let router = empty_remote_command_router(&daemon, &pm);
-    router.install_blob_store(Arc::new(crate::blob_store::TieredBlobStore::new(_tmp.path(), Vec::new()))).unwrap();
+    router.install_blob_store(Arc::new(crate::blobs::TieredBlobStore::new(_tmp.path(), Vec::new()))).unwrap();
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (client, server) = message_session_pair();
     let task = tokio::spawn(super::environment_connection::serve(

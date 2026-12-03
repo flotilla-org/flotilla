@@ -15,7 +15,7 @@ use flotilla_resources::{
 };
 use flotilla_store::kind_ports::KindKeyed;
 
-use crate::blob_store::BlobStore;
+use crate::blobs::BlobStore;
 
 /// The daemon's build materials. The push credential is the fleet image
 /// cache's `push_credential` (the fleet names it `crew-image-registry-push`),
@@ -242,7 +242,7 @@ mod tests {
             Arc::new(NoCommands),
             state.path().into(),
         ));
-        let blobs = Arc::new(crate::blob_store::MemoryBlobStore::default());
+        let blobs = Arc::new(crate::blobs::MemoryBlobStore::default());
         let materials = DaemonImageBuildMaterials {
             credentials,
             blobs: blobs.clone(),
@@ -278,7 +278,7 @@ mod tests {
         let artifact = home.keyed::<Artifact>().get("test", &log_ref).await.expect("artifact");
         assert_eq!(artifact.spec.kind, "build-log");
         assert_eq!(artifact.spec.subject, "image-abc-amd64");
-        let digest = crate::blob_store::BlobDigest::parse(&artifact.spec.digest).expect("digest");
-        assert_eq!(crate::blob_store::BlobStore::get(blobs.as_ref(), &digest).await.expect("blob"), Some(b"step 1\n".to_vec()));
+        let digest = crate::blobs::BlobDigest::parse(&artifact.spec.digest).expect("digest");
+        assert_eq!(crate::blobs::BlobStore::get(blobs.as_ref(), &digest).await.expect("blob"), Some(b"step 1\n".to_vec()));
     }
 }

@@ -37,7 +37,7 @@ use super::terminal::PendingTerminalDelivery;
 use crate::server::environment_sockets::EnvironmentSocketRegistry;
 use crate::server::{environment_sockets::EnvironmentSocketService, HookEndpoint};
 use crate::{
-    blob_store::TieredBlobStore,
+    blobs::TieredBlobStore,
     environment_tools::{stage_local_rustc_wrapper_async, EnvironmentToolProvisioner},
 };
 

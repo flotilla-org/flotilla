@@ -17,7 +17,7 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::KindListed;
 
 use self::retention::Retention;
-use crate::blob_store::{BlobDigest, BlobStore, TieredBlobStore};
+use crate::blobs::{BlobDigest, BlobStore, TieredBlobStore};
 
 const DEFAULT_RETENTION_DAYS: u64 = 30;
 const MAX_SUMMARY_BYTES: usize = 4096;
@@ -405,7 +405,7 @@ mod tests {
     use flotilla_store::kind_ports::ApplyMeta;
 
     use super::{ArtifactBody, *};
-    use crate::blob_store::MemoryBlobStore;
+    use crate::blobs::MemoryBlobStore;
 
     #[tokio::test(start_paused = true)]
     // #2719: charter revision survives with the rendered artifact across homes.

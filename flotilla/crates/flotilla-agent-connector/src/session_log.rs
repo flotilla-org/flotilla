@@ -73,8 +73,19 @@ impl StreamKey {
         format!("sessions/{}/{}/", self.harness, self.thread)
     }
 
+    /// Every key of one generation of this stream starts with this.
+    pub fn generation(&self, generation: u64) -> String {
+        format!("{}{generation:0PADDED$}/", self.prefix())
+    }
+
     pub fn chunk(&self, generation: u64, seq: u64) -> String {
-        format!("{}{generation:0PADDED$}/{seq:0PADDED$}", self.prefix())
+        format!("{}{seq:0PADDED$}", self.generation(generation))
+    }
+
+    /// The generation a key or generation prefix of this stream names.
+    pub fn parse_generation(&self, key: &str) -> Option<u64> {
+        let rest = key.strip_prefix(&self.prefix())?;
+        padded(rest.split_once('/').map_or(rest, |(generation, _)| generation))
     }
 
     /// The generation and sequence of one of this stream's chunk keys.

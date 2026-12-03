@@ -2628,10 +2628,12 @@ dependencies = [
  "hegeltest",
  "hmac",
  "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "libc",
  "notify",
+ "object_store",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "percent-encoding",
@@ -3943,6 +3945,32 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "flotilla-session-log-shipper"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-logging",
+ "flotilla-build-features-os",
+ "flotilla-build-features-types",
+ "futures",
+ "hegeltest",
+ "object_store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

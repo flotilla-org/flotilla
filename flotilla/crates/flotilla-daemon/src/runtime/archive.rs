@@ -24,7 +24,7 @@ use flotilla_schema_sqlite::{Store, StoreHandle};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::blob_store::S3BlobStore;
+use crate::blobs::FleetStore;
 
 #[cfg(test)]
 mod tests;
@@ -56,9 +56,9 @@ pub(crate) trait ArchiveTarget: Send + Sync {
 }
 
 #[async_trait]
-impl ArchiveTarget for S3BlobStore {
+impl ArchiveTarget for FleetStore {
     fn location(&self) -> String {
-        S3BlobStore::location(self)
+        FleetStore::location(self)
     }
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
         self.put_named(key, bytes, BUNDLE_MEDIA_TYPE).await
@@ -385,7 +385,7 @@ impl ArchiveShipper {
 
 /// The archive's object stores: every configured fleet blob store.
 pub(crate) fn targets(stores: &[flotilla_config::BlobStoreConfig]) -> Result<Vec<Arc<dyn ArchiveTarget>>, String> {
-    stores.iter().map(|config| S3BlobStore::from_config(config).map(|store| Arc::new(store) as Arc<dyn ArchiveTarget>)).collect()
+    stores.iter().map(|config| FleetStore::connect(config).map(|store| Arc::new(store) as Arc<dyn ArchiveTarget>)).collect()
 }
 
 /// One archived resource by name, as [`readable`] shows it: `kind` is the kind's name (any case)

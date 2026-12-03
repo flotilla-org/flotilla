@@ -80,7 +80,7 @@ use self::tasks::{
 use self::terminal::TerminalControllerRuntime;
 use crate::server::environment_sockets::EnvironmentSocketService;
 use crate::{
-    blob_store::TieredBlobStore,
+    blobs::TieredBlobStore,
     kind_reads::{cascade_sources, credential_reads, ensure_reads, occupancy_reads, receiver_reads},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
@@ -1127,9 +1127,9 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         return Vec::new();
     };
     let service = state.daemon.decided_store();
-    let blobs: Arc<dyn crate::blob_store::BlobStore> = match state.blob_store.clone() {
+    let blobs: Arc<dyn crate::blobs::BlobStore> = match state.blob_store.clone() {
         Some(blobs) => blobs,
-        None => Arc::new(crate::blob_store::LocalBlobStore::new(state.config.state_dir().as_path())),
+        None => Arc::new(crate::blobs::LocalBlobStore::new(state.config.state_dir().as_path())),
     };
     let materials = Arc::new(crate::image_build::DaemonImageBuildMaterials {
         credentials,

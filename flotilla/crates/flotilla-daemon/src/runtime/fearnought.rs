@@ -53,7 +53,7 @@ use super::{
     state::ControllerRuntimeState,
 };
 use crate::{
-    blob_store::{BlobDigest, BlobStore},
+    blobs::{BlobDigest, BlobStore},
     kind_reads::card_records,
 };
 
