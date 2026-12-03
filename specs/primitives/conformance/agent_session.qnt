@@ -12,6 +12,8 @@ module agent_session_conformance {
     .union(Set(A::Completed, A::Lost).map(r => Set(true, false).map(o => A::End({ reason: r, observed: o }))).flatten())
     .union(Set(A::Working, A::NeedsInput, A::Idle, A::Interrupted).map(a => Set("prompt", "tool").map(c => A::Observe({ activity: a, at: 1, cause: c }))).flatten())
     .union(Set("t1", "t2").map(t => A::Identify({ harness: "claude-code", thread: t })))
+    // Holds unread, read empty, and read naming one dependent.
+    .union(Set(A::Unread, A::Read(Set()), A::Read(Set("message:m1"))).map(h => A::Retire(h)))
   action init = all { state' = A::initial(A::Detached), probe' = Started }
   action step = {
     nondet e = events.oneOf()

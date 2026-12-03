@@ -7,16 +7,20 @@
 //! - `End{reason, observed}`: the session's end is observed with `reason` iff `observed`.
 //! - `Receive{message, transport}`: the receive edge for message `m<message>`
 //!   by that transport (`turn`, `notify` or `mute`); it reads nothing.
+//! - `Retire(holds)`: the retire edge; `Read(set)` puts the set in the world,
+//!   and `Unread` leaves it absent.
 //!
 //! Observe maps the native cause and model time to the current observation; Identify maps
 //! `thread` to the edge's thread id.
-//! Live and Ended retain the same lifecycle labels, carrying that observation
-//! as data alongside their channel or reason.
+//! Live, Ended and Retired carry that observation as data alongside their
+//! channel or reason.
 
 use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
-    machines::agent_session::{AgentSession, AgentSessionRefusal, Attach, Detach, End, EndReason, MemoryAgentSessionWorld, Receive},
+    machines::agent_session::{
+        AgentSession, AgentSessionRefusal, Attach, Detach, End, EndReason, MemoryAgentSessionWorld, Receive, Retire,
+    },
     Home, Ref, Transport, WriteError,
 };
 use serde_json::Value;
@@ -25,7 +29,7 @@ use crate::session_value::session_value;
 
 use crate::{
     graph::{self, refusal, tick, Conformance, Report, Step},
-    itf::{boolean, number, payload, tag, text},
+    itf::{boolean, number, payload, set, set_of, tag, text, variant},
 };
 
 const NAME: &str = "s";
@@ -38,6 +42,11 @@ fn outcome<T>(result: Result<T, WriteError<AgentSession>>) -> Step {
         Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity)) => refusal("UnchangedActivity"),
         Err(WriteError::Refused(AgentSessionRefusal::MissingEvidence)) => refusal("MissingEvidence"),
         Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified)) => refusal("AlreadyIdentified"),
+        Err(WriteError::Refused(AgentSessionRefusal::NotEnded)) => refusal("NotEnded"),
+        Err(WriteError::Refused(AgentSessionRefusal::Held(holds))) => {
+            Step::Refused(variant("Held", set_of(holds.iter().map(|hold| serde_json::json!(hold)))))
+        }
+        Err(WriteError::Refused(AgentSessionRefusal::HoldsUnread)) => refusal("HoldsUnread"),
         Err(other) => refusal(&format!("{other:?}")),
     }
 }
@@ -103,6 +112,14 @@ impl Conformance for SessionConformance {
                 use flotilla_state_machines::machines::agent_session::Identify;
                 let edge = Identify { harness: text(&o["harness"]).into(), thread_id: text(&o["thread"]).into() };
                 outcome(home.apply(NAME, edge, &world, at))
+            }
+            "Retire" => {
+                // Unread holds are absent from the world.
+                let holds = Ref::new("holds");
+                if tag(o) == "Read" {
+                    world.holds.put(&holds, set(payload(o)).iter().map(|hold| text(hold).to_owned()).collect());
+                }
+                outcome(home.apply(NAME, Retire { holds }, &world, at))
             }
             other => panic!("agent session event {other}"),
         }
