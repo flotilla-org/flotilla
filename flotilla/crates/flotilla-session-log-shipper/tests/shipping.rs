@@ -318,7 +318,8 @@ async fn chunks_go_on_size_timer_or_turn_end() {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     let source = Transcripts::default();
     source.write("projects/p/t.jsonl", b"");
-    let settings = Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) };
+    let settings =
+        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1), ..Settings::default() };
     let stream = Stream::open(Arc::clone(&store), key(), "launch", settings.chunk_bytes).await.unwrap();
     let shipping = spawn(stream, Arc::new(source.clone()), settings.clone());
 
@@ -362,7 +363,8 @@ async fn a_new_launch_waits_for_its_own_lines() {
     let source = Transcripts::default();
     let earlier = "e".repeat(40) + "\n";
     source.write("projects/p/t.jsonl", earlier.repeat(3).as_bytes());
-    let settings = Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) };
+    let settings =
+        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1), ..Settings::default() };
     Stream::open(Arc::clone(&store), key(), "first", settings.chunk_bytes).await.unwrap().flush(&source).await.unwrap();
 
     let stream = Stream::open(Arc::clone(&store), key(), "second", settings.chunk_bytes).await.unwrap();

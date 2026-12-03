@@ -338,6 +338,207 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
     stand_in.clean_up();
 }
 
+// A feeder crew's transcript is followed in its vessel through the vessel's agent and shipped to
+// the store as it grows, never read from this host's disk: a turn's end ships its finished lines
+// and holds a torn one back, and the feeder stopping ships the rest and closes the generation.
+#[tokio::test(start_paused = true)]
+async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
+    use crate::runtime::session_logs::Shippers;
+    use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+    use flotilla_session_log_shipper::{read, Settings, StreamKey};
+    use std::io::Write;
+
+    const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
+    let stand_in = stand_in(None, true).await;
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+        .await
+        .expect("provision");
+    // The crew's AgentSession, seated aboard the vessel and identified with the thread its feeder
+    // declared, as the seat and the feeder's launch record them.
+    let session = format!("feeder-{}-coder#1", stand_in.vessel);
+    let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let reads = stand_in.state.daemon.lifecycle_reads();
+    let vessels = reads.vessels().expect("vessel records");
+    sessions.ensure_crew(&session, vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
+    sessions.identify(&session, "codex", THREAD, now).expect("its thread");
+    let feeder = FeederRecord {
+        name: session.clone(),
+        home: "kiwi".into(),
+        environment: stand_in.env_id.as_str().into(),
+        vessel: stand_in.vessel.clone(),
+        cwd: "/workspace".into(),
+        agent_session: Some(session.clone()),
+        harness: "codex".into(),
+        model: None,
+        shape: "app-server".into(),
+        brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+    };
+    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "codex",
+    );
+    let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
+    fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
+    let append = |bytes: &[u8]| fs::OpenOptions::new().create(true).append(true).open(&rollout).unwrap().write_all(bytes).unwrap();
+    append(b"{\"type\":\"session_meta\"}\n{\"type\":\"tu");
+
+    // The flushes run on the clock: the agent finds appends on a timer of its own.
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let outage = Arc::new(Outage::default());
+    let stores: Vec<(String, Arc<dyn object_store::ObjectStore>)> =
+        vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
+    let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
+    let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
+    let key = StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
+    held(logs.follow(vec![feeder.clone()])).await;
+    logs.turn_ended(&session).await;
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
+
+    append(b"rn\",\"n\":1}\n");
+    logs.turn_ended(&session).await;
+    let file = fs::read(&rollout).unwrap();
+    assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, file);
+    // The operator reads each stream the host ships, joined to its session by address; the
+    // store that refused shows its error.
+    let sessions = table_rows(&stand_in.state.daemon, "agent_session").await;
+    let address =
+        sessions.iter().find(|row| row["resource.name"] == json!(session)).map(|row| row["address"].clone()).expect("its session's row");
+    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
+    let row = |store: &str| rows.iter().find(|row| row["store"] == store).unwrap_or_else(|| panic!("a {store} row: {rows:?}")).clone();
+    let shipping = row("memory");
+    assert_eq!(
+        (&shipping["address"], &shipping["harness"], &shipping["thread"], &shipping["generation"], &shipping["seq"]),
+        (&address, &json!("codex"), &json!(THREAD), &json!(0), &json!(1))
+    );
+    assert_eq!((&shipping["bytes"], &shipping["closed"]), (&json!(file.len()), &json!(false)));
+    assert!(shipping["flushed_at"].is_string() && shipping.get("error").is_none_or(serde_json::Value::is_null), "{shipping:?}");
+    let refused = row("outage");
+    assert_eq!(refused["address"], address);
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("refused")), "{refused:?}");
+    // The store answers again: the next turn's end opens the stream there and ships the rollout,
+    // with no feeder change between.
+    outage.over.store(true, Ordering::SeqCst);
+    logs.turn_ended(&session).await;
+    assert_eq!(read(&outage.store, &key).await.expect("a stream")[0].bytes, file);
+    let recovered = table_rows(&stand_in.state.daemon, "session_logs").await;
+    assert!(
+        recovered.iter().any(|row| row["store"] == "outage" && row.get("error").is_none_or(serde_json::Value::is_null)),
+        "{recovered:?}"
+    );
+
+    append(b"{\"type\":\"turn\",\"n\":2}\n");
+    held(logs.follow(Vec::new())).await;
+    settled("the stopped feeder's generation closed", || async {
+        read(store.as_ref(), &key).await.is_ok_and(|shipped| shipped.len() == 1 && shipped[0].closed)
+    })
+    .await;
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert_eq!((shipped[0].launch.as_str(), shipped[0].bytes.clone()), (session.as_str(), fs::read(&rollout).unwrap()));
+    let closed = table_rows(&stand_in.state.daemon, "session_logs").await;
+    assert!(closed.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{closed:?}");
+
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
+/// An in-memory store that refuses every request until it is told to answer, as a store
+/// coming back from an outage does.
+#[derive(Debug, Default)]
+struct Outage {
+    store: object_store::memory::InMemory,
+    over: AtomicBool,
+}
+
+impl std::fmt::Display for Outage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("outage")
+    }
+}
+
+impl Outage {
+    fn answering(&self) -> object_store::Result<&object_store::memory::InMemory> {
+        match self.over.load(Ordering::SeqCst) {
+            true => Ok(&self.store),
+            false => Err(object_store::Error::Generic { store: "outage", source: "connection refused".into() }),
+        }
+    }
+}
+
+#[async_trait]
+impl object_store::ObjectStore for Outage {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        options: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.answering()?.put_opts(location, payload, options).await
+    }
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.answering()?.put_multipart_opts(location, options).await
+    }
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.answering()?.get_opts(location, options).await
+    }
+    async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.delete(location).await
+    }
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        match self.answering() {
+            Ok(store) => store.list(prefix),
+            Err(error) => Box::pin(futures::stream::once(async { Err(error) })),
+        }
+    }
+    async fn list_with_delimiter(&self, prefix: Option<&object_store::path::Path>) -> object_store::Result<object_store::ListResult> {
+        self.answering()?.list_with_delimiter(prefix).await
+    }
+    async fn copy(&self, from: &object_store::path::Path, to: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.copy(from, to).await
+    }
+    async fn copy_if_not_exists(&self, from: &object_store::path::Path, to: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.copy_if_not_exists(from, to).await
+    }
+}
+
+/// The rows of `table`, read as an operator reads them over the daemon's main socket.
+async fn table_rows(daemon: &Arc<InProcessDaemon>, table: &str) -> Vec<flotilla_protocol::table::Row> {
+    let (mut client, server) = tokio::net::UnixStream::pair().expect("socket pair");
+    let serving = tokio::spawn(crate::server::serve_local_http(server, Arc::clone(daemon)));
+    // HTTP/1.0: the body ends with the connection, unchunked.
+    let request = format!("GET /tables/{table}/rows?limit=1000 HTTP/1.0\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n");
+    client.write_all(request.as_bytes()).await.expect("send request");
+    let mut response = Vec::new();
+    held(client.read_to_end(&mut response)).await.expect("read response");
+    serving.abort();
+    let split = response.windows(4).position(|window| window == b"\r\n\r\n").expect("response head") + 4;
+    assert!(response.starts_with(b"HTTP/1.0 200") || response.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&response));
+    let mut rows = Vec::new();
+    for line in response[split..].split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+        if let flotilla_protocol::table::Message::Rows { rows: page, .. } = serde_json::from_slice(line).expect("a table message") {
+            rows.extend(page);
+        }
+    }
+    rows
+}
+
 /// Drydock's sockets (its reqwest client, its host server and its agent) are not tracked
 /// streams, and its callers' own timers are not due while it works: the paused clock must not
 /// move while one of its calls is in flight.

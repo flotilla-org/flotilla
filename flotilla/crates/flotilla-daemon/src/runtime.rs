@@ -23,6 +23,7 @@ mod provider_path;
 mod remotes;
 mod role_consumer;
 mod seed;
+mod session_logs;
 pub(crate) mod ssh_host_vessels;
 mod state;
 mod tasks;
@@ -888,7 +889,9 @@ fn spawn_controller_loops(
     controllers.extend(checkout);
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
-    controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
+    let (turns, turned) = tokio::sync::mpsc::unbounded_channel();
+    controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state), turns));
+    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), turned));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);

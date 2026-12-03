@@ -1,6 +1,6 @@
 //! The harnesses whose connectors Flotilla knows, and an agent choice written against them.
 
-use flotilla_agent_connector::{ChosenSegments, Launcher, Segments, TUI_SHAPE};
+use flotilla_agent_connector::{ChosenSegments, Launcher, Segments, SessionLog, SessionLogs, TUI_SHAPE};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;
 use flotilla_connector_dummy::Dummy;
@@ -11,6 +11,18 @@ pub fn launcher(harness: &str) -> Option<&'static dyn Launcher> {
     static CODEX: Codex = Codex;
     static DUMMY: Dummy = Dummy;
     [&CLAUDE_CODE as &'static dyn Launcher, &CODEX, &DUMMY].into_iter().find(|launcher| launcher.harness() == harness)
+}
+
+/// The session log of `harness` at `version`, where its connector recorded that version's.
+pub fn session_log(harness: &str, version: &str) -> Option<&'static dyn SessionLog> {
+    static CLAUDE_CODE: ClaudeCode = ClaudeCode;
+    static CODEX: Codex = Codex;
+    let logs: &'static dyn SessionLogs = match harness {
+        _ if harness == CLAUDE_CODE.harness() => &CLAUDE_CODE,
+        _ if harness == CODEX.harness() => &CODEX,
+        _ => return None,
+    };
+    logs.session_log(version)
 }
 
 /// The segments a choice of `harness` carries; a harness with no connector takes a model only.

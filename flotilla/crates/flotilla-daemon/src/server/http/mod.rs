@@ -163,6 +163,7 @@ impl HttpRouter {
             service: table_api::store(self),
             subjects: self.subjects.clone(),
             derived: self.derived.clone(),
+            memory: self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default(),
             queries: queries.or_else(|| self.daemon.as_ref().map(|daemon| QueryFeed::new(Arc::clone(daemon), self.incarnation.clone()))),
             incarnation: self.incarnation.clone(),
             positions: Arc::clone(&self.positions),

@@ -1055,6 +1055,52 @@ async fn file_operations_publish_atomically_without_guest_processes(agent: Arc<d
     assert!(observer.processes().await.unwrap().is_empty(), "file operations must not run guest processes");
 }
 
+// The runner lists a directory and follows a file through the agent: the file from an offset, then
+// each append, until the path names another file; a directory that is not there lists as none.
+over_each_transport!(a_file_is_listed_and_followed_through_the_agent);
+async fn a_file_is_listed_and_followed_through_the_agent(agent: Arc<dyn TestAgent>) {
+    use flotilla_environment::environment::EntryKind;
+    use futures::StreamExt;
+    use std::io::Write;
+    let host = tempfile::tempdir().unwrap();
+    let guest = tempfile::tempdir().unwrap();
+    let runner = runner_for(&agent, host.path());
+    let log = guest.path().join("log");
+    let append = |bytes: &[u8]| std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap().write_all(bytes).unwrap();
+    append(b"first\nsecond\n");
+    std::fs::create_dir(guest.path().join("nested")).unwrap();
+
+    let mut listed = VesselAgent::list_dir(&runner, guest.path()).await.unwrap().expect("listed");
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    let named: Vec<_> = listed.iter().map(|entry| (entry.name.as_str(), entry.kind)).collect();
+    assert_eq!(named, [("log", EntryKind::File), ("nested", EntryKind::Directory)]);
+    assert_eq!(listed[0].size, 13);
+    assert!(listed[0].modified_ns > 0);
+    assert_eq!(VesselAgent::list_dir(&runner, &guest.path().join("absent")).await.unwrap(), None);
+
+    assert!(VesselAgent::follows_files(&runner));
+    let mut follow = VesselAgent::follow_file(&runner, &log, 6).await.unwrap();
+    let mut received = Vec::new();
+    receive(&mut follow, &mut received, 7).await;
+    assert_eq!(received, b"second\n");
+    append(b"third\n");
+    receive(&mut follow, &mut received, 13).await;
+    assert_eq!(received, b"second\nthird\n");
+    std::fs::write(guest.path().join("replacement"), b"other\n").unwrap();
+    std::fs::rename(guest.path().join("replacement"), &log).unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(5), follow.next()).await.expect("an end in time");
+    assert!(end.is_none(), "a clean end once the path names another file");
+}
+
+/// Takes from `follow` until `received` holds `want` bytes, each within a few seconds.
+async fn receive(follow: &mut flotilla_environment::environment::FileFollow, received: &mut Vec<u8>, want: usize) {
+    use futures::StreamExt;
+    while received.len() < want {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), follow.next()).await.expect("bytes in time");
+        received.extend(chunk.expect("still following").unwrap());
+    }
+}
+
 // An agent that restarts behind a surviving link comes back with no
 // configuration and no forwards. Its configuration tag changes, so the next
 // health check pushes the environment and every forward again.

@@ -24,7 +24,7 @@ use tokio::{
     sync::{Mutex, OnceCell},
 };
 
-use super::{EntryKind, EnvironmentTool, VesselAgent};
+use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent};
 use crate::composition::role;
 
 pub mod client;
@@ -579,6 +579,19 @@ impl VesselAgent for Arc<AgentRunner> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("read {}: {error}", path.display())),
         }
+    }
+    fn follows_files(&self) -> bool {
+        true
+    }
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+        match self.client().await?.list(path).await {
+            Ok(entries) => Ok(Some(entries)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("list {}: {error}", path.display())),
+        }
+    }
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+        self.client().await?.follow_file(path, start).await.map_err(|error| format!("follow {}: {error}", path.display()))
     }
     async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
         self.publish(path, bytes, Some(mode)).await

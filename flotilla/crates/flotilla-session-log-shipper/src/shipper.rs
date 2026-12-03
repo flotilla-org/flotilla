@@ -1,9 +1,12 @@
 //! The task that keeps one stream shipped while its session runs.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
@@ -15,17 +18,63 @@ use crate::{
 
 /// When chunks are written: once `chunk_bytes` are waiting, once `flush_interval` has passed
 /// with any waiting, or at a turn's end ([`Shipping::flush`]), whichever comes first. The
-/// transcript is looked at every `poll_interval`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// transcript is looked at every `poll_interval`. `now` dates each flush in [`Progress`].
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub chunk_bytes: usize,
     pub flush_interval: Duration,
     pub poll_interval: Duration,
+    pub now: fn() -> SystemTime,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { chunk_bytes: 256 * 1024, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) }
+        Self {
+            chunk_bytes: 256 * 1024,
+            flush_interval: Duration::from_secs(30),
+            poll_interval: Duration::from_secs(1),
+            now: SystemTime::now,
+        }
+    }
+}
+
+/// How a stream's shipping stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The store's newest generation of the stream and its last chunk's sequence, once it
+    /// holds one.
+    pub generation: Option<u64>,
+    pub seq: Option<u64>,
+    /// Where in the transcript the store's last chunk ends.
+    pub bytes: u64,
+    /// When a flush last completed.
+    pub flushed_at: Option<SystemTime>,
+    /// Why the last flush or close failed; none once one succeeds.
+    pub error: Option<String>,
+    /// This launch closed its generation.
+    pub closed: bool,
+}
+
+impl Progress {
+    fn of(stream: &Stream) -> Self {
+        let mut progress = Self::default();
+        progress.update(stream);
+        progress
+    }
+
+    fn update(&mut self, stream: &Stream) {
+        if let Some((generation, seq, end)) = stream.last_chunk() {
+            (self.generation, self.seq, self.bytes) = (Some(generation), Some(seq), end);
+        }
+    }
+
+    /// A flush or close ended, failing with `failed` or not.
+    fn record(&mut self, stream: &Stream, failed: Option<&ShipError>, now: SystemTime) {
+        self.update(stream);
+        match failed {
+            None => (self.flushed_at, self.error) = (Some(now), None),
+            Some(error) => self.error = Some(error.to_string()),
+        }
     }
 }
 
@@ -39,11 +88,13 @@ enum Command {
 pub struct Shipping {
     commands: mpsc::Sender<Command>,
     task: JoinHandle<()>,
+    progress: watch::Receiver<Progress>,
 }
 
 /// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped.
 pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings) -> Shipping {
     let (commands, mut received) = mpsc::channel(4);
+    let (progress, watched) = watch::channel(Progress::of(&stream));
     let task = tokio::spawn(async move {
         let mut flushed = Instant::now();
         let mut poll = tokio::time::interval(settings.poll_interval);
@@ -55,10 +106,16 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     Some(Command::Flush(reply)) => {
                         let result = stream.flush(source.as_ref()).await;
                         flushed = Instant::now();
+                        progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
                         let _ = reply.send(result);
                     }
                     Some(Command::Close(reply)) => {
-                        let _ = reply.send(stream.close(source.as_ref()).await);
+                        let result = stream.close(source.as_ref()).await;
+                        progress.send_modify(|progress| {
+                            progress.record(&stream, result.as_ref().err(), (settings.now)());
+                            progress.closed = result.is_ok();
+                        });
+                        let _ = reply.send(result);
                         return;
                     }
                 },
@@ -76,19 +133,26 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     };
                     if due {
                         // A failed flush moved nothing on; the next poll tries again.
-                        match stream.flush(source.as_ref()).await {
+                        let result = stream.flush(source.as_ref()).await;
+                        match &result {
                             Ok(_) => flushed = Instant::now(),
                             Err(error) => tracing::warn!(stream = %stream.key().prefix(), %error, "session log: flush failed"),
                         }
+                        progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
                     }
                 }
             }
         }
     });
-    Shipping { commands, task }
+    Shipping { commands, task, progress: watched }
 }
 
 impl Shipping {
+    /// How the stream's shipping stands, kept current until after it closes.
+    pub fn progress(&self) -> watch::Receiver<Progress> {
+        self.progress.clone()
+    }
+
     /// Ships every finished line now, as at a turn's end.
     pub async fn flush(&self) -> Result<u64, ShipError> {
         let (reply, answer) = oneshot::channel();
