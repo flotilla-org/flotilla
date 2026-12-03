@@ -9,7 +9,7 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{Artifact, TerminalSession};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
-use tracing::warn;
+use tracing::{warn, Instrument};
 
 use super::{caller::missing_crew_message, client_connection::QuerySubscriptions, remote_commands::RemoteCommandRouter};
 use crate::artifact::{ArtifactBody, ArtifactPutInput, ArtifactService};
@@ -358,9 +358,13 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     async fn dispatch_request_execute(&self, id: u64, request: Request) -> Message {
-        let Request::Execute { command, request_key } = request else {
+        let Request::Execute { command, request_key, trace_context } = request else {
             return Message::error_response(id, "Execute request selected the wrong handler");
         };
+        self.execute_traced(id, command, request_key).instrument(flotilla_tracing::receive(&trace_context)).await
+    }
+
+    async fn execute_traced(&self, id: u64, command: Command, request_key: Option<String>) -> Message {
         if command.action.is_query() {
             // Query commands: execute synchronously (local or remote)
             // and return the result directly as a QueryResult.

@@ -1,10 +1,12 @@
 //! A producer's intent as the engine's Message spec (#3108): the one mapping admission and the
 //! import share, so a sent message and an imported one are stored alike.
 
-use flotilla_messaging::{Intent, IntentExpectation};
+use flotilla_messaging::{Intent, IntentExpectation, IntentRequest};
 use flotilla_resources::MessageRelation;
-use flotilla_schema::Timestamp;
-use flotilla_state_machines::machines::message::{Expectation, MessageBody, MessageRef, MessageReference, MessageSpec, Relation};
+use flotilla_schema::{Frozen, Timestamp};
+use flotilla_state_machines::machines::message::{
+    Expectation, MessageBody, MessageRef, MessageReference, MessageSpec, Relation, RequestBody,
+};
 
 /// How long an inbox may stay unbound before a message to it may be dropped
 /// as undeliverable: a crew's holder can take this long to provision or
@@ -16,7 +18,10 @@ pub const UNBOUND_AFTER: chrono::Duration = chrono::Duration::hours(24);
 /// references admission located for them.
 pub fn engine_spec(intent: &Intent, in_reply_to: Option<MessageRef>, supersedes: Option<MessageRef>) -> Result<MessageSpec, String> {
     intent.validate()?;
-    let body = MessageBody::text(intent.body.clone()).map_err(|error| format!("body: {error}"))?;
+    let body = match &intent.request {
+        Some(request) => Frozen::new(MessageBody::Request(request_body(request))).map_err(|error| format!("request: {error}"))?,
+        None => MessageBody::text(intent.body.clone()).map_err(|error| format!("body: {error}"))?,
+    };
     let references = intent
         .references
         .iter()
@@ -37,10 +42,18 @@ pub fn engine_spec(intent: &Intent, in_reply_to: Option<MessageRef>, supersedes:
         supersedes,
         expectation,
         deadline: intent.deadline.as_ref().map(Timestamp::from_datetime),
-        unbound_after: UNBOUND_AFTER.num_microseconds().expect("bounded"),
+        // A service answers a request now or not at all: one whose inbox is unbound is dropped.
+        unbound_after: if intent.request.is_some() { 0 } else { UNBOUND_AFTER.num_microseconds().expect("bounded") },
         delivery_condition: intent.delivery_condition.clone(),
         ..MessageSpec::new(intent.sender.clone(), intent.inbox.clone(), relation(intent.relation), body)
     })
+}
+
+fn request_body(request: &IntentRequest) -> RequestBody {
+    match request {
+        IntentRequest::CheckoutInspection { remote } => RequestBody::CheckoutInspection { remote: *remote },
+        IntentRequest::ChangeRequestBranch { branch } => RequestBody::ChangeRequestBranch { branch: branch.clone() },
+    }
 }
 
 fn relation(relation: MessageRelation) -> Relation {

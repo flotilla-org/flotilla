@@ -2180,6 +2180,7 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-test-support",
+ "flotilla-tracing",
  "flotilla-transport",
  "libc",
  "serde_json",
@@ -2977,6 +2978,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -275,8 +275,8 @@ fn early(detail: &str, retryable: bool) -> FailedEarly {
     FailedEarly { cause: cause(detail), retryable }
 }
 
-// A try before its retry was due fails without counting: it needs a pending retry (a counted,
-// retryable failure with the attempts not spent), replaces that failure's cause and keeps its
+// A try before its retry was due fails without counting: with a pending retry (a counted,
+// retryable failure with the attempts not spent) it replaces that failure's cause and keeps its
 // time, so the retry stays when it was. A non-retryable early failure exhausts the attempts.
 #[test]
 fn an_early_failure_replaces_the_pending_one_without_counting() {
@@ -288,7 +288,6 @@ fn an_early_failure_replaces_the_pending_one_without_counting() {
         failures,
         last_failure: Some(Failure { at: at(1), cause: cause(detail), retryable }),
     };
-    assert_eq!(h.apply("r", early("boom", true), &world, at(1)).err(), Some(WriteError::Refused(LifecycleRefusal::MissingEvidence)));
     h.apply("r", Attempted { outcome: Outcome::Failed { cause: cause("boom"), retryable: true } }, &world, at(1)).expect("attempted");
     for n in 2..=101 {
         h.apply("r", early(if n % 2 == 0 { "other" } else { "boom" }, true), &world, at(n)).expect("failed early");
@@ -307,6 +306,21 @@ fn an_early_failure_replaces_the_pending_one_without_counting() {
     let mut h = home();
     h.apply("r", realise("a"), &observed("a"), at(1)).expect("realised");
     assert_eq!(h.apply("r", early("boom", true), &world, at(2)).err(), refused(LifecycleRefusal::WrongState));
+}
+
+// A try that says nothing of the resource, with no failure since the last success, records its
+// cause and counts none; a later counted failure counts from none.
+#[test]
+fn a_try_that_is_not_counted_records_its_cause_with_the_tally_none() {
+    let world = MemoryLifecycleWorld::default();
+    let mut h = home();
+    h.apply("r", early("unreached", true), &world, at(1)).expect("recorded");
+    let recorded =
+        LifecycleState::Requested { failures: 0, last_failure: Some(Failure { at: at(1), cause: cause("unreached"), retryable: true }) };
+    assert_eq!(h.get("r").expect("exists").state(), &recorded);
+    h.apply("r", early("still unreached", true), &world, at(2)).expect("recorded again");
+    h.apply("r", failed("boom"), &world, at(3)).expect("attempted");
+    assert!(matches!(h.get("r").expect("exists").state(), LifecycleState::Requested { failures: 1, .. }));
 }
 
 // Attempts are edges that leave only Requested.

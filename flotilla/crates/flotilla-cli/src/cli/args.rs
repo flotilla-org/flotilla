@@ -699,9 +699,6 @@ pub struct ResourceReconcileNowArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the operation to a peer host
-    #[arg(long)]
-    pub host: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -1179,14 +1176,18 @@ mod tests {
             }) if kind == "convoys" && name == "demo" && namespace == "ops"
         ));
 
-        let reconcile = Cli::try_parse_from(["flotilla", "resource", "reconcile-now", "ConvoyEnsure", "quartermaster", "--host", "feta"])
+        let reconcile = Cli::try_parse_from(["flotilla", "resource", "reconcile-now", "ConvoyEnsure", "quartermaster"])
             .expect("resource reconcile-now should parse");
         assert!(matches!(
             reconcile.command,
             Some(SubCommand::Resource {
-                command: ResourceSubCommand::ReconcileNow(ResourceReconcileNowArgs { kind, name, namespace, host: Some(host) })
-            }) if kind == "ConvoyEnsure" && name == "quartermaster" && namespace == "flotilla" && host == "feta"
+                command: ResourceSubCommand::ReconcileNow(ResourceReconcileNowArgs { kind, name, namespace })
+            }) if kind == "ConvoyEnsure" && name == "quartermaster" && namespace == "flotilla"
         ));
+        assert!(
+            Cli::try_parse_from(["flotilla", "resource", "reconcile-now", "ConvoyEnsure", "quartermaster", "--host", "feta"]).is_err(),
+            "the record's home decides where it runs"
+        );
 
         let sync = Cli::try_parse_from(["flotilla", "resource", "sync", "projects", "cleat", "--namespace", "ops"])
             .expect("manifest sync should parse");

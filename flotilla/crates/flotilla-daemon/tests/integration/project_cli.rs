@@ -3,7 +3,6 @@
 use flotilla_store::kind_ports::ApplyMeta;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
@@ -39,21 +38,6 @@ use flotilla_resources::{
     CheckoutSpec, Convoy, ConvoyEnsure, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec,
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
-use tracing::instrument::WithSubscriber;
-
-#[derive(Clone)]
-struct LogCaptureWriter(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogCaptureWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("log capture lock should be healthy").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 fn test_config(dir: PathBuf) -> Arc<ConfigStore> {
     std::fs::create_dir_all(&dir).expect("create config dir");
@@ -1034,7 +1018,7 @@ async fn ops_entries_materialization_scenario() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
+async fn a_replica_project_is_refused_a_refresh_naming_its_home() {
     let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
     daemon
@@ -1089,30 +1073,10 @@ async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
     authority.project("replicated", &BTreeMap::new(), &annotations, &spec).await;
     authority.replicate_to(&daemon.decided_store());
 
-    let log_output = Arc::new(Mutex::new(Vec::new()));
-    let writer = LogCaptureWriter(Arc::clone(&log_output));
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_target(false)
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(move || writer.clone())
-        .finish();
     let mut rx = daemon.subscribe();
-    let result = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "replicated".to_string() })
-        .with_subscriber(subscriber)
-        .await;
-
-    assert_eq!(
-        result,
-        CommandValue::ProjectRefreshed {
-            name: "replicated".to_string(),
-            members: 2,
-            converged: false,
-            changes: Vec::new(),
-            operational_entries: Vec::new(),
-        }
-    );
+    // Refreshing is its home's: here, where it is a replica, it is refused naming that home.
+    let result = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "replicated".to_string() }).await;
+    assert!(matches!(&result, CommandValue::Error { message } if message.contains("project-home")), "{result:?}");
     assert!(
         matches!(
             backend.keyed::<Project>().get_read("flotilla", "replicated").await,
@@ -1125,9 +1089,6 @@ async fn project_replica_does_not_materialize_operational_entries_on_refresh() {
         Err(flotilla_resources::ResourceError::NotFound { .. })
     ));
     assert!(backend.listed::<ConvoyEnsure>().local("flotilla").await.expect("list ensures").is_empty());
-    let logs = String::from_utf8(log_output.lock().expect("log capture lock should be healthy").clone()).expect("logs should be utf-8");
-    assert!(logs.contains("skipping project materialization away from its home"), "captured logs: {logs:?}");
-    assert!(logs.contains("replicated"), "skip log should identify the Project: {logs:?}");
 
     let register =
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })

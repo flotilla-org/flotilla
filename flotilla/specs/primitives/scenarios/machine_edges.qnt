@@ -9,9 +9,11 @@ module machine_edges {
   action attempt(outcome: L::AttemptOutcome): bool = all {
     tries.length() < maxTries, L::attempt(1, outcome), tries' = tries.append(outcome),
   }
-  // A try before its retry was due replaces the failure it followed.
+  // A try before its retry was due replaces the failure it followed; one with no failure to follow
+  // counts none and leaves the attempts as they were.
   action failEarly(early: { retryable: bool, cause: str }): bool = all {
-    L::failEarly(1, early), tries' = tries.replaceAt(tries.length() - 1, L::AttemptFailed(early)),
+    L::failEarly(1, early),
+    tries' = if (L::failedLast(tries)) tries.replaceAt(tries.length() - 1, L::AttemptFailed(early)) else tries,
   }
   action step = {
     nondet seen = Set(false, true).oneOf()

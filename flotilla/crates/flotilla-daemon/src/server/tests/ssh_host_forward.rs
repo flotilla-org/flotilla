@@ -172,6 +172,7 @@ async fn promise(session: &MessageSession, id: u64, promise_id: &str) {
                         operation: flotilla_protocol::commands::CrewPromiseOperation::Promise { id: promise_id.into(), kind: "pr".into() },
                     })
                     .build(),
+                trace_context: Default::default(),
             },
         )
         .await,

@@ -19,6 +19,7 @@ fn heartbeat(at: DateTime<Utc>, below_floor: bool) -> HostStatusPatch {
         ready: true,
         daemon_generation: Some("generation".to_string()),
         protocol_fingerprint: None,
+        tender_instance: None,
         below_free_space_floor: Some(below_floor),
         agent_adapter_baseline: None,
         // Restamped on every heartbeat, as the daemon's gathered conditions are.

@@ -268,6 +268,7 @@ mod tests {
                 rows,
                 ..Default::default()
             })),
+            ran_at: None,
         };
         // Queries return directly, without a later completion event. Apply the
         // same scope to that actual dispatcher path before writing the response.

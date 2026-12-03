@@ -33,6 +33,20 @@ pub struct Intent {
     /// and the message names only the role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
+    /// A typed request for the service at `inbox`, in place of prose: its body is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<IntentRequest>,
+}
+
+/// A typed request a service answers, named by the codes its stored request body takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IntentRequest {
+    /// Inspect the checkout the subject names, reading its branch's remote ref when `remote`.
+    #[serde(rename = "ci")]
+    CheckoutInspection { remote: bool },
+    /// Look for a change request from `branch` of the repository the subject names.
+    #[serde(rename = "cb")]
+    ChangeRequestBranch { branch: String },
 }
 
 impl Intent {
@@ -49,6 +63,7 @@ impl Intent {
             deadline: None,
             delivery_condition: None,
             principal: None,
+            request: None,
         }
     }
 
@@ -61,6 +76,9 @@ impl Intent {
     pub fn validate(&self) -> Result<(), String> {
         if self.references.iter().filter(|reference| reference.subject).count() > 1 {
             return Err("a message has at most one subject".into());
+        }
+        if self.request.is_some() && !self.body.is_empty() {
+            return Err("a request message carries its request, not a body".into());
         }
         Ok(())
     }

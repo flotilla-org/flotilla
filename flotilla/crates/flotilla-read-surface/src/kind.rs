@@ -383,7 +383,7 @@ impl<R: Resource> KindReads<R> {
         if R::REPLICATION_CLASS == ReplicationClass::Definitions {
             let meta = match self.get_read(namespace, &meta.name).await {
                 Ok(existing) if matches!(existing.provenance, ResourceProvenance::Local) => meta.for_update(&existing.object.metadata),
-                Ok(_) => return Err(self.not_held_here(namespace, &meta.name, "write").await?),
+                Ok(_) => return Err(self.not_held_here(namespace, &meta.name).await?),
                 Err(ResourceError::NotFound { .. }) => meta.for_create(),
                 Err(error) => return Err(error),
             };
@@ -392,7 +392,7 @@ impl<R: Resource> KindReads<R> {
         match self.own(namespace, &meta.name).await? {
             Some(existing) => {
                 let meta = meta.for_update(&existing.metadata);
-                if !self.records.writes() {
+                if !self.records.ownership().commands_write() {
                     return self.write(namespace, &meta, None, &spec).await;
                 }
                 let version = existing
@@ -404,7 +404,7 @@ impl<R: Resource> KindReads<R> {
                 R::validate_spec(&meta, &spec)?;
                 self.write(namespace, &meta, Some(version), &spec).await
             }
-            None => match self.not_held_here(namespace, &meta.name, "write").await? {
+            None => match self.not_held_here(namespace, &meta.name).await? {
                 ResourceError::NotFound { .. } => {
                     let meta = meta.for_create();
                     R::validate_spec(&meta, &spec)?;
@@ -477,9 +477,9 @@ impl<R: Resource> KindReads<R> {
     ) -> Result<ResourceObject<R>, ResourceError> {
         self.refuse_write_elsewhere(namespace)?;
         let Some(current) = self.own(namespace, &meta.name).await? else {
-            return Err(self.not_held_here(namespace, &meta.name, "write").await?);
+            return Err(self.not_held_here(namespace, &meta.name).await?);
         };
-        if !self.records.writes() {
+        if !self.records.ownership().commands_write() {
             return self.write(namespace, meta, None, &spec).await;
         }
         let version = resource_version.parse::<u64>().map_err(|_| ResourceError::conflict(&meta.name, "stale resourceVersion"))?;
@@ -531,16 +531,16 @@ impl<R: Resource> KindReads<R> {
         Ok(record.into_object(namespace))
     }
 
-    /// Why `verb` on `name` fails when this home holds no copy: other homes' copies, named, since
-    /// only a record's home writes it; otherwise not found.
-    async fn not_held_here(&self, namespace: &str, name: &str, verb: &str) -> Result<ResourceError, ResourceError> {
+    /// Why a write of `name` fails when this home holds no copy: the kind's refusal, naming the
+    /// homes that hold copies; otherwise not found.
+    async fn not_held_here(&self, namespace: &str, name: &str) -> Result<ResourceError, ResourceError> {
         self.refuse_write_elsewhere(namespace)?;
         let copies = counted::<R, _>(ReadShape::Keyed, self.records.copies(name).await)?;
         if copies.is_empty() {
             return Ok(ResourceError::not_found(name));
         }
-        let homes = copies.iter().map(|copy| format!("`{}`", copy.home)).collect::<Vec<_>>().join(", ");
-        Ok(ResourceError::conflict(name, format!("{} {name} is homed at {homes}; {verb} it there", R::API_PATHS.kind)))
+        let homes = copies.iter().map(|copy| copy.home.as_str()).collect::<Vec<_>>();
+        Ok(ResourceError::conflict(name, self.records.ownership().refusal(name, &homes)))
     }
 
     /// Replaces this home's record `name`'s status with `status`, from the version it now holds,
@@ -548,10 +548,10 @@ impl<R: Resource> KindReads<R> {
     pub async fn replace_status(&self, namespace: &str, name: &str, status: &R::Status) -> Result<ResourceObject<R>, ResourceError> {
         self.refuse_write_elsewhere(namespace)?;
         for _ in 0..3 {
-            let Some(current) = self.own(namespace, name).await? else { return Err(self.not_held_here(namespace, name, "write").await?) };
+            let Some(current) = self.own(namespace, name).await? else { return Err(self.not_held_here(namespace, name).await?) };
             let version = match current.metadata.resource_version.parse::<u64>() {
                 Ok(version) => version,
-                Err(_) if !self.records.writes() => 0,
+                Err(_) if !self.records.ownership().commands_write() => 0,
                 Err(_) => return Err(ResourceError::conflict(name, "stale resourceVersion")),
             };
             match self.records.set_status(name, version, status).await {
@@ -575,7 +575,7 @@ impl<R: Resource> KindReads<R> {
         let version = match resource_version.parse::<u64>() {
             Ok(version) => version,
             // A port that refuses every status write refuses it for that reason, whatever version.
-            Err(_) if !self.records.writes() => 0,
+            Err(_) if !self.records.ownership().commands_write() => 0,
             Err(_) => return Err(ResourceError::conflict(name, "stale resourceVersion")),
         };
         match self.records.set_status(name, version, status).await {
@@ -583,8 +583,8 @@ impl<R: Resource> KindReads<R> {
             Err(WriteError::Stale) => Err(ResourceError::conflict(name, "stale resourceVersion")),
             Err(WriteError::Failed(reason)) => {
                 // A record this home does not hold is not found, or named as another home's.
-                if self.records.writes() && self.own(namespace, name).await?.is_none() {
-                    return Err(self.not_held_here(namespace, name, "write").await?);
+                if self.records.ownership().commands_write() && self.own(namespace, name).await?.is_none() {
+                    return Err(self.not_held_here(namespace, name).await?);
                 }
                 Err(ResourceError::other(reason))
             }
@@ -622,7 +622,7 @@ impl<R: Resource> KindReads<R> {
                 // The port answers a delete of a name it does not hold too, refusing it when the
                 // kind takes no writes.
                 self.records.delete(name).await.map_err(ResourceError::invalid)?;
-                return Err(self.not_held_here(namespace, name, "delete").await?);
+                return Err(self.not_held_here(namespace, name).await?);
             }
         };
         self.records.delete(name).await.map_err(ResourceError::other)?;

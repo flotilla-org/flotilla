@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use flotilla_resources::{
     account_access::AccountRecords,
-    engine_records::{ChangeRequestBranches, LateSourceObservers, ObservationFailures},
+    engine_records::{ChangeRequestBranches, ObservationFailures},
     manifest_roots::ManifestRoots,
+    ownership::LateOwners,
     standing_roles::StandingRoles,
     Clock,
 };
@@ -29,8 +30,8 @@ pub struct DecidedPorts {
     pub observation_failures: Arc<dyn ObservationFailures>,
     /// The change requests the forge observers found on their repositories' own branches.
     pub change_request_branches: Arc<dyn ChangeRequestBranches>,
-    /// Which sources this home observes, which the observation records consult before a write.
-    pub source_observers: Arc<LateSourceObservers>,
+    /// The owners of records, which the observation records consult before a write.
+    pub owners: Arc<LateOwners>,
     pub accounts: Arc<dyn AccountRecords>,
     /// The Forge and Repository ports, keyed and indexed reads with no listing.
     pub forges: Arc<dyn flotilla_resources::forge_records::ForgeRecords>,
@@ -57,8 +58,8 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
     let accounts = Arc::new(EngineAccounts::open(Arc::clone(service), clock())?);
     let manifest_roots = Arc::new(EngineManifestRoots::open(Arc::clone(service), clock())?);
     // ChangeRequest and Issue: written by their source's observer, read at every home.
-    let source_observers = Arc::new(LateSourceObservers::default());
-    let observations = Arc::new(EngineObservations::open(Arc::clone(service), clock())?.observed_by(source_observers.clone()));
+    let owners = Arc::new(LateOwners::default());
+    let observations = Arc::new(EngineObservations::open(Arc::clone(service), clock())?.owned_by(owners.clone()));
     // Host, which every placement reads and this home's observers write only on change.
     let hosts = Arc::new(EngineHosts::open(Arc::clone(service), own_host.to_owned(), clock())?);
     let definitions = Arc::new(EngineDefinitions::open(Arc::clone(service), clock())?);
@@ -84,7 +85,7 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
         observation_failures: observations.clone(),
         change_request_branches: observations.clone(),
         observations,
-        source_observers,
+        owners,
         accounts,
         credentials: definitions.clone(),
         forges: definitions,

@@ -339,12 +339,15 @@ fn lifecycle_value<K: LifecycleKind>(home: &Home<Lifecycle<K>>, resource: &Resou
                 Outcome::Failed { cause, retryable } => Some((cause, *retryable)),
                 Outcome::Succeeded => None,
             });
-            assert_eq!(
-                last_failure.as_ref().map(|f| (&f.cause, f.retryable)),
-                last,
-                "{}: the tally keeps the last failure",
-                resource.name()
-            );
+            // With none since the last success, a try that is not counted may have recorded its cause.
+            if *failures > 0 {
+                assert_eq!(
+                    last_failure.as_ref().map(|f| (&f.cause, f.retryable)),
+                    last,
+                    "{}: the tally keeps the last failure",
+                    resource.name()
+                );
+            }
             variant("Requested", Value::Array(attempts.iter().map(lifecycle_outcome_value).collect()))
         }
         LifecycleState::Realised { identity } => variant("Realised", json!(identity)),

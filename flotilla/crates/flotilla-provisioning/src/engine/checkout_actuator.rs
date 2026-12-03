@@ -104,18 +104,27 @@ pub trait CheckoutProvider: Send + Sync + 'static {
 
 /// Whether a new branch may be made: one that is already a forge change request's head is
 /// refused. `Ok(Some)` names the conflict, which gives the launch up; `Err` is a lookup that
-/// failed, tried again.
+/// failed, tried again. `asking` names the question, so asking it again is the lookup already
+/// asked.
 #[async_trait]
 pub trait BranchValidation: Send + Sync + 'static {
-    async fn validate_new_branch(&self, repository: &str, branch: &str, continuing: bool) -> Result<Option<String>, BranchLookupError>;
+    async fn validate_new_branch(
+        &self,
+        repository: &str,
+        branch: &str,
+        continuing: bool,
+        asking: &str,
+    ) -> Result<Option<String>, BranchLookupError>;
 }
 
 /// Why a branch was not validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BranchLookupError {
-    /// The lookup never reached the forge's observer, or was dropped before it answered: nothing
-    /// is learned of the branch.
-    Undelivered(String),
+    /// The lookup never reached `home`, whose forge observer looks the branch up in forge
+    /// repository `repository` (`<forge> <repository>`): nothing is learned of the branch until
+    /// `home` is heard again.
+    /// `host` names `home` to a person.
+    Unreached { home: String, host: String, repository: String, reason: String },
     /// The lookup failed.
     Failed(String),
 }
@@ -123,7 +132,7 @@ pub enum BranchLookupError {
 impl std::fmt::Display for BranchLookupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Undelivered(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Unreached { reason, .. } | Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -133,7 +142,7 @@ pub struct NoBranchValidation;
 
 #[async_trait]
 impl BranchValidation for NoBranchValidation {
-    async fn validate_new_branch(&self, _: &str, _: &str, _: bool) -> Result<Option<String>, BranchLookupError> {
+    async fn validate_new_branch(&self, _: &str, _: &str, _: bool, _: &str) -> Result<Option<String>, BranchLookupError> {
         Ok(None)
     }
 }
@@ -648,18 +657,37 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         if sharing || self.provider.path_exists(&request.environment.name, &request.path).await.ok().flatten() == Some(true) {
             return Ok(());
         }
-        match self.validation.validate_new_branch(&request.repository, &request.branch, continuing).await {
+        // A try after a counted failure asks afresh; one after an unreached owner asks the same.
+        let failures = self.failures(name)?;
+        let asking = format!("{name}\0{failures}");
+        match self.validation.validate_new_branch(&request.repository, &request.branch, continuing, &asking).await {
             Ok(None) => Ok(()),
             Ok(Some(conflict)) => Err(refused(conflict)),
-            Err(BranchLookupError::Undelivered(error)) => {
-                Err(ProviderFailure::uncounted(transient_cause(format!("validate checkout branch {}: {error}", request.branch))))
-            }
+            Err(BranchLookupError::Unreached { home, host, repository, reason }) => Err(ProviderFailure::unreached(
+                transient_cause(format!(
+                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host} is heard",
+                    request.branch
+                )),
+                home,
+            )),
             // Tried again on the kind's backoff, until its failure limit.
             Err(BranchLookupError::Failed(error)) => Err(ProviderFailure {
                 retry_at: Some(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())),
                 ..transient(format!("validate checkout branch {}: {error}", request.branch))
             }),
         }
+    }
+
+    /// The counted failures of launch `name`, homed here, so far.
+    fn failures(&self, name: &str) -> Result<u32, ProviderFailure> {
+        let (home, owned) = (self.home.clone(), name.to_owned());
+        self.reads
+            .read(move |read| Ok(super::reads::keyed::<CheckoutKind>(read, &owned, &home)?.map(|view| view.state)))
+            .map_err(|error| transient(format!("read checkout {name}: {error}")))
+            .map(|state| match state {
+                Some(LifecycleState::Requested { failures, .. }) => failures,
+                _ => 0,
+            })
     }
 
     /// Restores a present worktree's registration protection, as the old reconciler did on every

@@ -10,7 +10,7 @@
 //! record's last write stands in for it.
 //!
 //! A source's observer is the single writer of its records: once the observers are installed
-//! ([`EngineObservations::observed_by`]), a write of a record whose source this home does
+//! ([`EngineObservations::owned_by`]), a write of a record whose source this home does
 //! not observe is refused, so no other home's copy, however fresh its write, stands beside the
 //! observer's facts. A home may still delete a copy of its own. A change request is written only
 //! under its subject's record name, the name readers get it by.
@@ -28,9 +28,10 @@ use flotilla_engine_store::{
 use flotilla_resources::{
     address::record_name,
     engine_records::{
-        BranchChangeRequest, ChangeRequestBranches, CommitMark, KindRecords, LogPosition, ObservationFailures, Record, Since,
-        SourceObservers, Ticks, WriteError,
+        BranchChangeRequest, ChangeRequestBranches, CommitMark, KindRecords, LogPosition, ObservationFailures, Record, Since, Ticks,
+        WriteError,
     },
+    ownership::{Owners, Ownership, Subject},
     ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Resource,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
@@ -335,7 +336,7 @@ pub struct EngineObservations {
     changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
     /// Which sources this home observes; a port with none, standing alone, observes all.
-    observers: Option<Arc<dyn SourceObservers>>,
+    owners: Option<Arc<dyn Owners>>,
     /// When the observer last read each of this home's records, by kind and name: a read that
     /// changes nothing writes nothing, so this is the observer's own fact and is never stored.
     observed: Mutex<BTreeMap<(&'static str, String), Timestamp>>,
@@ -362,7 +363,7 @@ impl EngineObservations {
             log,
             resident: Mutex::new(resident),
             clock,
-            observers: None,
+            owners: None,
             observed: Mutex::default(),
         };
         let homes = opened.service.homes();
@@ -384,20 +385,21 @@ impl EngineObservations {
         Ok(opened)
     }
 
-    /// These records judged by `observers`: a write of a record whose source this home does not
-    /// observe is refused.
-    pub fn observed_by(self, observers: Arc<dyn SourceObservers>) -> Self {
-        Self { observers: Some(observers), ..self }
+    /// These records with their owners resolved by `owners`: a write of a record whose source
+    /// another home observes is refused.
+    pub fn owned_by(self, owners: Arc<dyn Owners>) -> Self {
+        Self { owners: Some(owners), ..self }
     }
 
-    /// Refuses a write of `kind`'s record `name`, of source `(service, scope)`, unless this home
+    /// Refuses a write of `kind`'s record `name`, of source `(service, scope)`, when another home
     /// observes the source.
-    async fn observer_write(&self, kind: &str, name: &str, (service, scope): (&str, &str)) -> Result<(), String> {
-        let Some(observers) = &self.observers else { return Ok(()) };
-        if observers.observes(service, scope).await? {
-            return Ok(());
+    async fn observer_write(&self, kind: &'static str, name: &str, (service, scope): (&str, &str)) -> Result<(), String> {
+        let Some(owners) = &self.owners else { return Ok(()) };
+        let ownership = Ownership::observed(kind);
+        match owners.owner(&ownership, Subject::Source { service, scope }).await? {
+            Some(owner) if owner != self.home => Err(ownership.refusal(name, &[&owner])),
+            _ => Ok(()),
         }
-        Err(format!("{kind} {name} is written only by the observer of {service} {scope}, and {} does not observe it", self.home))
     }
 
     /// The source of this home's record `name` of `K`, if it holds one.
@@ -411,7 +413,7 @@ impl EngineObservations {
 
     /// Refuses a write of this home's record `name` of `K` unless this home observes its source;
     /// a record this home does not hold is left to the write to report.
-    async fn observer_rewrite<K: Observed>(&self, kind: &str, name: &str) -> Result<(), String> {
+    async fn observer_rewrite<K: Observed>(&self, kind: &'static str, name: &str) -> Result<(), String> {
         match self.held_source::<K>(name)? {
             Some((service, scope)) => self.observer_write(kind, name, (&service, &scope)).await,
             None => Ok(()),
@@ -636,6 +638,10 @@ impl flotilla_store::ServesKinds for EngineObservations {
 impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     fn codes(&self) -> Vec<KindCode> {
         vec![R::Record::CODE]
+    }
+
+    fn ownership(&self) -> Ownership {
+        Ownership::observed(R::Record::NAME)
     }
 
     /// From the shared follower of the log.

@@ -111,6 +111,7 @@ impl FakeDaemon {
                         repo_identity: RepoIdentity { authority: String::new(), path: String::new() },
                         repo: None,
                         result: self.command(command.action),
+                        ran_at: None,
                     };
                     vec![Message::ok_response(id, Response::Execute { command_id: id }), Message::Event { event: Box::new(finished) }]
                 }

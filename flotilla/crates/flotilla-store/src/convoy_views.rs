@@ -36,6 +36,16 @@ use flotilla_resources::{
 
 use crate::held_listing::ticks;
 
+use flotilla_resources::ownership::{OwnerRule, Ownership};
+
+/// A convoy is written only by the engine at its home, never by the resource commands.
+const OWNERSHIP: Ownership = Ownership::written_by(
+    "Convoy",
+    OwnerRule::Home,
+    "the engine",
+    "it admits a convoy, derives its status and ends it; act on one with `flotilla convoy`",
+);
+
 /// Read views of the convoys in one namespace, composed on each read.
 #[derive(Clone)]
 pub struct ConvoyViews {
@@ -481,8 +491,8 @@ impl KindRecords<Convoy> for ConvoyViews {
         Some(self.reads.convoys().map_or(0, |convoys| convoys.memory().changed()))
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -568,15 +578,15 @@ impl KindRecords<Convoy> for ConvoyViews {
         _annotations: &BTreeMap<String, String>,
         _spec: &ConvoySpec,
     ) -> Result<Record<Convoy>, WriteError> {
-        Err(format!("convoy {name} is admitted on the engine, not written").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(&self, name: &str, _version: u64, _status: &ConvoyStatus) -> Result<Record<Convoy>, WriteError> {
-        Err(format!("convoy {name}'s status is derived from the engine's records; it is not written").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(format!("convoy {name} ends on the engine; it is not deleted"))
+        Err(OWNERSHIP.refusal(name, &[]))
     }
 
     /// A tick at each change of a launch's record at any home, of what this home observes of one,

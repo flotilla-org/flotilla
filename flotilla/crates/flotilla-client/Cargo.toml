@@ -11,6 +11,7 @@ flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-transport = { path = "../flotilla-transport" }
+flotilla-tracing = { path = "../flotilla-tracing" }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 serde_json = { workspace = true }

@@ -33,6 +33,8 @@ use flotilla_state_machines::{Home, Resource, WriteError};
 
 use chrono::{DateTime, Utc};
 
+use flotilla_resources::ownership::{OwnerRule, Ownership};
+
 use super::reads::created_at;
 use super::resume::followed_since;
 use super::watch::CommitsSeen;
@@ -653,6 +655,10 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         Some(locked(&self.unlogged).count())
     }
 
+    fn ownership(&self) -> Ownership {
+        ROOT_OWNERSHIP
+    }
+
     fn home(&self) -> String {
         self.home.clone()
     }
@@ -714,7 +720,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         _annotations: &BTreeMap<String, String>,
         _spec: &flotilla_resources::ManifestRootSpec,
     ) -> Result<RootRecord, flotilla_resources::engine_records::WriteError> {
-        Err(root_refusal(name).into())
+        Err(ROOT_OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(
@@ -723,11 +729,11 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         _version: u64,
         _status: &flotilla_resources::ManifestRootStatus,
     ) -> Result<RootRecord, flotilla_resources::engine_records::WriteError> {
-        Err(root_refusal(name).into())
+        Err(ROOT_OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(root_refusal(name))
+        Err(ROOT_OWNERSHIP.refusal(name, &[]))
     }
 
     async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
@@ -752,8 +758,10 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 }
 
-fn root_refusal(name: &str) -> String {
-    format!(
-        "{ROOT_KIND} {name} is written only by its home's manifest reconciler, from its declared source; resolve its documents with `flotilla manifest`"
-    )
-}
+/// A root is written only by its home's manifest reconciler, from its declared source.
+const ROOT_OWNERSHIP: Ownership = Ownership::written_by(
+    ROOT_KIND,
+    OwnerRule::Home,
+    "its home's manifest reconciler, from its declared source",
+    "resolve its documents with `flotilla manifest`",
+);

@@ -9,7 +9,7 @@ pub use engine_messages::{
     AdmittedMessage, DeliveryHold, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf,
 };
 mod intent;
-pub use intent::{Admitted, Intent, IntentExpectation, IntentReference};
+pub use intent::{Admitted, Intent, IntentExpectation, IntentReference, IntentRequest};
 mod framing;
 pub use framing::{frame_message, frame_turn, subject_text, Expects, TurnHeader};
 mod message_inbox;

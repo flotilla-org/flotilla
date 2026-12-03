@@ -14,6 +14,7 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
+    ownership::{OwnerRule, Ownership},
     Message as OldMessage, MessageSpec, MessageStatus, ReadResourceObject, ResourceProvenance,
 };
 use flotilla_schema::Kind as _;
@@ -21,6 +22,15 @@ use flotilla_state_machines::{machines::message::Message, Resource};
 use futures::stream::BoxStream;
 
 use super::{view::record_name, MessagePrimitives};
+
+/// A message is written only by its inbox at its home: admitted from its sender's intent, moved by
+/// delivery and receipts, and kept until retention removes it.
+const OWNERSHIP: Ownership = Ownership::written_by(
+    "Message",
+    OwnerRule::Home,
+    "its inbox",
+    "it admits one from its sender's intent, so apply a Message document whose spec is that intent; acknowledge one with `flotilla message acknowledge`",
+);
 
 /// The engine's messages served under the daemon's provisioning namespace, the one the old
 /// shapes' role addresses are read in.
@@ -85,8 +95,8 @@ impl KindRecords<OldMessage> for MessageRecords {
         Some(flotilla_resources::engine_records::CommitMark::new(set, setter))
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -150,7 +160,7 @@ impl KindRecords<OldMessage> for MessageRecords {
         _annotations: &BTreeMap<String, String>,
         _spec: &MessageSpec,
     ) -> Result<Record<OldMessage>, WriteError> {
-        Err(format!("Message {name} is admitted from its sender's intent, not written in the old shape; apply a Message document whose spec is that intent").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(
@@ -159,12 +169,11 @@ impl KindRecords<OldMessage> for MessageRecords {
         _version: u64,
         _status: &MessageStatus,
     ) -> Result<Record<OldMessage>, flotilla_resources::engine_records::WriteError> {
-        Err(format!("Message {name}'s state moves only through delivery and receipts; acknowledge it with `flotilla message acknowledge`")
-            .into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(format!("Message {name} is kept by its inbox until retention removes it; acknowledge it with `flotilla message acknowledge`"))
+        Err(OWNERSHIP.refusal(name, &[]))
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {

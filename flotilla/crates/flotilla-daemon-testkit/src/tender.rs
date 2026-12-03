@@ -5,7 +5,9 @@ use std::{path::PathBuf, thread::JoinHandle};
 
 use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use tender::daemon::{Daemon, Paths};
-use tender_types::api::{PublicationEntry, PublicationList, PUBLICATIONS};
+use tender_types::api::{
+    BindingEntry, Instance, PeerRoute, PublicationEntry, PublicationList, TrustedInstance, BINDINGS, IDENTITY, PUBLICATIONS, TRUSTED,
+};
 use tokio::sync::oneshot;
 
 pub struct TestTender {
@@ -36,13 +38,57 @@ impl TestTender {
 
     /// Its live publications, as its control API lists them.
     pub async fn publications(&self) -> Vec<PublicationEntry> {
+        let listing: PublicationList = self.control(reqwest::Method::GET, PUBLICATIONS, None).await;
+        listing.publications
+    }
+
+    /// The instance, as its control API names it.
+    pub async fn identity(&self) -> Instance {
+        self.control(reqwest::Method::GET, IDENTITY, None).await
+    }
+
+    /// Trusts `other`, reached at its peer socket on this machine.
+    pub async fn trust(&self, other: &Instance) {
+        let member = TrustedInstance {
+            key: other.key.clone(),
+            name: other.fingerprint.0.clone(),
+            route: Some(PeerRoute { ssh: None, socket: other.peer_socket.clone() }),
+        };
+        let _: serde_json::Value = self.control(reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
+    }
+
+    /// Waits until this instance holds an available Binding of `other`'s front door: Tender
+    /// follows a new member, and binds its publications, in its own time.
+    pub async fn bound_to_front_door_of(&self, other: &Instance) {
+        let scope = tender_types::Scope::instance(&other.fingerprint);
+        for _ in 0..600 {
+            let bindings: Vec<BindingEntry> = self.control(reqwest::Method::GET, BINDINGS, None).await;
+            if bindings.iter().any(|binding| {
+                binding.publication.scope == scope
+                    && binding.publication.name == flotilla_protocol::result_set::FRONT_DOOR_PUBLICATION_NAME
+                    && matches!(binding.state, tender_types::BindingState::Available { .. })
+            }) {
+                return;
+            }
+            // Tender's work is real time: the runtime counts the wait as its own.
+            let _ = tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(50))).await;
+        }
+        panic!("no available Binding of {}'s front door", other.fingerprint.0);
+    }
+
+    async fn control<T: serde::de::DeserializeOwned>(&self, method: reqwest::Method, path: &str, body: Option<Vec<u8>>) -> T {
         let http = ReqwestHttpClient::local(&tender_types::paths::control_socket(&self.runtime)).expect("control client");
-        let request = reqwest::Request::new(reqwest::Method::GET, format!("http://tender{PUBLICATIONS}").parse().expect("url"));
+        let mut request = reqwest::Request::new(method, format!("http://tender{path}").parse().expect("url"));
+        request.headers_mut().insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Some(body) = body {
+            request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+            *request.body_mut() = Some(body.into());
+        }
         // Tender is another process's work: the runtime waits on it as its own.
         let _busy = rigging_process::busy::busy();
         let response = HttpClient::execute(&http, request, &ChannelLabel::Default).await.expect("Tender answers");
-        let listing: PublicationList = serde_json::from_slice(response.body()).expect("a control API answer");
-        listing.publications
+        serde_json::from_slice(response.body())
+            .unwrap_or_else(|error| panic!("{path}: {error}: {}", String::from_utf8_lossy(response.body())))
     }
 }
 
