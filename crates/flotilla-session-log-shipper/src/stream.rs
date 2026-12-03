@@ -187,6 +187,7 @@ impl Stream {
         };
         match self.put(generation, seq, &header, &body).await? {
             Put::Done => {
+                source.release(file, offset).await;
                 let bytes = body.len() as u64;
                 self.tail = Some(Tail { generation, next_seq: seq + 1, header, last: Some((offset, body)) });
                 Ok(Step::Wrote(bytes))

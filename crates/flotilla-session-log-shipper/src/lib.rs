@@ -18,16 +18,18 @@
 //!   restart it carries on without a duplicate or a gap. A racing writer's chunk is kept when
 //!   its bytes are the file's.
 //!
-//! The bytes come through a [`ByteSource`], so where the file lives (a mounted home, a vessel
-//! agent) is the source's business, not the shipper's.
+//! The bytes come through a [`ByteSource`], so where the file lives is the source's business, not
+//! the shipper's. [`Follow`] reads a home in a vessel through the vessel's agent.
 
 mod chunk;
+mod follow;
 mod read;
 mod shipper;
 mod source;
 mod stream;
 
 pub use flotilla_agent_connector::StreamKey;
+pub use follow::{Follow, Followed, Listed, ListedKind, VesselFiles};
 pub use read::{read, Generation, ReadError};
 pub use shipper::{spawn, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};

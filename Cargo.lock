@@ -3963,6 +3963,7 @@ dependencies = [
  "flotilla-build-features-logging",
  "flotilla-build-features-os",
  "flotilla-build-features-types",
+ "flotilla-connector-codex",
  "futures",
  "hegeltest",
  "object_store",
