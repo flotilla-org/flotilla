@@ -53,8 +53,9 @@ fn activity(event: &Event, cancelled: &mut bool) -> Option<Activity> {
     }
 }
 
-/// Watches the threads of this home's running feeders, following their launches' changes.
-pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
+/// Watches the threads of this home's running feeders, following their launches' changes. Each
+/// turn's end is told to `turns` by the AgentSession's name.
+pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>, turns: mpsc::UnboundedSender<String>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let reads = state.daemon.lifecycle_reads();
         let mut changes = match reads.feeders() {
@@ -79,7 +80,7 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
                     }
                     for feeder in due {
                         if let Some(watched) = watched.get_mut(&feeder) {
-                            observe(&state, watched).await;
+                            observe(&state, watched, &turns).await;
                         }
                     }
                 }
@@ -130,7 +131,7 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
 }
 
 /// Records on the feeder's AgentSession the activity its newest updates show.
-async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
+async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched, turns: &mpsc::UnboundedSender<String>) {
     let mut newest = None;
     for update in watched.watch.take() {
         if let Update::Event(event) = update {
@@ -138,6 +139,9 @@ async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
         }
     }
     let Some(activity) = newest else { return };
+    if matches!(activity, Activity::Idle | Activity::Interrupted | Activity::NeedsInput) {
+        let _ = turns.send(watched.session.clone());
+    }
     let sessions = Arc::clone(state.daemon.message_primitives().sessions());
     let session = watched.session.clone();
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());

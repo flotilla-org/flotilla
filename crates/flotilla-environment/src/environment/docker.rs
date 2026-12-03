@@ -1459,14 +1459,18 @@ impl DockerEnvironmentProviderInner {
         // Only CREW_OWNED_TREES are chowned, and provisioning keeps mounts out
         // of them. Nothing under /run/flotilla is crew-written in a Docker
         // vessel: it holds only host-owned mounts such as read-only skills.
+        // The config base itself, not what is in it, is given to the crew: a
+        // mount below it (the vessel's harness homes, #3796) has Docker create
+        // it owned by root.
         let root_script = format!(
-            "{ROOT_UTILITY_SELECTION}{}\"$chown\" -R \"$1\" {}",
+            "{ROOT_UTILITY_SELECTION}{}\"$mkdir\" -p {config} && \"$chown\" \"$1\" {config} && \"$chown\" -R \"$1\" {}",
             concat!(
                 "\"$mkdir\" -p /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin /opt/flotilla/crew-bin && ",
                 "\"$chown\" 0:0 /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
                 "\"$chmod\" go-w /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
             ),
             CREW_OWNED_TREES.join(" "),
+            config = super::runner::CONTAINED_WRITABLE_CONFIG_BASE,
         );
         let root_path = format!("PATH={DOCKER_DEFAULT_PATH}");
         let user = host_user();

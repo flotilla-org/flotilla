@@ -385,6 +385,9 @@ pub struct DaemonConfig {
     pub relay: Option<RelayConfig>,
     #[serde(default)]
     pub blob_stores: Vec<BlobStoreConfig>,
+    /// `[session_logs]`: when crews' session logs are shipped to the blob stores (#3796).
+    #[serde(default)]
+    pub session_logs: SessionLogsConfig,
     /// Retention in days by artifact kind. Unknown kinds use 30 days.
     #[serde(default = "default_artifact_retention_days")]
     pub artifact_retention_days: BTreeMap<String, u64>,
@@ -471,6 +474,7 @@ impl Default for DaemonConfig {
             manifests: None,
             relay: None,
             blob_stores: Vec::new(),
+            session_logs: SessionLogsConfig::default(),
             artifact_retention_days: default_artifact_retention_days(),
             checkout_archive_retention_days: default_checkout_archive_retention_days(),
             checkout_removal_concurrency: default_checkout_removal_concurrency(),
@@ -589,6 +593,32 @@ mod artifact_view_url_tests {
         store.view_base_url = Some("https://artifacts.example.test/artifacts/fleet/".into());
         assert_eq!(artifact_view_url(&artifact, &[store]), Some("https://artifacts.example.test/artifacts/fleet/abc123".into()));
     }
+}
+
+/// `[session_logs]`: a crew's session log is shipped to every `[[blob_stores]]` store in
+/// chunks, written once `chunk_bytes` are waiting, once `flush_interval_secs` have passed with
+/// any waiting, or at the end of a turn, whichever comes first.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLogsConfig {
+    #[serde(default = "default_session_log_chunk_bytes")]
+    pub chunk_bytes: usize,
+    #[serde(default = "default_session_log_flush_interval_secs")]
+    pub flush_interval_secs: u64,
+}
+
+impl Default for SessionLogsConfig {
+    fn default() -> Self {
+        Self { chunk_bytes: default_session_log_chunk_bytes(), flush_interval_secs: default_session_log_flush_interval_secs() }
+    }
+}
+
+fn default_session_log_chunk_bytes() -> usize {
+    256 * 1024
+}
+
+fn default_session_log_flush_interval_secs() -> u64 {
+    30
 }
 
 fn default_blob_store_region() -> String {

@@ -239,7 +239,7 @@ impl FearnoughtServers {
     }
 
     /// The crew's role, from its process's name: `feeder-<vessel>-<role>`.
-    fn role(record: &FeederRecord) -> Result<&str, String> {
+    pub(super) fn role(record: &FeederRecord) -> Result<&str, String> {
         let process = flotilla_resources::feeder_records::launched(&record.name);
         process
             .strip_prefix(&format!("feeder-{}-", record.vessel))

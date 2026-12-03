@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::session_logs::vessel_homes;
 use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::{EnvironmentProvisionError, EnvironmentToolAssetKind};
 
@@ -94,7 +95,13 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
     assert_eq!(error.to_string(), "stop after capturing create options");
     // Glue: an extra enrollment reaches provider delivery without changing CreateOpts.
     let opts = provider.create_opts.lock().await.take().expect("captured create options");
-    assert!(opts.provisioned_mounts.is_empty(), "tool assets remain provider-neutral until the environment provider delivers them");
+    // Tool assets remain provider-neutral until the environment provider delivers them; the one
+    // mount is the vessel's harness homes, kept on this host (#3796).
+    let homes = vessel_homes(config.state_dir().as_path(), "contained-work").join("agent-homes");
+    assert_eq!(
+        opts.provisioned_mounts.iter().map(|mount| (mount.host_path.as_path(), mount.environment_path.as_path())).collect::<Vec<_>>(),
+        vec![(homes.as_path(), Path::new("/tmp/flotilla-config/agent-homes"))]
+    );
     assert_eq!(
         opts.tokens,
         crew_git_identity_environment(),
