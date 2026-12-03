@@ -353,9 +353,10 @@ impl Sessions {
         };
         let mut home = self.home.lock().expect("session home");
         match home.get(name).map(|session| session.label()) {
-            None | Some(AgentSessionLabel::Retired) => return Ok(SessionRetirement::Retired),
-            Some(AgentSessionLabel::Live) => return Ok(SessionRetirement::NotEnded),
             Some(AgentSessionLabel::Ended) => {}
+            Some(AgentSessionLabel::Live) => return Ok(SessionRetirement::NotEnded),
+            // Not held here: retiring a session evicts it, and restoring skips a retired one.
+            _ => return Ok(SessionRetirement::Retired),
         }
         let reference = format!("{name}/holds");
         let mut world = MemoryAgentSessionWorld::default();
