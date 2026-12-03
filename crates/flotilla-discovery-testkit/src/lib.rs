@@ -1059,8 +1059,8 @@ impl TerminalPool for FakeTerminalPool {
         mode: flotilla_protocol::commands::AttachMode,
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
         let flag = match mode {
-            flotilla_protocol::commands::AttachMode::Default => "",
-            flotilla_protocol::commands::AttachMode::PreferTake => " --take",
+            flotilla_protocol::commands::AttachMode::Shared => "",
+            flotilla_protocol::commands::AttachMode::Watch => " --watch",
             flotilla_protocol::commands::AttachMode::Strict => " --strict",
             flotilla_protocol::commands::AttachMode::Take => " --take",
         };

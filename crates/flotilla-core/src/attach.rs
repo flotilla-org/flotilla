@@ -206,7 +206,7 @@ impl<'a> AttachResolver<'a> {
         if reference.trim().is_empty() {
             return Err("attach reference is required".to_string());
         }
-        self.resolve_attach(reference, host, true, AttachMode::Default, None).await
+        self.resolve_attach(reference, host, true, AttachMode::Shared, None).await
     }
 
     pub(super) async fn attach_project_context(
@@ -787,7 +787,7 @@ impl<'a> AttachResolver<'a> {
             .as_deref()
             .or(binding.convoy.as_deref())
             .ok_or_else(|| "remote attach binding has neither a session nor convoy reference".to_string())?;
-        self.recursive_attach_plan_for_remote(&binding.host, reference, AttachMode::PreferTake).await
+        self.recursive_attach_plan_for_remote(&binding.host, reference, AttachMode::Shared).await
     }
 
     fn checked_provisioned_handle(
@@ -1353,8 +1353,8 @@ fn recursive_attach_command(target_host: &HostName, reference: &str, seat: Attac
     // Manager identity belongs to the original foreground attach.
     command.push(flotilla_protocol::arg::Arg::Literal("--transient".to_string()));
     match seat {
-        AttachMode::Default => command.push(flotilla_protocol::arg::Arg::Literal("--watch".to_string())),
-        AttachMode::PreferTake => {}
+        AttachMode::Shared => {}
+        AttachMode::Watch => command.push(flotilla_protocol::arg::Arg::Literal("--watch".to_string())),
         AttachMode::Strict => command.push(flotilla_protocol::arg::Arg::Literal("--strict".to_string())),
         AttachMode::Take => command.push(flotilla_protocol::arg::Arg::Literal("--take".to_string())),
     }
@@ -1417,17 +1417,18 @@ async fn checked_cleat_endpoint(
 }
 
 fn cleat_socket_attach_plan(socket: &Path, session: &str, seat: AttachMode) -> ResolvedAttachPlan {
+    let verb = if seat == AttachMode::Watch { "watch" } else { "attach" };
     let mut args = vec![
         Arg::Literal("cleat".into()),
-        Arg::Literal("attach".into()),
+        Arg::Literal(verb.into()),
         Arg::Literal("--socket".into()),
         Arg::Quoted(socket.to_string_lossy().into_owned()),
         Arg::Literal("--no-create".into()),
     ];
     match seat {
-        AttachMode::Default => {}
+        AttachMode::Shared | AttachMode::Watch => {}
         AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
-        AttachMode::PreferTake | AttachMode::Take => args.push(Arg::Literal("--take".into())),
+        AttachMode::Take => args.push(Arg::Literal("--take".into())),
     }
     args.push(Arg::Quoted(session.into()));
     ResolvedAttachPlan::command(args)
@@ -1493,7 +1494,7 @@ mod tests {
         ]));
         let pool = CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new());
 
-        let endpoint = checked_cleat_endpoint(&pool, &session, AttachMode::Default).await.expect("the running session attaches");
+        let endpoint = checked_cleat_endpoint(&pool, &session, AttachMode::Shared).await.expect("the running session attaches");
 
         assert_eq!(endpoint.session, "terminal-convoy-c-work#12007-coder");
         assert_eq!((endpoint.runtime_root.as_str(), endpoint.daemon.as_str()), ("/var/lib/flotilla/cleat", "default@1"));
@@ -1559,7 +1560,7 @@ mod tests {
     #[hegel::test]
     fn vessel_attach_plan_preserves_socket_session_and_seat(tc: hegel::TestCase) {
         use hegel::generators as gs;
-        let modes = [AttachMode::Default, AttachMode::PreferTake, AttachMode::Strict, AttachMode::Take];
+        let modes = [AttachMode::Shared, AttachMode::Watch, AttachMode::Strict, AttachMode::Take];
         let mode = modes[tc.draw(gs::integers::<usize>().min_value(0).max_value(3))];
         let names = ["plain", "with spaces", "with'quote", "Unicode-λ"];
         let name = names[tc.draw(gs::integers::<usize>().min_value(0).max_value(3))];
@@ -1569,9 +1570,10 @@ mod tests {
             panic!("one hop");
         };
         assert_eq!(args[0], Arg::Literal("cleat".into()));
+        assert_eq!(args[1], Arg::Literal(if mode == AttachMode::Watch { "watch" } else { "attach" }.into()));
         assert!(args.windows(2).any(|pair| pair == [Arg::Literal("--socket".into()), Arg::Quoted(socket.to_string_lossy().into_owned())]));
         assert_eq!(args.last(), Some(&Arg::Quoted(name.into())));
-        assert_eq!(args.contains(&Arg::Literal("--take".into())), matches!(mode, AttachMode::PreferTake | AttachMode::Take));
+        assert_eq!(args.contains(&Arg::Literal("--take".into())), mode == AttachMode::Take);
         assert_eq!(args.contains(&Arg::Literal("--strict".into())), mode == AttachMode::Strict);
         assert!(!args.contains(&Arg::Literal("docker".into())));
     }
@@ -2000,7 +2002,7 @@ mod tests {
             if let Some(real) = &real {
                 let secondary = daemon
                     .attach_resolver()
-                    .resolve_attach("crew", None, false, AttachMode::Default, None)
+                    .resolve_attach("crew", None, false, AttachMode::Shared, None)
                     .await
                     .expect("default seat route")
                     .plan;
@@ -2030,11 +2032,11 @@ mod tests {
             let ready = BackingReading("backing", engine.reads());
             let mut held = daemon.attach_resolver();
             held.lifecycle_reads = &ready;
-            held.resolve_attach("crew", None, false, AttachMode::Default, None).await.expect("current engine identity");
+            held.resolve_attach("crew", None, false, AttachMode::Shared, None).await.expect("current engine identity");
             let current = BackingReading("current-backing", engine.reads());
             let mut resolver = daemon.attach_resolver();
             resolver.lifecycle_reads = &current;
-            let error = resolver.resolve_attach("crew", None, false, AttachMode::Default, None).await.unwrap_err();
+            let error = resolver.resolve_attach("crew", None, false, AttachMode::Shared, None).await.unwrap_err();
             assert!(error.contains("current-backing"), "the engine's realised identity overrides older resource status: {error}");
 
             // A changed physical endpoint revokes access.
@@ -2044,7 +2046,7 @@ mod tests {
                 flotilla_protocol::result_set::CleatEndpoint { runtime_root: "/another/root".into(), ..endpoint.clone() },
             ] {
                 run_at(&wrong);
-                assert!(daemon.attach_resolver().resolve_attach("crew", None, false, AttachMode::Default, None).await.is_err());
+                assert!(daemon.attach_resolver().resolve_attach("crew", None, false, AttachMode::Shared, None).await.is_err());
             }
             run_at(&endpoint);
 
@@ -2073,7 +2075,8 @@ mod tests {
                     .environment_manager
                     .register_provisioned_environment(handle.id().clone(), access.clone(), bag.clone(), Some(Arc::new(registry)))
                     .unwrap();
-                for mode in [AttachMode::Default, AttachMode::Strict, AttachMode::PreferTake, AttachMode::Take] {
+                // #4468: --watch is `cleat watch`, a plain attach shares, only --take is exclusive.
+                for mode in [AttachMode::Shared, AttachMode::Watch, AttachMode::Strict, AttachMode::Take] {
                     let result = daemon.attach_resolver().resolve_attach("crew", None, false, mode, None).await;
                     if expected == "no authorized terminal route" {
                         let error = result.unwrap_err();
@@ -2083,17 +2086,18 @@ mod tests {
                         let plan = result.expect("authorized terminal route").plan;
                         let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else { panic!("single attach hop") };
                         assert!(format!("{plan:?}").contains(expected));
-                        assert_eq!(
-                            args.contains(&Arg::Literal("--take".into())),
-                            matches!(mode, AttachMode::Take | AttachMode::PreferTake)
-                        );
+                        let verb = if mode == AttachMode::Watch { "watch" } else { "attach" };
+                        let socket = args.iter().position(|arg| *arg == Arg::Literal("--socket".into())).expect("socket route");
+                        assert_eq!(args[socket - 1], Arg::Literal(verb.into()), "{mode:?}: {args:?}");
+                        assert_eq!(args[socket + 2], Arg::Literal("--no-create".into()), "{mode:?}: {args:?}");
+                        assert_eq!(args.contains(&Arg::Literal("--take".into())), mode == AttachMode::Take);
                         assert_eq!(args.contains(&Arg::Literal("--strict".into())), mode == AttachMode::Strict);
                     }
                 }
             }
             daemon.environment_manager.register_provisioned_environment(handle.id().clone(), handle.clone(), bag, None).unwrap();
             available.store(false, std::sync::atomic::Ordering::SeqCst);
-            let error = daemon.attach_resolver().resolve_attach("crew", None, false, AttachMode::Default, None).await.unwrap_err();
+            let error = daemon.attach_resolver().resolve_attach("crew", None, false, AttachMode::Shared, None).await.unwrap_err();
             assert!(error.contains("resident vessel agent") && error.contains("provider terminal transport unreachable"), "{error}");
             if let Some(provider) = provider {
                 assert_eq!(provider.list().await.unwrap().len(), 1, "terminal failure cannot erase healthy provider inventory");
@@ -2125,15 +2129,15 @@ mod tests {
                 .authority(flotilla_protocol::LifecycleAuthority::Observed)
                 .build();
             let target = AttachTarget::Checkout(Box::new(row.clone()));
-            assert!(target.resolve(&resolver, &AttachReadContext::default(), &row.path, false, AttachMode::Default).await.is_err());
-            for mode in [AttachMode::Default, AttachMode::PreferTake, AttachMode::Strict, AttachMode::Take] {
+            assert!(target.resolve(&resolver, &AttachReadContext::default(), &row.path, false, AttachMode::Shared).await.is_err());
+            for mode in [AttachMode::Shared, AttachMode::Watch, AttachMode::Strict, AttachMode::Take] {
                 let result = target.resolve(&resolver, &AttachReadContext::default(), &row.path, true, mode).await;
-                // The fixture's local passthrough pool supports watch/default
-                // seats only; remote routing defers seat checks to the owner.
-                if host == daemon.host_name && matches!(mode, AttachMode::Strict | AttachMode::Take) {
+                // The fixture's local passthrough pool supports a plain attach
+                // only; remote routing defers seat checks to the owner.
+                if host == daemon.host_name && mode != AttachMode::Shared {
                     assert_eq!(
                         result.expect_err("unsupported local seat"),
-                        "terminal pool does not support controller-seat attach options"
+                        "terminal pool supports only a plain attach: no watch or controller-seat options"
                     );
                     continue;
                 }
@@ -2233,13 +2237,14 @@ mod tests {
     }
 
     #[test]
-    fn recursive_attach_preserves_take_preference_and_explicit_watch() {
+    fn recursive_attach_forwards_each_role() {
         let host = HostName::new("udder");
-        let take = flotilla_protocol::arg::flatten(&recursive_attach_command(&host, "crew-session", AttachMode::PreferTake), 0);
-        let watch = flotilla_protocol::arg::flatten(&recursive_attach_command(&host, "crew-session", AttachMode::Default), 0);
-
-        assert_eq!(take, "flotilla attach --host 'udder' --transient 'crew-session'");
-        assert_eq!(watch, "flotilla attach --host 'udder' --transient --watch 'crew-session'");
+        for (mode, flag) in
+            [(AttachMode::Shared, ""), (AttachMode::Watch, "--watch "), (AttachMode::Strict, "--strict "), (AttachMode::Take, "--take ")]
+        {
+            let command = flotilla_protocol::arg::flatten(&recursive_attach_command(&host, "crew-session", mode), 0);
+            assert_eq!(command, format!("flotilla attach --host 'udder' --transient {flag}'crew-session'"));
+        }
     }
 
     #[test]
@@ -2286,20 +2291,20 @@ mod tests {
         let resolver = daemon.attach_resolver();
 
         let contextual = resolver
-            .resolve_attach("governor", None, false, AttachMode::Default, Some("andamento"))
+            .resolve_attach("governor", None, false, AttachMode::Shared, Some("andamento"))
             .await
             .expect("bare role resolves inside project context");
         assert_eq!(contextual.binding.as_ref().and_then(|binding| binding.convoy.as_deref()), Some(andamento.as_str()));
         assert!(matches!(contextual.plan.0.as_slice(), [ResolvedAttachAction::Command(_)]));
 
         let ambiguous = resolver
-            .resolve_attach("governor", None, false, AttachMode::Default, None)
+            .resolve_attach("governor", None, false, AttachMode::Shared, None)
             .await
             .expect_err("bare fleet context must refuse ambiguity");
         assert_eq!(ambiguous, "governor is ambiguous: governor@andamento, governor@flotilla");
 
         let qualified = resolver
-            .resolve_attach("governor@andamento", None, false, AttachMode::Default, None)
+            .resolve_attach("governor@andamento", None, false, AttachMode::Shared, None)
             .await
             .expect("qualified role resolves without project context");
         assert_eq!(qualified.binding.as_ref().and_then(|binding| binding.convoy.as_deref()), Some(andamento.as_str()));
@@ -2310,7 +2315,7 @@ mod tests {
                     node_id: None,
                     provisioning_target: None,
                     context_repo: Some(flotilla_protocol::RepoSelector::Path(PathBuf::from("/scratch/untracked"))),
-                    action: CommandAction::Attach { reference: "governor@andamento".to_string(), host: None, mode: AttachMode::Default },
+                    action: CommandAction::Attach { reference: "governor@andamento".to_string(), host: None, mode: AttachMode::Shared },
                 },
                 uuid::Uuid::new_v4(),
             )
@@ -2319,13 +2324,13 @@ mod tests {
         assert!(matches!(from_untracked_repo, CommandValue::AttachCommandResolved { .. }));
 
         let session_in_project_context = resolver
-            .resolve_attach("governor-session", None, false, AttachMode::Default, Some("andamento"))
+            .resolve_attach("governor-session", None, false, AttachMode::Shared, Some("andamento"))
             .await
             .expect("non-role references must fall back to the attach index in project context");
         assert_eq!(session_in_project_context.binding.as_ref().and_then(|binding| binding.session.as_deref()), Some("governor-session"));
 
         let wrong_host = resolver
-            .resolve_attach("governor@andamento", Some(&HostName::new("udder")), false, AttachMode::Default, None)
+            .resolve_attach("governor@andamento", Some(&HostName::new("udder")), false, AttachMode::Shared, None)
             .await
             .expect_err("an explicit host must constrain role-address resolution");
         assert_eq!(wrong_host, "no attach target matching 'governor@andamento' on host 'udder'");
@@ -2336,7 +2341,6 @@ mod tests {
     // none, so those sessions stay attachable (r995 refused every one of them).
     #[tokio::test]
     async fn a_running_agent_session_with_no_recorded_launch_command_attaches() {
-        use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
         // A pool that attaches to a named session, as cleat does; core tests have no cleat binary.
         let pool = Arc::new(flotilla_discovery_testkit::FakeTerminalPool::new());
         pool.add_sessions(vec![flotilla_terminal::TerminalSession {
@@ -2347,7 +2351,61 @@ mod tests {
             screen_activity: None,
         }])
         .await;
-        let (daemon, resources, _temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
+        let (daemon, _messages, _temp) = local_agent_session(pool).await;
+
+        let resolved = daemon
+            .attach_resolver()
+            .resolve_attach("coder-session", None, false, AttachMode::Shared, None)
+            .await
+            .expect("a running agent session attaches without a recorded launch command");
+        assert_eq!(resolved.binding.and_then(|binding| binding.session), Some("coder-session".to_string()));
+    }
+
+    // #4468: on the host-local cleat pool, --watch is `cleat watch`, a plain
+    // attach shares the driving, and only --take is exclusive.
+    #[tokio::test]
+    async fn host_local_cleat_attach_renders_each_role() {
+        use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
+        struct Inventory;
+        #[async_trait::async_trait]
+        impl CommandRunner for Inventory {
+            async fn run(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
+                match args.contains(&"list") {
+                    true => Ok(r#"[{"id":"session-coder-session","status":"Detached"}]"#.into()),
+                    false => Err(format!("unexpected cleat command: {args:?}")),
+                }
+            }
+            async fn run_output(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+                unreachable!()
+            }
+            async fn exists(&self, _: &str, _: &[&str]) -> bool {
+                false
+            }
+        }
+        let pool = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(
+            Arc::new(Inventory),
+            "cleat",
+            &flotilla_discovery_api::EnvironmentBag::new(),
+        ));
+        let (daemon, _messages, _temp) = local_agent_session(pool).await;
+        for (mode, expected) in [
+            (AttachMode::Shared, "cleat attach --no-create 'session-coder-session'"),
+            (AttachMode::Watch, "cleat watch --no-create 'session-coder-session'"),
+            (AttachMode::Strict, "cleat attach --no-create --strict 'session-coder-session'"),
+            (AttachMode::Take, "cleat attach --no-create --take 'session-coder-session'"),
+        ] {
+            let plan = daemon.attach_resolver().resolve_attach("coder-session", None, false, mode, None).await.expect("local attach").plan;
+            let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else { panic!("one local command") };
+            assert_eq!(flotilla_protocol::arg::flatten(args, 0), expected);
+        }
+    }
+
+    /// A running agent session `coder-session` on this host's `pool`, ready with no recorded launch command.
+    async fn local_agent_session(
+        pool: Arc<dyn flotilla_terminal::TerminalPool>,
+    ) -> (Arc<InProcessDaemon>, Arc<flotilla_engine_messages::MessagePrimitives>, tempfile::TempDir) {
+        use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
+        let (daemon, resources, temp) = attach_fixture_with(flotilla_discovery_testkit::fake_discovery_with_provider_set(
             flotilla_discovery_testkit::FakeDiscoveryProviders::new().with_terminal_pool(pool),
         ))
         .await;
@@ -2362,7 +2420,7 @@ mod tests {
             )
             .await
             .expect("local host resource");
-        let _messages = install_engine_messages(&daemon);
+        let messages = install_engine_messages(&daemon);
         let engine = test_engine(&daemon);
         let environment = create_test_environment(&engine.environments, "coder-env", &host);
         let vessel = ensure_vessel(&engine, &convoy, "work");
@@ -2388,13 +2446,7 @@ mod tests {
         });
         // Ready with no launch command observed, as after a restart.
         engine.terminals.ready(&launch, "session-coder-session", &Default::default());
-
-        let resolved = daemon
-            .attach_resolver()
-            .resolve_attach("coder-session", None, false, AttachMode::Default, None)
-            .await
-            .expect("a running agent session attaches without a recorded launch command");
-        assert_eq!(resolved.binding.and_then(|binding| binding.session), Some("coder-session".to_string()));
+        (daemon, messages, temp)
     }
 
     #[tokio::test]
@@ -2420,7 +2472,7 @@ mod tests {
 
         let resolver = daemon.attach_resolver();
         for reference in ["coder", "coder@flotilla", failed.as_str(), "coder-session"] {
-            let resolved = resolver.resolve_attach(reference, None, false, AttachMode::Default, None).await.expect(reference);
+            let resolved = resolver.resolve_attach(reference, None, false, AttachMode::Shared, None).await.expect(reference);
             assert_eq!(resolved.binding.as_ref().and_then(|binding| binding.convoy_phase), Some(flotilla_protocol::ConvoyPhase::Failed));
             assert_eq!(serde_json::to_value(&resolved.binding).expect("binding JSON")["convoy_phase"], "failed");
             // Recursive transient hops accept every durable reference kind
@@ -2463,16 +2515,16 @@ mod tests {
         let newer = create_running_session(&engine, &environment, "terminal-new", &convoy_new, "coder").await;
 
         let resolver = daemon.attach_resolver();
-        let resolved = resolver.resolve_attach("coder", None, false, AttachMode::Default, None).await.expect("newest generation");
+        let resolved = resolver.resolve_attach("coder", None, false, AttachMode::Shared, None).await.expect("newest generation");
         assert_eq!(resolved.binding.and_then(|binding| binding.session), Some("terminal-new".to_string()));
-        let old = resolver.resolve_attach(&convoy_old, None, false, AttachMode::Default, None).await.expect("explicit old generation");
+        let old = resolver.resolve_attach(&convoy_old, None, false, AttachMode::Shared, None).await.expect("explicit old generation");
         assert_eq!(old.binding.and_then(|binding| binding.session), Some("terminal-old".to_string()));
 
         let convoy_peer = identity_launch(&daemon, "convoy-peer", successor).await;
         let peer = create_running_session(&engine, &environment, "terminal-peer", &convoy_peer, "coder").await;
         // A launch's generation is its launch number, so no two launches at one home share one:
         // the later launch is the newer generation.
-        let newest = resolver.resolve_attach("coder", None, false, AttachMode::Default, None).await.expect("later launch");
+        let newest = resolver.resolve_attach("coder", None, false, AttachMode::Shared, None).await.expect("later launch");
         assert_eq!(newest.binding.and_then(|binding| binding.session), Some("terminal-peer".to_string()));
 
         // The peer's launch ends; the newest generation's next launch runs in a pool nothing serves.
@@ -2493,7 +2545,7 @@ mod tests {
             source: unreachable.source,
         });
         engine.terminals.ready(&relaunched, "session-terminal-new", &Default::default());
-        let error = resolver.resolve_attach("coder", None, false, AttachMode::Default, None).await.expect_err("its attach fails");
+        let error = resolver.resolve_attach("coder", None, false, AttachMode::Shared, None).await.expect_err("its attach fails");
         assert!(error.contains("terminal pool missing-pool unavailable"), "{error}");
     }
 
@@ -2535,7 +2587,7 @@ mod tests {
             }
             // Only this request's reads are counted: daemon tasks reading the same store are not.
             let resolver = daemon.attach_resolver();
-            let (resolved, reads) = measure(resolver.resolve_attach(reference, None, false, AttachMode::Default, None)).await;
+            let (resolved, reads) = measure(resolver.resolve_attach(reference, None, false, AttachMode::Shared, None)).await;
             let binding = resolved.expect("attach").binding.expect("binding");
             assert_eq!(binding.session.as_deref(), Some("terminal-main"));
             assert_eq!(binding.convoy_phase, Some(flotilla_protocol::ConvoyPhase::Failed));
@@ -2568,7 +2620,7 @@ mod tests {
         let (daemon, _backend, _temp) = attach_fixture().await;
         let starting = create_identity_convoy(&daemon, "convoy-starting", "coder", "flotilla").await;
         for reference in [starting.as_str(), "coder", "coder@flotilla"] {
-            let error = daemon.attach_resolver().resolve_attach(reference, None, false, AttachMode::Default, None).await.unwrap_err();
+            let error = daemon.attach_resolver().resolve_attach(reference, None, false, AttachMode::Shared, None).await.unwrap_err();
             assert!(!error.contains("no longer exists"), "{error}");
             assert!(error.contains("not started yet"), "{error}");
         }
@@ -2595,11 +2647,11 @@ mod tests {
         engine.terminals.release(&gone);
 
         let resolver = daemon.attach_resolver();
-        let error = resolver.resolve_attach("terminal-gone", None, false, AttachMode::Default, None).await.expect_err("gone session");
+        let error = resolver.resolve_attach("terminal-gone", None, false, AttachMode::Shared, None).await.expect_err("gone session");
         assert_eq!(error, format!("session terminal-gone no longer exists on {}", daemon.host_name));
         // The ended launch is kept, so the convoy and its role name the session that ended.
         for reference in [convoy_gone.as_str(), "coder@flotilla"] {
-            let error = resolver.resolve_attach(reference, None, false, AttachMode::Default, None).await.expect_err(reference);
+            let error = resolver.resolve_attach(reference, None, false, AttachMode::Shared, None).await.expect_err(reference);
             assert_eq!(error, format!("session terminal-gone no longer exists on {}", daemon.host_name));
         }
     }
