@@ -143,9 +143,13 @@ pub enum Described {
         state: &'static str,
         reachable: &'static [&'static str],
         reason: &'static str,
+        /// The presentation it opens, when another route to the same presentation exists.
+        presentation: Option<&'static str>,
     },
     /// A command facet: `argv` templates filled from the row's fields and `{address}`.
-    Command { label: &'static str, argv: &'static [&'static str] },
+    ///
+    /// `presentation` names what the command shows, as a facet's does.
+    Command { label: &'static str, argv: &'static [&'static str], presentation: Option<&'static str> },
     /// Columns a read takes from one `table` record, each as `(field, column)`: a text column as
     /// it is, a reference as the name of the record it references. With `on` absent, the record
     /// named and homed as the row: a fact the kind keeps in a record of its own. With `on`, the

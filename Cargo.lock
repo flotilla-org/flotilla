@@ -267,7 +267,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "binnacle-cli"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-core",
  "binnacle-described",
@@ -284,12 +284,12 @@ dependencies = [
 [[package]]
 name = "binnacle-core"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 
 [[package]]
 name = "binnacle-described"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-core",
  "binnacle-format",
@@ -305,7 +305,7 @@ dependencies = [
 [[package]]
 name = "binnacle-described-http"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-described",
  "bytes",
@@ -318,7 +318,7 @@ dependencies = [
 [[package]]
 name = "binnacle-format"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "serde_json",
  "unicode-segmentation",
@@ -327,7 +327,7 @@ dependencies = [
 [[package]]
 name = "binnacle-group"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-core",
  "binnacle-memory",
@@ -336,7 +336,7 @@ dependencies = [
 [[package]]
 name = "binnacle-layout"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-core",
  "ciborium",
@@ -348,7 +348,7 @@ dependencies = [
 [[package]]
 name = "binnacle-memory"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-core",
  "regex",
@@ -357,7 +357,7 @@ dependencies = [
 [[package]]
 name = "binnacle-ratatui"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#4c0c08fae2c4db06e1750451d1b185b62d146ea6"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
 dependencies = [
  "binnacle-cli",
  "binnacle-core",
@@ -6517,7 +6517,7 @@ dependencies = [
 [[package]]
 name = "rigging-condition"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -6526,7 +6526,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6540,13 +6540,14 @@ dependencies = [
 [[package]]
 name = "rigging-http-serve"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
  "hyper",
  "hyper-util",
  "libc",
+ "rigging-stream",
  "sha2",
  "subtle",
  "tempfile",
@@ -6556,7 +6557,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-wire"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "axum",
  "flotilla-cbor",
@@ -6567,15 +6568,16 @@ dependencies = [
 [[package]]
 name = "rigging-paths"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "rigging-process",
+ "sha2",
 ]
 
 [[package]]
 name = "rigging-process"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "async-trait",
  "libc",
@@ -6583,12 +6585,13 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rigging-relay-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "serde",
  "serde_json",
@@ -6597,7 +6600,7 @@ dependencies = [
 [[package]]
 name = "rigging-replay-testkit"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "async-trait",
  "axum",
@@ -6618,7 +6621,7 @@ dependencies = [
 [[package]]
 name = "rigging-ssh"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "async-trait",
  "rigging-process",
@@ -6630,15 +6633,17 @@ dependencies = [
 [[package]]
 name = "rigging-stream"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
+ "rigging-process",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rigging-tls"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "reqwest 0.13.2",
  "rustls",
@@ -7451,7 +7456,7 @@ dependencies = [
 [[package]]
 name = "tender"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "async-trait",
  "axum",
@@ -7481,7 +7486,7 @@ dependencies = [
 [[package]]
 name = "tender-types"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#9ac709ee794e2714aaa5e05b666de94a3d1e4eb9"
 dependencies = [
  "libc",
  "rigging-paths",
