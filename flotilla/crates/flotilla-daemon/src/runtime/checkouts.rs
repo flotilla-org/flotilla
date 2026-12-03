@@ -110,7 +110,10 @@ impl CheckoutProvider for EngineCheckoutProvider {
             target_ref: landed.target_ref.clone(),
             checkout_head_in_merged_head: landed.head_in_merged_head,
         });
-        let runtime = self.routing.runtime_for(environment, path).await?;
+        let runtime = match spec {
+            CheckoutSpec::FreshClone(clone) if clone.source_clone_ref.is_some() => self.routing.vessel_owned_runtime(environment)?,
+            _ => self.routing.runtime_for(environment, path).await?,
+        };
         let status = runtime.inspect_at(path, spec, against.repository_url, association, held.as_ref()).await?;
         Ok(Inspection::of_status(&status))
     }

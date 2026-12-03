@@ -4,7 +4,6 @@ pub mod observation_error;
 pub mod weak_registry;
 pub use observation_error::ObservationError;
 pub mod execution_context;
-mod git_config_guard;
 pub mod host_environment;
 mod lazy_http;
 pub use lazy_http::LazyHttpClient;
@@ -19,24 +18,25 @@ pub use rigging_process::{
 };
 use sha2::{Digest, Sha256};
 use std::path::Path;
-/// Refuses Git commands that would change the host's shared Git config.
-pub struct GitConfigGuard;
+/// Flotilla's process policy: its scratch namespace. Commands are not inspected;
+/// host VCS operations on a clone a vessel can write never run host Git (#4567).
+pub struct FlotillaProcessPolicy;
 #[async_trait::async_trait]
-impl rigging_process::CommandGuard for GitConfigGuard {
+impl rigging_process::CommandGuard for FlotillaProcessPolicy {
     fn scratch_namespace(&self) -> &str {
         "flotilla"
     }
-    async fn check(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(), String> {
-        git_config_guard::guard_host_git_config(cmd, args, cwd).await
+    async fn check(&self, _cmd: &str, _args: &[&str], _cwd: &Path) -> Result<(), String> {
+        Ok(())
     }
 }
-/// Guarded Rigging runner. The same-named value below preserves existing unit-struct-style call sites.
-/// Callers can migrate to explicit `ProcessCommandRunner::new(GitConfigGuard)` construction;
+/// Rigging's runner with Flotilla's policy. The same-named value below preserves existing unit-struct-style call sites.
+/// Callers can migrate to explicit `ProcessCommandRunner::new(FlotillaProcessPolicy)` construction;
 /// retain the value shim until those call sites have migrated.
-pub type ProcessCommandRunner = rigging_process::ProcessRunner<GitConfigGuard>;
+pub type ProcessCommandRunner = rigging_process::ProcessRunner<FlotillaProcessPolicy>;
 /// Compatibility value for callers that previously constructed the unit struct as `ProcessCommandRunner`.
 #[allow(non_upper_case_globals)]
-pub const ProcessCommandRunner: ProcessCommandRunner = rigging_process::ProcessRunner::new(GitConfigGuard);
+pub const ProcessCommandRunner: ProcessCommandRunner = rigging_process::ProcessRunner::new(FlotillaProcessPolicy);
 /// Consumer-owned replay namespace; GitHub fixtures have always used endpoint-only keys.
 pub const GH_API_REPLAY_NAMESPACE: &str = "gh_api";
 

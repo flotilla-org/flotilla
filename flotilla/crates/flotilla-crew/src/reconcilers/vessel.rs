@@ -1258,7 +1258,7 @@ fn image_shown(environment: &EnvironmentRecord) -> Result<(), String> {
 /// extensions.worktreeConfig. Supply branch tracking at process scope instead:
 /// plain push publishes the current branch and pull follows that same branch.
 /// This leaves the host-owned remotes, hooks, and config overlays untouched and
-/// does not enable an extension that the host config guard deliberately rejects.
+/// does not enable an extension that would make vessel-writable files host config.
 fn configure_contained_tracking(env: &mut BTreeMap<String, String>, branches: &BTreeSet<String>) -> Result<(), String> {
     if branches.is_empty() {
         return Ok(());

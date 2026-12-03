@@ -3,6 +3,7 @@ pub mod detection;
 pub mod git;
 pub mod git_worktree;
 pub mod provisioning;
+pub mod vessel_owned;
 
 use std::path::Path;
 

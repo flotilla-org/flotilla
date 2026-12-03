@@ -1291,7 +1291,11 @@ async fn pruned_worktree_registration_preserves_checkout_without_retry_error() {
     let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None };
     let error =
         failing.remove_checkout(&CheckoutRemoval::OrphanedWorktree { target_path: path.into() }).await.expect_err("both probes fail");
-    assert!(error.contains("resolve shared Git directory"), "original Release failure is retained: {error}");
+    // Git words a dangling gitdir pointer differently across versions; its failure leads.
+    assert!(
+        error.split_once("; orphaned worktree probe failed: ").is_some_and(|(git, _)| git.contains("fatal:")),
+        "original Release failure is retained: {error}"
+    );
     assert!(error.contains("orphan probe unavailable"), "probe failure is retained: {error}");
     assert!(target.exists(), "probe failure cannot allow removal");
     let removals = [
@@ -1408,8 +1412,8 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
     assert!(!target.exists(), "refusal must leave no clone");
 }
 
-// #3090: teardown preserves dirty local clones, including nested subagent work,
-// and removes the entire clean vessel clone through the runtime/VCS seam.
+// #3090: the clone reclaim check preserves dirty clones, including nested subagent
+// work, and teardown removes the entire clean clone through the runtime/VCS seam.
 #[tokio::test(start_paused = true)]
 async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
     let temp = TempDir::new().expect("directory");
@@ -1446,7 +1450,8 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
         .unwrap()
         .success());
     fs::write(agent.join("dirty"), "subagent work").unwrap();
-    let removal = CheckoutRemoval::LocalClone { target_path: target.to_str().unwrap().into() };
+    // A local clone's own removal runs no host Git (#4567); a fresh clone's applies this reclaim check.
+    let removal = CheckoutRemoval::FreshClone { target_path: target.to_str().unwrap().into() };
     assert!(runtime.remove_checkout(&removal).await.unwrap_err().contains("dirty"));
     assert!(target.join(".git").is_dir());
     assert!(agent.join("dirty").exists());
@@ -1455,6 +1460,79 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
     assert!(!target.exists());
     assert!(source.path().join(".git").is_dir(), "managed clone remains");
     assert_eq!(runtime.remove_checkout(&removal).await.expect("idempotent teardown"), CheckoutRemovalOutcome::Removed);
+}
+
+// #4567: the host runs no Git in a clone a vessel can write. A local clone whose
+// `core.fsmonitor` and `core.sshCommand` name a marker program is inspected and torn
+// down by a runtime that holds a host-Git provider: inspection is unknown, teardown
+// preserves the clone, and the marker never runs. The closing control shows host Git
+// in the clone would run it.
+#[tokio::test]
+async fn vessel_writable_local_clone_is_never_inspected_with_host_git() {
+    let temp = TempDir::new().expect("directory");
+    let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
+    let remote = temp.path().join("remote.git");
+    assert!(ProcessCommand::new("git").args(["clone", "--bare"]).arg(source.path()).arg(&remote).status().unwrap().success());
+    assert!(ProcessCommand::new("git")
+        .current_dir(source.path())
+        .args(["remote", "add", "origin"])
+        .arg(&remote)
+        .status()
+        .unwrap()
+        .success());
+    let target = temp.path().join("convoy-local/work");
+    let maker = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    maker
+        .create_local_clone(core_vcs::LocalCloneRequest {
+            source: source.path().to_str().unwrap(),
+            url: remote.to_str().unwrap(),
+            branch: "crew",
+            base_ref: Some("main"),
+            target: target.to_str().unwrap(),
+            intent: core_vcs::LocalCloneIntent::NewBranch,
+        })
+        .await
+        .expect("local clone");
+    // What the vessel writes into its clone's configuration.
+    let marker = temp.path().join("marker-ran");
+    let program = temp.path().join("marker.sh");
+    fs::write(&program, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
+    assert!(ProcessCommand::new("chmod").arg("+x").arg(&program).status().unwrap().success());
+    for (key, value) in [
+        ("core.fsmonitor", program.to_str().unwrap()),
+        ("core.sshCommand", program.to_str().unwrap()),
+        ("remote.origin.url", "ssh://flotilla.invalid/repo.git"),
+    ] {
+        assert!(ProcessCommand::new("git").current_dir(&target).args(["config", key, value]).status().unwrap().success());
+    }
+
+    // The runtime is given the host-Git provider it uses for any other checkout.
+    let runtime = maker;
+    let path = target.to_str().unwrap();
+    let spec = CheckoutSpec::FreshClone(
+        flotilla_resources::FreshCloneCheckoutSpec::builder()
+            .source_clone_ref("source".into())
+            .repo_ref(flotilla_protocol::RepositoryKey("repo".into()))
+            .env_ref("host".into())
+            .r#ref("crew".into())
+            .target_path(path.into())
+            .url(remote.to_str().unwrap().into())
+            .build(),
+    );
+    let association = RecordedAssociation { change_request_id: None, complete: true, observe_remote_ref: true };
+    let status = runtime.inspect_at(path, &spec, None, association, None).await.expect("inspection");
+    assert_eq!(status.clean.value, flotilla_resources::ConditionValue::Unknown);
+    assert_eq!(status.pushed.value, flotilla_resources::ConditionValue::Unknown);
+    assert_eq!(status.head_revision, None);
+    let removal = CheckoutRemoval::LocalClone { target_path: path.into() };
+    runtime.remove_checkout(&removal).await.expect_err("teardown preserves a clone the host cannot inspect");
+    assert!(target.join(".git").is_dir());
+
+    assert!(!marker.exists(), "the host ran the vessel's configured program");
+    // Control: host Git in the clone runs the vessel's programs.
+    let _ = ProcessCommand::new("git").arg("status").current_dir(&target).output();
+    let _ = ProcessCommand::new("git").args(["ls-remote", "origin"]).current_dir(&target).output();
+    assert!(marker.exists(), "the fixture's configuration must name a program host Git runs");
 }
 
 // Checkout integration must use the freshest observed PR copy even when the

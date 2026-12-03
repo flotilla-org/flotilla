@@ -403,6 +403,18 @@ impl RoutingCheckoutRuntime {
         let vcs = self.state.daemon.vcs_for_checkout(&environment.id, Path::new(checkout)).await?;
         Ok(CheckoutControllerRuntime::new(environment.runner, Some(vcs), self.change_requests.clone()))
     }
+
+    /// A runtime for a host clone a vessel can write, with no VCS discovered at it:
+    /// discovery would run host Git in a clone whose configuration the vessel
+    /// chooses (#4567). The runtime inspects it without Git until #4606.
+    pub(super) fn vessel_owned_runtime(&self, env_ref: &str) -> Result<CheckoutControllerRuntime, String> {
+        let environment = self
+            .state
+            .daemon
+            .resolve_environment_ref(env_ref)
+            .ok_or_else(|| format!("checkout environment {env_ref} is unavailable on this host"))?;
+        Ok(CheckoutControllerRuntime::new(environment.runner, None, self.change_requests.clone()))
+    }
 }
 
 /// This host's checkout work in its environments, for the engine's Checkout controller (#3108).
@@ -473,7 +485,11 @@ impl RoutingCheckoutRuntime {
         if let Err(error) = self.state.register_checkout_archive_roots(env_ref, removal).await {
             warn!(%error, "could not record checkout archive root for retention sweep");
         }
-        self.runtime_for(env_ref, removal_source_path(removal)).await?.remove_checkout(removal).await
+        let runtime = match removal {
+            CheckoutRemoval::LocalClone { .. } => self.vessel_owned_runtime(env_ref)?,
+            _ => self.runtime_for(env_ref, removal_source_path(removal)).await?,
+        };
+        runtime.remove_checkout(removal).await
     }
 }
 

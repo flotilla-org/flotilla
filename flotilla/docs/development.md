@@ -520,9 +520,11 @@ Use plain `git push` to publish the branch, including its first push; later
 reuses the provisioned tracking; `git push -u` requests a write to shared config.
 These settings are
 scoped to the vessel environment and coexist with the injected global credential
-config. The shared clone config and hooks retain their read-only mounts, and the
-host config guard continues to reject `extensions.worktreeConfig` and executable
-configuration. Branches created manually after provisioning can be published with
+config. The shared clone config and hooks retain their read-only mounts. The
+host does not inspect a repository's config keys: it trusts a Git directory by
+provenance (#4567). The host runs no Git in a private local clone, whose whole Git
+directory a vessel can write: its inspection is unknown and teardown preserves it
+until inspection runs in the vessel (#4606). Branches created manually after provisioning can be published with
 an explicit branch.
 
 The shared Git metadata remains writable for objects and refs, while `config`,
