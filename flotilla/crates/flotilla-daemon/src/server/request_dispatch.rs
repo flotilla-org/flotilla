@@ -17,8 +17,31 @@ use crate::runtime::archive;
 
 const INTERACTIVE_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
-/// The caller a client request's reads count for, unless the request names its own.
-const CLIENT_REQUESTS: &str = "client requests";
+/// The caller a client request's reads and store holds count for, unless the request names its
+/// own: its route.
+fn client_route(request: &Request) -> &'static str {
+    match request {
+        Request::Shutdown => "client Shutdown",
+        Request::ListRepos => "client ListRepos",
+        Request::ArtifactPut { .. } => "client ArtifactPut",
+        Request::ArtifactGet { .. } => "client ArtifactGet",
+        Request::ArtifactList { .. } => "client ArtifactList",
+        Request::ArchiveRead { .. } => "client ArchiveRead",
+        Request::Execute { .. } => "client Execute",
+        Request::Cancel { .. } => "client Cancel",
+        Request::Refresh { .. } => "client Refresh",
+        Request::AddRepo { .. } => "client AddRepo",
+        Request::RemoveRepo { .. } => "client RemoveRepo",
+        Request::ReplaySince { .. } => "client ReplaySince",
+        Request::RecoverQueries { .. } => "client RecoverQueries",
+        Request::SubscribeQueries { .. } => "client SubscribeQueries",
+        Request::FetchMore { .. } => "client FetchMore",
+        Request::SubscribeWait { .. } => "client SubscribeWait",
+        Request::GetStatus => "client GetStatus",
+        Request::GetTopology => "client GetTopology",
+        Request::AgentHook { .. } => "client AgentHook",
+    }
+}
 
 fn is_interactive_request(request: &Request) -> bool {
     // SubscribeQueries registers interest before awaiting result sets, so a
@@ -131,7 +154,7 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     pub(super) fn dispatch(&self, id: u64, request: Request) -> std::pin::Pin<Box<impl Future<Output = Message> + '_>> {
-        Box::pin(inherit_or(CLIENT_REQUESTS, async move {
+        Box::pin(inherit_or(client_route(&request), async move {
             if is_interactive_request(&request) {
                 // Attach queries resolve a plan; terminal creation happens after
                 // the client receives that plan, so cancellation cannot leave

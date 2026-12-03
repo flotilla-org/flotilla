@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{quote_ident, render_ddl_with, render_indexes, render_views, DdlMode, StoreError, CODES_DDL, LOG_EDGE_FIELD, LOG_LABEL_FIELD};
-use flotilla_schema::{ColumnDef, ColumnType, KindRegistry, Table, TableSet};
+use flotilla_schema::{ColumnDef, ColumnType, KindRegistry, Table, TableSet, When};
 use rusqlite::Connection;
 
 /// `strings` interns names and interned columns; `resource_identity` holds every resource's
@@ -472,6 +472,7 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
             let mut stored_table = table.clone();
             stored_table.columns.retain(|column| present.contains(&column.name) || !opening_adds(column));
             let mut missing = None;
+            let mut added: Vec<(String, String)> = Vec::new();
             for column in stored_table.key.iter_mut().chain(stored_table.columns.iter_mut()) {
                 let ColumnType::Code(codes) = &mut column.ty else { continue };
                 if !present.contains(&column.name) {
@@ -485,11 +486,18 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
                     return Err(StoreError::KindCodeRemoved { table: table.name.clone(), column: column.name.clone(), removed });
                 }
                 let lacking: Vec<String> = codes.iter().filter(|code| !stored.contains(code)).cloned().collect();
+                added.extend(lacking.iter().map(|code| (column.name.clone(), code.clone())));
                 if missing.is_none() && !lacking.is_empty() {
                     missing = Some((column.name.clone(), lacking));
                 }
                 *codes = stored;
             }
+            // A guard conditioned on a code the stored CHECK refused came with that code: no stored
+            // row can be in it, so every one passes it.
+            stored_table.guards.retain(|guard| match &guard.when {
+                When::Is(code) => !added.iter().any(|(column, added)| *column == guard.column && added == code),
+                When::Present => true,
+            });
             // A column this build declares nullable that the stored table holds NOT NULL is a
             // widening too (ADR 0047 N→N+1): every stored row is still valid, and the rebuild
             // lets the column hold NULL. Taken only when the stored text is otherwise this

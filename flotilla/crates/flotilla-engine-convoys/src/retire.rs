@@ -51,7 +51,7 @@ pub fn follow(convoys: Arc<Convoys>, clock: Arc<dyn Clock>) -> Result<tokio::tas
     let home = convoys.home().to_owned();
     let ended = {
         let home = home.clone();
-        reads::within(&caller, || service.with_store(move |store| ended_here(&mut store.read()?, &home)))
+        reads::within(&caller, || service.with_reader(move |store| ended_here(&mut store.read()?, &home)))
             .map_err(|error| error.to_string())?
     };
     // Tried before the follower starts, so what is held at the start is known when it does.

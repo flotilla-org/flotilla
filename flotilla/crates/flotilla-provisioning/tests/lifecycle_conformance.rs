@@ -230,6 +230,9 @@ fn encode_state(state: &LifecycleState, attempts: &[Outcome]) -> Value {
             variant("Requested", Value::Array(attempts.iter().map(outcome_value).collect()))
         }
         LifecycleState::Realised { identity } => variant("Realised", Value::from(identity.as_str())),
+        LifecycleState::Releasing { identity } => {
+            variant("Releasing", flotilla_quint_testkit::lifecycle::releasing_value(identity.as_deref()))
+        }
         LifecycleState::Gone { ending } => variant("Gone", flotilla_quint_testkit::lifecycle::ending_value(ending)),
         LifecycleState::GaveUp { cause } => variant("GaveUp", Value::from(cause.detail.as_str())),
     }
@@ -270,6 +273,10 @@ where
                     world.realisations.put(&Ref::new(NAME), Observed { identity: seen });
                 }
                 outcome(home.apply(NAME, Realise { identity: identity.into(), observed: Ref::new(NAME) }, &world, at))
+            }
+            "BeginRelease" => {
+                let (edge, world) = flotilla_quint_testkit::lifecycle::begin_release(NAME, o);
+                outcome(home.apply(NAME, edge, &world, at))
             }
             "Release" => {
                 world.teardowns.put(&Ref::new(NAME), boolean(&o["teardownComplete"]));

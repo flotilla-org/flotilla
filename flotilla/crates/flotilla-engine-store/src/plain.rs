@@ -230,7 +230,7 @@ impl PlainLog {
     /// The change that last wrote `name` homed at `home`: why it is as it is. None for a name never
     /// written.
     pub fn last_change<K: Kind>(&self, name: &str, home: &str) -> Result<Option<ChangeHeader>, PlainError> {
-        let mut store = lock_store(&self.store);
+        let mut store = self.store.reader()?;
         let mut read = store.read()?;
         let Some(id) = read.resolve(K::CODE, name, home)? else { return Ok(None) };
         Ok(read.last_change(id)?)
@@ -248,7 +248,7 @@ impl PlainLog {
 
     /// The live resource `name` homed at `home`, this one or another.
     pub fn get<K: Kind>(&self, name: &str, home: &str) -> Result<Option<Plain<K>>, PlainError> {
-        let mut store = lock_store(&self.store);
+        let mut store = self.store.reader()?;
         let mut read = store.read()?;
         let Some(id) = read.resolve(K::CODE, name, home)? else { return Ok(None) };
         Ok(read.load::<K>(id)?.map(plain))
@@ -256,7 +256,7 @@ impl PlainLog {
 
     /// When `name` of `K` homed at `home` was last created.
     pub fn created<K: Kind>(&self, name: &str, home: &str) -> Result<CreatedAt, PlainError> {
-        let mut store = lock_store(&self.store);
+        let mut store = self.store.reader()?;
         let mut read = store.read()?;
         let id = read.resolve(K::CODE, name, home)?.ok_or_else(|| missing::<K>(name))?;
         Ok(read.creation_time(id)?)
@@ -264,7 +264,7 @@ impl PlainLog {
 
     /// Every live resource of `K` homed at `home`, in id order.
     pub fn list<K: Kind>(&self, home: &str) -> Result<Vec<Plain<K>>, PlainError> {
-        let mut store = lock_store(&self.store);
+        let mut store = self.store.reader()?;
         let mut read = store.read()?;
         let mut listed = Vec::new();
         let mut after = None;

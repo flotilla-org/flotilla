@@ -3,6 +3,8 @@
 //! Evidence mapping, per spec event, onto a fresh [`MemoryLifecycleWorld`]:
 //! - `Realise{present, matches, identity}`: a realisation is observed iff
 //!   `present`, under the edge's identity iff `matches`.
+//! - `BeginRelease{holderEnded, unblocked}`: the holders read ended iff `holderEnded`, and the
+//!   blockers none iff `unblocked`.
 //! - `Release{teardownComplete}`: the teardown reads `teardownComplete`.
 //! - `Vanish{absent}`: the absence reads `absent`.
 //! - `Attempted(outcome)`: an [`Attempted`] edge with that outcome.
@@ -16,7 +18,8 @@
 //! tally of that history (D2: a decision reads no log), so encoding also
 //! checks the tally against the history's failures since its last success
 //! and its last outcome. `Gone` is one to one, `Realised { identity }` is
-//! `Realised(identity)`, and `GaveUp { cause }` is `GaveUp(cause.detail)`.
+//! `Realised(identity)`, `Releasing { identity }` is `Releasing(RealisedAs(identity))` or
+//! `Releasing(NotRealised)`, and `GaveUp { cause }` is `GaveUp(cause.detail)`.
 //! The spec's cause is a string, while a Rust [`Cause`] also has a category,
 //! shared across kinds. The category is not part of the spec's rule, so the
 //! adaptor records every cause as [`CauseCategory::Transient`] and encodes
@@ -92,6 +95,9 @@ pub fn encode_state(state: &LifecycleState, attempts: &[&Outcome]) -> Value {
             variant("Requested", Value::Array(attempts.iter().map(|o| outcome_value(o)).collect()))
         }
         LifecycleState::Realised { identity } => variant("Realised", Value::from(identity.as_str())),
+        LifecycleState::Releasing { identity } => {
+            variant("Releasing", flotilla_quint_testkit::lifecycle::releasing_value(identity.as_deref()))
+        }
         LifecycleState::Gone { ending } => variant("Gone", flotilla_quint_testkit::lifecycle::ending_value(ending)),
         LifecycleState::GaveUp { cause } => variant("GaveUp", Value::from(cause.detail.as_str())),
     }
@@ -121,6 +127,10 @@ impl Conformance for LifecycleConformance {
                     world.realisations.put(&Ref::new(NAME), Observed { identity: seen });
                 }
                 outcome(home.apply(NAME, Realise { identity: identity.into(), observed: Ref::new(NAME) }, &world, at))
+            }
+            "BeginRelease" => {
+                let (edge, world) = flotilla_quint_testkit::lifecycle::begin_release(NAME, o);
+                outcome(home.apply(NAME, edge, &world, at))
             }
             "Release" => {
                 world.teardowns.put(&Ref::new(NAME), boolean(&o["teardownComplete"]));

@@ -132,7 +132,7 @@ impl EngineConvoyRecords {
     }
 
     fn read<T>(&self, what: &str, read: impl FnOnce(&mut Read<'_>) -> Result<T, StoreError>) -> Result<T, String> {
-        self.service.with_store(|store| read(&mut store.read()?)).map_err(|error| format!("engine convoys {what}: {error}"))
+        self.service.with_reader(|store| read(&mut store.read()?)).map_err(|error| format!("engine convoys {what}: {error}"))
     }
 
     /// Every launch at `home`. One whose record cannot be read is listed as unreadable, so it
@@ -396,7 +396,7 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
     fn pass(&mut self) -> Result<Vec<ConvoyChange>, String> {
         let followed = self.followed.pass()?;
         self.service
-            .with_store(|store| changes_of(&mut store.read()?, followed))
+            .with_reader(|store| changes_of(&mut store.read()?, followed))
             .map_err(|error| format!("engine convoys' changes: {error}"))
     }
 
@@ -420,7 +420,7 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
         };
         let changes = self
             .service
-            .with_store(|store| changes_of(&mut store.read()?, changed.into_iter().map(Followed::Changed).collect()))
+            .with_reader(|store| changes_of(&mut store.read()?, changed.into_iter().map(Followed::Changed).collect()))
             .map_err(|error| format!("engine convoys' changes: {error}"))?;
         let written = changes
             .into_iter()

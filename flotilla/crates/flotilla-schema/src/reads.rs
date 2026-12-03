@@ -107,6 +107,8 @@ impl KindCounters {
 /// One caller's reads, by kind.
 #[derive(Debug, Default)]
 pub struct CallerReads {
+    /// What the caller is called where its holds of a store are timed.
+    name: Option<Arc<str>>,
     kinds: RwLock<HashMap<String, Arc<KindCounters>>>,
     /// A [`measure`]: it also counts the shared work it waits on ([`Waiters`]), which a caller
     /// otherwise leaves to the caller doing it.
@@ -114,6 +116,15 @@ pub struct CallerReads {
 }
 
 impl CallerReads {
+    /// A caller of its own called `name`, such as one controller loop.
+    pub fn named(name: impl Into<Arc<str>>) -> Self {
+        Self { name: Some(name.into()), ..Self::default() }
+    }
+
+    pub fn name(&self) -> Option<&Arc<str>> {
+        self.name.as_ref()
+    }
+
     fn kind(&self, kind: &str) -> Arc<KindCounters> {
         if let Some(counters) = self.kinds.read().unwrap_or_else(PoisonError::into_inner).get(kind) {
             return Arc::clone(counters);
@@ -155,7 +166,14 @@ static CALLERS: LazyLock<Mutex<BTreeMap<&'static str, Arc<CallerReads>>>> = Lazy
 
 /// The process-wide caller named `name`.
 pub fn caller(name: &'static str) -> Arc<CallerReads> {
-    Arc::clone(CALLERS.lock().unwrap_or_else(PoisonError::into_inner).entry(name).or_default())
+    Arc::clone(CALLERS.lock().unwrap_or_else(PoisonError::into_inner).entry(name).or_insert_with(|| Arc::new(CallerReads::named(name))))
+}
+
+/// The name of the caller current on this thread: [`UNATTRIBUTED`] outside every named scope. A
+/// [`measure`] keeps the name of the caller it was made within.
+pub fn current_name() -> Arc<str> {
+    static NONE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(UNATTRIBUTED));
+    CURRENT.with(|current| current.borrow().as_ref().and_then(|caller| caller.name.clone())).unwrap_or_else(|| Arc::clone(&NONE))
 }
 
 /// Every process-wide caller's counts, [`UNATTRIBUTED`] among them once anything is counted
@@ -325,14 +343,22 @@ pub fn inherit_or<F: Future>(fallback: &'static str, work: F) -> Attributed<F> {
 /// `work`'s output and the reads it made, counted for a caller of its own: the reads of the work
 /// it spawns through [`inherit`], and of shared work it waits on through [`Waiters`], count too.
 pub async fn measure<F: Future>(work: F) -> (F::Output, ReadCounts) {
-    let reads = Arc::new(CallerReads { measure: true, ..CallerReads::default() });
+    let reads = Arc::new(CallerReads {
+        measure: true,
+        name: CURRENT.with(|current| current.borrow().as_ref().and_then(|caller| caller.name.clone())),
+        ..CallerReads::default()
+    });
     let output = attributed(Arc::clone(&reads), work).await;
     (output, reads.snapshot())
 }
 
 /// `work`'s output and the reads it made on this thread, counted for a caller of its own.
 pub fn measure_now<T>(work: impl FnOnce() -> T) -> (T, ReadCounts) {
-    let reads = Arc::new(CallerReads { measure: true, ..CallerReads::default() });
+    let reads = Arc::new(CallerReads {
+        measure: true,
+        name: CURRENT.with(|current| current.borrow().as_ref().and_then(|caller| caller.name.clone())),
+        ..CallerReads::default()
+    });
     let output = within(&reads, work);
     (output, reads.snapshot())
 }

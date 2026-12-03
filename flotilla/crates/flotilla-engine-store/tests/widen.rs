@@ -3,12 +3,12 @@
 //! store whose table predates a column (ADR 0047 N→N+1): one the table lacks.
 
 use flotilla_engine_store::registry;
-use flotilla_schema::{Address, ColumnType, KindRegistry, NewChange, State, Timestamp};
+use flotilla_schema::{Address, ColumnType, KindRegistry, NewChange, State, Timestamp, When};
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store, StoreError, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         consumer::{ConsumerKind, Receiver},
-        message::{Message, MessageBody, MessageReference, MessageSpec, MessageState, Relation},
+        message::{DropReason, Message, MessageBody, MessageReference, MessageSpec, MessageState, Relation},
     },
     Resource, Version,
 };
@@ -17,8 +17,8 @@ use rusqlite::Connection;
 const HOME: &str = "alpha";
 
 /// `kinds` as an older build rendered it: each `(table, column, code)` without that code, in the
-/// column's codes and its categories. Guards are kept: a guard added with a code is a difference
-/// in more than codes, which opening refuses.
+/// column's codes and its categories, and without the row guard conditioned on it, which a new
+/// state brings with its code.
 fn narrowed(kinds: KindRegistry, without: &[(&str, &str, &str)]) -> KindRegistry {
     let mut older = KindRegistry::new();
     for set in kinds.iter() {
@@ -29,6 +29,7 @@ fn narrowed(kinds: KindRegistry, without: &[(&str, &str, &str)]) -> KindRegistry
                 let ColumnType::Code(codes) = &mut def.ty else { panic!("{column} is coded") };
                 codes.retain(|kept| kept != code);
                 def.categories.retain(|(kept, _)| kept != code);
+                table.guards.retain(|guard| !(guard.column == *column && guard.when == When::Is((*code).to_owned())));
             }
         }
         older.register_table_set(set).expect("narrowed registry");
@@ -132,6 +133,30 @@ fn a_store_with_fewer_codes_opens_wider_and_keeps_its_rows() {
     conn.execute("DELETE FROM message WHERE id = (SELECT min(id) FROM message)", []).expect("delete a kept message");
     assert_eq!(count(&conn, "message_references"), references, "the references' foreign key cascades from the new table");
     Store::open(conn, HOME, registry().expect("registry")).expect("reopens unchanged");
+}
+
+// Behaviour: a store created before a state that carries data, here a message's Dropped, opens
+// under the build that adds it: the state's code comes with a row guard the stored table lacks,
+// which no stored row can fail. Its messages are kept, and a dropped message is written.
+#[test]
+fn a_store_from_before_a_guarded_state_opens_with_it() {
+    let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);
+    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store");
+    let kept = insert(&mut old, &message("kept", ConsumerKind::AgentSession, Relation::System)).expect("message");
+    let kept_value = old.read().expect("read").load::<Resource<Message>>(kept).expect("load").expect("stored").value;
+    let dropped = message("dropped", ConsumerKind::AgentSession, Relation::System).with_state(State::new(
+        MessageState::Dropped { reason: DropReason::Undeliverable, receiver: None, delivered_at: None, watermark: None },
+        Timestamp(2),
+    ));
+    assert!(insert(&mut old, &dropped).is_err(), "the old table refuses `dr`");
+
+    let mut store = Store::open(old.into_connection(), HOME, registry().expect("registry")).expect("opens with the guarded state");
+    assert_eq!(store.read().expect("read").load::<Resource<Message>>(kept).expect("load").expect("kept").value, kept_value);
+    let id = insert(&mut store, &dropped).expect("a dropped message is written");
+    assert_eq!(store.read().expect("read").load::<Resource<Message>>(id).expect("load").expect("written").value.state(), dropped.state());
+    let stored: String =
+        store.connection().query_row("SELECT sql FROM sqlite_schema WHERE name = 'message'", [], |row| row.get(0)).expect("message table");
+    assert!(schema_ddl(&registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
 }
 
 // Behaviour (#3972): a store whose stored CHECK accepts a code this build no longer declares

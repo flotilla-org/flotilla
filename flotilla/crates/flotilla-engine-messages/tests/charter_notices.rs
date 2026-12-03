@@ -8,8 +8,8 @@ use flotilla_engine_convoys_testkit::{agent, EngineHome};
 use flotilla_engine_messages::{EngineCharterNotices, MessagePrimitives};
 use flotilla_engine_messages_testkit::{designate_fleet, intent};
 use flotilla_messaging::{
-    reconcile_charter_notifications_with_receivers, CharterBriefInput, CharterBriefRenderer, CharterNotices, CharterProseRenderer,
-    MessageReceiverSnapshot, ReceiverReads,
+    reconcile_charter_notifications_with_receivers, CharterBriefInput, CharterBriefRenderer, CharterProseRenderer, MessageReceiverSnapshot,
+    ReceiverReads,
 };
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_provisioning_testkit::TerminalsFixture;
@@ -143,22 +143,19 @@ async fn charter_revisions_coalesce_to_the_latest_notice() {
     assert!(matches!(dropped.state(), MessageState::Dropped { reason: DropReason::Superseded { .. }, .. }), "{:?}", dropped.state());
 }
 
-// Behaviour (ported from messaging's custom_charter_renderer_uses_structured_revision_and_does_not_lock_admission):
-// structured revision evidence suppresses the initial revision; prose cannot suppress a changed
-// revision. Rendering may admit unrelated input under the admission lock, and repeated passes do
-// not call a custom renderer again even if it omits revision text.
+// Behaviour: structured revision evidence suppresses the initial revision; prose cannot suppress a
+// changed revision. Rendering may admit unrelated input, and repeated passes do not call a custom
+// renderer again even if it omits revision text.
 #[tokio::test(start_paused = true)]
-async fn custom_charter_renderer_uses_structured_revision_and_does_not_lock_admission() {
+async fn custom_charter_renderer_uses_structured_revision_and_may_admit_while_rendering() {
     struct Renderer {
         primitives: Arc<MessagePrimitives>,
-        admission: Arc<tokio::sync::Mutex<()>>,
         calls: std::sync::atomic::AtomicUsize,
     }
     #[async_trait::async_trait]
     impl CharterBriefRenderer for Renderer {
         async fn render(&self, _: CharterBriefInput<'_>) -> Result<String, ResourceError> {
             let witness = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _admission = self.admission.lock().await;
             let independent = intent("system:turn-rules", "flotilla/observer", MessageRelation::System, "independent admission");
             self.primitives.admit(&format!("render-witness-{witness}"), &independent).await?;
             Ok("Custom template without revision marker".into())
@@ -170,12 +167,12 @@ async fn custom_charter_renderer_uses_structured_revision_and_does_not_lock_admi
     let (home, receiver) = guided(Some(initial), "User prose: Charter revision: `changed`").await;
     let primitives = home.messages.primitives();
     let notices = notices(primitives);
-    let renderer = Renderer { primitives: Arc::clone(primitives), admission: notices.admission(), calls: Default::default() };
+    let renderer = Renderer { primitives: Arc::clone(primitives), calls: Default::default() };
     for revision in ["initial", "changed", "changed"] {
         apply_revision(&home, revision).await;
         tokio::time::timeout(std::time::Duration::from_secs(2), pass(&home, &notices, &renderer))
             .await
-            .expect("render does not hold admission lock")
+            .expect("a pass that admits while it renders finishes")
             .expect("notification");
     }
     assert_eq!(renderer.calls.load(std::sync::atomic::Ordering::SeqCst), 1);

@@ -2,6 +2,7 @@
 //! the Checkout controller steps them, and read back through it.
 
 use flotilla_protocol::LifecycleReading;
+use flotilla_provisioning::engine::{Gather, ReleaseEvidence, Step};
 use flotilla_provisioning_testkit::{checkouts::CheckoutFixture, Ending};
 use flotilla_resources::{
     checkout_records::{launched, CheckoutRecords, Inspection, Landed, Launches},
@@ -43,6 +44,24 @@ fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
     // The checkout's name reads its latest launch; a launch's name reads that launch.
     assert_eq!(fixture.checkouts.get("co", None).expect("read").expect("held").name, second);
     assert!(fixture.record(&first).ended());
+}
+
+// Behaviour: a checkout whose release is decided takes no new request: one for it is refused while
+// it is releasing, its release held or not, and it is not replaced until it has gone.
+#[test]
+fn a_releasing_checkout_is_taken_by_no_request_until_it_has_gone() {
+    let fixture = CheckoutFixture::default();
+    fixture.open_convoy("c1");
+    let first = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));
+    fixture.finish(&first, Ending::Ready("/work/feature"));
+    let decided = ReleaseEvidence { holders: Gather { reads: Vec::new(), value: true }, blockers: Gather { reads: Vec::new(), value: 0 } };
+    fixture.step(&first, Step::BeginRelease(decided));
+    let refused = fixture.checkouts.request("co", &worktree("feature"), Some(&fixture.holder("c1"))).expect_err("releasing");
+    assert!(refused.contains("being released"), "{refused}");
+
+    fixture.step(&first, Step::Released);
+    let next = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));
+    assert_ne!(next, first, "once gone, a request starts the next launch");
 }
 
 #[test]

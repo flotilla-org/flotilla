@@ -407,7 +407,7 @@ impl EngineHosts {
         let changed = {
             let Resident { follower, records } = &mut *resident;
             self.service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     let mut changed = Vec::new();
                     for followed in follower.pass(&mut read, &homes)? {

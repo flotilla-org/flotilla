@@ -1,9 +1,9 @@
 //! The shared lifecycle (ADR 0064's table, `specs/primitives/machines/lifecycle.qnt`).
 //!
-//! Six kinds share one machine: vessels, environments, checkouts, clones,
-//! image builds and terminal sessions. A thing is requested, realised once its
-//! home observes it under the expected identity, and gone once released or
-//! observed absent. Each try at realising it is an [`Attempted`] edge (R4);
+//! Seven kinds share one machine: vessels, environments, checkouts, clones,
+//! image builds, terminal sessions and processes. A thing is requested, realised once its
+//! home observes it under the expected identity, releasing once its home decides to tear it
+//! down, and gone once released or observed absent. Each try at realising it is an [`Attempted`] edge (R4);
 //! a request that never realises gives up when its attempts are spent. A
 //! try made before the pending retry was due is a [`FailedEarly`] edge, which
 //! counts nothing, so the limit counts the retry schedule rather than wakes.
@@ -26,8 +26,8 @@ use flotilla_schema::{Described, EdgeEvent, Stored};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    attempt, edges, states, Admission, AttemptPolicy, Cause, EdgeDef, EdgePayload, Ended, Failure, Handle, Kind, Machine, MachineDef,
-    NoRecords, Outcome, Ref, Source, Table, Version, WrongState,
+    attempt, edges, states, Admission, AttemptPolicy, Cause, EdgeDef, EdgePayload, Ended, Failure, Gathered, Handle, InputRead, Kind,
+    Machine, MachineDef, NoRecords, Outcome, Ref, Source, Table, Version, WrongState,
 };
 
 /// One kind sharing the lifecycle: its name, request and retry policy.
@@ -146,13 +146,17 @@ impl From<&VanishCause> for Ending {
 }
 
 states! {
-    /// The spec's `State`: `Requested(history) | Realised(str) | Gone(Ending) | GaveUp(str)`.
-    /// Requested keeps the tally of the spec's attempt history:
+    /// The spec's `State`: `Requested(history) | Realised(str) | Releasing(held) | Gone(Ending) |
+    /// GaveUp(str)`. Requested keeps the tally of the spec's attempt history:
     /// consecutive failures since the last success, and the latest.
     pub enum LifecycleState => LifecycleLabel {
         Requested { failures: u32, #[store(flatten)] last_failure: Option<Failure> } = "rq",
         /// Observed under `identity`.
         Realised { identity: String } = "rl",
+        /// Its teardown is decided, on its holder's end with nothing live depending on it: it takes
+        /// no new dependent, and is live until its teardown completes or it vanishes. `identity`
+        /// is the one it was realised under, if it was.
+        Releasing { identity: Option<String> } = "rg",
         Gone { ending: Ending } = "go",
         /// The attempts were spent, the last failing with `cause`.
         GaveUp { #[store(flatten)] cause: Cause } = "gu",
@@ -169,9 +173,20 @@ impl LifecycleState {
         LifecycleState::Requested { failures: 0, last_failure: None }
     }
 
-    /// Spec `live`: Requested or Realised.
+    /// Spec `live`: not ended, Releasing included, so what it occupies stays counted until it is
+    /// gone.
     pub fn live(&self) -> bool {
+        matches!(self, LifecycleState::Requested { .. } | LifecycleState::Realised { .. } | LifecycleState::Releasing { .. })
+    }
+
+    /// Spec `accepting`: live and not releasing, so a new dependent may still take it.
+    pub fn accepting(&self) -> bool {
         matches!(self, LifecycleState::Requested { .. } | LifecycleState::Realised { .. })
+    }
+
+    /// Spec `releasing`.
+    pub fn releasing(&self) -> bool {
+        matches!(self, LifecycleState::Releasing { .. })
     }
 
     /// Spec `realised`.
@@ -184,10 +199,12 @@ impl LifecycleState {
         matches!(self, LifecycleState::Gone { .. })
     }
 
-    /// The identity the thing is realised under, while Realised.
+    /// The identity the thing is realised under, while Realised, and while Releasing what it was
+    /// realised under.
     pub fn identity(&self) -> Option<&str> {
         match self {
             LifecycleState::Realised { identity } => Some(identity),
+            LifecycleState::Releasing { identity } => identity.as_deref(),
             _ => None,
         }
     }
@@ -206,6 +223,14 @@ impl LifecycleState {
 pub struct Realise {
     pub identity: String,
     pub observed: Ref<Realisation>,
+}
+
+/// Its home decides to tear the thing down (spec `BeginRelease`): a holder has ended and nothing
+/// live depends on it, as the records each names show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeginRelease {
+    pub holders: Ref<Holders>,
+    pub blockers: Ref<Blockers>,
 }
 
 /// The thing was torn down on purpose (spec `Release`).
@@ -247,6 +272,7 @@ pub struct GiveUp {
 edges! {
     pub enum LifecycleEdge => LifecycleEdgeKind {
         Realise(Realise) = "rl",
+        BeginRelease(BeginRelease) = "br",
         Release(Release) = "rs",
         Vanish(Vanish) = "va",
         GiveUp(GiveUp) = "gu",
@@ -282,13 +308,42 @@ impl Kind for Absence {
     type Value = bool;
 }
 
-/// The spec's `Refusal`, variant for variant.
+/// Whether one of a thing's holders has explicitly ended, from the holders' records: an end is a
+/// latch, and a holder that cannot be read has not ended.
+pub struct Holders;
+impl Kind for Holders {
+    const NAME: &'static str = "holders";
+    type Value = bool;
+}
+
+/// How many live records depend on a thing, so must end before it is torn down: the checkouts and
+/// sessions in an environment.
+pub struct Blockers;
+impl Kind for Blockers {
+    const NAME: &'static str = "blockers";
+    type Value = usize;
+}
+
+/// Whether a thing a request depends on, such as the environment a checkout is made in, is
+/// releasing: it takes no new dependent (spec `accepting`).
+pub struct Fence;
+impl Kind for Fence {
+    const NAME: &'static str = "fence";
+    type Value = bool;
+}
+
+/// The reference an admission reads [`Fence`] under: the request's own.
+pub const REQUEST: &str = "request";
+
+/// The spec's `Refusal`, variant for variant, and admission's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleRefusal {
     /// The resource is Gone or GaveUp; carries the end's reason.
     Ended(&'static str),
     WrongState,
     MissingEvidence,
+    /// A thing the request depends on is releasing, so takes no new dependent.
+    Fenced,
 }
 
 impl From<Ended<LifecycleLabel>> for LifecycleRefusal {
@@ -303,9 +358,15 @@ impl From<WrongState<LifecycleLabel, LifecycleEdgeKind>> for LifecycleRefusal {
     }
 }
 
-/// What lifecycle gates read.
-pub trait LifecycleWorld: Source<Realisation> + Source<Teardown> + Source<Absence> {}
-impl<T: Source<Realisation> + Source<Teardown> + Source<Absence> + ?Sized> LifecycleWorld for T {}
+/// What lifecycle gates and admission read.
+pub trait LifecycleWorld:
+    Source<Realisation> + Source<Teardown> + Source<Absence> + Gathered<Holders> + Gathered<Blockers> + Gathered<Fence>
+{
+}
+impl<T> LifecycleWorld for T where
+    T: Source<Realisation> + Source<Teardown> + Source<Absence> + Gathered<Holders> + Gathered<Blockers> + Gathered<Fence> + ?Sized
+{
+}
 
 /// An in-memory lifecycle world, for tests, replay and conformance.
 #[derive(Default)]
@@ -313,6 +374,27 @@ pub struct MemoryLifecycleWorld {
     pub realisations: Table<Realisation>,
     pub teardowns: Table<Teardown>,
     pub absences: Table<Absence>,
+    pub holders: Table<Holders>,
+    pub blockers: Table<Blockers>,
+    pub fences: Table<Fence>,
+}
+
+impl Gathered<Holders> for MemoryLifecycleWorld {
+    fn gather(&self, reference: &Ref<Holders>) -> Option<(Vec<InputRead>, &bool)> {
+        self.holders.gather(reference)
+    }
+}
+
+impl Gathered<Blockers> for MemoryLifecycleWorld {
+    fn gather(&self, reference: &Ref<Blockers>) -> Option<(Vec<InputRead>, &usize)> {
+        self.blockers.gather(reference)
+    }
+}
+
+impl Gathered<Fence> for MemoryLifecycleWorld {
+    fn gather(&self, reference: &Ref<Fence>) -> Option<(Vec<InputRead>, &bool)> {
+        self.fences.gather(reference)
+    }
 }
 
 impl Source<Realisation> for MemoryLifecycleWorld {
@@ -365,8 +447,16 @@ impl<K: LifecycleKind> Machine for Lifecycle<K> {
                     .effect(|_, _, realise| LifecycleState::Realised { identity: realise.identity.clone() }),
             )
             .edge(
-                EdgeDef::<Self, Release>::new()
+                EdgeDef::<Self, BeginRelease>::new()
                     .from([Requested, Realised])
+                    .to([Releasing])
+                    .changes(["identity"])
+                    .gate("a holder has ended and nothing live depends on the thing", gate_begin_release)
+                    .effect(|_, state, _| LifecycleState::Releasing { identity: state.identity().map(str::to_owned) }),
+            )
+            .edge(
+                EdgeDef::<Self, Release>::new()
+                    .from([Requested, Realised, Releasing])
                     .to([Gone])
                     .gate("the teardown is complete", gate_release)
                     .changes(["ending"])
@@ -374,7 +464,7 @@ impl<K: LifecycleKind> Machine for Lifecycle<K> {
             )
             .edge(
                 EdgeDef::<Self, Vanish>::new()
-                    .from([Realised])
+                    .from([Realised, Releasing])
                     .to([Gone])
                     .gate("the home observes the thing absent", gate_vanish)
                     .changes(["ending"])
@@ -408,8 +498,13 @@ impl<K: LifecycleKind> Machine for Lifecycle<K> {
             .end(GaveUp, "the request gave up")
     }
 
-    /// Every request is admitted: the spec's `request` has no rule.
-    fn admit(_: &mut Admission<'_, Lifecycle<K>>, request: K::Request) -> Result<(K::Request, LifecycleState), LifecycleRefusal> {
+    /// A request is admitted unless something it depends on is releasing, as that one's release
+    /// decided with nothing depending on it. A request that depends on nothing reads nothing to
+    /// refuse it.
+    fn admit(admission: &mut Admission<'_, Lifecycle<K>>, request: K::Request) -> Result<(K::Request, LifecycleState), LifecycleRefusal> {
+        if admission.gather(&Ref::<Fence>::new(REQUEST)) == Some(&true) {
+            return Err(LifecycleRefusal::Fenced);
+        }
         Ok((request, LifecycleState::requested()))
     }
 }
@@ -419,6 +514,18 @@ fn gate_realise<K: LifecycleKind>(h: &mut Handle<'_, Lifecycle<K>>, edge: &Reali
     match h.read(&edge.observed) {
         Some(observed) if observed.identity == edge.identity => Ok(()),
         _ => Err(LifecycleRefusal::MissingEvidence),
+    }
+}
+
+// Spec: `o.holderEnded and o.unblocked`. Holders that cannot be read have not ended, and blockers
+// that cannot be read may be live.
+fn gate_begin_release<K: LifecycleKind>(h: &mut Handle<'_, Lifecycle<K>>, edge: &BeginRelease) -> Result<(), LifecycleRefusal> {
+    let ended = h.gather(&edge.holders) == Some(&true);
+    let unblocked = h.gather(&edge.blockers) == Some(&0);
+    if ended && unblocked {
+        Ok(())
+    } else {
+        Err(LifecycleRefusal::MissingEvidence)
     }
 }
 

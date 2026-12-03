@@ -15,6 +15,7 @@ module lifecycle_conformance {
   }
   pure def events(s: L::State): Set[L::Event] = Set(true, false).map(p => Set(true, false).map(m => L::Realise({ present: p, matches: m, identity: "model" }))).flatten()
     .union(Set(true, false).map(c => L::Release({ teardownComplete: c })))
+    .union(Set(true, false).map(h => Set(true, false).map(u => L::BeginRelease({ holderEnded: h, unblocked: u }))).flatten())
     .union(Set(true, false).map(a => Set(L::Lost).union(causes.map(c => L::Failed(c))).map(c => L::Vanish({ absent: a, cause: c }))).flatten())
     .union(causes.map(c => L::GiveUp({ cause: c })))
     .union(Set(true, false).map(r => causes.map(c => L::FailedEarly({ retryable: r, cause: c }))).flatten())

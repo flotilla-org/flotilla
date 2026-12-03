@@ -865,7 +865,7 @@ impl TableSource {
             Self::Decided { service, name, subject } => {
                 let lookup = name.clone();
                 let mut set = service
-                    .with_store(move |store| {
+                    .with_reader(move |store| {
                         Ok(store
                             .kinds()
                             .iter()

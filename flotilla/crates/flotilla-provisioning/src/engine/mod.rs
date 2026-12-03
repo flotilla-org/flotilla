@@ -46,16 +46,18 @@ use std::sync::{Arc, Mutex};
 
 use flotilla_resources::engine_records::{CommitMark, KindCode};
 
+use flotilla_schema::Identity;
 use flotilla_schema::Timestamp;
+use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{
-            Attempted, FailedEarly, GiveUp, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleRefusal, LifecycleState,
-            MemoryLifecycleWorld, Observed, Realise, Release, Vanish,
+            Absence, Attempted, BeginRelease, Blockers, FailedEarly, Fence, GiveUp, Holders, Lifecycle, LifecycleEdge, LifecycleKind,
+            LifecycleRefusal, LifecycleState, MemoryLifecycleWorld, Observed, Realisation, Realise, Release, Teardown, Vanish,
         },
         vessel::VesselKind,
     },
-    Cause, Home, Log, Outcome, Ref, Resource, WriteError,
+    Cause, Gathered, Home, InputRead, Log, Outcome, Ref, Resource, Source, Version, WriteError,
 };
 
 use crate::stored::{
@@ -117,10 +119,100 @@ pub enum Step {
     FailedEarly { cause: Cause, retryable: bool },
     /// It is observed under `identity`.
     Realised { identity: String },
+    /// Its teardown is decided, on what its holders and blockers are read to be: see
+    /// [`BeginRelease`]. Read for the step, so the log refuses it once a record read has moved.
+    BeginRelease(ReleaseEvidence),
     /// Its teardown completed.
     Released,
     /// It is observed absent.
     Vanished { cause: flotilla_state_machines::machines::lifecycle::VanishCause },
+}
+
+/// A value read from the records it rests on, with those reads: see
+/// [`flotilla_state_machines::Gathered`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gather<T> {
+    pub reads: Vec<InputRead>,
+    pub value: T,
+}
+
+/// What a release is decided on: whether any of its holders has ended, and how many live records
+/// block it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseEvidence {
+    pub holders: Gather<bool>,
+    pub blockers: Gather<usize>,
+}
+
+/// The read of record `identity` as this home's step records it: at this home, by its kind's
+/// name, so the log checks it as it writes; at another home, as evidence the log does not check.
+pub fn record_read(read: &mut Read<'_>, identity: &Identity, here: &str) -> Result<InputRead, StoreError> {
+    let kind = read.kind_name(identity.kind).map_or_else(|| identity.kind.to_string(), str::to_owned);
+    let version = match read.resolve(identity.kind, &identity.name, &identity.home)? {
+        Some(id) => read.version(identity.kind, id)?.map(Version),
+        None => None,
+    };
+    let kind = if identity.home == here { kind } else { format!("{kind} at {}", identity.home) };
+    Ok(InputRead { kind: kind.into(), name: identity.name.clone(), version })
+}
+
+/// The world a step or an admission reads: the step's own evidence about the resource, and what
+/// was gathered for it from the store.
+#[derive(Default)]
+struct StepWorld {
+    evidence: MemoryLifecycleWorld,
+    holders: Option<Gather<bool>>,
+    blockers: Option<Gather<usize>>,
+    fence: Option<Gather<bool>>,
+}
+
+impl Source<Realisation> for StepWorld {
+    fn lookup(&self, reference: &Ref<Realisation>) -> Option<(Version, &Observed)> {
+        self.evidence.lookup(reference)
+    }
+}
+
+impl Source<Teardown> for StepWorld {
+    fn lookup(&self, reference: &Ref<Teardown>) -> Option<(Version, &bool)> {
+        self.evidence.lookup(reference)
+    }
+}
+
+impl Source<Absence> for StepWorld {
+    fn lookup(&self, reference: &Ref<Absence>) -> Option<(Version, &bool)> {
+        self.evidence.lookup(reference)
+    }
+}
+
+fn gathered<T>(gather: &Option<Gather<T>>) -> Option<(Vec<InputRead>, &T)> {
+    gather.as_ref().map(|gather| (gather.reads.clone(), &gather.value))
+}
+
+impl Gathered<Holders> for StepWorld {
+    fn gather(&self, _: &Ref<Holders>) -> Option<(Vec<InputRead>, &bool)> {
+        gathered(&self.holders)
+    }
+}
+
+impl Gathered<Blockers> for StepWorld {
+    fn gather(&self, _: &Ref<Blockers>) -> Option<(Vec<InputRead>, &usize)> {
+        gathered(&self.blockers)
+    }
+}
+
+impl Gathered<Fence> for StepWorld {
+    fn gather(&self, _: &Ref<Fence>) -> Option<(Vec<InputRead>, &bool)> {
+        gathered(&self.fence)
+    }
+}
+
+/// Reads, for a request's admission, whether something it depends on is releasing.
+pub type Dependencies<R> = Arc<dyn Fn(&R) -> Result<Option<Gather<bool>>, String> + Send + Sync>;
+
+/// A request for `name` that its newest launch cannot serve while that launch is releasing: it is
+/// neither taken by a new holder nor replaced until its teardown ends it.
+pub(crate) fn releasing(kind: &str, name: &str, launch: &str) -> EngineError {
+    EngineError::Failed(format!("{kind} {name} is being released ({launch})"))
 }
 
 /// Why the engine did not take a write.
@@ -132,6 +224,9 @@ pub enum EngineError {
     Unknown,
     /// Another write took the launch first: `latest` is the name's newest launch now. Read again.
     Raced { latest: String },
+    /// A record the step read moved before it was written: the write that moved it wakes the
+    /// resource, which is stepped again against what it is now.
+    Moved(String),
     /// The log or the declaration failed; nothing was written.
     Failed(String),
 }
@@ -142,6 +237,7 @@ impl std::fmt::Display for EngineError {
             EngineError::Refused(refusal) => write!(f, "refused: {refusal:?}"),
             EngineError::Unknown => write!(f, "not held by the engine"),
             EngineError::Raced { latest } => write!(f, "another write launched {latest} first"),
+            EngineError::Moved(moved) => write!(f, "{moved}"),
             EngineError::Failed(error) => write!(f, "{error}"),
         }
     }
@@ -152,6 +248,7 @@ impl<K: LifecycleKind> From<WriteError<Lifecycle<K>>> for EngineError {
         match error {
             WriteError::Refused(refusal) => EngineError::Refused(refusal),
             WriteError::Unknown(_) => EngineError::Unknown,
+            WriteError::Log(error) if error.moved().is_some() => EngineError::Moved(error.to_string()),
             other => EngineError::Failed(format!("{other:?}")),
         }
     }
@@ -165,7 +262,7 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
     /// The resource as the engine holds it.
     fn get(&self, name: &str) -> Option<Resource<Lifecycle<K>>>;
 
-    /// This home's live resources (Requested or Realised), as the engine holds them.
+    /// This home's live resources (Requested, Realised or Releasing), as the engine holds them.
     fn live(&self) -> Vec<Resource<Lifecycle<K>>>;
 
     /// This home's newest launch of `of`, for a kind whose resources are launches
@@ -195,12 +292,29 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
 pub struct LifecycleHome<K: LifecycleKind, L: Log<Lifecycle<K>>> {
     name: String,
     home: Mutex<Home<Lifecycle<K>, L>>,
+    dependencies: Option<Dependencies<K::Request>>,
 }
 
 impl<K: LifecycleKind, L: Log<Lifecycle<K>>> LifecycleHome<K, L> {
     /// `home` writing at the home it is named by.
     pub fn new(name: impl Into<String>, home: Home<Lifecycle<K>, L>) -> Self {
-        Self { name: name.into(), home: Mutex::new(home) }
+        Self { name: name.into(), home: Mutex::new(home), dependencies: None }
+    }
+
+    /// This home, refusing a request while what `dependencies` reads it depends on is releasing:
+    /// a checkout is not made in an environment being released.
+    pub fn depending(mut self, dependencies: Dependencies<K::Request>) -> Self {
+        self.dependencies = Some(dependencies);
+        self
+    }
+
+    /// The world `request`'s admission reads.
+    fn admission(&self, request: &K::Request) -> Result<StepWorld, EngineError> {
+        let fence = match &self.dependencies {
+            Some(dependencies) => dependencies(request).map_err(EngineError::Failed)?,
+            None => None,
+        };
+        Ok(StepWorld { fence, ..StepWorld::default() })
     }
 
     /// The home, for a restore or a read of its log.
@@ -210,17 +324,22 @@ impl<K: LifecycleKind, L: Log<Lifecycle<K>>> LifecycleHome<K, L> {
 }
 
 /// The world a step's gate reads: the step's own evidence about `name`.
-fn evidence(name: &str, step: &Step) -> MemoryLifecycleWorld {
-    let mut world = MemoryLifecycleWorld::default();
+fn evidence(name: &str, step: &Step) -> StepWorld {
+    let mut world = StepWorld::default();
+    let evidence = &mut world.evidence;
     match step {
         Step::Realised { identity } => {
-            world.realisations.put(&Ref::new(name), Observed { identity: identity.clone() });
+            evidence.realisations.put(&Ref::new(name), Observed { identity: identity.clone() });
         }
         Step::Released => {
-            world.teardowns.put(&Ref::new(name), true);
+            evidence.teardowns.put(&Ref::new(name), true);
         }
         Step::Vanished { .. } => {
-            world.absences.put(&Ref::new(name), true);
+            evidence.absences.put(&Ref::new(name), true);
+        }
+        Step::BeginRelease(ReleaseEvidence { holders, blockers }) => {
+            world.holders = Some(holders.clone());
+            world.blockers = Some(blockers.clone());
         }
         Step::Attempted(_) | Step::FailedEarly { .. } => {}
     }
@@ -249,7 +368,7 @@ fn finish_predecessor<K: LifecycleKind, L: Log<Lifecycle<K>>>(
     let Some(previous) = home.newest_launch(of, Some(n)) else { return Ok(()) };
     let previous_name = previous.name().to_owned();
     match previous.state() {
-        LifecycleState::Realised { .. } => {
+        LifecycleState::Realised { .. } | LifecycleState::Releasing { .. } => {
             let cause = flotilla_state_machines::machines::lifecycle::VanishCause::lost();
             let step = Step::Vanished { cause: cause.clone() };
             home.apply(&previous_name, Vanish { cause, observed: Ref::new(&previous_name) }, &evidence(&previous_name, &step), at)?;
@@ -302,7 +421,8 @@ where
                 return Err(EngineError::Raced { latest: held.name().to_owned() });
             }
         }
-        Ok(home.create(name, request, &MemoryLifecycleWorld::default(), at)?.resource.clone())
+        let world = self.admission(&request)?;
+        Ok(home.create(name, request, &world, at)?.resource.clone())
     }
 
     fn replace_launch(&self, name: &str, replaces: &str, request: K::Request, at: Timestamp) -> Result<String, EngineError> {
@@ -326,7 +446,8 @@ where
             return Err(EngineError::Failed("cannot replace a launch that is still requested".into()));
         }
         // Only the durable Requested record authorizes ending its predecessor.
-        let next = home.create(name, request, &MemoryLifecycleWorld::default(), at)?.resource.name().to_owned();
+        let world = self.admission(&request)?;
+        let next = home.create(name, request, &world, at)?.resource.name().to_owned();
         finish_predecessor(&mut home, &next, at)?;
         Ok(next)
     }
@@ -355,6 +476,9 @@ where
             }
             Step::Realised { identity } => {
                 home.apply(name, Realise { identity: identity.clone(), observed: Ref::new(name) }, &world, at)?;
+            }
+            Step::BeginRelease(_) => {
+                home.apply(name, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }, &world, at)?;
             }
             Step::Released => {
                 home.apply(name, Release { teardown: Ref::new(name) }, &world, at)?;

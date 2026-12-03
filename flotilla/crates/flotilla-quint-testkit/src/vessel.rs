@@ -7,7 +7,8 @@
 //! the lease is granted. Event mapping:
 //! - `Place(evidence)` on Waiting is [`Placements::place`] on placements built so the ledger's
 //!   snapshot is the probe's evidence (below); a grant creates the vessel resource, Requested.
-//! - `Realise{present, matches}`, `Release{complete}` and `Vanish{absent}` on Leased are
+//! - `Realise{present, matches}`, `BeginRelease{holderEnded, unblocked}`, `Release{complete}` and
+//!   `Vanish{absent}` on Leased are
 //!   [`Placements::apply`] lifecycle edges (identity `"vessel"`), with the lifecycle evidence
 //!   mapping; any lifecycle refusal is the spec's `MissingEvidence`, and so is `Place` on Leased.
 //!   Reaching Gone frees the lease at the ledger.
@@ -105,6 +106,7 @@ fn lifecycle_value(state: &LifecycleState) -> Value {
             variant("Requested", Value::Array(vec![]))
         }
         LifecycleState::Realised { identity } => variant("Realised", Value::from(identity.as_str())),
+        LifecycleState::Releasing { identity } => variant("Releasing", crate::lifecycle::releasing_value(identity.as_deref())),
         LifecycleState::Gone { ending } => variant("Gone", crate::lifecycle::ending_value(ending)),
         LifecycleState::GaveUp { cause } => variant("GaveUp", Value::from(cause.detail.as_str())),
     }
@@ -201,6 +203,10 @@ impl<F: VesselLogs> Conformance for VesselConformance<F> {
                     world.realisations.put(&Ref::new(NAME), Observed { identity: seen });
                 }
                 v.lifecycle_edge(Realise { identity: IDENTITY.into(), observed: Ref::new(NAME) }.into(), &world)
+            }
+            (Some(_), "BeginRelease") => {
+                let (edge, world) = crate::lifecycle::begin_release(NAME, o);
+                v.lifecycle_edge(edge.into(), &world)
             }
             (Some(_), "Release") => {
                 let mut world = MemoryLifecycleWorld::default();

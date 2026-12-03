@@ -2476,10 +2476,7 @@ impl InProcessDaemon {
         }))?;
         let metrics = Arc::clone(&self.decided_store_metrics);
         service.store().time_holds(Arc::new(move |hold: flotilla_schema_sqlite::Hold| {
-            let (wait, execution) =
-                if hold.write { (&metrics.write_wait, &metrics.write_execution) } else { (&metrics.read_wait, &metrics.read_execution) };
-            wait.record(hold.wait);
-            execution.record(hold.held);
+            metrics.hold(&hold.caller, hold.write, hold.wait, hold.held);
         }))?;
         Ok(())
     }

@@ -18,7 +18,7 @@
 //! | its provisioning failed before readiness | [`VesselStep::Failed`] | Attempted; GiveUp once the attempts run out |
 //! | its environment disappeared, once realised | [`VesselStep::Lost`] | Vanish: Gone(Lost) |
 //! | it broke, once realised | [`VesselStep::Broke`] | Vanish: Gone(Failed) |
-//! | its convoy no longer needs it (the requester) | [`VesselStep::Released`] | Release |
+//! | its convoy no longer needs it (the requester) | [`VesselStep::Released`] | BeginRelease, on its convoy's end; then Release |
 //!
 //! An ended launch is never provisioned again; a replacement is the work's next launch.
 
@@ -36,12 +36,12 @@ use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Kind, Timestamp};
+use flotilla_schema::{Identity, Kind, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
-        lifecycle::{Lifecycle, Realise, Release, Vanish, VanishCause},
+        lifecycle::{BeginRelease, Lifecycle, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
     placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
@@ -51,7 +51,7 @@ use flotilla_state_machines::{
 use super::{
     evidence,
     reads::{indexed, keyed, view, ReadError, StoreReads, View},
-    EngineError, Lifecycles, Step,
+    record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 
 /// The one class every pinned lease takes: the engine judges no class until a capacity model is
@@ -165,6 +165,9 @@ where
                 }
                 Step::Realised { identity } => {
                     placements.apply(&id, Realise { identity: identity.clone(), observed: Ref::new(name) }.into(), &world, at)?;
+                }
+                Step::BeginRelease(_) => {
+                    placements.apply(&id, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into(), &world, at)?;
                 }
                 Step::Released => {
                     placements.apply(&id, Release { teardown: Ref::new(name) }.into(), &world, at)?;
@@ -454,10 +457,32 @@ impl VesselRecords for EngineVessels {
             }
             VesselStep::Lost { reason } => Step::Vanished { cause: VanishCause::Lost { reason: Some(reason.clone()) } },
             VesselStep::Broke { reason } => Step::Vanished { cause: VanishCause::Failed { reason: reason.clone() } },
-            VesselStep::Released => Step::Released,
+            VesselStep::Released => {
+                self.begin_release(name)?;
+                Step::Released
+            }
         };
         self.lifecycles.step(name, &step, Self::now()).map_err(|error| format!("vessel {name}: {error}"))?;
         self.get(name, None)?.ok_or_else(|| format!("vessel {name} is missing after its step"))
+    }
+}
+
+impl EngineVessels {
+    /// Decides `name`'s release, on its convoy's end as its requester judged it: the convoy, read
+    /// where this store holds it, is the evidence, and nothing lives in a vessel but what its
+    /// convoy's end released. A vessel already releasing is left so.
+    fn begin_release(&self, name: &str) -> Result<(), String> {
+        let held = self.lifecycles.get(name).ok_or_else(|| format!("vessel {name} is not held here"))?;
+        if held.state().releasing() || !held.state().live() {
+            return Ok(());
+        }
+        let convoy = &held.spec().convoy;
+        let identity = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.clone(), home: convoy.home.clone() };
+        let home = self.lifecycles.home().to_owned();
+        let read = self.reads.read(|read| Ok(record_read(read, &identity, &home)?)).map_err(|error| format!("vessel {name}: {error}"))?;
+        let evidence =
+            ReleaseEvidence { holders: Gather { reads: vec![read], value: true }, blockers: Gather { reads: Vec::new(), value: 0 } };
+        self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()).map(drop).map_err(|error| format!("vessel {name}: {error}"))
     }
 }
 

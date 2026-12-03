@@ -70,7 +70,7 @@ pub async fn read_record(
 ) -> Result<stream::ReadResult, String> {
     let lookup = identity.clone();
     let local = tokio::task::spawn_blocking(move || {
-        service.with_store(|store| {
+        service.with_reader(|store| {
             let mut read = store.read()?;
             read.resolve(lookup.kind, &lookup.name, &lookup.home)?.map(|id| read.load_snapshot(id)).transpose().map(Option::flatten)
         })
@@ -544,26 +544,28 @@ async fn install_spool(
         use std::io::{Read, Seek};
         spool.rewind().map_err(transport)?;
         let mut held = Vec::new();
-        let received = service.with_store(|store| {
-            let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
-            follower.receive(&home, |sink| loop {
-                let mut header = [0; HEADER_LEN];
-                spool.read_exact(&mut header).map_err(transport)?;
-                let length = FRAMING.body_len(&header).map_err(transport)?;
-                let mut frame = header.to_vec();
-                frame.resize(HEADER_LEN + length, 0);
-                spool.read_exact(&mut frame[HEADER_LEN..]).map_err(transport)?;
-                let end = match Frame::decode(&frame)? {
-                    Frame::Keepalive { homes, .. } => {
-                        held = homes;
-                        true
+        let received = flotilla_schema::reads::within(&flotilla_schema::reads::caller("replication follower"), || {
+            service.with_store(|store| {
+                let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
+                follower.receive(&home, |sink| loop {
+                    let mut header = [0; HEADER_LEN];
+                    spool.read_exact(&mut header).map_err(transport)?;
+                    let length = FRAMING.body_len(&header).map_err(transport)?;
+                    let mut frame = header.to_vec();
+                    frame.resize(HEADER_LEN + length, 0);
+                    spool.read_exact(&mut frame[HEADER_LEN..]).map_err(transport)?;
+                    let end = match Frame::decode(&frame)? {
+                        Frame::Keepalive { homes, .. } => {
+                            held = homes;
+                            true
+                        }
+                        _ => false,
+                    };
+                    sink(&frame)?;
+                    if end {
+                        return Ok(());
                     }
-                    _ => false,
-                };
-                sink(&frame)?;
-                if end {
-                    return Ok(());
-                }
+                })
             })
         })?;
         Ok::<_, StoreError>(Round { homes: held, received })

@@ -621,7 +621,7 @@ impl EngineConvoys for ConvoyEngine {
         let history = self
             .convoys
             .service()
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 match read.resolve(<Resource<Convoy> as Kind>::CODE, engine.name(), &at)? {
                     Some(id) => crate::convoy_records::promise_history(&mut read, id, &at, &engine).map(Some),

@@ -475,6 +475,10 @@ impl flotilla_cbor::Message for Frame {
 
 /// Bounded exceptional resource assembly, well above WORKLOAD.md's 100 KiB convoy width.
 /// A resource crossing this boundary needs retention or an incremental restore design.
+/// The read-only connections a served store keeps for its readers: enough that a client's read
+/// rarely waits behind the controllers' reads, few enough that each keeps a warm cache.
+const READERS: usize = 4;
+
 pub const MAX_RESOURCE_ASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
 
 pub const PATH: &str = "/apis/flotilla.work/v1/change-stream";
@@ -666,6 +670,11 @@ impl Service {
         homes.dedup();
         homes
     }
+    /// `op` on one of the store's read-only connections: it waits for no writer, and sees every
+    /// commit made before it began. Only synchronous local work belongs here.
+    pub fn with_reader<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        op(&mut *self.store.reader()?)
+    }
     /// Only synchronous local work belongs here; never wait on a network inside this closure.
     pub fn with_store<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
         let mut store = self.store.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
@@ -697,8 +706,16 @@ impl Service {
         let commits = store.commits();
         let carriers = store.carriers();
         let heards = store.heards();
+        // A store held in memory has no file another connection could read.
+        let handle = match store.connection().path().filter(|file| !file.is_empty()) {
+            Some(_) => {
+                let readers = store.readers_at(path, READERS)?;
+                StoreHandle::with_readers(store, readers)
+            }
+            None => StoreHandle::new(store),
+        };
         Ok(Self {
-            store: std::sync::Arc::new(StoreHandle::new(store)),
+            store: std::sync::Arc::new(handle),
             source,
             watermarks,
             applied,
@@ -728,7 +745,7 @@ impl Service {
     }
     /// The highest sequence of `home` this store holds; 0 when none.
     pub fn last_sequence(&self, home: &str) -> Result<u64, StoreError> {
-        self.with_store(|store| store.read()?.last_sequence(home))
+        self.with_reader(|store| store.read()?.last_sequence(home))
     }
     pub fn serve(&self, after: Option<u64>, now: Timestamp, sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<u64, StoreError> {
         let home = self.source.home.clone();

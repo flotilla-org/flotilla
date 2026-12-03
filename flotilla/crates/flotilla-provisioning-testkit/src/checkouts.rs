@@ -308,7 +308,8 @@ impl CheckoutFixture {
         crate::poison_store(Arc::clone(&self.store));
     }
 
-    fn step(&self, launch: &str, step: Step) {
+    /// Applies `step` to `launch`, as its controller does.
+    pub fn step(&self, launch: &str, step: Step) {
         self.lifecycles.step(launch, &step, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("checkout step");
     }
 }

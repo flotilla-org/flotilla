@@ -138,6 +138,14 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
         out.histogram("flotilla_store_queue_wait_seconds", &labels, wait);
         out.histogram("flotilla_store_execution_seconds", &labels, execution);
     }
+    for (caller, holds) in &decided.callers {
+        for (operation, sums) in [("read", &holds.read), ("write", &holds.write)] {
+            let labels = format!(",store=\"decided\",caller=\"{}\",operation=\"{operation}\"", escaped(caller));
+            out.number("flotilla_store_holds_total", "counter", &labels, sums.holds);
+            out.number("flotilla_store_lock_wait_seconds_total", "counter", &labels, sums.wait_micros as f64 / 1_000_000.0);
+            out.number("flotilla_store_held_seconds_total", "counter", &labels, sums.held_micros as f64 / 1_000_000.0);
+        }
+    }
     let wal = daemon.decided_store().wal();
     let labels = ",store=\"decided\"";
     out.number("flotilla_store_wal_frames", "gauge", labels, wal.frames);

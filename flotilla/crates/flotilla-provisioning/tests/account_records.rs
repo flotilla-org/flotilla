@@ -186,3 +186,27 @@ async fn an_engine_rebind_that_cannot_open_leaves_the_binding_open() {
     assert!(bound.spec.state.value.is_open());
     assert_eq!(bound.spec.credential.0, "cred-1");
 }
+
+// Behaviour: two rebinds of one requester's requirement, racing, leave it with exactly one open
+// binding, from its first rebind on: each finds what is open and writes its close and its next
+// binding in one write, which finds no other open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_rebinds_leave_one_open_binding() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let mut kinds = flotilla_schema::KindRegistry::new();
+    flotilla_provisioning::stored::account::register(&mut kinds).expect("register");
+    let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
+    let accounts = Arc::new(EngineAccounts::open(service, Arc::new(PausedClock::start())).expect("open"));
+    for round in 0..16 {
+        let rebind = |credential: &'static str, opened: i64| {
+            let accounts = Arc::clone(&accounts);
+            tokio::spawn(async move { accounts.rebind(NS, pending("convoy-a", "coder", credential, opened), None, at(opened)).await })
+        };
+        let base = 100 + round * 10;
+        let (first, second) = tokio::join!(rebind("cred-2", base), rebind("cred-3", base + 1));
+        assert!(first.expect("first").is_ok() || second.expect("second").is_ok(), "one rebind at least is taken");
+        let bindings = accounts.convoy_bindings(NS, "convoy-a", true).await.expect("bindings");
+        let open = bindings.iter().filter(|binding| binding.spec.state.value.is_open()).count();
+        assert_eq!(open, 1, "round {round}: {bindings:?}");
+    }
+}

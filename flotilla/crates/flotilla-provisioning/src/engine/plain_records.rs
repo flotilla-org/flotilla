@@ -175,7 +175,7 @@ impl<K: PlainKind> PlainRecords<K> {
         {
             let Resident { follower, records } = &mut *resident;
             self.service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     for followed in follower.pass(&mut read, &homes)? {
                         match followed {

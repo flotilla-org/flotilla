@@ -183,16 +183,16 @@ impl OpenMessages {
         let own = primitives.home.clone();
         let homes = primitives.service.homes();
         for home in &homes {
-            let floor = primitives.service.with_store(|store| store.read()?.resume_floor(home)).map_err(|error| error.to_string())?;
+            let floor = primitives.service.with_reader(|store| store.read()?.resume_floor(home)).map_err(|error| error.to_string())?;
             match self.cursors.get(home).copied().filter(|cursor| *cursor >= floor) {
                 None => {
                     let through =
-                        primitives.service.with_store(|store| store.read()?.last_sequence(home)).map_err(|error| error.to_string())?;
+                        primitives.service.with_reader(|store| store.read()?.last_sequence(home)).map_err(|error| error.to_string())?;
                     let mut after = None;
                     loop {
                         let (messages, next) = primitives
                             .service
-                            .with_store(|store| {
+                            .with_reader(|store| {
                                 let mut read = store.read()?;
                                 let page = read.scan::<Resource<Message>>(home, after, 64)?;
                                 let mut messages = Vec::new();
@@ -219,7 +219,7 @@ impl OpenMessages {
                 Some(mut cursor) => loop {
                     let (last, messages, withdrawals) = primitives
                         .service
-                        .with_store(|store| {
+                        .with_reader(|store| {
                             let mut read = store.read()?;
                             let events = read.changes_since(home, cursor, 256)?;
                             let last = events.last().map(|event| event.home_seq);
@@ -549,7 +549,7 @@ impl MessagePrimitives {
         message: &str,
     ) -> Result<Option<(flotilla_state_machines::machines::consumer::Receiver, flotilla_state_machines::Transport)>, String> {
         self.service()
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let log = self
                     .receipts
@@ -570,7 +570,7 @@ impl MessagePrimitives {
             return Ok(None);
         }
         self.service()
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let mut ended = None;
                 for name in &names {
