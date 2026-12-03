@@ -355,11 +355,12 @@ impl TestDaemon {
     /// route there, as an operator joins two hosts, and wait until each holds an available Binding
     /// of the other's front door.
     pub async fn trust(a: &TestDaemon, b: &TestDaemon) {
+        let (a_name, b_name) = (a.host_name().to_string(), b.host_name().to_string());
         let tender = |daemon: &TestDaemon| Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"));
         let (a, b) = (tender(a), tender(b));
         let (a_instance, b_instance) = (a.identity().await, b.identity().await);
-        a.trust(&b_instance).await;
-        b.trust(&a_instance).await;
+        a.trust(&b_instance, b_name.as_str()).await;
+        b.trust(&a_instance, a_name.as_str()).await;
         a.bound_to_front_door_of(&b_instance).await;
         b.bound_to_front_door_of(&a_instance).await;
     }
@@ -367,6 +368,11 @@ impl TestDaemon {
     /// The home this daemon is: its node id, as another home names it.
     pub fn home(&self) -> String {
         self.daemon.node_id().to_string()
+    }
+
+    /// How this daemon names `home` to a person.
+    pub async fn home_named(&self, home: &str) -> String {
+        self.daemon.home_named(home).await
     }
 
     /// Run `action` at `home` through its front door, as the daemon does for work about a record

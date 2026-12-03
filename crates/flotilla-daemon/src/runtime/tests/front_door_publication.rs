@@ -1,12 +1,16 @@
 //! The HTTP front door is published through a real Tender daemon.
 
-use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL};
+use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_test_support::TestSocketDir;
-use tender_types::{paths::binding_path, Availability, PublicationId};
+use tender_types::{api::PublishEndpoint, paths::binding_path, Availability, Label, PublicationId};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::UnixListener, net::UnixStream};
 
 use super::{cleat_publications::TestTender, *};
-use crate::runtime::{front_door_publication::FrontDoorPublisher, health::RuntimeHealth, tender_link::TenderLink};
+use crate::runtime::{
+    front_door_publication::FrontDoorPublisher,
+    health::RuntimeHealth,
+    tender_link::{TenderControl, TenderLink},
+};
 
 /// `GET /tables` on `socket` as `curl --unix-socket` sends it: the status line and body; none
 /// when nothing is listening there yet.
@@ -73,6 +77,44 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
         () = script => {}
     }
     serving.abort();
+}
+
+// A front door of this instance that is not the current one, left by an earlier daemon, is
+// withdrawn when the publisher passes: only the current one stays published.
+#[tokio::test]
+async fn an_old_shape_front_door_is_withdrawn_on_start() {
+    let dir = TestSocketDir::new();
+    let tender = TestTender::start(&dir.path().join("t")).await;
+    let socket = dir.path().join("flotilla.sock");
+    let _listener = UnixListener::bind(&socket).expect("main socket");
+    let link = || TenderLink::new(Ok(tender.paths.runtime.clone()), RuntimeHealth::default());
+    let scope = tender.scope().await;
+    let old = PublicationId { scope: scope.clone(), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
+    let other = PublicationId { scope: scope.clone(), name: front_door_publication_name("old-node") };
+    let control = TenderControl::open(&tender.paths.runtime).expect("control");
+    for id in [&old, &other] {
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
+            display: String::new(),
+            endpoint: socket.clone(),
+            audience: None,
+        };
+        control.publish(&request).await.expect("published");
+    }
+
+    FrontDoorPublisher::new(link(), socket.clone(), "kiwi-node".to_owned()).pass().await;
+
+    let live: Vec<String> = control
+        .publications()
+        .await
+        .expect("listing")
+        .publications
+        .into_iter()
+        .filter(|entry| entry.publication.availability != Availability::Withdrawn)
+        .map(|entry| entry.publication.id.name)
+        .collect();
+    assert_eq!(live, vec![front_door_publication_name("kiwi-node")]);
 }
 
 /// Waits until the Binding answers an HTTP request.
