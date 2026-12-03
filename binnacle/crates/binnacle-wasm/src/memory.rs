@@ -31,6 +31,7 @@ use crate::grouping::{WireGroupOf, WireGrouping, WireItemKind, WireOutline};
 enum Staged {
     Numbers(Vec<Option<f64>>),
     Unsigned(Vec<Option<u64>>),
+    Signed(Vec<Option<i64>>),
     /// Every string's UTF-8 bytes end to end; `ends[i]` is where row `i`'s end.
     Strings {
         bytes: Vec<u8>,
@@ -44,6 +45,7 @@ impl Staged {
         match self {
             Staged::Numbers(v) => SortKeys::F64(v.clone()),
             Staged::Unsigned(v) => SortKeys::U64(v.clone()),
+            Staged::Signed(v) => SortKeys::I64(v.clone()),
             Staged::Strings { bytes, ends, nulls } => SortKeys::Bytes(
                 ends.iter()
                     .enumerate()
@@ -570,6 +572,18 @@ impl WebMemory {
         self.staged.push(Staged::Unsigned(keys));
     }
 
+    /// Stages the next sort item's keys as signed integers, which sort
+    /// exactly (`values` crosses as a `BigInt64Array`); `nulls[i] != 0`
+    /// makes item `i` null.
+    pub fn stage_signed(&mut self, values: &[i64], nulls: &[u8]) {
+        let keys = values
+            .iter()
+            .zip(nulls)
+            .map(|(&v, &null)| (null == 0).then_some(v))
+            .collect();
+        self.staged.push(Staged::Signed(keys));
+    }
+
     /// Stages the next sort item's keys as UTF-8 strings, which sort by
     /// code point: item `i`'s bytes end at `ends[i]`.
     pub fn stage_strings(&mut self, bytes: Vec<u8>, ends: Vec<u32>, nulls: Vec<u8>) {
@@ -851,6 +865,26 @@ mod tests {
         m.stage_unsigned(&[big + 1, u64::MAX, 0, big], &[0, 0, 1, 0]);
         m.sort(ROWS, &[0], &[0]);
         assert_eq!(order(&m), vec![2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn staged_signed_sort_exactly_beyond_two_to_the_53() {
+        let big = 1i64 << 53;
+        // Out of order. As numbers -(2^53) - 1 ties -(2^53) and 2^53 ties
+        // 2^53 + 1, each pair falling to the Key tiebreak, one pair wrongly
+        // either way.
+        let values = [-1, big, big + 1, i64::MIN, 0, i64::MAX, -big, -big - 1];
+        let nulls = [0, 0, 0, 0, 1, 0, 0, 0];
+        let ascending = vec![4, 3, 7, 6, 0, 1, 2, 5];
+        for (direction, expected) in [
+            (0, ascending.clone()),
+            (1, ascending.into_iter().rev().collect()),
+        ] {
+            let mut m = WebMemory::new(8, 1);
+            m.stage_signed(&values, &nulls);
+            m.sort(ROWS, &[0], &[direction]);
+            assert_eq!(order(&m), expected);
+        }
     }
 
     #[test]

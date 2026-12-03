@@ -241,6 +241,7 @@ const summaryKey = (id: number) => SUMMARY | BigInt(-id - 1);
 type SortKeys =
   | { type: "numbers"; values: Float64Array; nulls: Uint8Array }
   | { type: "unsigned"; values: BigUint64Array; nulls: Uint8Array }
+  | { type: "signed"; values: BigInt64Array; nulls: Uint8Array }
   | { type: "strings"; bytes: Uint8Array; ends: Uint32Array; nulls: Uint8Array };
 
 const ROWS = 0;
@@ -257,16 +258,28 @@ function numeric(v: unknown): number | undefined {
   return undefined;
 }
 
-/** A column of unsigned integers (non-negative bigints, with nulls) sorts exactly, as `u64`. */
-function unsigned(values: unknown[]): boolean {
-  return values.every((v) => v == null || (typeof v === "bigint" && v >= 0n && v < 1n << 64n)) && values.some((v) => v != null);
+/** Whether every value of a column that is not null is a bigint in `min..end`, and at least one is not null. */
+function bigints(values: unknown[], min: bigint, end: bigint): boolean {
+  return values.every((v) => v == null || (typeof v === "bigint" && v >= min && v < end)) && values.some((v) => v != null);
 }
 
-/** A column sorts as unsigned integers if all its values are, else as numbers if every value that is not null does, else as strings. */
+/** A column of unsigned integers (non-negative bigints, with nulls) sorts exactly, as `u64`. */
+const unsigned = (values: unknown[]) => bigints(values, 0n, 1n << 64n);
+
+/** A column of signed integers (bigints in `-2^63..2^63`, with nulls) sorts exactly, as `i64`. */
+const signed = (values: unknown[]) => bigints(values, -(1n << 63n), 1n << 63n);
+
+/**
+ * A column sorts as unsigned integers if all its values are, else as signed integers if all its values are, else as
+ * numbers if every value that is not null does, else as strings.
+ */
 function extract(values: unknown[]): SortKeys {
   const nulls = Uint8Array.from(values, (v) => (v == null ? 1 : 0));
   if (unsigned(values)) {
     return { type: "unsigned", values: BigUint64Array.from(values, (v) => (v == null ? 0n : (v as bigint))), nulls };
+  }
+  if (signed(values)) {
+    return { type: "signed", values: BigInt64Array.from(values, (v) => (v == null ? 0n : (v as bigint))), nulls };
   }
   if (values.every((v) => v == null || numeric(v) !== undefined)) {
     return { type: "numbers", values: Float64Array.from(values, (v) => (v == null ? 0 : numeric(v)!)), nulls };
@@ -292,6 +305,7 @@ function encoded(texts: (string | null)[]): SortKeys & { type: "strings" } {
 function stageKeys(m: WebMemory, k: SortKeys) {
   if (k.type === "numbers") m.stage_numbers(k.values, k.nulls);
   else if (k.type === "unsigned") m.stage_unsigned(k.values, k.nulls);
+  else if (k.type === "signed") m.stage_signed(k.values, k.nulls);
   else m.stage_strings(k.bytes, k.ends, k.nulls);
 }
 

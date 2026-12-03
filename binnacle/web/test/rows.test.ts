@@ -864,6 +864,43 @@ describe("fromRows's unsigned columns", () => {
   }
 });
 
+describe("fromRows's signed columns", () => {
+  const BIG = 1n << 53n;
+  /** The rows' order by `n` once sorted `direction`, nulls lowest. */
+  const sortedBy = (values: (bigint | null)[], direction: "ascending" | "descending") => {
+    const rows = values.map((v) => ({ n: v }));
+    const source = fromRows(rows, [{ key: "n" }]);
+    try {
+      const view = { rows: { filter: { quick: null, conditions: [] }, sort: [{ id: "n" as const, direction }], hidden: [] }, cols: { filter: { quick: null, conditions: [] }, sort: [], hidden: [] } };
+      void source.view!(view, new AbortController().signal);
+      return source.rows.window(0, rows.length, new AbortController().signal) as number[];
+    } finally {
+      source.destroy();
+    }
+  };
+  const expected = (values: (bigint | null)[], direction: "ascending" | "descending") => {
+    const sorted = [...values.keys()].sort((a, b) => {
+      const [x, y] = [values[a]!, values[b]!];
+      return x === null ? -1 : y === null ? 1 : x < y ? -1 : 1;
+    });
+    return direction === "ascending" ? sorted : sorted.reverse();
+  };
+
+  for (const direction of ["ascending", "descending"] as const) {
+    test(`a column of bigints beyond 2^53 either side of zero sorts exactly, ${direction}`, () => {
+      // As numbers -(2^53) - 1 ties -(2^53) and 2^53 ties 2^53 + 1, each pair falling to the Key tiebreak, one pair wrongly either way.
+      const values = [-1n, BIG, BIG + 1n, -(1n << 63n), null, (1n << 63n) - 1n, -BIG, 0n, -BIG - 1n];
+      expect(sortedBy(values, direction)).toEqual(expected(values, direction));
+    });
+
+    test(`a column of bigints fitting neither i64 nor u64 still sorts by value, ${direction}`, () => {
+      // 2^63 would wrap to i64::MIN as signed and sort first.
+      const values = [1n << 63n, -1n, 0n];
+      expect(sortedBy(values, direction)).toEqual(expected(values, direction));
+    });
+  }
+});
+
 describe("fromRows's columns", () => {
   const shownColumns = (source: ReturnType<typeof fromRows<Rec>>) =>
     source.cols.window(0, source.cols.count() as number, new AbortController().signal) as (keyof Rec)[];
