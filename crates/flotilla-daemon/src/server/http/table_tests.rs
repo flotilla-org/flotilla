@@ -1339,6 +1339,7 @@ async fn a_feeders_conversation_facet_names_its_publication_and_thread() {
     let Endpoint::Fields(endpoint) = &facet.endpoint else { panic!("a conversation facet takes fields") };
     let fields: BTreeSet<&str> = endpoint.keys().map(String::as_str).collect();
     assert_eq!(fields, BTreeSet::from(["scope", "name", "label", "thread"]));
+    assert_eq!(facet.presentation.as_deref(), Some("conversation"));
     let of = schema.foreign_keys.iter().find(|key| key.relation.is_some()).expect("a facet of something");
     assert_eq!((of.resource.as_deref(), of.fields.last().map(String::as_str)), (Some("agent_session"), Some("agent_session")), "{of:?}");
 }
