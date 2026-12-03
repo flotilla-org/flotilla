@@ -161,7 +161,7 @@ async fn replica_event_work_measurement() {
         assert!(wake.local_convoys("flotilla").await.unwrap().is_empty());
     }
     let copied = view.materialized_objects() - before;
-        assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
+    assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
     let listed = replicas.listed("flotilla").await.unwrap();
     let heard = listed.into_iter().find(|source| source.object.metadata.name == launches[0]).expect("the first launch").object;
     assert!(heard.status.unwrap().unlinked_subjects.contains(&other), "the last event is heard here");
