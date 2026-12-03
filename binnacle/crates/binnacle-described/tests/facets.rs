@@ -4,7 +4,7 @@
 
 use binnacle_described::{
     DescribedSource, Endpoint, HostRequest, Listing, Message, Opening, Received, Relation, Schema,
-    Scope, Wire,
+    Scope, Wire, group_by_presentation,
 };
 use serde_json::{Value as Json, json};
 
@@ -242,6 +242,27 @@ fn relations_and_facets_survive_a_round_trip_and_an_unknown_relation_is_kept() {
 }
 
 #[test]
+fn a_facets_presentation_survives_a_round_trip_and_none_reads_as_before() {
+    let mut json = launches();
+    json["facets"][0]["presentation"] = json!("terminal");
+    let schema = Schema::from_json(&json).unwrap();
+    assert_eq!(schema.facets[0].presentation.as_deref(), Some("terminal"));
+    assert_eq!(schema.facets[1].presentation, None);
+    assert_eq!(Schema::from_json(&schema.to_json()).unwrap(), schema);
+
+    json["facets"][0]["presentation"] = json!("");
+    let empty = Schema::from_json(&json).unwrap();
+    assert_eq!(
+        empty.facets[0].presentation, None,
+        "an empty key names none"
+    );
+
+    let plain = Schema::from_json(&launches()).unwrap();
+    assert!(plain.facets.iter().all(|f| f.presentation.is_none()));
+    assert!(plain.to_json()["facets"][0].get("presentation").is_none());
+}
+
+#[test]
 fn a_listing_marks_its_subject_and_facet_tables() {
     let listing = Listing::from_json_bytes(
         json!({"kinds": [
@@ -276,4 +297,70 @@ fn a_recorded_listing_reads_with_no_marks() {
     assert!(listing.tables().any(|t| t == "terminalsessions"));
     assert_eq!(listing.subject_tables().count(), 0);
     assert_eq!(listing.facet_tables().count(), 0);
+}
+
+/// An agent session table whose rows have an own command Facet.
+fn sessions(presentation: Option<&str>) -> DescribedSource {
+    let mut command =
+        json!({"recipe": "command", "label": "Resume", "argv": ["resume", "{address}"]});
+    if let Some(presentation) = presentation {
+        command["presentation"] = json!(presentation);
+    }
+    source(json!({
+        "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "address", "type": "string"},
+        ],
+        "primaryKey": ["name"],
+        "subject": {"kind": "agent-session", "field": "address"},
+        "facets": [
+            command,
+            {"recipe": "url", "label": "Chat", "presentation": "conversation",
+             "endpoint": {"url": "address"}},
+        ],
+    }))
+}
+
+#[test]
+fn facets_naming_one_presentation_group_as_routes_and_others_stand_alone() {
+    let mut own = sessions(Some("terminal"));
+    rows(&mut own, json!([{"name": "s1", "address": "t/s1"}]));
+    let mut launched = {
+        let mut json = launches();
+        json["facets"][0]["presentation"] = json!("terminal");
+        source(json)
+    };
+    rows(
+        &mut launched,
+        json!([{"name": "agent", "address": "t/agent", "agent_session": "s1",
+                "session_id": "cleat-7", "host": "kiwi", "port": 22, "phase": "Running"}]),
+    );
+    let mut facets = own.row_facets(key(&own, "s1"));
+    facets.extend(launched.row_facets(key(&launched, "agent")));
+    let groups = group_by_presentation(facets);
+    let shape: Vec<(Option<&str>, Vec<&str>)> = groups
+        .iter()
+        .map(|g| {
+            let recipes = g.routes.iter().map(|r| r.facet.recipe.as_str());
+            (g.presentation, recipes.collect())
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (Some("terminal"), vec!["command", "cleat-session"]),
+            (Some("conversation"), vec!["url"]),
+            (None, vec!["command"]),
+        ]
+    );
+}
+
+#[test]
+fn a_facet_with_no_presentation_groups_on_its_own() {
+    let mut own = sessions(None);
+    rows(&mut own, json!([{"name": "s1", "address": "t/s1"}]));
+    let groups = group_by_presentation(own.row_facets(key(&own, "s1")));
+    let keys: Vec<Option<&str>> = groups.iter().map(|g| g.presentation).collect();
+    assert_eq!(keys, [None, Some("conversation")]);
+    assert!(groups.iter().all(|g| g.routes.len() == 1));
 }

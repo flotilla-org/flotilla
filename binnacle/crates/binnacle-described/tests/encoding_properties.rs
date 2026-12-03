@@ -39,6 +39,7 @@ fn facet(tc: &TestCase, names: Vec<String>) -> Facet {
             "command".into(),
         ])),
         label: tc.draw(gs::optional(gs::text().max_size(4))),
+        presentation: tc.draw(gs::optional(gs::text().min_size(1).max_size(4))),
         endpoint,
         state: Some(name()),
         reachable: tc.draw(gs::optional(gs::vecs(gs::text().max_size(3)).max_size(2))),

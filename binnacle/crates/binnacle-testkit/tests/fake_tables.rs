@@ -880,6 +880,7 @@ fn the_listing_marks_subject_and_facet_tables_and_descriptions_carry_their_facet
     let facet = Facet {
         recipe: "command".into(),
         label: Some("Show".into()),
+        presentation: None,
         endpoint: Endpoint::Argv(vec!["show".into(), "{address}".into()]),
         state: Some("phase".into()),
         reachable: None,

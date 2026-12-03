@@ -68,6 +68,40 @@ pub struct RowFacet<'a> {
     pub reason: Option<&'a str>,
 }
 
+/// One presentation of a subject, with the routes that open it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresentationRoutes<'a> {
+    /// The key the routes name, or `None` for a Facet that names none (it
+    /// is a presentation of its own, with that one route).
+    pub presentation: Option<&'a str>,
+    /// The Facets that open it, in the order given.
+    pub routes: Vec<RowFacet<'a>>,
+}
+
+/// Groups a subject's `facets` by the presentation they open. Pass them in
+/// described order: the subject's own Facets first, then those of the
+/// facet-of rows. Presentations come in the order of their first route, and
+/// routes in the order given. A Facet with no presentation is a group of
+/// its own.
+pub fn group_by_presentation<'a>(
+    facets: impl IntoIterator<Item = RowFacet<'a>>,
+) -> Vec<PresentationRoutes<'a>> {
+    let mut groups: Vec<PresentationRoutes<'a>> = Vec::new();
+    for route in facets {
+        let presentation = route.facet.presentation.as_deref();
+        let group =
+            presentation.and_then(|key| groups.iter_mut().find(|g| g.presentation == Some(key)));
+        match group {
+            Some(group) => group.routes.push(route),
+            None => groups.push(PresentationRoutes {
+                presentation,
+                routes: vec![route],
+            }),
+        }
+    }
+    groups
+}
+
 /// What a row gives a Facet's recipe.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Opening<'a> {

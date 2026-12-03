@@ -69,7 +69,7 @@ The row a Described Table row sits under in the tree a surface shows (an agent s
 _Avoid_: Owner, container
 
 **Facet**:
-One way a Described Table row can be opened, from the description's `facets`: a recipe (`cleat-session`, `agent-session`, `jackstay`, `url`, `command`; open), the columns holding the recipe's fields or a command line of templates, and which states mean it can be reached. A row's Facet opens the row its `facet-of` key refers to when that key relates it, else the row's own Subject. A table whose description has Facets is a facet table; one naming a Subject is a subject table, and the listing (`GET /tables`) marks both. `Facet` and `Listing` in `binnacle-described`, read in a row through `DescribedSource::row_facets`.
+One way a Described Table row can be opened, from the description's `facets`: a recipe (`cleat-session`, `agent-session`, `jackstay`, `url`, `command`; open), the columns holding the recipe's fields or a command line of templates, and which states mean it can be reached. It may name the presentation it opens (`terminal`, `conversation`); Facets of one subject that name the same one are routes to it, and one naming none is a presentation of its own (`group_by_presentation`). A row's Facet opens the row its `facet-of` key refers to when that key relates it, else the row's own Subject. A table whose description has Facets is a facet table; one naming a Subject is a subject table, and the listing (`GET /tables`) marks both. `Facet` and `Listing` in `binnacle-described`, read in a row through `DescribedSource::row_facets`.
 _Avoid_: Link, action, view (a Facet opens; starting and resuming are verbs)
 
 **Described Source Handle**:

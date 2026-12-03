@@ -31,7 +31,7 @@ pub use message::{
 };
 pub use scope::{HostRequest, ROW_CAP, Scope, WatchRequest};
 pub use source::{
-    Column, DescribedSource, Opening, Received, Reference, Related, RowFacet, Status, Unhandled,
-    Values, typed,
+    Column, DescribedSource, Opening, PresentationRoutes, Received, Reference, Related, RowFacet,
+    Status, Unhandled, Values, group_by_presentation, typed,
 };
 pub use wire::{Wire, deterministic_cbor};

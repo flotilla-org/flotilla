@@ -61,6 +61,10 @@ pub struct Facet {
     pub recipe: String,
     /// The name a menu shows for it, if the description gives one.
     pub label: Option<String>,
+    /// The presentation it opens, a stable key such as `terminal` or
+    /// `conversation`. Facets of one subject that name the same one are
+    /// routes to it. `None`, or an empty key: it is a presentation of its own.
+    pub presentation: Option<String>,
     pub endpoint: Endpoint,
     /// The field whose value says whether the Facet can be reached: the
     /// Facet's `state`, else the table's first field with the `state` role.
@@ -116,6 +120,7 @@ impl Facet {
         Some(Facet {
             recipe,
             label: text("label"),
+            presentation: text("presentation").filter(|p| !p.is_empty()),
             endpoint,
             state,
             reachable,
@@ -128,6 +133,9 @@ impl Facet {
         object.insert("recipe".into(), Json::String(self.recipe.clone()));
         if let Some(label) = &self.label {
             object.insert("label".into(), Json::String(label.clone()));
+        }
+        if let Some(presentation) = &self.presentation {
+            object.insert("presentation".into(), Json::String(presentation.clone()));
         }
         match &self.endpoint {
             Endpoint::Fields(fields) => {
