@@ -730,14 +730,14 @@ pub enum ConvoyAutoAttach {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachMode {
-    /// Request control, degrading to a read-only watcher when control is held.
+    /// Drive alongside any other drivers: input is shared and the size is the drivers' minimum.
     #[default]
-    Default,
-    /// Take control when the terminal pool supports controller seats, otherwise attach normally.
-    PreferTake,
+    Shared,
+    /// Read only: no input, no size vote, no controller input.
+    Watch,
     /// Refuse when another attachment holds control.
     Strict,
-    /// Take control and demote the current controller to watcher.
+    /// Take control and demote every other driver to watcher.
     Take,
 }
 
@@ -1940,14 +1940,12 @@ mod tests {
                 .build(),
             Command::builder().action(CommandAction::CheckoutRecheck { checkout: "repo-feat-x".into() }).build(),
             Command::builder().action(CommandAction::CheckoutArchive { checkout: "repo-feat-x".into() }).build(),
-            Command::builder()
-                .action(CommandAction::Attach { reference: "convoy-a".into(), host: None, mode: AttachMode::Default })
-                .build(),
+            Command::builder().action(CommandAction::Attach { reference: "convoy-a".into(), host: None, mode: AttachMode::Shared }).build(),
             Command::builder()
                 .action(CommandAction::AttachTransient {
                     reference: "terminal-scratch".into(),
                     host: Some(crate::HostName::new("feta")),
-                    mode: AttachMode::Default,
+                    mode: AttachMode::Shared,
                 })
                 .build(),
             Command::builder()

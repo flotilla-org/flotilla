@@ -531,7 +531,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let [flotilla_protocol::ResolvedAttachAction::Command(args)] = attach.plan.0.as_slice() else {
         panic!("expected one local attach command, got {:?}", attach.plan);
     };
-    assert!(flotilla_protocol::arg::flatten(args, 0).contains(&format!("attach --take {}", revived_coder.metadata.name)));
+    assert!(flotilla_protocol::arg::flatten(args, 0).contains(&format!("attach {}", revived_coder.metadata.name)));
 
     let ledgers = surface.listed::<flotilla_resources::Artifact>();
     let prior_ledger = ledgers.get(NAMESPACE, &ledger_name).await.expect("coder ledger");

@@ -42,7 +42,7 @@ impl EnvironmentNoun {
                         .action(CommandAction::AttachTransient {
                             reference: format!("{}{environment_id}", flotilla_protocol::commands::ENVIRONMENT_SHELL_REFERENCE_PREFIX),
                             host: None,
-                            mode: flotilla_protocol::commands::AttachMode::PreferTake,
+                            mode: flotilla_protocol::commands::AttachMode::Shared,
                         })
                         .build(),
                 ))

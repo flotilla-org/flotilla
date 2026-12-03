@@ -274,6 +274,10 @@ impl TerminalPool for AttachableToolPool {
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
         self.0.attach_args(name, command, cwd, env)
     }
+    // Cleat takes every attach role.
+    async fn preflight_attach(&self, mode: flotilla_protocol::commands::AttachMode) -> Result<(), String> {
+        self.0.preflight_attach(mode).await
+    }
     async fn cleat_endpoint(&self, session: &str) -> Result<Option<flotilla_protocol::result_set::CleatEndpoint>, String> {
         Ok(Some(flotilla_protocol::result_set::CleatEndpoint {
             runtime_root: "/vessel/cleat".into(),

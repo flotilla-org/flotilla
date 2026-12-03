@@ -5263,7 +5263,7 @@ impl InProcessDaemon {
     }
 
     pub async fn resolve_attach_command_internal(&self, reference: &str) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_attach(reference, None, false, AttachMode::PreferTake, None).await
+        self.attach_resolver().resolve_attach(reference, None, false, AttachMode::Shared, None).await
     }
 
     pub async fn resolve_attach_command_on_host_internal(
@@ -5271,7 +5271,7 @@ impl InProcessDaemon {
         reference: &str,
         host: Option<&HostName>,
     ) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_attach(reference, host, false, AttachMode::PreferTake, None).await
+        self.attach_resolver().resolve_attach(reference, host, false, AttachMode::Shared, None).await
     }
 
     async fn resolve_attach_with_context(

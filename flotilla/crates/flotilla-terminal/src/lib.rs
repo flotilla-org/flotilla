@@ -177,8 +177,10 @@ pub trait TerminalPool: Send + Sync {
     /// Verify that the resolved pool supports the requested seat semantics.
     async fn preflight_attach(&self, mode: AttachMode) -> Result<(), String> {
         match mode {
-            AttachMode::Default | AttachMode::PreferTake => Ok(()),
-            AttachMode::Strict | AttachMode::Take => Err("terminal pool does not support controller-seat attach options".to_string()),
+            AttachMode::Shared => Ok(()),
+            AttachMode::Watch | AttachMode::Strict | AttachMode::Take => {
+                Err("terminal pool supports only a plain attach: no watch or controller-seat options".to_string())
+            }
         }
     }
 
@@ -192,8 +194,10 @@ pub trait TerminalPool: Send + Sync {
         mode: AttachMode,
     ) -> Result<Vec<Arg>, String> {
         match mode {
-            AttachMode::Default | AttachMode::PreferTake => self.attach_args(session_name, command, cwd, env_vars),
-            AttachMode::Strict | AttachMode::Take => Err("terminal pool does not support controller-seat attach options".to_string()),
+            AttachMode::Shared => self.attach_args(session_name, command, cwd, env_vars),
+            AttachMode::Watch | AttachMode::Strict | AttachMode::Take => {
+                Err("terminal pool supports only a plain attach: no watch or controller-seat options".to_string())
+            }
         }
     }
 

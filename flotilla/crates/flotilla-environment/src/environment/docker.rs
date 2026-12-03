@@ -822,21 +822,22 @@ impl super::ProviderTerminalRoute for DockerProvisionedEnvironment {
     ) -> Result<flotilla_protocol::ResolvedAttachPlan, String> {
         use flotilla_protocol::{arg::Arg, commands::AttachMode, ResolvedAttachPlan};
         let socket = endpoint.socket();
+        let verb = if seat == AttachMode::Watch { "watch" } else { "attach" };
         let mut args = vec![
             Arg::Literal("docker".into()),
             Arg::Literal("exec".into()),
             Arg::Literal("-it".into()),
             Arg::Quoted(self.backing_id.clone()),
             Arg::Quoted(client.to_string_lossy().into_owned()),
-            Arg::Literal("attach".into()),
+            Arg::Literal(verb.into()),
             Arg::Literal("--socket".into()),
             Arg::Quoted(socket.to_string_lossy().into_owned()),
             Arg::Literal("--no-create".into()),
         ];
         match seat {
-            AttachMode::Default => {}
+            AttachMode::Shared | AttachMode::Watch => {}
             AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
-            AttachMode::PreferTake | AttachMode::Take => args.push(Arg::Literal("--take".into())),
+            AttachMode::Take => args.push(Arg::Literal("--take".into())),
         }
         args.push(Arg::Quoted(endpoint.session.clone()));
         Ok(ResolvedAttachPlan::command(args))

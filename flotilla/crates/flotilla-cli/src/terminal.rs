@@ -54,8 +54,8 @@ pub fn remote_attach_plan(
         Arg::Quoted(host.to_string()),
     ];
     match mode {
-        AttachMode::Default => command.push(Arg::Literal("--watch".into())),
-        AttachMode::PreferTake => {}
+        AttachMode::Shared => {}
+        AttachMode::Watch => command.push(Arg::Literal("--watch".into())),
         AttachMode::Strict => command.push(Arg::Literal("--strict".into())),
         AttachMode::Take => command.push(Arg::Literal("--take".into())),
     }
@@ -381,8 +381,8 @@ mod tests {
         }}}))
         .expect("hosts");
         for (mode, flag) in [
-            (AttachMode::Default, Some("--watch")),
-            (AttachMode::PreferTake, None),
+            (AttachMode::Watch, Some("--watch")),
+            (AttachMode::Shared, None),
             (AttachMode::Strict, Some("--strict")),
             (AttachMode::Take, Some("--take")),
         ] {
@@ -408,13 +408,13 @@ mod tests {
             let seat_args = &command[5..command.len() - 2];
             assert_eq!(seat_args, &flag.map(|flag| vec![Arg::Literal(flag.into())]).unwrap_or_default());
         }
-        assert!(super::remote_attach_plan(&hosts, &HostName::new("missing"), "s", AttachMode::Default).is_err());
+        assert!(super::remote_attach_plan(&hosts, &HostName::new("missing"), "s", AttachMode::Shared).is_err());
         let duplicate: HostsConfig = serde_json::from_value(serde_json::json!({"hosts": {
             "first": {"hostname": "one", "expected_host_name": "kiwi"},
             "second": {"hostname": "two", "expected_host_name": "kiwi"}
         }}))
         .expect("duplicate routes");
-        assert!(super::remote_attach_plan(&duplicate, &HostName::new("kiwi"), "s", AttachMode::Default).is_err());
+        assert!(super::remote_attach_plan(&duplicate, &HostName::new("kiwi"), "s", AttachMode::Shared).is_err());
     }
 
     #[cfg(unix)]
@@ -536,13 +536,13 @@ mod tests {
             let Arg::NestedCommand(command) = shell.last().expect("command") else { panic!("attach command") };
             assert_eq!(command.last(), Some(&Arg::Quoted(session.unwrap_or_else(|| "role-ref".into()))));
         }
-        assert!(client_attach_plan(&endpoint, daemon_plan.clone(), None, "ref", AttachMode::Default, hosts).is_err());
+        assert!(client_attach_plan(&endpoint, daemon_plan.clone(), None, "ref", AttachMode::Shared, hosts).is_err());
         assert!(client_attach_plan(
             &endpoint,
             daemon_plan.clone(),
             Some(&AttachBinding::builder().host(HostName::new("kiwi")).namespace("flotilla").build()),
             "ref",
-            AttachMode::Default,
+            AttachMode::Shared,
             || Err("config unavailable".into())
         )
         .is_err());
@@ -552,7 +552,7 @@ mod tests {
             daemon_plan.clone(),
             None,
             "ref",
-            AttachMode::Default,
+            AttachMode::Shared,
             || panic!("local attach must not load viewer routes"),
         )
         .expect("local plan");
@@ -570,8 +570,8 @@ mod tests {
         let binding = AttachBinding::builder().host(HostName::new("kiwi")).namespace("checkout-ns").build();
         for path in ["/work/checkout", "/work/space and 'quote'", "-checkout"] {
             for (mode, flag) in [
-                (AttachMode::Default, Some("--watch")),
-                (AttachMode::PreferTake, None),
+                (AttachMode::Watch, Some("--watch")),
+                (AttachMode::Shared, None),
                 (AttachMode::Strict, Some("--strict")),
                 (AttachMode::Take, Some("--take")),
             ] {

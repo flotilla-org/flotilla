@@ -236,10 +236,10 @@ impl CleatTerminalPool {
     }
 
     fn build_attach_args(&self, session_name: &str, mode: AttachMode) -> Vec<Arg> {
-        let mut args = vec![Arg::Literal(self.binary.clone()), Arg::Literal("attach".into()), Arg::Literal("--no-create".into())];
+        let verb = if mode == AttachMode::Watch { "watch" } else { "attach" };
+        let mut args = vec![Arg::Literal(self.binary.clone()), Arg::Literal(verb.into()), Arg::Literal("--no-create".into())];
         match mode {
-            AttachMode::Default => {}
-            AttachMode::PreferTake => args.push(Arg::Literal("--take".into())),
+            AttachMode::Shared | AttachMode::Watch => {}
             AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
             AttachMode::Take => args.push(Arg::Literal("--take".into())),
         }
@@ -432,7 +432,7 @@ impl TerminalPool for CleatTerminalPool {
         _cwd: &ExecutionEnvironmentPath,
         _env_vars: &TerminalEnvVars,
     ) -> Result<Vec<Arg>, String> {
-        Ok(self.build_attach_args(session_name, AttachMode::Default))
+        Ok(self.build_attach_args(session_name, AttachMode::Shared))
     }
 
     async fn preflight_attach(&self, _mode: AttachMode) -> Result<(), String> {
@@ -1297,20 +1297,6 @@ mod tests {
         let flat = flotilla_protocol::arg::flatten(&args, 0);
 
         assert_eq!(flat, "cleat attach --no-create 'my-session'");
-    }
-
-    #[test]
-    fn human_take_attach_adds_take_while_watch_omits_it() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let take = pool
-            .attach_args_for_mode("my-session", Some("bash"), &ExecutionEnvironmentPath::new("/repo"), &vec![], AttachMode::PreferTake)
-            .expect("take attach args");
-        let watch = pool
-            .attach_args_for_mode("my-session", Some("bash"), &ExecutionEnvironmentPath::new("/repo"), &vec![], AttachMode::Default)
-            .expect("watch attach args");
-
-        assert_eq!(flotilla_protocol::arg::flatten(&take, 0), "cleat attach --no-create --take 'my-session'");
-        assert_eq!(flotilla_protocol::arg::flatten(&watch, 0), "cleat attach --no-create 'my-session'");
     }
 
     #[test]

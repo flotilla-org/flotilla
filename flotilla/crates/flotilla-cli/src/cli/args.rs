@@ -246,13 +246,13 @@ pub struct TuiArgs {
 
 #[derive(clap::Args)]
 pub struct AttachArgs {
-    /// Observe without taking the controller seat from another client
+    /// Watch read-only: no input and no say in the terminal size
     #[arg(long, conflicts_with_all = ["strict", "take"])]
     pub watch: bool,
     /// Refuse when another attachment holds the controller seat
     #[arg(long, conflicts_with_all = ["watch", "take"])]
     pub strict: bool,
-    /// Take control and demote the current controller to watcher
+    /// Take control and demote every other driver to watcher
     #[arg(long, conflicts_with_all = ["watch", "strict"])]
     pub take: bool,
     /// Convoy, vessel, role, terminal session, unique prefix, or a convoy or session address
@@ -946,10 +946,10 @@ fn parse_log_duration(value: &str) -> Result<Duration, String> {
 
 pub fn attach_mode(watch: bool, strict: bool, take: bool) -> flotilla_protocol::commands::AttachMode {
     match (watch, strict, take) {
-        (true, false, false) => flotilla_protocol::commands::AttachMode::Default,
+        (true, false, false) => flotilla_protocol::commands::AttachMode::Watch,
         (false, true, false) => flotilla_protocol::commands::AttachMode::Strict,
         (false, false, true) => flotilla_protocol::commands::AttachMode::Take,
-        (false, false, false) => flotilla_protocol::commands::AttachMode::PreferTake,
+        (false, false, false) => flotilla_protocol::commands::AttachMode::Shared,
         _ => unreachable!("clap rejects conflicting attach seat options"),
     }
 }
@@ -1318,7 +1318,7 @@ mod tests {
             Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: false, host: None }))
                 if reference == "convoy-a/implement/coder"
         ));
-        assert_eq!(attach_mode(false, false, false), flotilla_protocol::commands::AttachMode::PreferTake);
+        assert_eq!(attach_mode(false, false, false), flotilla_protocol::commands::AttachMode::Shared);
     }
 
     #[test]
@@ -1343,7 +1343,7 @@ mod tests {
             Some(SubCommand::Attach(AttachArgs { reference, watch: true, strict: false, take: false, transient: false, host: None }))
                 if reference == "convoy-a/implement/coder"
         ));
-        assert_eq!(attach_mode(true, false, false), flotilla_protocol::commands::AttachMode::Default);
+        assert_eq!(attach_mode(true, false, false), flotilla_protocol::commands::AttachMode::Watch);
         assert!(Cli::try_parse_from(["flotilla", "attach", "--strict", "--take", "convoy-a/implement/coder"]).is_err());
         assert!(Cli::try_parse_from(["flotilla", "attach", "--watch", "--take", "convoy-a/implement/coder"]).is_err());
     }
