@@ -103,9 +103,9 @@ impl Stream {
     }
 
     /// The store's newest chunk of this stream as this writer last saw it: its generation and
-    /// sequence, where in the transcript it ends, and whether it is a close marker.
-    pub fn last_chunk(&self) -> Option<(u64, u64, u64, bool)> {
-        self.tail.as_ref().map(|tail| (tail.generation, tail.next_seq - 1, tail.header.end, tail.header.close))
+    /// sequence, and where in the transcript it ends.
+    pub fn last_chunk(&self) -> Option<(u64, u64, u64)> {
+        self.tail.as_ref().map(|tail| (tail.generation, tail.next_seq - 1, tail.header.end))
     }
 
     /// The bytes of `file` not yet shipped: past the stream's end where `file` is the file it

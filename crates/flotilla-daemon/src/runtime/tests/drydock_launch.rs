@@ -389,8 +389,9 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
 
     // The flushes run on the clock: the agent finds appends on a timer of its own.
     let store = Arc::new(object_store::memory::InMemory::new());
+    let outage = Arc::new(Outage::default());
     let stores: Vec<(String, Arc<dyn object_store::ObjectStore>)> =
-        vec![("memory".into(), store.clone()), ("refusing".into(), Arc::new(Refusing))];
+        vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
     let key = StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
@@ -417,9 +418,19 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     );
     assert_eq!((&shipping["bytes"], &shipping["closed"]), (&json!(file.len()), &json!(false)));
     assert!(shipping["flushed_at"].is_string() && shipping.get("error").is_none_or(serde_json::Value::is_null), "{shipping:?}");
-    let refused = row("refusing");
+    let refused = row("outage");
     assert_eq!(refused["address"], address);
     assert!(refused["error"].as_str().is_some_and(|error| error.contains("refused")), "{refused:?}");
+    // The store answers again: the next turn's end opens the stream there and ships the rollout,
+    // with no feeder change between.
+    outage.over.store(true, Ordering::SeqCst);
+    logs.turn_ended(&session).await;
+    assert_eq!(read(&outage.store, &key).await.expect("a stream")[0].bytes, file);
+    let recovered = table_rows(&stand_in.state.daemon, "session_logs").await;
+    assert!(
+        recovered.iter().any(|row| row["store"] == "outage" && row.get("error").is_none_or(serde_json::Value::is_null)),
+        "{recovered:?}"
+    );
 
     append(b"{\"type\":\"turn\",\"n\":2}\n");
     held(logs.follow(Vec::new())).await;
@@ -437,57 +448,73 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     stand_in.clean_up();
 }
 
-/// A store that refuses every request.
-#[derive(Debug)]
-struct Refusing;
+/// An in-memory store that refuses every request until it is told to answer, as a store
+/// coming back from an outage does.
+#[derive(Debug, Default)]
+struct Outage {
+    store: object_store::memory::InMemory,
+    over: AtomicBool,
+}
 
-impl std::fmt::Display for Refusing {
+impl std::fmt::Display for Outage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("refusing")
+        f.write_str("outage")
     }
 }
 
-fn refused() -> object_store::Error {
-    object_store::Error::Generic { store: "refusing", source: "connection refused".into() }
+impl Outage {
+    fn answering(&self) -> object_store::Result<&object_store::memory::InMemory> {
+        match self.over.load(Ordering::SeqCst) {
+            true => Ok(&self.store),
+            false => Err(object_store::Error::Generic { store: "outage", source: "connection refused".into() }),
+        }
+    }
 }
 
 #[async_trait]
-impl object_store::ObjectStore for Refusing {
+impl object_store::ObjectStore for Outage {
     async fn put_opts(
         &self,
-        _: &object_store::path::Path,
-        _: object_store::PutPayload,
-        _: object_store::PutOptions,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        options: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
-        Err(refused())
+        self.answering()?.put_opts(location, payload, options).await
     }
     async fn put_multipart_opts(
         &self,
-        _: &object_store::path::Path,
-        _: object_store::PutMultipartOptions,
+        location: &object_store::path::Path,
+        options: object_store::PutMultipartOptions,
     ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
-        Err(refused())
+        self.answering()?.put_multipart_opts(location, options).await
     }
-    async fn get_opts(&self, _: &object_store::path::Path, _: object_store::GetOptions) -> object_store::Result<object_store::GetResult> {
-        Err(refused())
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.answering()?.get_opts(location, options).await
     }
-    async fn delete(&self, _: &object_store::path::Path) -> object_store::Result<()> {
-        Err(refused())
+    async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.delete(location).await
     }
     fn list(
         &self,
-        _: Option<&object_store::path::Path>,
+        prefix: Option<&object_store::path::Path>,
     ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
-        Box::pin(futures::stream::once(async { Err(refused()) }))
+        match self.answering() {
+            Ok(store) => store.list(prefix),
+            Err(error) => Box::pin(futures::stream::once(async { Err(error) })),
+        }
     }
-    async fn list_with_delimiter(&self, _: Option<&object_store::path::Path>) -> object_store::Result<object_store::ListResult> {
-        Err(refused())
+    async fn list_with_delimiter(&self, prefix: Option<&object_store::path::Path>) -> object_store::Result<object_store::ListResult> {
+        self.answering()?.list_with_delimiter(prefix).await
     }
-    async fn copy(&self, _: &object_store::path::Path, _: &object_store::path::Path) -> object_store::Result<()> {
-        Err(refused())
+    async fn copy(&self, from: &object_store::path::Path, to: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.copy(from, to).await
     }
-    async fn copy_if_not_exists(&self, _: &object_store::path::Path, _: &object_store::path::Path) -> object_store::Result<()> {
-        Err(refused())
+    async fn copy_if_not_exists(&self, from: &object_store::path::Path, to: &object_store::path::Path) -> object_store::Result<()> {
+        self.answering()?.copy_if_not_exists(from, to).await
     }
 }
 

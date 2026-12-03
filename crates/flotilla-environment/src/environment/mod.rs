@@ -303,6 +303,7 @@ pub struct DirEntry {
 /// A file's bytes as a vessel agent follows it: from an offset to its end, then each append as
 /// it lands. It ends once its path names another file or nothing, or the file shrinks below what
 /// was sent; a broken connection is an error instead.
+#[cfg(unix)]
 pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8>>>;
 
 /// Host-facing capabilities of the one resident vessel agent. Vessel delivery
@@ -379,6 +380,7 @@ pub trait VesselAgent: Send + Sync {
         Err(format!("this vessel agent cannot list {}", path.display()))
     }
     /// Follow the file at `path` from `start`, as [`FileFollow`] describes.
+    #[cfg(unix)]
     async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
         let _ = start;
         Err(format!("this vessel agent cannot follow {}", path.display()))

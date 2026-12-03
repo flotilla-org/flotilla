@@ -63,7 +63,7 @@ impl Progress {
     }
 
     fn update(&mut self, stream: &Stream) {
-        if let Some((generation, seq, end, _)) = stream.last_chunk() {
+        if let Some((generation, seq, end)) = stream.last_chunk() {
             (self.generation, self.seq, self.bytes) = (Some(generation), Some(seq), end);
         }
     }

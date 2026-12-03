@@ -83,6 +83,8 @@ async fn ship(mut logs: Shippers, mut turns: mpsc::UnboundedReceiver<String>) {
         Ok(feeders) => feeders.changes(),
         Err(error) => return warn!(%error, "the feeder launches cannot be followed; no session log is shipped"),
     };
+    // An environment adopted after its feeders started gives them an agent to follow them through.
+    let mut registered = logs.state.environment_registered.subscribe();
     logs.follow_live().await;
     loop {
         tokio::select! {
@@ -90,6 +92,7 @@ async fn ship(mut logs: Shippers, mut turns: mpsc::UnboundedReceiver<String>) {
                 Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
+            Ok(()) = registered.changed() => logs.follow_live().await,
             Some(session) = turns.recv() => logs.turn_ended(&session).await,
         }
     }
@@ -122,6 +125,9 @@ pub(super) struct Shippers {
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
     settings: Settings,
     shipped: BTreeMap<String, Shipped>,
+    /// Running feeders, by name, whose stream is not yet open in every store, with their
+    /// AgentSession.
+    unopened: BTreeMap<String, (String, FeederRecord)>,
     table: Arc<SessionLogTable>,
 }
 
@@ -130,7 +136,7 @@ impl Shippers {
     pub(super) fn new(state: Arc<ControllerRuntimeState>, stores: Vec<(String, Arc<dyn ObjectStore>)>, settings: Settings) -> Self {
         let table = Arc::new(SessionLogTable::default());
         state.daemon.install_memory_table(Arc::clone(&table) as Arc<dyn MemoryTable>);
-        Self { state, stores, settings, shipped: BTreeMap::new(), table }
+        Self { state, stores, settings, shipped: BTreeMap::new(), unopened: BTreeMap::new(), table }
     }
 
     /// Follows this home's running feeders as they are now.
@@ -148,7 +154,7 @@ impl Shippers {
 
     /// Ships each of `running` to each store it is not yet shipped to, and closes the logs of
     /// feeders no longer among them. A store a feeder's stream did not open in is tried again at
-    /// the next feeder change.
+    /// the next feeder change, environment registered or end of its turn.
     pub(super) async fn follow(&mut self, running: Vec<FeederRecord>) {
         let stopped: Vec<String> =
             self.shipped.keys().filter(|name| !running.iter().any(|record| &record.name == *name)).cloned().collect();
@@ -163,64 +169,75 @@ impl Shippers {
                 }
             });
         }
+        self.unopened.retain(|name, _| running.iter().any(|record| &record.name == name));
         for record in running {
-            let shipped = self.shipped.get(&record.name);
-            let missing: Vec<_> = self
-                .stores
-                .iter()
-                .filter(|(store, _)| !shipped.is_some_and(|shipped| shipped.shipping.contains_key(store)))
-                .cloned()
-                .collect();
-            if missing.is_empty() {
-                continue;
-            }
-            let crew = match self.crew(&record) {
-                Ok(Some(crew)) => crew,
-                Ok(None) => continue,
-                Err(error) => {
-                    warn!(feeder = %record.name, %error, "session log: not shipped");
-                    continue;
-                }
-            };
-            let source = match self.source(&record, &crew).await {
-                Ok(Some(source)) => source,
-                Ok(None) => continue,
-                Err(error) => {
-                    warn!(feeder = %record.name, %error, "session log: not shipped; tried again at the next feeder change");
-                    for (store, _) in &missing {
-                        self.table.failed(&crew, store, error.clone());
-                    }
-                    continue;
-                }
-            };
-            let key = StreamKey::new(&crew.harness, crew.thread.clone()).expect("a harness and thread a session declared");
-            let shipped = self
-                .shipped
-                .entry(record.name.clone())
-                .or_insert_with(|| Shipped { session: crew.session.clone(), shipping: BTreeMap::new() });
-            for (store, objects) in missing {
-                match Stream::open(objects, key.clone(), &crew.session, self.settings.chunk_bytes).await {
-                    Ok(stream) => {
-                        let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), crew.thread.clone());
-                        let shipping = spawn(stream, Arc::new(follow), self.settings.clone());
-                        self.table.shipping(&crew, &store, shipping.progress());
-                        info!(feeder = %record.name, session = %crew.session, %store, "session log: shipping");
-                        shipped.shipping.insert(store, shipping);
-                    }
-                    Err(error) => {
-                        warn!(feeder = %record.name, %store, %error, "session log: not shipped; tried again at the next feeder change");
-                        self.table.failed(&crew, &store, error.to_string());
-                    }
-                }
-            }
-            if shipped.shipping.is_empty() {
-                self.shipped.remove(&record.name);
-            }
+            self.open(record).await;
         }
     }
 
-    /// Ships every finished line of `session`'s log now.
-    pub(super) async fn turn_ended(&self, session: &str) {
+    /// Opens `record`'s stream in each store it is not open in. A feeder left with a store
+    /// unopened is kept, so its turn's end tries again.
+    async fn open(&mut self, record: FeederRecord) {
+        let shipped = self.shipped.get(&record.name);
+        let missing: Vec<_> =
+            self.stores.iter().filter(|(store, _)| !shipped.is_some_and(|shipped| shipped.shipping.contains_key(store))).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let crew = match self.crew(&record) {
+            Ok(Some(crew)) => crew,
+            Ok(None) => return,
+            Err(error) => return warn!(feeder = %record.name, %error, "session log: not shipped"),
+        };
+        let source = match self.source(&record, &crew).await {
+            Ok(Some(source)) => source,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(feeder = %record.name, %error, "session log: not shipped yet; tried again at the next change or turn end");
+                for (store, _) in &missing {
+                    self.table.failed(&crew, store, error.clone());
+                }
+                self.unopened.insert(record.name.clone(), (crew.session, record));
+                return;
+            }
+        };
+        let key = StreamKey::new(&crew.harness, crew.thread.clone()).expect("a harness and thread a session declared");
+        let shipped =
+            self.shipped.entry(record.name.clone()).or_insert_with(|| Shipped { session: crew.session.clone(), shipping: BTreeMap::new() });
+        for (store, objects) in missing {
+            match Stream::open(objects, key.clone(), &crew.session, self.settings.chunk_bytes).await {
+                Ok(stream) => {
+                    let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), crew.thread.clone());
+                    let shipping = spawn(stream, Arc::new(follow), self.settings.clone());
+                    self.table.shipping(&crew, &store, shipping.progress());
+                    info!(feeder = %record.name, session = %crew.session, %store, "session log: shipping");
+                    shipped.shipping.insert(store, shipping);
+                }
+                Err(error) => {
+                    warn!(feeder = %record.name, %store, %error, "session log: not shipped yet; tried again at the next change or turn end");
+                    self.table.failed(&crew, &store, error.to_string());
+                }
+            }
+        }
+        let opened = shipped.shipping.len();
+        if opened == 0 {
+            self.shipped.remove(&record.name);
+        }
+        if opened < self.stores.len() {
+            self.unopened.insert(record.name.clone(), (crew.session, record));
+        } else {
+            self.unopened.remove(&record.name);
+        }
+    }
+
+    /// Ships every finished line of `session`'s log now, first opening it in each store it did
+    /// not open in before.
+    pub(super) async fn turn_ended(&mut self, session: &str) {
+        let retried: Vec<FeederRecord> =
+            self.unopened.values().filter(|(unopened, _)| unopened == session).map(|(_, record)| record.clone()).collect();
+        for record in retried {
+            self.open(record).await;
+        }
         for shipped in self.shipped.values().filter(|shipped| shipped.session == session) {
             for shipping in shipped.shipping.values() {
                 if let Err(error) = shipping.flush().await {
@@ -261,17 +278,13 @@ impl Shippers {
             debug!(feeder = %record.name, %harness, "session log: no harness home for this harness");
             return Ok(None);
         };
-        if record.environment == state.host_direct_environment_name {
-            debug!(feeder = %record.name, "session log: a host-direct vessel has no agent to follow it");
-            return Ok(None);
-        }
         let access = match state.ssh_host.get(&record.environment) {
             Some(profile) => Some(state.vessel_access(profile, &record.vessel).await?),
             None => None,
         };
         let agent = state.vessel_agent(&record.environment, access.as_deref()).await?;
         if !agent.follows_files() {
-            debug!(feeder = %record.name, "session log: the vessel's agent cannot follow a file");
+            debug!(feeder = %record.name, "session log: the vessel's agent cannot follow a file, as a host-direct one cannot");
             return Ok(None);
         }
         let role = record.role().ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))?;
