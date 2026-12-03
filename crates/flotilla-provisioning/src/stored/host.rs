@@ -283,6 +283,10 @@ pub struct HostObservation {
     /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
     /// column to nullable.
     pub codex_central_login: Option<bool>,
+    /// Retired (#4584): no longer written, always none. The column stays so a store the previous
+    /// generation created still opens (ADR 0047 N→N+1); the store has no way to drop a retired
+    /// column on opening. Remove it one fleet roll after no host writes it.
+    pub tender_instance: Option<String>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<String, Condition>,

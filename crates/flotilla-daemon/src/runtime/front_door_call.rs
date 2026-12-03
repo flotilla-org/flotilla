@@ -1,7 +1,7 @@
 //! Another home's flotillad front door, reached through the Binding this account's Tender holds of
 //! its publication: the way a message is admitted at, and an operator command run at, the home
-//! that owns it. The owner's Host names the Tender instance its front door is published through;
-//! this host's Tender says whether its Binding reaches it. A caller arriving there acts as the
+//! that owns it. This host's Tender says whether its Binding
+//! reaches it. A caller arriving there acts as the
 //! user, as one on its socket does: the Trusted Group is the authority.
 
 use std::{
@@ -69,13 +69,15 @@ impl TenderDoors {
         Self { daemon: Arc::downgrade(daemon), tender }
     }
 
+    /// The Tender instance `home`'s front door is published through. Stub until the Binding is
+    /// found from its publication (#4584, step 2): the Host record no longer says where to look.
+    fn tender_instance_of(named: &str, _home: &str) -> Result<String, String> {
+        Err(format!("{named} publishes no front door through Tender"))
+    }
+
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
     async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
-        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
-        // The Host record no longer names a Tender instance (#4584). The Binding lookup by the
-        // home's publication follows once the schema is reviewed.
-        let _ = (&daemon, home);
-        let instance = Err(format!("{named} publishes no front door through Tender"))?;
+        let instance = Self::tender_instance_of(named, home)?;
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
