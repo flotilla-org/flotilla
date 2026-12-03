@@ -268,7 +268,8 @@ fn issue(index: usize) -> IssueSpec {
 
 impl Samples<Issue> for Issues {
     fn sample(&self, index: usize) -> (String, IssueSpec) {
-        (format!("issue-{index}"), issue(index))
+        let spec = issue(index);
+        (record_name(&spec.address(&[]).expect("address")).expect("record name"), spec)
     }
     fn edited(&self, index: usize) -> IssueSpec {
         issue(index)

@@ -2,18 +2,12 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{forge::GITHUB_FORGE_ID, Address, Kind};
-
-/// The service spelling stored record names were first derived from: the
-/// host for the built-in GitHub forge, the `forge_id` for every other forge.
-/// Record names keep it so existing records keep their names.
-const GITHUB_RECORD_SERVICE: &str = "github.com";
+use crate::{Address, Kind};
 
 /// The resource name of the record flotilla keeps about the thing `address`
 /// names, or `None` for a kind flotilla keeps no record of by name.
 ///
-/// - change request: `cr-<hex service>-<hex owner/repo>-<number>`;
-/// - issue: `issue-<hex service>-<hex owner/repo>-<number>`;
+/// - change request and issue: the address's canonical text;
 /// - artifact slot: `artifact-<sha256 of convoy, role, kind and subject>`;
 /// - usage account: `usage-<sha256 prefix of provider and account>`;
 /// - project, convoy and host: their name;
@@ -25,16 +19,14 @@ const GITHUB_RECORD_SERVICE: &str = "github.com";
 /// (`flotilla_store::ConvoyName`) as well; both go once the engine names a convoy by its
 /// address (#3108).
 ///
-/// These are the names records already carry, so this is a read and write
-/// boundary, not a stored-shape change. A convoy's Project does not take part
+/// A convoy's Project does not take part
 /// in an artifact's name, so `project:P/convoy:C/role:R/artifact:…` and
 /// `convoy:C/role:R/artifact:…` share one record. An artifact of a standing
 /// role (no convoy) has no record name yet: artifact records are keyed by
 /// convoy today.
 pub fn record_name(address: &Address) -> Option<String> {
     match address.kind() {
-        Kind::ChangeRequest => Some(forge_record_name("cr", address)),
-        Kind::Issue => Some(forge_record_name("issue", address)),
+        Kind::ChangeRequest | Kind::Issue => Some(address.as_str().to_owned()),
         Kind::Artifact => {
             let convoy = address.get(Kind::Convoy)?;
             let role = address.get(Kind::Role)?;
@@ -83,36 +75,25 @@ pub fn message_record_name(receiver: &str, sender: &str, producer_key: &str) -> 
     format!("message-{:x}", hash.finalize())
 }
 
-fn forge_record_name(prefix: &str, address: &Address) -> String {
-    fn hex(value: &str) -> String {
-        value.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-    let forge = address.get(Kind::Forge).expect("a change request or issue is under a forge");
-    let service = if forge == GITHUB_FORGE_ID { GITHUB_RECORD_SERVICE } else { forge };
-    let repository = address.get(Kind::Repo).expect("a change request or issue is under a repository");
-    let number = address.number().expect("a change request or issue has a number");
-    format!("{prefix}-{}-{}-{number}", hex(service), hex(repository))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Forge, ForgeKind};
 
-    // ADR 0066 §1 and #3351: record names are fixed; these are the names the
-    // previous helpers produced for the same keys, pinned as literals.
+    // ADR 0066 §1: record names are fixed. A change request or issue is named by its canonical
+    // address; the other names are pinned as the literals their records carry.
     #[test]
     fn record_names_match_existing_records() {
         let github = Forge::github();
         let cr = Address::change_request(&github, "Flotilla-Org/Flotilla", 42).expect("cr");
         assert_eq!(
             record_name(&cr).as_deref(),
-            Some("cr-6769746875622e636f6d-666c6f74696c6c612d6f72672f666c6f74696c6c61-42"),
+            Some("forge:github/repo:flotilla-org%2Fflotilla/cr:42"),
             "every spelling of one GitHub PR has one record name"
         );
         let lab = Forge::new("lab", ForgeKind::Forgejo).expect("forge");
         let issue = Address::issue(&lab, "Team/Repo", 7).expect("issue");
-        assert_eq!(record_name(&issue).as_deref(), Some("issue-6c6162-7465616d2f7265706f-7"));
+        assert_eq!(record_name(&issue).as_deref(), Some("forge:lab/repo:team%2Frepo/issue:7"));
         let artifact = Address::convoy("demo")
             .and_then(|convoy| convoy.child(Kind::Role, "coder"))
             .and_then(|role| role.artifact("decision-ledger", "demo"))

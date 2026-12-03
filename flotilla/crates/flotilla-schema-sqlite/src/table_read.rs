@@ -94,6 +94,20 @@ pub(crate) fn statement(
         ("resource.home".to_owned(), Column::Value { expr: "(SELECT s FROM strings WHERE id=i.home)".into(), codes: None }),
         ("resource.name".to_owned(), Column::Value { expr: "(SELECT s FROM strings WHERE id=i.name)".into(), codes: None }),
     ]);
+    // A record named by its subject's address is matched by its interned name, which is never NULL,
+    // so `==`, `in` and `under` search the strings index and then resource_identity's
+    // `(kind, name, home)`.
+    for mark in &source.described {
+        let Described::NamedByAddress { column } = *mark else { continue };
+        let strings = InternTable {
+            table: "strings".into(),
+            id: "id".into(),
+            domain_column: "domain".into(),
+            text_column: "s".into(),
+            domain: RESOURCE_NAME_DOMAIN.to_string(),
+        };
+        filterable.insert(column.to_owned(), Column::RequiredInterned { expr: "i.name".into(), strings });
+    }
     // Each read column's expression, for the computed fields after it.
     let mut read = BTreeMap::new();
     for column in table.key.iter().skip(2).chain(&table.columns) {
@@ -139,6 +153,9 @@ pub(crate) fn statement(
     }
     let table = table.readable();
     let (mut clause, arguments) = translate(filter, &Columns { fields: table.filterable(), columns: filterable })?;
+    if source.described.iter().any(|mark| matches!(mark, Described::NamedByAddress { .. })) {
+        clause = format!("i.kind={} AND ({clause})", text_literal(set.code.as_str()));
+    }
     for mark in &source.described {
         let Described::Withdrawn { column } = *mark else { continue };
         if !source.columns.iter().any(|stored| stored.name == column && stored.ty == ColumnType::Bool) {
@@ -155,8 +172,8 @@ pub(crate) fn statement(
     Ok((sql, arguments, table))
 }
 
-/// The expression of `name` when one of `source`'s [`Described::Joined`] or
-/// [`Described::Computed`] marks adds it, from the expressions of the fields before it in `read`.
+/// The expression of `name` when one of `source`'s [`Described::NamedByAddress`],
+/// [`Described::Joined`] or [`Described::Computed`] marks adds it, from the expressions of the fields before it in `read`.
 fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<&str, String>) -> Result<Option<String>, StoreError> {
     let unknown = |what: &str| StoreError::Stream(format!("{what} of read field {name}"));
     for mark in &source.described {
@@ -190,6 +207,7 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
                     }
                 }));
             }
+            Described::NamedByAddress { column } if column == name => return Ok(Some("(SELECT s FROM strings WHERE id=i.name)".into())),
             Described::Computed { column, parts } if column == name => {
                 let mut pieces = Vec::new();
                 for part in parts {

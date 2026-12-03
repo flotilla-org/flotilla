@@ -151,3 +151,82 @@ fn address_filters_search_the_strings_index() {
         }
     }
 }
+
+/// Whether a record named by this address is kept.
+type Kept<'a> = dyn Fn(&Address) -> bool + 'a;
+
+/// A kind whose records are named by their address.
+#[derive(flotilla_schema::Stored)]
+#[store(kind = "Pull", code = "pu", named_by_address = ChangeRequest)]
+struct Pull {
+    title: Option<String>,
+}
+
+/// Change requests beside the boundaries of `repo:org%2Frepo`: a sibling repository whose name it
+/// prefixes, one whose name prefixes it, and another forge's.
+fn pulls() -> Vec<Address> {
+    let github = Forge::github();
+    let lab = Forge::new("lab", flotilla_address::ForgeKind::Forgejo).expect("forge");
+    vec![
+        Address::change_request(&github, "org/repo", 5).expect("change request"),
+        Address::change_request(&github, "org/repo", 50).expect("change request"),
+        Address::change_request(&github, "org/repo2", 5).expect("change request"),
+        Address::change_request(&github, "org/re", 5).expect("change request"),
+        Address::change_request(&lab, "org/repo", 5).expect("change request"),
+    ]
+}
+
+// Behaviour: a kind named by address reads each record's name as its `address`, declared the
+// table's subject; `==`, `in` and `under` on it keep exactly the records `Address` equality and
+// `Address::is_under` keep, so `under` a repository leaves out a sibling whose name it prefixes;
+// and each finds the names by a search of the `strings` index and then `resource_identity`'s
+// `(kind, name, home)` key, scanning no table.
+#[test]
+fn a_kind_named_by_address_filters_its_address_by_the_name_index() {
+    let mut registry = KindRegistry::new();
+    registry.register::<Pull>().expect("register");
+    let mut store = Store::open(Connection::open_in_memory().expect("in-memory database"), LOCAL, registry).expect("open store");
+    let mut write = store.write().expect("write");
+    for pull in pulls() {
+        write.insert(pull.as_str(), &Pull { title: None }, &origin()).expect("insert");
+    }
+    write.commit().expect("commit");
+    let table = store.table_read("pull", None, 1).expect("read").descriptor;
+    let subject = table.subject.as_ref().expect("a subject");
+    assert_eq!((subject.kind, subject.field.as_str()), (Some(Kind::ChangeRequest), "address"));
+    let repository = Address::repository(&Forge::github(), "org/repo").expect("repository");
+    let linked = &pulls()[0];
+    let cases: [(String, Box<Kept>); 3] = [
+        (format!("address.under({:?})", repository.as_str()), Box::new(|pull| pull.is_under(&repository))),
+        (format!("address == {:?}", linked.as_str()), Box::new(|pull| pull == linked)),
+        (format!("address in [{:?}, {:?}]", linked.as_str(), pulls()[2].as_str()), Box::new(|pull| pull == linked || pull == &pulls()[2])),
+    ];
+    for (text, kept) in &cases {
+        let filter = check(&table, text);
+        let read = store.table_read("pull", Some(&filter), 100).expect("filtered read");
+        let addresses: BTreeSet<String> = read
+            .rows
+            .iter()
+            .map(|row| match (&row["address"], &row["resource.name"]) {
+                (flotilla_schema::Value::Text(address), flotilla_schema::Value::Text(name)) if address == name => address.clone(),
+                other => panic!("{text}: address and name {other:?}"),
+            })
+            .collect();
+        let expected: BTreeSet<String> = pulls().iter().filter(|pull| kept(pull)).map(|pull| pull.as_str().to_owned()).collect();
+        assert_eq!(addresses, expected, "{text}");
+
+        let (sql, arguments) = store.table_read_statement("pull", Some(&filter)).expect("statement");
+        let mut statement = store.connection().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
+        let rows: Vec<String> = statement
+            .query_map(rusqlite::params_from_iter(arguments), |row| row.get::<_, String>(3))
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        assert!(!rows.iter().any(|row| row.split_whitespace().any(|word| word == "SCAN")), "{text}: {rows:#?}");
+        assert!(
+            rows.iter().any(|row| row.starts_with("SEARCH strings USING COVERING INDEX sqlite_autoindex_strings_1 (domain=? AND s")),
+            "{text}: {rows:#?}"
+        );
+        assert!(rows.iter().any(|row| row.contains("resource_identity") && row.contains("(kind=? AND name=?")), "{text}: {rows:#?}");
+    }
+}

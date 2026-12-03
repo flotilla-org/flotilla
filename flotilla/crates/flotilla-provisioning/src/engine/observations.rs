@@ -34,7 +34,7 @@ use flotilla_resources::{
     ownership::{Owners, Ownership, Subject},
     ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Resource,
 };
-use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
 use futures::stream::BoxStream;
 
@@ -106,6 +106,9 @@ trait Observed: Kind + PartialEq + Clone {
     fn check_name(name: &str, spec: &Self::Spec) -> Result<(), String>;
     /// The source `(service, scope)` the record is of.
     fn source(&self) -> (&str, &str);
+    /// The address kind of the record's subject.
+    const ADDRESS: AddressKind;
+    fn number(&self) -> u64;
     /// The record of `spec`'s subject, keeping `current`'s observed values when there is one.
     fn of_subject(current: Option<Self>, spec: &Self::Spec) -> Self;
     /// `self`'s subject as observed in `status`, which a successful read wrote, so not failing.
@@ -139,8 +142,8 @@ impl Observed for ChangeRequestRecord {
         (&spec.service, &spec.scope)
     }
 
-    /// Readers get a change request by its subject's record name, so a record under any other
-    /// name would never be read.
+    /// Readers get a change request by its address, so a record under any other name would never
+    /// be read.
     fn check_name(name: &str, spec: &ChangeRequestSpec) -> Result<(), String> {
         let address = spec.address(&[]).map_err(|error| format!("{CHANGE_REQUEST} {name}: {error}"))?;
         let canonical = record_name(&address).ok_or_else(|| format!("{CHANGE_REQUEST} {name}: {address} has no record name"))?;
@@ -153,6 +156,12 @@ impl Observed for ChangeRequestRecord {
 
     fn source(&self) -> (&str, &str) {
         (&self.service, &self.scope)
+    }
+
+    const ADDRESS: AddressKind = AddressKind::ChangeRequest;
+
+    fn number(&self) -> u64 {
+        self.number
     }
 
     fn of_subject(current: Option<Self>, spec: &ChangeRequestSpec) -> Self {
@@ -200,12 +209,25 @@ impl Observed for IssueRecord {
         (&spec.service, &spec.scope)
     }
 
-    fn check_name(_: &str, _: &IssueSpec) -> Result<(), String> {
-        Ok(())
+    /// Readers get an issue by its address, so a record under any other name would never be read.
+    fn check_name(name: &str, spec: &IssueSpec) -> Result<(), String> {
+        let address = spec.address(&[]).map_err(|error| format!("{ISSUE} {name}: {error}"))?;
+        let canonical = record_name(&address).ok_or_else(|| format!("{ISSUE} {name}: {address} has no record name"))?;
+        if name == canonical {
+            Ok(())
+        } else {
+            Err(format!("{ISSUE} {name} is not named for its subject: its record name is {canonical}"))
+        }
     }
 
     fn source(&self) -> (&str, &str) {
         (&self.service, &self.scope)
+    }
+
+    const ADDRESS: AddressKind = AddressKind::Issue;
+
+    fn number(&self) -> u64 {
+        self.number
     }
 
     fn of_subject(current: Option<Self>, spec: &IssueSpec) -> Self {
@@ -366,6 +388,8 @@ impl EngineObservations {
             owners: None,
             observed: Mutex::default(),
         };
+        opened.drop_misnamed::<ChangeRequestRecord>()?;
+        opened.drop_misnamed::<IssueRecord>()?;
         let homes = opened.service.homes();
         {
             let mut resident = locked(&opened.resident);
@@ -383,6 +407,22 @@ impl EngineObservations {
                 .map_err(|error| error.to_string())?;
         }
         Ok(opened)
+    }
+
+    /// Deletes this home's records of `K` not named by their subject's address: an earlier
+    /// generation named them by an encoding of it. The observer writes each demanded one again
+    /// under its address. Remove one roll after this.
+    fn drop_misnamed<K: Observed>(&self) -> Result<(), String> {
+        for record in self.log.list::<K>(&self.home).map_err(|error| error.to_string())? {
+            let named = record
+                .name
+                .parse::<Address>()
+                .is_ok_and(|address| address.kind() == K::ADDRESS && address.number() == Some(record.spec.number()));
+            if !named {
+                self.log.delete::<K>(&record.name, record.version, &self.change()).map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     /// These records with their owners resolved by `owners`: a write of a record whose source

@@ -170,12 +170,13 @@ fn at<T>(value: Option<T>, observed_at: DateTime<Utc>) -> Observation<T> {
     Observation { value, observed_at }
 }
 
-/// The observing home's view of one change request: kind code `cq`, named by the subject's record
-/// name. A null value is one the forge has not reported.
+/// The observing home's view of one change request: kind code `cq`, named by its address. A null
+/// value is one the forge has not reported.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(
     kind = "ChangeRequest",
     code = "cq",
+    named_by_address = ChangeRequest,
     index(name = "by_subject", eq(service, scope, number)),
     // A repository's change requests from one of its own branches (#3108).
     index(name = "by_branch", eq(service, scope, head_branch), when(head_branch is_some))
@@ -274,9 +275,9 @@ impl ChangeRequestRecord {
     }
 }
 
-/// The observing home's view of one issue: kind code `iu`, named by the subject's record name.
+/// The observing home's view of one issue: kind code `iu`, named by its address.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
-#[store(kind = "Issue", code = "iu", index(name = "by_subject", eq(service, scope, number)))]
+#[store(kind = "Issue", code = "iu", named_by_address = Issue, index(name = "by_subject", eq(service, scope, number)))]
 pub struct IssueRecord {
     pub service: String,
     pub scope: String,

@@ -1668,6 +1668,114 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     assert_caption(&links, &[text("home"), text(b), Wire::Int(0)], "org/repo#7");
 }
 
+// Behaviour (#4602 acceptance): a change request's and an issue's records are named by their
+// address, the key `convoy_subjects` links them by. The listing names `change_request` and `issue`
+// among their kinds' subjects, and a client merging the subject tables' rows by address finds one
+// entity per linked item, holding the convoy's link and the observed record. A filter on a record's
+// `address` reads its name: `==` finds the linked record, and `under` a repository keeps that
+// repository's records but not a sibling's whose name it prefixes. A table whose records are not
+// named by address still filters its address column.
+#[tokio::test(start_paused = true)]
+async fn a_described_client_joins_a_convoys_links_to_their_observed_records_by_address() {
+    use flotilla_protocol::SubjectKind;
+    use flotilla_provisioning::engine::{definitions::EngineDefinitions, observations::EngineObservations};
+    use flotilla_resources::{address::record_name, ChangeRequest, ChangeRequestSpec, Issue, IssueSpec};
+    let directory = tempfile::tempdir().unwrap();
+    let service = Arc::new(Service::open(&directory.path().join("named.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let clock: Arc<dyn flotilla_resources::Clock> = paused_clock();
+    let reads = surface_in("default");
+    serve(&reads, Arc::new(EngineDefinitions::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    serve(&reads, Arc::new(EngineObservations::open(Arc::clone(&service), Arc::clone(&clock)).unwrap()));
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, clock, engine.reads());
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("named".into()).build();
+    let launched = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
+        .await;
+    let convoy = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
+    for (kind, id) in [(SubjectKind::ChangeRequest, "5"), (SubjectKind::Issue, "7")] {
+        let linked = flotilla_protocol::Subject {
+            kind,
+            source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
+            id: id.into(),
+        };
+        convoys.path().link(&convoy, &linked, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
+    }
+    // As the observer creates its records: the linked change request and issue, and a change
+    // request of a repository whose path begins with the linked one's.
+    for scope in ["org/repo", "org/repo2"] {
+        let spec = ChangeRequestSpec::builder()
+            .service("github.com".into())
+            .scope(scope.into())
+            .number(5)
+            .observing_authority("home".into())
+            .build();
+        let name = record_name(&spec.address(&[]).unwrap()).unwrap();
+        reads.listed::<ChangeRequest>().create("default", &InputMeta::builder().name(name).build(), spec).await.unwrap();
+    }
+    let spec = IssueSpec { service: "github.com".into(), scope: "org/repo".into(), number: 7, observing_authority: "home".into() };
+    let name = record_name(&spec.address(&[]).unwrap()).unwrap();
+    reads.keyed::<Issue>().create("default", &InputMeta::builder().name(name).build(), spec).await.unwrap();
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+
+    let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
+    for (kind, table) in [("ChangeRequest", "change_request"), ("Issue", "issue")] {
+        let listed = listing.kinds.iter().find(|listed| listed.kind == kind).unwrap_or_else(|| panic!("{kind} is listed"));
+        assert_eq!(listed.subjects, [table], "{kind}");
+    }
+    let (change_request, issue, sibling) =
+        ("forge:github/repo:org%2Frepo/cr:5", "forge:github/repo:org%2Frepo/issue:7", "forge:github/repo:org%2Frepo2/cr:5");
+    let mut entities: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for table in ["convoy_subjects", "change_request", "issue"] {
+        let source = described(&router, table).await;
+        for row in source.row_keys() {
+            let address = source.row_subject(*row).unwrap_or_else(|| panic!("a {table} row's subject"));
+            if table != "convoy_subjects" {
+                assert_eq!(source.row_subject_kind(*row), Some(address.rsplit('/').next().unwrap().split(':').next().unwrap()));
+            }
+            entities.entry(address.to_owned()).or_default().insert(table);
+        }
+    }
+    let entity = |address: &str, tables: &[&'static str]| (address.to_owned(), tables.iter().copied().collect::<BTreeSet<_>>());
+    assert_eq!(
+        entities,
+        BTreeMap::from([
+            entity(change_request, &["convoy_subjects", "change_request"]),
+            entity(issue, &["convoy_subjects", "issue"]),
+            entity(sibling, &["change_request"]),
+        ])
+    );
+
+    let filtered = async |table: &str, field: &str, where_: String| {
+        let path = format!("/tables/{table}/rows?where={}", condition(&where_));
+        let mut found: Vec<String> = messages(&router, &path, false)
+            .await
+            .into_iter()
+            .filter_map(|message| match message {
+                Message::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .flatten()
+            .map(|row| row[field].as_str().unwrap_or_else(|| panic!("{path}: {row:?}")).to_owned())
+            .collect();
+        found.sort();
+        found
+    };
+    let repository = "forge:github/repo:org%2Frepo";
+    assert_eq!(filtered("change_request", "address", format!("address == {change_request:?}")).await, [change_request]);
+    assert_eq!(filtered("issue", "address", format!("address == {issue:?}")).await, [issue]);
+    assert_eq!(filtered("change_request", "address", format!("address.under({repository:?})")).await, [change_request]);
+    assert_eq!(filtered("change_request", "address", format!("address != {change_request:?}")).await, [sibling]);
+    assert_eq!(filtered("convoy_subjects", "subject", format!("subject == {change_request:?}")).await, [change_request]);
+    assert_eq!(filtered("convoy_subjects", "subject", format!("subject.under({repository:?})")).await, [change_request, issue]);
+}
+
 // Behaviour (#4502): the listing gives each kind one entry. A kind read both as its resource table
 // and as its engine tables lists every one of them, rooted at the resource table its subject
 // registration names; a kind no subject registration reads is listed by its engine tables alone.

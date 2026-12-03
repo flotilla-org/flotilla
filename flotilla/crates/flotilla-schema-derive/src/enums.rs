@@ -56,6 +56,9 @@ pub(crate) fn expand(input: &DeriveInput, data: &DataEnum, type_attrs: TypeAttrs
     if let Some(edges) = &type_attrs.edges {
         return Err(refuse(edges, "`edges` belongs on a kind, whose log entries it constrains"));
     }
+    if let Some(named) = &type_attrs.named_by_address {
+        return Err(refuse(named, "`named_by_address` belongs on a kind, whose records it names"));
+    }
     if data.variants.is_empty() {
         return Err(refuse(&input.ident, "an enum without variants has no values to store"));
     }

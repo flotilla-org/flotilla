@@ -146,10 +146,11 @@ async fn the_engine_keeps_the_observation_contract() {
     let issues = reads.keyed::<Issue>();
     let spec =
         IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: "alpha".into() };
-    let created = issues.create(NS, &InputMeta::builder().name("issue-7".into()).build(), spec).await.expect("create issue");
+    let issue = record_name(&spec.address(&[]).expect("address")).expect("record name");
+    let created = issues.create(NS, &InputMeta::builder().name(issue.clone()).build(), spec).await.expect("create issue");
     let status = issue_status(ObservedIssueState::Open, flotilla_resources::clock::now());
-    issues.set_status(NS, "issue-7", &created.metadata.resource_version, &status).await.expect("publish issue");
-    let read = issues.get_read(NS, "issue-7").await.expect("read issue").object.status.expect("status");
+    issues.set_status(NS, &issue, &created.metadata.resource_version, &status).await.expect("publish issue");
+    let read = issues.get_read(NS, &issue).await.expect("read issue").object.status.expect("status");
     assert_eq!(
         (read.state.value, read.labels.value, read.updated_at.value),
         (status.state.value, status.labels.value, status.updated_at.value)
@@ -160,19 +161,59 @@ async fn the_engine_keeps_the_observation_contract() {
     assert!(change_requests.local(NS).await.expect("list").is_empty());
 }
 
-// Behaviour (#3108 keyed reads): readers get a change request by its subject's record name, so a
-// write under any other name is refused, naming both, and nothing is written.
+// Behaviour: readers get a change request or an issue by its address, so a write under any other
+// name is refused, naming both, and nothing is written.
 #[tokio::test(start_paused = true)]
-async fn a_change_request_under_another_name_is_refused() {
+async fn a_record_under_another_name_than_its_address_is_refused() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (_, records) = open(&directory, "alpha", ManualClock::at(1_800_000_000));
-    let records = cr_port(&records);
+    let change_requests = cr_port(&records);
     let spec = cr_spec(1, "alpha");
-    let refused = records.apply("cr-1", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await;
-    let error = String::from(refused.expect_err("a name that is not the record name is refused"));
-    assert!(error.contains("cr-1") && error.contains(&cr_1()), "{error}");
-    assert!(records.sources().await.expect("sources").is_empty(), "nothing is written");
-    records.apply(&cr_1(), None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("the record name is written");
+    let refused = change_requests.apply("cr-1", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await;
+    let error = String::from(refused.expect_err("a name that is not the address is refused"));
+    assert!(error.contains("cr-1") && error.contains("forge:github/repo:flotilla-org%2Fflotilla/cr:1"), "{error}");
+    assert!(change_requests.sources().await.expect("sources").is_empty(), "nothing is written");
+    change_requests.apply(&cr_1(), None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("the address is written");
+
+    let issues: &dyn KindRecords<Issue> = &*records;
+    let spec =
+        IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: "alpha".into() };
+    let refused = issues.apply("issue-7", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await;
+    let error = String::from(refused.expect_err("a name that is not the address is refused"));
+    assert!(error.contains("issue-7") && error.contains("forge:github/repo:flotilla-org%2Fflotilla/issue:7"), "{error}");
+    assert!(issues.sources().await.expect("sources").is_empty(), "nothing is written");
+}
+
+// Behaviour: a record an earlier generation named by an encoding of its address, at this home, is
+// gone once the records open; one named by its address stays.
+#[tokio::test(start_paused = true)]
+async fn records_not_named_by_their_address_are_dropped_on_open() {
+    use flotilla_engine_store::plain::{PendingChange, PlainLog};
+    use flotilla_provisioning::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
+    let directory = tempfile::tempdir().expect("temp dir");
+    let (service, _) = open(&directory, "alpha", ManualClock::at(1_800_000_000));
+    let log = PlainLog::new(service.store());
+    let change = || PendingChange::new(flotilla_schema::NewChange::new("forge-observer", Timestamp(1)));
+    let issue =
+        IssueSpec { service: "github.com".into(), scope: "flotilla-org/flotilla".into(), number: 7, observing_authority: "alpha".into() };
+    log.create(
+        "cr-6769746875622e636f6d-666c6f74696c6c612d6f72672f666c6f74696c6c61-2",
+        &ChangeRequestRecord::unobserved(&cr_spec(2, "alpha")),
+        &change(),
+    )
+    .expect("an earlier generation's change request");
+    log.create("issue-6769746875622e636f6d-666c6f74696c6c612d6f72672f666c6f74696c6c61-7", &IssueRecord::unobserved(&issue), &change())
+        .expect("an earlier generation's issue");
+    log.create(&cr_1(), &ChangeRequestRecord::unobserved(&cr_spec(1, "alpha")), &change()).expect("a change request named by its address");
+
+    let reopened =
+        Arc::new(EngineObservations::open(Arc::clone(&service), ManualClock::at(1_800_000_000) as Arc<dyn Clock>).expect("reopen"));
+    let reads = surface(reopened);
+    let names = |records: Vec<flotilla_resources::ResourceObject<ChangeRequest>>| -> Vec<String> {
+        records.into_iter().map(|record| record.metadata.name).collect()
+    };
+    assert_eq!(names(reads.listed::<ChangeRequest>().local(NS).await.expect("list")), [cr_1()]);
+    assert!(reads.listed::<Issue>().local(NS).await.expect("list").is_empty());
 }
 
 /// The observation records as the ChangeRequest port.

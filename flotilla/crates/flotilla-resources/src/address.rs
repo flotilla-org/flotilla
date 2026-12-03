@@ -236,8 +236,7 @@ fn decode_service(service: &str) -> String {
 }
 
 /// The `(service, scope)` stored records carry for a repository address:
-/// `github.com` for the built-in forge and the `forge_id` otherwise. This is
-/// the spelling `flotilla_address::record_name` hashes.
+/// `github.com` for the built-in forge and the `forge_id` otherwise.
 pub fn stored_service_scope(address: &Address) -> Option<(String, String)> {
     let forge = address.get(flotilla_address::Kind::Forge)?;
     let repository = address.get(flotilla_address::Kind::Repo)?;
@@ -529,7 +528,7 @@ mod tests {
         );
         let declared = ["lab", "forgejo.lab.example", "https%3a%2f%2fforgejo.lab.example"]
             .map(|service| leaf_record_name(&change_request(service, "Team/Repo"), &forges));
-        assert!(declared.iter().all(|name| name.as_ref().is_ok_and(|name| name.starts_with("cr-6c6162-"))), "{declared:?}");
+        assert!(declared.iter().all(|name| name.as_deref() == Ok("forge:lab/repo:team%2Frepo/cr:42")), "{declared:?}");
         assert!(declared.iter().all(|name| name == &declared[0]), "{declared:?}");
     }
 

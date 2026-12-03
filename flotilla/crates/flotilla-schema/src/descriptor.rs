@@ -162,6 +162,9 @@ pub enum Described {
     Joined { table: &'static str, on: Option<&'static str>, columns: &'static [(&'static str, &'static str)] },
     /// A text field a read derives from the row's fields, absent when any part's field is.
     Computed { column: &'static str, parts: &'static [Part] },
+    /// Each record's name is the canonical address of the subject it is about: a read gives the
+    /// name as the address field `column`, and a filter on that field reads the name's index.
+    NamedByAddress { column: &'static str },
     /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
     /// never serves it.
     Withdrawn { column: &'static str },
