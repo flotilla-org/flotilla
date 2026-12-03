@@ -9,6 +9,7 @@ use binnacle_core::{Axis, AxisConfig, Grid, Key};
 use binnacle_memory::IdentitySource;
 use binnacle_ratatui::{
     Content, InitialSize, InitialSizes, RenderContext, Theme, begin_frame, render_with,
+    restore_layout, save_layout,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -371,5 +372,59 @@ fn a_row_fit_is_the_default_height_beside_a_row_fill() {
     assert!(
         host.height(1) > Some(1.0),
         "the fill takes the rows' leftover room"
+    );
+}
+
+fn ported_choices() -> InitialSizes {
+    columns(|c| match c {
+        0 => InitialSize::Fit,
+        1 => InitialSize::Fill,
+        2 => InitialSize::Cells(77.0),
+        _ => InitialSize::Default,
+    })
+}
+
+fn col_sizes(host: &mut Host) -> Vec<(u64, f32)> {
+    save_layout(&mut host.grid, Some(&host.sizes)).sizes[Axis::Cols.index()]
+        .iter()
+        .map(|&(key, size)| (key.0, size))
+        .collect()
+}
+
+#[test]
+fn a_layout_leaves_out_the_widths_the_widget_fitted_or_filled_and_restoring_keeps_the_other_grids_own()
+ {
+    let mut a = Host::new(4, 4, 200, ported_choices());
+    let mut b = Host::new(4, 4, 200, ported_choices());
+    a.frame();
+    b.frame();
+    let filled = b.width(1);
+    assert!(a.width(0).is_some() && filled.is_some());
+    assert_eq!(col_sizes(&mut a), [(2, 77.0)]);
+    // A width the user sets is theirs, fitted column or not.
+    a.grid.set_size(Axis::Cols, Key(0), 123.0);
+    a.grid.set_size(Axis::Cols, Key(3), 60.0);
+    let saved = save_layout(&mut a.grid, Some(&a.sizes));
+    assert_eq!(col_sizes(&mut a), [(0, 123.0), (2, 77.0), (3, 60.0)]);
+    // b keeps the width it filled; the saved ones replace the rest.
+    assert!(restore_layout(&mut b.grid, &saved, Some(&b.sizes)));
+    b.frame();
+    assert_eq!(
+        [0, 1, 2, 3].map(|c| b.width(c)),
+        [Some(123.0), filled, Some(77.0), Some(60.0)]
+    );
+    assert_eq!(col_sizes(&mut b), [(0, 123.0), (2, 77.0), (3, 60.0)]);
+}
+
+#[test]
+fn without_the_sizes_a_layout_keeps_every_override() {
+    let mut host = Host::new(4, 4, 200, ported_choices());
+    host.frame();
+    let fitted = host.width(0).unwrap();
+    let filled = host.width(1).unwrap();
+    let layout = save_layout(&mut host.grid, None);
+    assert_eq!(
+        layout.sizes[Axis::Cols.index()],
+        [(Key(0), fitted), (Key(1), filled), (Key(2), 77.0)]
     );
 }

@@ -254,11 +254,11 @@ fn a_column_the_rows_cannot_group_by_offers_no_grouping() {
 #[test]
 fn a_saved_layout_keeps_the_grouping() {
     let mut s = grouped();
-    let layout = save_layout(&mut s.grid);
+    let layout = save_layout(&mut s.grid, None);
     assert_eq!(layout.view.grouping, Some(Grouping::rows_by(REGION)));
 
     let mut fresh = shipments();
-    fresh.input(|g| assert!(restore_layout(g, &layout)));
+    fresh.input(|g| assert!(restore_layout(g, &layout, None)));
     fresh.frame(V);
     assert_eq!(grouping(&mut fresh), Some(Grouping::rows_by(REGION)));
     let shown = text(&draw(&mut fresh, &Theme::classic(), None));

@@ -1773,14 +1773,14 @@ fn main() -> io::Result<()> {
                         continue;
                     }
                     if ctrl && key.code == KeyCode::Char('s') {
-                        app.saved = Some(save_layout(&mut grid));
+                        app.saved = Some(save_layout(&mut grid, sizes.as_ref()));
                         app.layout_said = Some("layout saved");
                         continue;
                     }
                     if ctrl && key.code == KeyCode::Char('o') {
                         app.layout_said = Some(match &app.saved {
                             Some(saved) => {
-                                restore_layout(&mut grid, saved);
+                                restore_layout(&mut grid, saved, sizes.as_ref());
                                 // The band keeps the restored thickness.
                                 app.fit_rows = false;
                                 "layout restored"

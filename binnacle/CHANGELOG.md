@@ -44,6 +44,7 @@
 
 ### Breaking
 
+- **ratatui:** `save_layout` and `restore_layout` take an `Option<&InitialSizes>` ([#412](https://github.com/flotilla-org/binnacle/issues/412)). With `Some`, a layout leaves out the fits and fills `InitialSizes` computed (`InitialSizes::computed` says which), and a restore keeps the target's own rather than clearing them, as the web's `readLayout` and `restoreLayout` do. A fixed `Cells` size is saved as before; `None` saves and restores every Size Override, as before. `LAYOUT_VERSION` stays 1.
 - **described/C API:** `Subject::kind` is `Option<String>` and `DescribedSource::subject` returns `Option<(Option<&str>, Key)>`, `None` for the kind where the description names none; `BINNACLE_ABI_VERSION` is 27, for `binnacle_described_source_row_subject_kind` ([#422](https://github.com/flotilla-org/binnacle/issues/422)).
 - **described:** `Schema` gains `facets` and `ForeignKey` gains `relation`, so a struct literal of either names them ([flotilla#4438](https://github.com/flotilla-org/flotilla/issues/4438)).
 - **described/testkit/C API:** `Schema` gains `subject` and the fake's `Request` gains `body`, so a struct literal of either names them; `BINNACLE_ABI_VERSION` is 26, for `binnacle_described_source_subject` and `binnacle_described_source_row_subject` ([#415](https://github.com/flotilla-org/binnacle/issues/415)).

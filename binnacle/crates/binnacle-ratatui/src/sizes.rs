@@ -2,7 +2,7 @@
 //! `initialRowHeight` give them: chosen by the host per Key, set as Size
 //! Overrides once per Key, and never over a size the user set.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use binnacle_core::{Axis, Grid, Key};
 
@@ -47,6 +47,8 @@ struct Pending {
 pub struct InitialSizes {
     choose: [Option<Choose>; 2],
     pending: [Pending; 2],
+    /// The fits and fills set, by Key.
+    computed: [HashMap<Key, f32>; 2],
 }
 
 impl InitialSizes {
@@ -64,6 +66,13 @@ impl InitialSizes {
     pub fn rows(mut self, choose: impl FnMut(Key) -> InitialSize + 'static) -> Self {
         self.choose[Axis::Rows.index()] = Some(Box::new(choose));
         self
+    }
+
+    /// Whether `size` is the fit or fill this set for `key` on `axis`:
+    /// the widget's own, not the host's or the user's. A size the user sets
+    /// equal to it cannot be told apart, and counts as computed too.
+    pub fn computed(&self, axis: Axis, key: Key, size: f32) -> bool {
+        self.computed[axis.index()].get(&key) == Some(&size)
     }
 
     /// Seeds the sizes the Grid's current Snapshot makes possible, and
@@ -93,7 +102,7 @@ impl InitialSizes {
                         continue;
                     };
                     let width = fit_width(content, rows, key).max(1);
-                    grid.set_size(axis, key, width as f32);
+                    compute(grid, &mut self.computed, axis, key, width as f32);
                     fitted = true;
                 }
             }
@@ -101,7 +110,7 @@ impl InitialSizes {
                 changed |= fitted;
                 continue;
             }
-            changed |= fill(grid, axis, &mut pending.fills);
+            changed |= fill(grid, axis, &mut pending.fills, &mut self.computed);
         }
         changed
     }
@@ -139,10 +148,29 @@ impl InitialSizes {
     }
 }
 
+/// Sets `size` on the item as a Size Override, recording it as computed.
+fn compute(
+    grid: &mut Grid,
+    computed: &mut [HashMap<Key, f32>; 2],
+    axis: Axis,
+    key: Key,
+    size: f32,
+) {
+    grid.set_size(axis, key, size);
+    if let Some(set) = grid.size_override(axis, key) {
+        computed[axis.index()].insert(key, set);
+    }
+}
+
 /// Shares the room left on `axis` between `fills`, once every item is in the
 /// Strip from the first; whether any size changed. Otherwise leaves `fills`
 /// for a later frame.
-fn fill(grid: &mut Grid, axis: Axis, fills: &mut Vec<Key>) -> bool {
+fn fill(
+    grid: &mut Grid,
+    axis: Axis,
+    fills: &mut Vec<Key>,
+    computed: &mut [HashMap<Key, f32>; 2],
+) -> bool {
     let sized: HashSet<Key> = grid.size_overrides(axis).map(|(key, _)| key).collect();
     let snapshot = grid.snapshot();
     let strip = snapshot.strip(axis);
@@ -171,7 +199,7 @@ fn fill(grid: &mut Grid, axis: Axis, fills: &mut Vec<Key>) -> bool {
     let mut changed = false;
     for (key, size) in sharing {
         if share > size {
-            grid.set_size(axis, key, share);
+            compute(grid, computed, axis, key, share);
             changed = true;
         }
     }
