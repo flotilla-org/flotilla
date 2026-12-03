@@ -193,14 +193,14 @@ async fn touch(home: &EngineHome, launch: &str) {
     home.note(launch, |status| status.branch_subject_scan_at = Some(flotilla_resources::clock::now())).await;
 }
 
-/// Yields until `ready` holds, for at most two seconds of real time. Engine reads run on blocking
-/// threads, which neither a yield nor paused time waits for. A wait polled by hand is polled in
-/// `ready` until it parks on its changes: one left inside a read holds the engine's Convoy views.
+/// Waits until `ready` holds, for at most two seconds of virtual time. A wait polled by hand is
+/// polled in `ready` until it parks on its changes: one left inside a read holds the engine's
+/// Convoy views.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !ready().await {
-        assert!(std::time::Instant::now() < deadline, "{what} within two seconds");
-        tokio::task::yield_now().await;
+        assert!(tokio::time::Instant::now() < deadline, "{what} within two seconds");
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 

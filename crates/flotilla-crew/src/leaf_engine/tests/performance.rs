@@ -129,7 +129,6 @@ async fn replica_event_work_measurement() {
     let cell = wake.views("flotilla").await.unwrap();
     let view = &cell.get().unwrap().convoys;
     let before = view.materialized_objects();
-    let started = std::time::Instant::now();
     let other = team_one_request(1);
     for index in 0..20 {
         // Each event is an edge on the remote's first launch: its coder declares a promise, or an
@@ -162,8 +161,7 @@ async fn replica_event_work_measurement() {
         assert!(wake.local_convoys("flotilla").await.unwrap().is_empty());
     }
     let copied = view.materialized_objects() - before;
-    eprintln!("replica leaf: bodies/event={}, elapsed/event={:?}", copied / 20, started.elapsed() / 20);
-    assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
+        assert_eq!(copied, 0, "replicas must never materialize owned inventory bodies");
     let listed = replicas.listed("flotilla").await.unwrap();
     let heard = listed.into_iter().find(|source| source.object.metadata.name == launches[0]).expect("the first launch").object;
     assert!(heard.status.unwrap().unlinked_subjects.contains(&other), "the last event is heard here");

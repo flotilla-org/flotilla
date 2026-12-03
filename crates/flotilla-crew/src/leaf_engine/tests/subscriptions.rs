@@ -128,7 +128,7 @@ async fn operator_only_supervision_is_consumed_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaf_subscription_contract() {
     assert_leaf_subscription_contract().await;
 }
