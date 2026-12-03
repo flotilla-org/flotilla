@@ -1412,8 +1412,8 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
     assert!(!target.exists(), "refusal must leave no clone");
 }
 
-// #3090: teardown preserves dirty local clones, including nested subagent work,
-// and removes the entire clean vessel clone through the runtime/VCS seam.
+// #3090: the clone reclaim check preserves dirty clones, including nested subagent
+// work, and teardown removes the entire clean clone through the runtime/VCS seam.
 #[tokio::test(start_paused = true)]
 async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
     let temp = TempDir::new().expect("directory");
@@ -1450,7 +1450,8 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
         .unwrap()
         .success());
     fs::write(agent.join("dirty"), "subagent work").unwrap();
-    let removal = CheckoutRemoval::LocalClone { target_path: target.to_str().unwrap().into() };
+    // A local clone's own removal runs no host Git (#4567); a fresh clone's applies this reclaim check.
+    let removal = CheckoutRemoval::FreshClone { target_path: target.to_str().unwrap().into() };
     assert!(runtime.remove_checkout(&removal).await.unwrap_err().contains("dirty"));
     assert!(target.join(".git").is_dir());
     assert!(agent.join("dirty").exists());
@@ -1463,7 +1464,7 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
 
 // #4567: the host runs no Git in a clone a vessel can write. A local clone whose
 // `core.fsmonitor` and `core.sshCommand` name a marker program is inspected and torn
-// down through the daemon's vessel-owned runtime: inspection is unknown, teardown
+// down by a runtime that holds a host-Git provider: inspection is unknown, teardown
 // preserves the clone, and the marker never runs. The closing control shows host Git
 // in the clone would run it.
 #[tokio::test]
@@ -1505,11 +1506,8 @@ async fn vessel_writable_local_clone_is_never_inspected_with_host_git() {
         assert!(ProcessCommand::new("git").current_dir(&target).args(["config", key, value]).status().unwrap().success());
     }
 
-    let runtime = CheckoutControllerRuntime {
-        vcs: Some(Arc::new(flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout)),
-        runner: Arc::new(ProcessCommandRunner),
-        change_requests: None,
-    };
+    // The runtime is given the host-Git provider it uses for any other checkout.
+    let runtime = maker;
     let path = target.to_str().unwrap();
     let spec = CheckoutSpec::FreshClone(
         flotilla_resources::FreshCloneCheckoutSpec::builder()

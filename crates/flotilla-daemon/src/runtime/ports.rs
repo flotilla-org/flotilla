@@ -20,7 +20,6 @@ use flotilla_provisioning::checkout_runtime::{
 use flotilla_provisioning::reconcilers::clone::runtime::CloneControllerRuntime;
 use flotilla_provisioning::reconcilers::{CloneRuntime, ForgeDefaultBranchResolver};
 use flotilla_resources::{canonicalize_repo_url, checkout_records::CheckoutHolder, CloneCredentials, Convoy, Forge, ForgeIdentity};
-use flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout;
 use flotilla_vcs::vcs::CheckoutMaterialisationError;
 use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::WorktreeMetadata;
@@ -405,16 +404,16 @@ impl RoutingCheckoutRuntime {
         Ok(CheckoutControllerRuntime::new(environment.runner, Some(vcs), self.change_requests.clone()))
     }
 
-    /// A runtime for a host clone a vessel can write. It runs no Git in the
-    /// clone, whose configuration the vessel chooses (#4567): inspection is
-    /// unknown and teardown preserves it until inspection runs in the vessel (#4606).
+    /// A runtime for a host clone a vessel can write, with no VCS discovered at it:
+    /// discovery would run host Git in a clone whose configuration the vessel
+    /// chooses (#4567). The runtime inspects it without Git until #4606.
     pub(super) fn vessel_owned_runtime(&self, env_ref: &str) -> Result<CheckoutControllerRuntime, String> {
         let environment = self
             .state
             .daemon
             .resolve_environment_ref(env_ref)
             .ok_or_else(|| format!("checkout environment {env_ref} is unavailable on this host"))?;
-        Ok(CheckoutControllerRuntime::new(environment.runner, Some(Arc::new(VesselOwnedCheckout)), self.change_requests.clone()))
+        Ok(CheckoutControllerRuntime::new(environment.runner, None, self.change_requests.clone()))
     }
 }
 

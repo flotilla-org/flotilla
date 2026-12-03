@@ -12,6 +12,7 @@ use flotilla_resources::{
 };
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
+use flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout;
 use flotilla_vcs::vcs as core_vcs;
 use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::Vcs;
@@ -140,6 +141,13 @@ impl CheckoutControllerRuntime {
     }
 }
 
+/// A private local clone (#3102), whose whole Git directory its vessel can write. The host runs
+/// no Git in it, since its configuration is the vessel's to choose (#4567): it is inspected
+/// through [`VesselOwnedCheckout`] until inspection runs in the vessel (#4606).
+fn is_local_clone(spec: &CheckoutSpec) -> bool {
+    matches!(spec, CheckoutSpec::FreshClone(spec) if spec.source_clone_ref.is_some())
+}
+
 impl CheckoutControllerRuntime {
     pub async fn create_worktree(
         &self,
@@ -196,7 +204,7 @@ impl CheckoutControllerRuntime {
         landed_evidence: Option<&LandedEvidence>,
     ) -> Result<CheckoutIntegrationStatus, String> {
         let runner = self.local_runner()?;
-        let vcs = controller_vcs(&self.vcs, &self.runner, path)?;
+        let vcs = if is_local_clone(spec) { Arc::new(VesselOwnedCheckout) } else { controller_vcs(&self.vcs, &self.runner, path)? };
         let observed = match (repository_url, association.change_request_id) {
             (Some(url), Some(id)) => self.observed_change_request_of(url, id).await?,
             _ => None,
@@ -216,8 +224,7 @@ impl CheckoutControllerRuntime {
         let runner = self.local_runner()?;
         let outcome = match removal {
             CheckoutRemoval::LocalClone { target_path } => {
-                let vcs = controller_vcs(&self.vcs, &self.runner, target_path)?;
-                vcs.verify_local_clone_reclaimable(target_path).await?;
+                VesselOwnedCheckout.verify_local_clone_reclaimable(target_path).await?;
                 flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
                 flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
                 Ok(CheckoutRemovalOutcome::Removed)
