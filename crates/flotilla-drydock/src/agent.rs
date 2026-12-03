@@ -5,7 +5,7 @@ use std::{io, path::Path, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use flotilla_environment::environment::{
     agent::client::{self as flotilla, AgentClient, AgentLink, ByteStream, Open, Output},
-    EntryKind,
+    DirEntry, EntryKind, FileFollow,
 };
 
 /// Drydock's own link to vessel agents.
@@ -231,6 +231,14 @@ fn endpoint(endpoint: flotilla::Endpoint) -> drydock_agent::Endpoint {
         flotilla::Endpoint::Tcp(address) => drydock_agent::Endpoint::Tcp(address),
     }
 }
+fn entry_kind(kind: drydock_agent::EntryKind) -> EntryKind {
+    match kind {
+        drydock_agent::EntryKind::File => EntryKind::File,
+        drydock_agent::EntryKind::Directory => EntryKind::Directory,
+        drydock_agent::EntryKind::Symlink => EntryKind::Symlink,
+        drydock_agent::EntryKind::Other => EntryKind::Other,
+    }
+}
 fn collected((stdout, stderr, exit): (Vec<u8>, Vec<u8>, drydock_agent::ExitStatus)) -> Output {
     (stdout, stderr, status(exit))
 }
@@ -276,18 +284,25 @@ impl AgentClient for DrydockClient {
         })))
     }
     async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
-        Ok(match self.0.stat(path).await?.kind {
-            drydock_agent::EntryKind::File => EntryKind::File,
-            drydock_agent::EntryKind::Directory => EntryKind::Directory,
-            drydock_agent::EntryKind::Symlink => EntryKind::Symlink,
-            drydock_agent::EntryKind::Other => EntryKind::Other,
-        })
+        Ok(entry_kind(self.0.stat(path).await?.kind))
     }
     async fn create_dir(&self, path: &Path, file: &flotilla::FileOptions) -> io::Result<()> {
         self.0.create_dir(path, &options(file)).await.map(drop)
     }
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         self.0.read_bytes(path, limit).await
+    }
+    async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let entries = self.0.list(path).await?.into_iter();
+        Ok(entries
+            .map(|entry| DirEntry { name: entry.name, kind: entry_kind(entry.kind), size: entry.size, modified_ns: entry.modified_ns })
+            .collect())
+    }
+    async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow> {
+        let download = self.0.follow_file(path, start, None).await?;
+        Ok(Box::pin(futures::stream::try_unfold(download, |mut download| async move {
+            Ok(download.chunk().await?.map(|bytes| (bytes.to_vec(), download)))
+        })))
     }
     async fn read_to(&self, path: &Path, mut destination: &mut (dyn tokio::io::AsyncWrite + Unpin + Send)) -> io::Result<u64> {
         self.0.read(path).await?.copy_to(&mut destination).await

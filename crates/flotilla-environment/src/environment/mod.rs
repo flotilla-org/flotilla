@@ -290,6 +290,21 @@ pub enum EntryKind {
     Other,
 }
 
+/// One entry of a directory a vessel agent listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+    /// Modification time in nanoseconds since the Unix epoch.
+    pub modified_ns: i128,
+}
+
+/// A file's bytes as a vessel agent follows it: from an offset to its end, then each append as
+/// it lands. It ends once its path names another file or nothing, or the file shrinks below what
+/// was sent; a broken connection is an error instead.
+pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8>>>;
+
 /// Host-facing capabilities of the one resident vessel agent. Vessel delivery
 /// (#3956) runs every step through these general facilities; it never uses a
 /// fallback runner. File operations are the agent's own, not scripts a caller
@@ -353,6 +368,20 @@ pub trait VesselAgent: Send + Sync {
     /// already at `to`.
     async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
         Err(format!("this vessel agent cannot rename {} to {}", from.display(), to.display()))
+    }
+    /// Whether this agent lists directories and follows files ([`Self::list_dir`],
+    /// [`Self::follow_file`]).
+    fn follows_files(&self) -> bool {
+        false
+    }
+    /// The entries of the directory at `path`, or `None` when nothing is there.
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+        Err(format!("this vessel agent cannot list {}", path.display()))
+    }
+    /// Follow the file at `path` from `start`, as [`FileFollow`] describes.
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+        let _ = start;
+        Err(format!("this vessel agent cannot follow {}", path.display()))
     }
     /// The guest's architecture (`amd64`, `arm64`), as the vessel's agent reports the
     /// platform it was built for.

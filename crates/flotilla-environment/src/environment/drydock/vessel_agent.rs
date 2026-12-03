@@ -73,6 +73,15 @@ impl VesselAgent for DrydockVesselAgent {
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
         VesselAgent::read(&self.runner, path, limit).await
     }
+    fn follows_files(&self) -> bool {
+        VesselAgent::follows_files(&self.runner)
+    }
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+        VesselAgent::list_dir(&self.runner, path).await
+    }
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+        VesselAgent::follow_file(&self.runner, path, start).await
+    }
     async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
         VesselAgent::write(&self.runner, path, bytes, mode).await
     }

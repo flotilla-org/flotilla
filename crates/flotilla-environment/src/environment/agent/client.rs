@@ -15,7 +15,7 @@ use futures::{future::BoxFuture, stream::BoxStream};
 pub use rigging_stream::ByteStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::super::EntryKind;
+use super::super::{DirEntry, EntryKind, FileFollow};
 pub use crate::platform::Platform;
 
 /// The agent's configuration. A configure replaces the whole document.
@@ -138,6 +138,10 @@ pub trait AgentClient: Send + Sync {
     async fn stat(&self, path: &Path) -> io::Result<EntryKind>;
     async fn create_dir(&self, path: &Path, options: &FileOptions) -> io::Result<()>;
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
+    /// The entries of the directory at `path`.
+    async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    /// The file at `path` from `start`, then each append as it lands.
+    async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow>;
     /// Copy the file at `path` into `destination`.
     async fn read_to(&self, path: &Path, destination: &mut (dyn AsyncWrite + Unpin + Send)) -> io::Result<u64>;
     async fn write_bytes(&self, path: &Path, content: Vec<u8>, options: &FileOptions) -> io::Result<()>;
