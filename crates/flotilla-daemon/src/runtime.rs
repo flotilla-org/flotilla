@@ -282,6 +282,11 @@ impl DaemonRuntime {
         })?;
         let runtime_health = RuntimeHealth::default().with_restart_history_dir(config.state_dir().as_path().to_path_buf());
         runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
+        // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
+        let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
+            let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
+            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, daemon.node_id().to_string()))
+        });
 
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
         // The dummy fleet brings its own stand-in; any other host discovers
@@ -596,10 +601,12 @@ impl DaemonRuntime {
                 .provisioning(provisioning)
                 .options(options)
                 .runtime_health(runtime_health)
+                .maybe_front_door(front_door.clone())
                 .build(),
         ));
 
-        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components: vec![daemon_work] })
+        let process_components = front_door.into_iter().map(|door| door as Arc<dyn ProcessComponent>).chain([daemon_work]).collect();
+        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components })
     }
 }
 
@@ -616,6 +623,8 @@ struct StartupRestoration {
     provisioning: ProvisioningLifecycles,
     options: RuntimeOptions,
     runtime_health: RuntimeHealth,
+    /// The main socket's publication through Tender, when the daemon serves one and has Tender.
+    front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -727,12 +736,9 @@ impl StartupRestoration {
                 runtime_health.clone(),
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
-            if let Some(socket) = state.daemon.daemon_socket_path().await {
-                let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
-                let front_door =
-                    Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, state.daemon.node_id().to_string()));
-                controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(front_door)));
-            }
+        }
+        if let Some(front_door) = &self.front_door {
+            controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(Arc::clone(front_door))));
         }
         controller_tasks.extend(
             spawn_controller_loops(
