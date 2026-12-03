@@ -38,6 +38,12 @@ pub enum Column {
     /// A cell holding the id of a string interned in a table with a
     /// `UNIQUE(domain, text)` index. Equality, `in`, `under` and `has` only.
     Interned { expr: String, strings: InternTable },
+    /// An [`Column::Interned`] cell that is never NULL, such as a record's
+    /// name. A comparison is then membership alone, which lets SQLite search
+    /// an index on the cell. The store guarantees it, as with `NOT NULL` in
+    /// its schema: a NULL cell here makes `!=` and `!` keep a row the
+    /// evaluator leaves unknown.
+    RequiredInterned { expr: String, strings: InternTable },
     /// A list in a child table: `member` is a boolean expression of one
     /// element parameter, such as
     /// `EXISTS (SELECT 1 FROM labels WHERE owner = t.id AND label = {})`.
@@ -117,7 +123,7 @@ struct Translator<'c, C> {
 /// A field resolved to something a comparison can read.
 enum Scalar {
     Value { expr: String, codes: Option<BTreeMap<String, Param>> },
-    Interned { expr: String, strings: InternTable },
+    Interned { expr: String, strings: InternTable, required: bool },
 }
 
 impl<C: ColumnMap> Translator<'_, C> {
@@ -142,7 +148,7 @@ impl<C: ColumnMap> Translator<'_, C> {
             Condition::Bool(b) => if *b { "1" } else { "0" }.to_owned(),
             Condition::Has(path) => match self.column(path)? {
                 Column::Value { expr, .. } | Column::Interned { expr, .. } => format!("{expr} IS NOT NULL"),
-                Column::List { .. } | Column::Map { .. } => "1".to_owned(),
+                Column::RequiredInterned { .. } | Column::List { .. } | Column::Map { .. } => "1".to_owned(),
             },
             Condition::Field(field) => {
                 let Scalar::Value { expr, .. } = self.scalar(field)? else { return Err(unsupported()) };
@@ -158,10 +164,10 @@ impl<C: ColumnMap> Translator<'_, C> {
                     };
                     format!("{expr} {symbol} {param}")
                 }
-                Scalar::Interned { expr, strings } => {
+                Scalar::Interned { expr, strings, required } => {
                     let text = self.text_param(operand)?;
                     let test = format!("{} = {text}", strings.text_column);
-                    let eq = self.interned(&expr, &strings, &test);
+                    let eq = self.interned(&expr, &strings, required, &test);
                     match op {
                         Relop::Eq => eq,
                         Relop::Ne => format!("NOT ({eq})"),
@@ -174,10 +180,10 @@ impl<C: ColumnMap> Translator<'_, C> {
                     let params = list.iter().map(|operand| self.operand(field, operand, codes.as_ref())).collect::<Result<Vec<_>, _>>()?;
                     format!("{expr} IN ({})", params.join(", "))
                 }
-                Scalar::Interned { expr, strings } => {
+                Scalar::Interned { expr, strings, required } => {
                     let params = list.iter().map(|operand| self.text_param(operand)).collect::<Result<Vec<_>, _>>()?;
                     let test = format!("{} IN ({})", strings.text_column, params.join(", "));
-                    self.interned(&expr, &strings, &test)
+                    self.interned(&expr, &strings, required, &test)
                 }
             },
             Condition::Member { key, field } => match (&field.key, self.column(&field.path)?) {
@@ -190,10 +196,10 @@ impl<C: ColumnMap> Translator<'_, C> {
                     let p = self.text_param(prefix)?;
                     under(&expr, &p)
                 }
-                Scalar::Interned { expr, strings } => {
+                Scalar::Interned { expr, strings, required } => {
                     let p = self.text_param(prefix)?;
                     let test = under(&strings.text_column, &p);
-                    self.interned(&expr, &strings, &test)
+                    self.interned(&expr, &strings, required, &test)
                 }
                 Scalar::Value { codes: Some(_), .. } => return Err(unsupported()),
             },
@@ -205,7 +211,8 @@ impl<C: ColumnMap> Translator<'_, C> {
         let unsupported = || SqlError::Unsupported { at: field.to_string() };
         Ok(match (&field.key, self.column(&field.path)?) {
             (None, Column::Value { expr, codes }) => Scalar::Value { expr, codes },
-            (None, Column::Interned { expr, strings }) => Scalar::Interned { expr, strings },
+            (None, Column::Interned { expr, strings }) => Scalar::Interned { expr, strings, required: false },
+            (None, Column::RequiredInterned { expr, strings }) => Scalar::Interned { expr, strings, required: true },
             (Some(key), Column::Map { lookup, codes }) => {
                 Scalar::Value { expr: format!("({})", self.fill(&field.path, &lookup, key)?), codes }
             }
@@ -225,15 +232,17 @@ impl<C: ColumnMap> Translator<'_, C> {
     /// An interned cell tested against strings matching `test`. SQLite gives
     /// false, not NULL, for `NULL IN` an empty subquery, so a NULL cell is kept
     /// NULL by `OR (e IS NULL AND NULL)`, which is NULL for a NULL cell and false
-    /// otherwise. Unlike a `CASE`, this form lets SQLite search the cell's index.
-    fn interned(&mut self, expr: &str, strings: &InternTable, test: &str) -> String {
+    /// otherwise. A `required` cell is never NULL and needs no such term; without
+    /// the `OR`, SQLite can search an index whose columns lead with the cell.
+    fn interned(&mut self, expr: &str, strings: &InternTable, required: bool, test: &str) -> String {
         let domain = self.param(Param::Text(strings.domain.clone()));
-        format!(
-            "({expr} IN (SELECT {id} FROM {table} WHERE {dc} = {domain} AND {test}) OR ({expr} IS NULL AND NULL))",
+        let member = format!(
+            "{expr} IN (SELECT {id} FROM {table} WHERE {dc} = {domain} AND {test})",
             id = strings.id,
             table = strings.table,
-            dc = strings.domain_column,
-        )
+            dc = strings.domain_column
+        );
+        if required { format!("({member})") } else { format!("({member} OR ({expr} IS NULL AND NULL))") }
     }
 
     fn text_param(&mut self, operand: &Operand) -> Result<String, SqlError> {
