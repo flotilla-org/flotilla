@@ -732,7 +732,8 @@ impl StartupRestoration {
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
             if let Some(socket) = state.daemon.daemon_socket_path().await {
                 let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
-                let front_door = Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket));
+                let front_door =
+                    Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, state.daemon.node_id().to_string()));
                 controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(front_door)));
             }
         }

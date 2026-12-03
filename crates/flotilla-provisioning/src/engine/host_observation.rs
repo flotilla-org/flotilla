@@ -88,7 +88,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let codex_central_login: Option<bool> = capability(status, CODEX_CENTRAL_LOGIN_CAPABILITY)?;
     let description = status.description.as_ref();
     Ok(HostObservation {
-        tender_instance: None,
         daemon_generation: status.daemon_generation.clone(),
         protocol_fingerprint: status.protocol_fingerprint.clone(),
         architecture: description

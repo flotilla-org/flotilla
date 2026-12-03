@@ -1,6 +1,7 @@
 //! Work about a record runs at its owner: the owner is found from the replicated records, and
 //! another host's front door is reached through Tender.
 
+use flotilla_core::owner_calls::Called;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
@@ -29,7 +30,6 @@ fn reconcile_now(convoy: &str) -> CommandAction {
 // A command about a record, typed at another host, runs at the record's home through that home's
 // front door, and answers as it does there.
 #[tokio::test(start_paused = true)]
-#[ignore = "#4584: the front door is found from Tender; the reading code follows the schema review"]
 async fn a_command_about_a_record_runs_at_its_home_wherever_it_is_typed() {
     let (here, _there, _peering, convoy) = convoy_homed_at_the_other(true).await;
     let ran = here.execute(reconcile_now(&convoy)).await;
@@ -39,7 +39,6 @@ async fn a_command_about_a_record_runs_at_its_home_wherever_it_is_typed() {
 // A record's home that this host's Tender cannot reach refuses a command about it at once, naming
 // the home and why it is unreachable; nothing is sent.
 #[tokio::test(start_paused = true)]
-#[ignore = "#4584: the front door is found from Tender; the reading code follows the schema review"]
 async fn a_command_whose_home_is_unreachable_is_refused_naming_it() {
     let (here, _there, _peering, convoy) = convoy_homed_at_the_other(false).await;
     let refused = here.execute(reconcile_now(&convoy)).await;
@@ -56,7 +55,6 @@ async fn a_command_whose_home_is_unreachable_is_refused_naming_it() {
 // A home that stops while this host still holds a Binding of its front door is refused as
 // unreachable, by its host's name: the call never reached it, so nothing was sent.
 #[tokio::test(start_paused = true)]
-#[ignore = "#4584: the front door is found from Tender; the reading code follows the schema review"]
 async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
     let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
     let home = here.wait("the other host recorded", |host: &ResourceObject<Host>| host.spec.display_name == "there").await.metadata.name;
@@ -65,4 +63,24 @@ async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
     let CommandValue::Unreached { record, host, reason } = &refused else { panic!("refused as unreachable: {refused:?}") };
     assert_eq!((record.as_str(), host.as_str()), (format!("Convoy {convoy}").as_str(), "there"));
     assert!(reason.starts_with("there's front door") && !reason.contains(&home), "{reason}");
+}
+
+// The owner's front door is found from Tender alone: no Host record of the owner has been
+// replicated, because nothing replicates between the two.
+#[tokio::test(start_paused = true)]
+async fn a_call_reaches_its_owner_before_any_record_of_it_is_replicated() {
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    assert!(here.list::<Host>().await.iter().all(|host| host.spec.display_name != "there"), "no Host of there is held here");
+    assert!(here.get::<Convoy>(&convoy).await.is_none(), "the convoy is not replicated here");
+
+    let called = here.call_home(&there.home(), reconcile_now(&convoy)).await;
+    assert!(
+        matches!(&called, Called::Answered(answer) if matches!(**answer, CommandValue::ResourceReconciled { ref name, .. } if *name == convoy)),
+        "{called:?}"
+    );
 }

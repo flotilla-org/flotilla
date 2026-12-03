@@ -124,6 +124,9 @@ impl TableSql {
         let mut values: Vec<Value> =
             self.data()[range.clone()].iter().map(|column| column.previous_generation_default().map_or(Value::Null, Value::Int)).collect();
         for (name, value) in named {
+            if self.retired.contains(name) {
+                continue;
+            }
             let current = self.current(name);
             let at = self.data()[range.clone()]
                 .iter()

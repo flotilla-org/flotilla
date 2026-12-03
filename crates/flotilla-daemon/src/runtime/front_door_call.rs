@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, OwnerCalls};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{result_set::FRONT_DOOR_PUBLICATION_NAME, Command, CommandAction, CommandValue};
-use tender_types::{api::BindingEntry, BindingState, PublicationId, Scope, UnavailableReason};
+use flotilla_protocol::{result_set::front_door_home, Command, CommandAction, CommandValue};
+use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 
 use super::tender_link::TenderControl;
 
@@ -69,22 +69,22 @@ impl TenderDoors {
         Self { daemon: Arc::downgrade(daemon), tender }
     }
 
-    /// The Tender instance `home`'s front door is published through. Stub until the Binding is
-    /// found from its publication (#4584, step 2): the Host record no longer says where to look.
-    fn tender_instance_of(named: &str, _home: &str) -> Result<String, String> {
-        Err(format!("{named} publishes no front door through Tender"))
-    }
-
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
     async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
-        let instance = Self::tender_instance_of(named, home)?;
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
             .await
             .map_err(|error| format!("this host's Tender instance did not list its Bindings: {error}"))?;
-        let id = PublicationId { scope: Scope(instance), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
-        let binding = bindings.into_iter().find(|binding: &BindingEntry| binding.publication == id);
+        // The Binding whose publication names `home`; of several, one that is available.
+        let mut named_for_home =
+            bindings.into_iter().filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home));
+        let first = named_for_home.next();
+        let binding = match first {
+            Some(first) if matches!(first.state, BindingState::Available { .. }) => Some(first),
+            Some(first) => named_for_home.find(|binding| matches!(binding.state, BindingState::Available { .. })).or(Some(first)),
+            None => None,
+        };
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
             Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(

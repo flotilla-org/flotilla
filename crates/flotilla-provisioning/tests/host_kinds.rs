@@ -407,3 +407,30 @@ fn stored_required_flags_read_as_known_and_widen_to_unknown() {
         conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'host_observation'", [], |row| row.get(0)).expect("table");
     assert!(schema_ddl(&host_kinds::registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
 }
+
+// Behaviour (ADR 0047 N→N+1): a store the previous generation wrote holds the retired
+// `host_observation.tender_instance` column. Opening it rebuilds the table without the column and
+// keeps the rows.
+#[test]
+fn a_store_holding_the_retired_tender_instance_column_opens_without_it() {
+    let registry = host_kinds::registry().expect("registry");
+    let conn = rusqlite::Connection::open_in_memory().expect("memory");
+    conn.execute_batch(&schema_ddl(&registry, DdlMode::Create)).expect("create");
+    conn.execute_batch("ALTER TABLE host_observation ADD COLUMN tender_instance TEXT;").expect("the previous generation's column");
+    conn.execute_batch(
+        "INSERT INTO strings (id, domain, s) VALUES (1, 'n', 'feta'); INSERT INTO resource_identity (id, kind, name, home) VALUES (1, 'ob', 1, 1);",
+    )
+    .expect("its identity");
+    conn.execute("INSERT INTO host_observation (id, version, tender_instance) VALUES (1, 1, 'tender/abc')", []).expect("an old row");
+    let columns = |conn: &rusqlite::Connection| -> Vec<String> {
+        let mut statement = conn.prepare("SELECT name FROM pragma_table_info('host_observation')").expect("columns");
+        statement.query_map([], |row| row.get(0)).expect("query").collect::<Result<_, _>>().expect("names")
+    };
+    assert!(columns(&conn).contains(&"tender_instance".to_owned()));
+
+    let store = Store::open(conn, "home", registry).expect("opens");
+    let conn = store.connection();
+    assert!(!columns(conn).contains(&"tender_instance".to_owned()));
+    let rows: i64 = conn.query_row("SELECT count(*) FROM host_observation", [], |row| row.get(0)).expect("count");
+    assert_eq!(rows, 1);
+}

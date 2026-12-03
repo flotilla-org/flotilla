@@ -65,7 +65,7 @@ impl TestTender {
             let bindings: Vec<BindingEntry> = self.control(reqwest::Method::GET, BINDINGS, None).await;
             if bindings.iter().any(|binding| {
                 binding.publication.scope == scope
-                    && binding.publication.name == flotilla_protocol::result_set::FRONT_DOOR_PUBLICATION_NAME
+                    && flotilla_protocol::result_set::front_door_home(&binding.publication.name).is_some()
                     && matches!(binding.state, tender_types::BindingState::Available { .. })
             }) {
                 return;

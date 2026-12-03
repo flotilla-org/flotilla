@@ -9,7 +9,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flotilla_protocol::result_set::{FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
+use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL};
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{api::PublishEndpoint, Availability, Label, PublicationId};
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -21,11 +21,13 @@ pub(super) struct FrontDoorPublisher {
     tender: TenderLink,
     /// The main socket, which Tender connects to as this daemon's own account.
     socket: PathBuf,
+    /// The home this front door serves: this host's node id, which names the publication.
+    home: String,
 }
 
 impl FrontDoorPublisher {
-    pub(super) fn new(tender: TenderLink, socket: PathBuf) -> Self {
-        Self { tender, socket }
+    pub(super) fn new(tender: TenderLink, socket: PathBuf, home: String) -> Self {
+        Self { tender, socket, home }
     }
 
     /// Publish the socket unless this instance already publishes exactly it.
@@ -37,7 +39,7 @@ impl FrontDoorPublisher {
             }
         };
         self.tender.reachable();
-        let id = PublicationId { scope: instance.clone(), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
+        let id = PublicationId { scope: instance.clone(), name: front_door_publication_name(&self.home) };
         let held = listing
             .publications
             .into_iter()
