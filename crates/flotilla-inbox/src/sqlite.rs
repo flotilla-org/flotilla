@@ -73,7 +73,7 @@ fn created_inbox(entry: &flotilla_schema::Event) -> Result<Address, Error> {
 
 impl InboxLog for MessageLog {
     fn pending_keys(&mut self, inbox: &Address, after: u64, limit: u32) -> Result<Vec<(u64, String)>, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let after = i64::try_from(after).map_err(storage)?;
         let keys = read
@@ -87,7 +87,7 @@ impl InboxLog for MessageLog {
             .collect()
     }
     fn pending(&mut self, inbox: &Address, after: u64) -> Result<Option<Resource<Message>>, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let after = i64::try_from(after).map_err(storage)?;
         let keys =
@@ -102,22 +102,22 @@ impl InboxLog for MessageLog {
         Box::new(self.clone())
     }
     fn exists(&mut self, name: &str) -> Result<bool, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         Ok(read.resolve(Resource::<Message>::CODE, name, self.home()).map_err(storage)?.is_some())
     }
     fn sequence(&mut self) -> Result<u64, Error> {
-        self.store().lock().expect("store writer").read().map_err(storage)?.last_sequence(self.home()).map_err(storage)
+        self.store().reader().map_err(storage)?.read().map_err(storage)?.last_sequence(self.home()).map_err(storage)
     }
     fn load(&mut self, name: &str) -> Result<Option<Resource<Message>>, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let Some(id) = read.resolve(Resource::<Message>::CODE, name, self.home()).map_err(storage)? else { return Ok(None) };
         let loaded = read.load::<Resource<Message>>(id).map_err(storage)?;
         Ok(loaded.map(|r| r.value))
     }
     fn scan(&mut self, after: Option<i64>) -> Result<ScanPage, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let page = read.scan::<Resource<Message>>(self.home(), after.map(flotilla_schema_sqlite::ResourceId), 32).map_err(storage)?;
         let mut messages = Vec::new();
@@ -129,7 +129,7 @@ impl InboxLog for MessageLog {
         Ok(ScanPage { messages, next: page.next.map(|id| id.0) })
     }
     fn receipts(&mut self, name: &str) -> Result<BTreeMap<Receiver, flotilla_state_machines::Transport>, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let log = self.receipt_log(&mut read, [name]).map_err(storage)?;
         Ok(log.lookup(&Ref::<Receipts>::new(name)).map(|(_, receipts)| receipts.clone()).unwrap_or_default())
@@ -189,7 +189,7 @@ impl crate::WatchReader for MessageLog {
         InboxLog::sequence(self)
     }
     fn changes_since(&mut self, after: Cursor) -> Result<ChangePage, Error> {
-        let mut store = self.store().lock().expect("store writer");
+        let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let events = read.changes_since(self.home(), after.0, 16).map_err(storage)?;
         let mut through = after;

@@ -268,7 +268,7 @@ impl Convoys {
         }
         let held = self
             .service
-            .with_store(|store| holds(&mut store.read()?, &current, &self.home_name))
+            .with_reader(|store| holds(&mut store.read()?, &current, &self.home_name))
             .map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
         if !held.is_empty() {
             return Ok(Retirement::Held(held));

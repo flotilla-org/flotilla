@@ -386,7 +386,7 @@ pub fn fenced(
     environment: &Ref<Resource<Lifecycle<EnvironmentKind>>>,
     here: &str,
 ) -> Result<Option<Gather<bool>>, String> {
-    let mut store = store.lock().map_err(|_| "decided store lock poisoned".to_owned())?;
+    let mut store = store.reader().map_err(|error| error.to_string())?;
     let mut read = store.read().map_err(|error| error.to_string())?;
     let identity = Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() };
     let Some(id) = read.resolve(ENVIRONMENT, &identity.name, &identity.home).map_err(|error| error.to_string())? else { return Ok(None) };

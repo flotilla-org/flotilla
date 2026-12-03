@@ -907,7 +907,7 @@ where
         let (owned, home, at) = (name.to_owned(), self.records.home().to_owned(), runner.now());
         let written = tokio::task::spawn_blocking(carry(move || {
             let evidence = service
-                .with_store(|store| release_evidence(&mut store.read()?, actuator.as_ref(), &owned, &request, &home))
+                .with_reader(|store| release_evidence(&mut store.read()?, actuator.as_ref(), &owned, &request, &home))
                 .map_err(|error| EngineError::Failed(format!("release evidence: {error}")))?;
             records.step(&owned, &Step::BeginRelease(evidence), at)
         }))
