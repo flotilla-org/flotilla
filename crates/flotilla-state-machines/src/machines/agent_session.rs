@@ -2,15 +2,18 @@
 //!
 //! A session is Live with a channel that attaches and detaches as observed,
 //! until its end is observed: then it is Ended, carrying the reason, so a
-//! listing shows whether it completed or was lost. The session's name is its
-//! identity. A receipt is the session's [`Receive`] edge (R4, G11): Live to
-//! the same Live, refused once the session has ended. Its master is the
-//! message it is for, so the message's gates read the receipts about it.
-//! "Running" is a judgement, not a state.
+//! listing shows whether it completed or was lost. An ended session that
+//! nothing holds any more retires, keeping what it ended with: its home stops
+//! keeping it in memory, while it still reads by name. The session's name is its identity. A receipt is the session's
+//! [`Receive`] edge (R4, G11): Live to the same Live, refused once the session
+//! has ended. Its master is the message it is for, so the message's gates read
+//! the receipts about it. "Running" is a judgement, not a state.
 //!
 //! The stored kind is `Resource<AgentSession>` (code `as`), declared by
 //! [`AgentSessionSpec`]: the state and the edge log as `history`, receipts
 //! among its edges.
+
+use std::collections::BTreeSet;
 
 use flotilla_schema::{Described, Stored, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -56,8 +59,8 @@ pub struct ActivityObservation {
 }
 
 states! {
-    /// Lifecycle labels stay Live and Ended; activity, the harness and the
-    /// harness's thread id are observed data, absent until observed.
+    /// Lifecycle labels are Live, Ended and Retired; activity, the harness and
+    /// the harness's thread id are observed data, absent until observed.
     pub enum AgentSessionState => AgentSessionLabel {
         Live {
             channel: Channel,
@@ -75,24 +78,34 @@ states! {
             harness: Option<String>,
             thread_id: Option<String>,
         } = "en",
+        /// Ended, and nothing holds it any more. It keeps what Ended carried, so the session
+        /// still reads by name as it ended.
+        Retired {
+            reason: EndReason,
+            activity: Option<Activity>,
+            activity_since: Option<Timestamp>,
+            activity_cause: Option<String>,
+            harness: Option<String>,
+            thread_id: Option<String>,
+        } = "re",
     }
 }
 
 impl AgentSessionState {
     pub fn observation(&self) -> Option<ActivityObservation> {
         let (activity, activity_since, activity_cause) = match self {
-            Self::Live { activity, activity_since, activity_cause, .. } | Self::Ended { activity, activity_since, activity_cause, .. } => {
-                (activity, activity_since, activity_cause)
-            }
+            Self::Live { activity, activity_since, activity_cause, .. }
+            | Self::Ended { activity, activity_since, activity_cause, .. }
+            | Self::Retired { activity, activity_since, activity_cause, .. } => (activity, activity_since, activity_cause),
         };
         Some(ActivityObservation { activity: (*activity)?, activity_since: (*activity_since)?, activity_cause: activity_cause.clone()? })
     }
 
     pub fn with_observation(mut self, observation: Option<ActivityObservation>) -> Self {
         let (activity, activity_since, activity_cause) = match &mut self {
-            Self::Live { activity, activity_since, activity_cause, .. } | Self::Ended { activity, activity_since, activity_cause, .. } => {
-                (activity, activity_since, activity_cause)
-            }
+            Self::Live { activity, activity_since, activity_cause, .. }
+            | Self::Ended { activity, activity_since, activity_cause, .. }
+            | Self::Retired { activity, activity_since, activity_cause, .. } => (activity, activity_since, activity_cause),
         };
         *activity = observation.as_ref().map(|o| o.activity);
         *activity_since = observation.as_ref().map(|o| o.activity_since);
@@ -103,8 +116,10 @@ impl AgentSessionState {
     /// The harness and its thread id, as `from` observed them.
     pub fn with_identity_of(mut self, from: &Self) -> Self {
         let (Self::Live { harness: from_harness, thread_id: from_thread, .. }
-        | Self::Ended { harness: from_harness, thread_id: from_thread, .. }) = from;
-        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. }) = &mut self;
+        | Self::Ended { harness: from_harness, thread_id: from_thread, .. }
+        | Self::Retired { harness: from_harness, thread_id: from_thread, .. }) = from;
+        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. } | Self::Retired { harness, thread_id, .. }) =
+            &mut self;
         harness.clone_from(from_harness);
         thread_id.clone_from(from_thread);
         self
@@ -122,20 +137,21 @@ impl AgentSessionState {
     pub fn channel(&self) -> Option<Channel> {
         match self {
             AgentSessionState::Live { channel, .. } => Some(*channel),
-            AgentSessionState::Ended { .. } => None,
+            AgentSessionState::Ended { .. } | AgentSessionState::Retired { .. } => None,
         }
     }
 
     /// The harness and its thread id, once observed.
     pub fn identity(&self) -> Option<(&str, &str)> {
-        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. }) = self;
+        let (Self::Live { harness, thread_id, .. } | Self::Ended { harness, thread_id, .. } | Self::Retired { harness, thread_id, .. }) =
+            self;
         Some((harness.as_deref()?, thread_id.as_deref()?))
     }
 
-    /// The reason, once Ended.
+    /// The reason, once Ended, and kept once Retired.
     pub fn end_reason(&self) -> Option<EndReason> {
         match self {
-            AgentSessionState::Ended { reason, .. } => Some(*reason),
+            AgentSessionState::Ended { reason, .. } | AgentSessionState::Retired { reason, .. } => Some(*reason),
             AgentSessionState::Live { .. } => None,
         }
     }
@@ -160,6 +176,13 @@ pub struct End {
     pub observed: Ref<SessionEnd>,
 }
 
+/// An ended session that nothing holds any more retires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retire {
+    /// The holds its home read, recorded with the edge.
+    pub holds: Ref<Holds>,
+}
+
 /// The consumer took a turn for `message`, reached by `transport` (spec
 /// `Receive`). The message is the edge's master: the log entry is about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +201,7 @@ edges! {
         Receive(Receive) = "rv",
         Observe(Observe) = "ob",
         Identify(Identify) = "id",
+        Retire(Retire) = "re",
     }
 }
 
@@ -196,13 +220,19 @@ impl Kind for ChannelPresence {
 }
 
 /// The spec's `Refusal`, variant for variant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentSessionRefusal {
     AlreadyEnded,
     WrongChannel,
     MissingEvidence,
     UnchangedActivity,
     AlreadyIdentified,
+    /// Retire on a Live session: only an ended one retires.
+    NotEnded,
+    /// Retire while these dependents still hold the session.
+    Held(BTreeSet<String>),
+    /// Retire without the holds read: absent is not "nothing holds it".
+    HoldsUnread,
 }
 
 impl From<Ended<AgentSessionLabel>> for AgentSessionRefusal {
@@ -211,23 +241,35 @@ impl From<Ended<AgentSessionLabel>> for AgentSessionRefusal {
     }
 }
 
-/// Unreachable: every edge leaves Live, and Ended, the only other label, is
-/// an end and refuses first.
+/// Retire leaves Ended only; every other edge leaves Live only.
 impl From<WrongState<AgentSessionLabel, AgentSessionEdgeKind>> for AgentSessionRefusal {
-    fn from(_: WrongState<AgentSessionLabel, AgentSessionEdgeKind>) -> Self {
-        AgentSessionRefusal::AlreadyEnded
+    fn from(wrong: WrongState<AgentSessionLabel, AgentSessionEdgeKind>) -> Self {
+        match wrong.edge {
+            AgentSessionEdgeKind::Retire => AgentSessionRefusal::NotEnded,
+            _ => AgentSessionRefusal::AlreadyEnded,
+        }
     }
 }
 
+/// What still holds an ended session, as its home read the hold indexes: one
+/// entry per dependent record, named `kind:name`. Empty when nothing holds it;
+/// absent when the holds were not read.
+pub struct Holds;
+impl Kind for Holds {
+    const NAME: &'static str = "session-holds";
+    type Value = BTreeSet<String>;
+}
+
 /// What session gates read.
-pub trait AgentSessionWorld: Source<SessionEnd> + Source<ChannelPresence> {}
-impl<T: Source<SessionEnd> + Source<ChannelPresence> + ?Sized> AgentSessionWorld for T {}
+pub trait AgentSessionWorld: Source<SessionEnd> + Source<ChannelPresence> + Source<Holds> {}
+impl<T: Source<SessionEnd> + Source<ChannelPresence> + Source<Holds> + ?Sized> AgentSessionWorld for T {}
 
 /// An in-memory session world, for tests, replay and conformance.
 #[derive(Default)]
 pub struct MemoryAgentSessionWorld {
     pub ends: Table<SessionEnd>,
     pub channels: Table<ChannelPresence>,
+    pub holds: Table<Holds>,
 }
 
 impl Source<SessionEnd> for MemoryAgentSessionWorld {
@@ -239,6 +281,12 @@ impl Source<SessionEnd> for MemoryAgentSessionWorld {
 impl Source<ChannelPresence> for MemoryAgentSessionWorld {
     fn lookup(&self, reference: &Ref<ChannelPresence>) -> Option<(Version, &bool)> {
         self.channels.lookup(reference)
+    }
+}
+
+impl Source<Holds> for MemoryAgentSessionWorld {
+    fn lookup(&self, reference: &Ref<Holds>) -> Option<(Version, &BTreeSet<String>)> {
+        self.holds.lookup(reference)
     }
 }
 
@@ -407,7 +455,15 @@ impl Machine for AgentSession {
                         AgentSessionState::ended(end.reason).with_observation(state.observation()).with_identity_of(&state)
                     }),
             )
-            .end(Ended, "the session has ended")
+            .edge(EdgeDef::<Self, Retire>::new().from([Ended]).to([Retired]).gate("ended, and nothing holds it", gate_retire).effect(
+                |_, state, _| match state {
+                    AgentSessionState::Ended { reason, activity, activity_since, activity_cause, harness, thread_id } => {
+                        AgentSessionState::Retired { reason, activity, activity_since, activity_cause, harness, thread_id }
+                    }
+                    other => other,
+                },
+            ))
+            .end(Retired, "the session ended and nothing holds it")
     }
 
     fn admit(
@@ -461,5 +517,13 @@ fn gate_end(h: &mut Handle<'_, AgentSession>, edge: &End) -> Result<(), AgentSes
         Ok(())
     } else {
         Err(AgentSessionRefusal::MissingEvidence)
+    }
+}
+
+fn gate_retire(h: &mut Handle<'_, AgentSession>, retire: &Retire) -> Result<(), AgentSessionRefusal> {
+    match h.read(&retire.holds) {
+        None => Err(AgentSessionRefusal::HoldsUnread),
+        Some(holds) if !holds.is_empty() => Err(AgentSessionRefusal::Held(holds.clone())),
+        Some(_) => Ok(()),
     }
 }

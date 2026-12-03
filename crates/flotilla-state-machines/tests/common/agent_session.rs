@@ -25,8 +25,8 @@ pub fn session_value(state: &AgentSessionState) -> Value {
                 "identity": identity,
             }),
         ),
-        AgentSessionState::Ended { reason, .. } => variant(
-            "Ended",
+        AgentSessionState::Ended { reason, .. } | AgentSessionState::Retired { reason, .. } => variant(
+            if matches!(state, AgentSessionState::Ended { .. }) { "Ended" } else { "Retired" },
             serde_json::json!({
                 "reason": variant(match reason { EndReason::Completed => "Completed", EndReason::Lost => "Lost" }, serde_json::json!({"#tup":[]})),
                 "observation": observation,

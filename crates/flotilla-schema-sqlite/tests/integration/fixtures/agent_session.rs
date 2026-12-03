@@ -5,7 +5,7 @@ use flotilla_schema::{Edge, State, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionSpec, AgentSessionState, AgentSessionWorld, Attach, Channel, Detach, End,
-        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive,
+        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire,
     },
     Ref, Resource, Transport,
 };
@@ -17,17 +17,25 @@ use super::{
     name, timestamp, Fixture, Pick,
 };
 
-/// Covering indexes span lifecycle, channel/end reason and absent/all four activities.
+/// Covering indexes span lifecycle (Live, Ended, Retired), channel/end reason and absent/all four
+/// activities.
 pub const COVERING: usize = 64;
 
 pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
-    let state = match (pick.digit(tc, 2, 1), pick.digit(tc, 2, 2)) {
-        (0, 0) => AgentSessionState::live(Channel::Detached),
-        (0, _) => AgentSessionState::live(Channel::Attached),
-        (_, 0) => AgentSessionState::ended(EndReason::Completed),
-        _ => AgentSessionState::ended(EndReason::Lost),
+    let reason = [EndReason::Completed, EndReason::Lost][pick.digit(tc, 2, 3)];
+    let state = match pick.digit(tc, 3, 1) {
+        0 => AgentSessionState::live([Channel::Detached, Channel::Attached][pick.digit(tc, 2, 3)]),
+        1 => AgentSessionState::ended(reason),
+        _ => AgentSessionState::Retired {
+            reason,
+            activity: None,
+            activity_since: None,
+            activity_cause: None,
+            harness: None,
+            thread_id: None,
+        },
     };
-    let observation = match pick.digit(tc, 5, 4) {
+    let observation = match pick.digit(tc, 5, 6) {
         0 => None,
         digit => Some(ActivityObservation {
             activity: [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted][digit - 1],
@@ -57,7 +65,8 @@ fn boxed(world: MemoryAgentSessionWorld) -> Box<dyn AgentSessionWorld> {
 }
 
 /// Every edge a live session may take: attaching or detaching on an observed channel, a receipt,
-/// its harness and thread identified, and ending for each reason as observed.
+/// its harness and thread identified, and ending for each reason as observed; and an ended
+/// session's retirement once its holds read empty.
 pub fn candidates(tc: &TestCase, pick: Pick) -> Vec<Candidate<AgentSession>> {
     let now = timestamp(tc);
     let mut candidates = Vec::new();
@@ -79,6 +88,10 @@ pub fn candidates(tc: &TestCase, pick: Pick) -> Vec<Candidate<AgentSession>> {
     }
     candidates.push((receive(tc, pick).into(), boxed(MemoryAgentSessionWorld::default()), now));
     candidates.push((Identify { harness: name(tc), thread_id: name(tc) }.into(), boxed(MemoryAgentSessionWorld::default()), now));
+    let holds = Ref::new(name(tc));
+    let mut world = MemoryAgentSessionWorld::default();
+    world.holds.put(&holds, Default::default());
+    candidates.push((Retire { holds }.into(), boxed(world), now));
     candidates
 }
 
