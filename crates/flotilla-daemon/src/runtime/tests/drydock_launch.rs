@@ -338,6 +338,83 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
     stand_in.clean_up();
 }
 
+// A feeder crew's transcript is followed in its vessel through the vessel's agent and shipped to
+// the store as it grows, never read from this host's disk: a turn's end ships its finished lines
+// and holds a torn one back, and the feeder stopping ships the rest and closes the generation.
+#[tokio::test(start_paused = true)]
+async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
+    use crate::runtime::session_logs::SessionLogs;
+    use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+    use flotilla_session_log_shipper::{read, Settings, StreamKey};
+    use std::io::Write;
+
+    const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
+    let stand_in = stand_in(None, true).await;
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+        .await
+        .expect("provision");
+    // The crew's AgentSession, seated aboard the vessel and identified with the thread its feeder
+    // declared, as the seat and the feeder's launch record them.
+    let session = format!("feeder-{}-coder#1", stand_in.vessel);
+    let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let reads = stand_in.state.daemon.lifecycle_reads();
+    let vessels = reads.vessels().expect("vessel records");
+    sessions.ensure_crew(&session, &*vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
+    sessions.identify(&session, "codex", THREAD, now).expect("its thread");
+    let feeder = FeederRecord {
+        name: session.clone(),
+        home: "kiwi".into(),
+        environment: stand_in.env_id.as_str().into(),
+        vessel: stand_in.vessel.clone(),
+        cwd: "/workspace".into(),
+        agent_session: Some(session.clone()),
+        harness: "codex".into(),
+        model: None,
+        shape: "app-server".into(),
+        brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+    };
+    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "codex",
+    );
+    let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
+    fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
+    let append = |bytes: &[u8]| fs::OpenOptions::new().create(true).append(true).open(&rollout).unwrap().write_all(bytes).unwrap();
+    append(b"{\"type\":\"session_meta\"}\n{\"type\":\"tu");
+
+    // The flushes run on the clock: the agent finds appends on a timer of its own.
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
+    let mut logs = SessionLogs::new(Arc::clone(&stand_in.state), vec![store.clone()], settings);
+    let key = StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
+    held(logs.follow(vec![feeder.clone()])).await;
+    logs.turn_ended(&session).await;
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
+
+    append(b"rn\",\"n\":1}\n");
+    logs.turn_ended(&session).await;
+    assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, fs::read(&rollout).unwrap());
+
+    append(b"{\"type\":\"turn\",\"n\":2}\n");
+    held(logs.follow(Vec::new())).await;
+    settled("the stopped feeder's generation closed", || async {
+        read(store.as_ref(), &key).await.is_ok_and(|shipped| shipped.len() == 1 && shipped[0].closed)
+    })
+    .await;
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert_eq!((shipped[0].launch.as_str(), shipped[0].bytes.clone()), (session.as_str(), fs::read(&rollout).unwrap()));
+
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
 /// Drydock's sockets (its reqwest client, its host server and its agent) are not tracked
 /// streams, and its callers' own timers are not due while it works: the paused clock must not
 /// move while one of its calls is in flight.

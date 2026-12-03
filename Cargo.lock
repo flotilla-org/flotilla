@@ -2613,6 +2613,7 @@ dependencies = [
  "flotilla-review-bundle-object-store",
  "flotilla-schema",
  "flotilla-schema-sqlite",
+ "flotilla-session-log-shipper",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",

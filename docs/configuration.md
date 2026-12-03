@@ -593,6 +593,28 @@ host only after sync reaches a fleet store. On startup, sync recovers pending
 uploads from local blobs and per-store markers; later passes process new writes
 and cache fills without walking the full local blob directory.
 
+### Session logs
+
+When a blob store is configured, the daemon ships each identified feeder crew's
+harness transcript to every store as it grows. A thread's log is a stream of
+write-once objects under `<prefix>/sessions/<harness>/<thread>/<generation>/<seq>`.
+Each object is a JSON header line followed by raw transcript bytes, cut only at
+line ends. A chunk is written once `chunk_bytes` are waiting, once
+`flush_interval_secs` have passed with any waiting, or when a turn ends,
+whichever comes first:
+
+```toml
+[session_logs]
+chunk_bytes = 262144       # default
+flush_interval_secs = 30   # default
+```
+
+The daemon follows the transcript in the crew's vessel through the vessel's
+agent, so the write credential never enters the vessel and nothing reads the
+vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
+have that agent. A host-direct vessel has none, and its crews' logs are not
+shipped.
+
 ## OpenTelemetry traces
 
 Span export is off until `[tracing]` is present in `daemon.toml`. Restart the
