@@ -14,9 +14,14 @@
 
 use crate::{
     code::Code,
-    descriptor::{ColumnDef, ColumnType, Expansion, FieldColumns, Guard, Index, SchemaMode, Table, TableRole, TableSet, When},
+    descriptor::{
+        ColumnDef, ColumnType, Described, Expansion, FieldColumns, Guard, Index, SchemaMode, Subject, Table, TableRole, TableSet, When,
+    },
     value::KindCode,
 };
+
+/// The read field holding the address that names a record of a kind named by address.
+pub const NAMED_ADDRESS: &str = "address";
 
 pub struct Layout {
     set: TableSet,
@@ -223,6 +228,14 @@ impl Layout {
     pub fn subject(&mut self, kind: flotilla_address::Kind, field: &str) {
         let table = self.frames.last().expect("layout has a current table").table;
         self.set.tables[table].declare_subject(Some(kind), field);
+    }
+
+    /// Declares that each record's name is the canonical address of a subject of `kind`: the root
+    /// table's rows are those subjects, read with the name as their `address` field.
+    pub fn named_by_address(&mut self, kind: flotilla_address::Kind) {
+        let root = &mut self.set.tables[0];
+        root.described.push(Described::NamedByAddress { column: NAMED_ADDRESS });
+        root.subject = Some(Subject { kind: Some(kind), field: NAMED_ADDRESS.to_owned() });
     }
 
     /// Declares the current table's own key: columns declared inside `f` become key columns.

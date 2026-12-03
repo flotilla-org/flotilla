@@ -31,6 +31,9 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
         if let Some(edges) = &type_attrs.edges {
             return Err(refuse(edges, "a spec takes no `edges`: the holder declares its machine's edges"));
         }
+        if let Some(named) = &type_attrs.named_by_address {
+            return Err(refuse(named, "`named_by_address` belongs on a plain kind, not a spec"));
+        }
         return spec_impls(input, &fields, kind, code, state, &type_attrs.indexes);
     }
     if let Some(state) = &type_attrs.state {
@@ -41,7 +44,7 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
             check_kind_name(kind)?;
             let indexes = Indexes::parse(&type_attrs.indexes, &fields, None, false)?;
             let handles = handles(input, &fields, true)?;
-            let kind = kind_impls(input, &fields, kind, &code, &indexes, type_attrs.edges.as_ref());
+            let kind = kind_impls(input, &fields, kind, &code, &indexes, type_attrs.edges.as_ref(), type_attrs.named_by_address.as_ref());
             Ok(quote!(#kind #handles))
         }
         (Some(kind), None) => Err(syn::Error::new_spanned(kind, "a kind needs a stable `code = \"..\"`")),
@@ -163,6 +166,7 @@ fn kind_impls(
     code: &str,
     indexes: &Indexes<'_, '_>,
     edges: Option<&syn::Path>,
+    named_by_address: Option<&syn::Ident>,
 ) -> TokenStream {
     let schema = schema();
     let ident = &input.ident;
@@ -173,6 +177,7 @@ fn kind_impls(
     let index_layout = indexes.layout();
     let constructors = indexes.constructors(input);
     let edges = edges.map(|edges| quote!(layout.edges(<#edges as #schema::CodeEnum>::CODES, <#edges as #schema::CodeEnum>::NAMES);));
+    let named_by_address = named_by_address.map(|kind| quote!(layout.named_by_address(#schema::AddressKind::#kind);));
     quote! {
         #element
 
@@ -186,6 +191,7 @@ fn kind_impls(
                 <Self as #schema::Element>::layout_row(&mut layout);
                 #index_layout
                 #edges
+                #named_by_address
                 layout.finish()
             }
         }
@@ -471,6 +477,9 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
 
 /// `labels` names a machine's label enum, so it belongs on the state enum, not a struct.
 fn refuse_edges(type_attrs: &TypeAttrs) -> syn::Result<()> {
+    if let Some(named) = &type_attrs.named_by_address {
+        return Err(refuse(named, "`named_by_address` belongs on a kind, whose records it names"));
+    }
     match &type_attrs.edges {
         Some(edges) => Err(refuse(edges, "`edges` belongs on a kind, whose log entries it constrains")),
         None => Ok(()),
