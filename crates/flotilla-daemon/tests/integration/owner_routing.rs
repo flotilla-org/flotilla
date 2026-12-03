@@ -84,3 +84,22 @@ async fn a_call_reaches_its_owner_before_any_record_of_it_is_replicated() {
         "{called:?}"
     );
 }
+
+// With no Host record of the owner, a refusal names it by the name Tender trusts it under, not by
+// its node id.
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_owner_with_no_host_record_is_named_by_its_host() {
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    assert!(here.list::<Host>().await.iter().all(|host| host.spec.display_name != "there"), "no Host of there is held here");
+    let home = there.home();
+    let _stopped = there.stop().await;
+
+    let called = here.call_home(&home, reconcile_now(&convoy)).await;
+    assert!(matches!(called, Called::Unreachable(_)), "{called:?}");
+    assert_eq!(here.home_named(&home).await, "there");
+}

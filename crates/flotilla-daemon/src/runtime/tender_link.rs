@@ -15,7 +15,10 @@ use reqwest::{header, Method, Request, StatusCode, Url};
 use rigging_http_wire::Encoding;
 use serde::{de::DeserializeOwned, Serialize};
 use tender_types::{
-    api::{BindingEntry, ErrorBody, Instance, PublicationList, PublishEndpoint, BINDINGS, IDENTITY, PUBLICATIONS, PUBLISH, WITHDRAW},
+    api::{
+        BindingEntry, ErrorBody, Instance, PublicationList, PublishEndpoint, TrustedMember, BINDINGS, IDENTITY, PUBLICATIONS, PUBLISH,
+        TRUSTED, WITHDRAW,
+    },
     paths::control_socket,
     Publication, PublicationId, Scope,
 };
@@ -159,6 +162,11 @@ impl TenderControl {
     /// This machine's Bindings, as this instance lists them.
     pub(super) async fn bindings(&self) -> Result<Vec<BindingEntry>, ControlError> {
         self.call(Method::GET, BINDINGS, None::<&()>).await
+    }
+
+    /// The members of this instance's Trusted Group, by the names it gave them.
+    pub(super) async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
+        self.call(Method::GET, TRUSTED, None::<&()>).await
     }
 
     pub(super) async fn publish(&self, request: &PublishEndpoint) -> Result<Publication, ControlError> {
