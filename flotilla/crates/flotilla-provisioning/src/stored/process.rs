@@ -63,7 +63,7 @@ impl LifecycleKind for ProcessKind {
             state: "openable",
             reachable: &["Realised"],
             reason: "unreachable",
-            presentation: None,
+            presentation: Some("conversation"),
         },
     ];
 }
