@@ -1,18 +1,22 @@
-//! The shared handle every writer, gate and follower of one store locks. Once a timer is
+//! The shared handle every writer of one store locks, and the read-only connections its readers
+//! take ([`StoreHandle::reader`]). Once a timer is
 //! installed, each hold reports how long its lock waited and how long it was held, as a write
-//! when the hold began a write transaction and as a read otherwise.
+//! when the hold began a write transaction and as a read otherwise, named for the caller that
+//! held it ([`flotilla_schema::reads::current_name`]).
 
 use std::{
     ops::{Deref, DerefMut},
-    sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
     time::{Duration, Instant},
 };
 
-use crate::Store;
+use crate::{Store, StoreError};
 
 /// One released hold of a [`StoreHandle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
+    /// The caller current where the lock was asked for.
+    pub caller: Arc<str>,
     /// Whether the hold began a write transaction.
     pub write: bool,
     /// From asking for the lock until holding it; zero when it was free.
@@ -24,15 +28,16 @@ pub struct Hold {
 /// Called as each hold is released; must not block or lock the store.
 pub type HoldTimer = dyn Fn(Hold) + Send + Sync;
 
-/// A [`Store`] behind its one lock.
+/// A [`Store`] behind its one lock, and the read-only connections its readers take.
 pub struct StoreHandle {
     store: Mutex<Store>,
     timer: OnceLock<Arc<HoldTimer>>,
+    readers: Option<Readers>,
 }
 
 impl StoreHandle {
     pub fn new(store: Store) -> Self {
-        Self { store: Mutex::new(store), timer: OnceLock::new() }
+        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: None }
     }
 
     /// Times every later hold with `timer`; a handle takes one timer.
@@ -58,7 +63,8 @@ impl StoreHandle {
             }
         };
         let taken = Instant::now();
-        let timed = Some(Timed { timer: timer.as_ref(), wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
+        let caller = flotilla_schema::reads::current_name();
+        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
         match locked {
             Ok(guard) => Ok(StoreGuard { guard, timed }),
             Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed })),
@@ -75,8 +81,78 @@ impl StoreHandle {
     }
 }
 
+/// The read-only connections a store's readers take in turn, so a read waits for another read
+/// only when every connection is in use, and never for the writer. A WAL reader whose transaction
+/// starts after a commit sees that commit.
+struct Readers {
+    connections: Vec<Mutex<Store>>,
+    /// Held while a reader looks for a free connection, and by a reader releasing one as it tells
+    /// the waiting, so a release is never missed between a look and a wait.
+    looking: Mutex<()>,
+    freed: Condvar,
+}
+
+impl Readers {
+    fn take(&self) -> (MutexGuard<'_, Store>, Option<Instant>) {
+        let mut asked = None;
+        let mut looking = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            for connection in &self.connections {
+                match connection.try_lock() {
+                    Ok(store) => return (store, asked),
+                    Err(TryLockError::Poisoned(poisoned)) => return (poisoned.into_inner(), asked),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            asked.get_or_insert_with(Instant::now);
+            looking = self.freed.wait(looking).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn give_back(&self, store: MutexGuard<'_, Store>) {
+        drop(store);
+        let _looking = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_one();
+    }
+}
+
+impl StoreHandle {
+    /// `store` with `readers`, read-only connections to its file, for its readers.
+    pub(crate) fn with_readers(store: Store, readers: Vec<Store>) -> Self {
+        let readers =
+            Readers { connections: readers.into_iter().map(Mutex::new).collect(), looking: Mutex::new(()), freed: Condvar::new() };
+        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: Some(readers) }
+    }
+
+    /// A connection to read the store on: one of its read-only connections, waiting while every one
+    /// is in use. A store with no file of its own, held in memory, has no other connection, so its
+    /// reads take its lock. Either way a read fails once a write panicked holding the lock, as a
+    /// read under it did. A read made here sees every commit made before it began.
+    pub fn reader(&self) -> Result<Reader<'_>, StoreError> {
+        if self.store.is_poisoned() {
+            return Err(StoreError::Stream("store lock poisoned".into()));
+        }
+        let Some(readers) = &self.readers else {
+            let guard = self.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
+            return Ok(Reader { held: Held::Locked(guard) });
+        };
+        let caller = self.timer.get().map(|_| flotilla_schema::reads::current_name());
+        let (mut store, asked) = readers.take();
+        store.forget_expunged();
+        let taken = Instant::now();
+        let timed = self.timer.get().zip(caller).map(|(timer, caller)| Timed {
+            timer: timer.as_ref(),
+            caller,
+            wait: asked.map_or(Duration::ZERO, |asked| taken - asked),
+            taken,
+        });
+        Ok(Reader { held: Held::Pooled { store: Some(store), readers, timed } })
+    }
+}
+
 struct Timed<'a> {
     timer: &'a HoldTimer,
+    caller: Arc<str>,
     wait: Duration,
     taken: Instant,
 }
@@ -104,8 +180,51 @@ impl DerefMut for StoreGuard<'_> {
 impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
         let write = self.guard.take_wrote();
-        if let Some(timed) = &self.timed {
-            (timed.timer)(Hold { write, wait: timed.wait, held: timed.taken.elapsed() });
+        if let Some(timed) = self.timed.take() {
+            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed() });
+        }
+    }
+}
+
+/// A connection a read is made on: see [`StoreHandle::reader`]. Released, a read-only connection
+/// goes back to its pool, and its hold is timed as a read.
+pub struct Reader<'a> {
+    held: Held<'a>,
+}
+
+enum Held<'a> {
+    Locked(StoreGuard<'a>),
+    Pooled { store: Option<MutexGuard<'a, Store>>, readers: &'a Readers, timed: Option<Timed<'a>> },
+}
+
+impl Deref for Reader<'_> {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        match &self.held {
+            Held::Locked(guard) => guard,
+            Held::Pooled { store, .. } => store.as_ref().expect("a held reader"),
+        }
+    }
+}
+
+impl DerefMut for Reader<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        match &mut self.held {
+            Held::Locked(guard) => guard,
+            Held::Pooled { store, .. } => store.as_mut().expect("a held reader"),
+        }
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        let Held::Pooled { store, readers, timed } = &mut self.held else { return };
+        if let Some(store) = store.take() {
+            readers.give_back(store);
+        }
+        if let Some(timed) = timed.take() {
+            (timed.timer)(Hold { caller: timed.caller, write: false, wait: timed.wait, held: timed.taken.elapsed() });
         }
     }
 }

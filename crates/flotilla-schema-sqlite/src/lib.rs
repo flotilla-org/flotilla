@@ -31,8 +31,9 @@
 //!
 //! `Store::open` creates missing tables and indexes, recreates a kind index whose definition changed
 //! and drops one no longer declared, adds columns that declare a previous-generation
-//! default, and rebuilds a kind table whose only difference is fewer allowed codes (#3972); any
-//! other difference in a kind table's columns or codes refuses to open.
+//! default, and rebuilds a kind table whose only difference is fewer allowed codes, with the row
+//! guards conditioned on the codes it lacks; any other difference in a kind table's columns or
+//! codes refuses to open.
 
 mod ddl;
 pub use ddl::{
@@ -54,7 +55,7 @@ pub mod stream;
 
 pub use audit::{audit_domains, stored_last_sequence};
 pub use error::{Malformed, StoreError, StreamResourceLimit};
-pub use handle::{Hold, HoldTimer, StoreGuard, StoreHandle};
+pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle};
 pub use query::{Cursor, Page, MAX_PAGE};
 pub use shared::{schema_ddl, SORTED_STATEMENTS};
 pub use store::{

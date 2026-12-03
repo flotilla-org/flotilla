@@ -27,6 +27,7 @@ module machine_edges {
       all { L::request(1), A::unchanged, keepWorld },
       all { A::request(1), L::unchanged, keepWorld },
       all { L::realise(1, seen, matches), A::unchanged, keepWorld },
+      all { L::beginRelease(1, seen, matches), A::unchanged, keepWorld },
       all { L::release(1, seen), A::unchanged, keepWorld },
       all { L::vanish(1, seen, L::Lost), A::unchanged, keepWorld },
       all { attempt(outcome), A::unchanged },

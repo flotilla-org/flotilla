@@ -92,21 +92,30 @@ fn every_kind_validates() {
 #[test]
 fn codes_and_names_are_pinned() {
     let labels: Vec<_> = LifecycleLabel::ALL.iter().map(|s| (s.name(), s.code(), LifecycleState::fields(*s))).collect();
-    let expected: [(&str, Code, &[&str]); 4] = [
+    let expected: [(&str, Code, &[&str]); 5] = [
         ("Requested", Code::new("rq"), &["failures", "last_failure"]),
         ("Realised", Code::new("rl"), &["identity"]),
+        ("Releasing", Code::new("rg"), &["identity"]),
         ("Gone", Code::new("go"), &["ending"]),
         ("GaveUp", Code::new("gu"), &["cause"]),
     ];
     assert_eq!(labels, expected);
     let edges: Vec<_> = LifecycleEdgeKind::ALL.iter().map(|k| (k.name(), k.code())).collect();
-    let codes = [("realise", "rl"), ("release", "rs"), ("vanish", "va"), ("give_up", "gu"), ("attempted", "at"), ("failed_early", "fe")];
+    let codes = [
+        ("realise", "rl"),
+        ("begin_release", "br"),
+        ("release", "rs"),
+        ("vanish", "va"),
+        ("give_up", "gu"),
+        ("attempted", "at"),
+        ("failed_early", "fe"),
+    ];
     assert_eq!(edges, codes.map(|(name, code)| (name, Code::new(code))));
 }
 
-// The diagram shows the ADR's table: realise, release from both live states,
-// vanish from Realised, give up from Requested, the data each changes, and
-// both ends. The labels view leaves out attempts, which keep Requested.
+// The diagram shows the ADR's table: realise, the release decision from Requested and Realised,
+// release from every live state, vanish from Realised and Releasing, give up from Requested, the
+// data each changes, and both ends. The labels view leaves out attempts, which keep Requested.
 #[test]
 fn the_diagram_is_pinned() {
     let labels = "---
@@ -116,9 +125,13 @@ stateDiagram-v2
   direction LR
   [*] --> Requested
   Requested --> Realised: realise [identity]
+  Requested --> Releasing: begin_release [identity]
+  Realised --> Releasing: begin_release [identity]
   Requested --> Gone: release [ending]
   Realised --> Gone: release [ending]
+  Releasing --> Gone: release [ending]
   Realised --> Gone: vanish [ending]
+  Releasing --> Gone: vanish [ending]
   Requested --> GaveUp: give_up [cause]
   Gone --> [*]
   note right of Gone: the thing is gone

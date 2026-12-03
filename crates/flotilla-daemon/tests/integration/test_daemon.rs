@@ -697,7 +697,7 @@ async fn a_held_dirty_landed_checkout_stays_held_across_a_restart() {
     while tokio::time::Instant::now() < deadline {
         let rows = fleet.rows("checkout", "").await;
         let row = rows.iter().find(|row| text(row, "resource.name") == launch).expect("the checkout's launch");
-        assert_eq!(text(row, "state"), "Realised", "the held checkout is not released without a ruling: {row:?}");
+        assert_eq!(text(row, "state"), "Releasing", "the held checkout stays releasing without a ruling: {row:?}");
         let integration = fleet.rows("checkout_integration", "").await;
         let row = integration.iter().find(|row| text(row, "resource.name") == launch).expect("the checkout's integration");
         assert_eq!(row.get("landed"), Some(&serde_json::Value::Bool(true)), "its landing stays judged: {row:?}");
@@ -705,9 +705,10 @@ async fn a_held_dirty_landed_checkout_stays_held_across_a_restart() {
     }
 }
 
-// A landed convoy whose checkout is dirty keeps its vessel: the release gate refuses while the
-// checkout's removal waits on a person. The person's ruling archives the checkout, and that
-// checkout's change judges the release again, so the vessel's environment is destroyed.
+// A landed convoy whose checkout is dirty keeps its vessel: the checkout's release is decided and
+// held for a person, so it stays releasing, and its vessel's environment, which the checkout lives
+// in, is not torn down under it. The person's ruling archives the checkout, and once it has gone the
+// vessel's environment is released and destroyed.
 #[tokio::test(start_paused = true)]
 async fn a_ruling_on_a_held_checkout_releases_the_landed_convoys_vessel() {
     let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").start().await;
@@ -719,9 +720,17 @@ async fn a_ruling_on_a_held_checkout_releases_the_landed_convoys_vessel() {
         })
         .await;
     let launch = text(&checkout, "resource.name").to_owned();
+    fleet
+        .wait_row("its release decided and held", "checkout", "", |row| {
+            text(row, "resource.name") == launch && text(row, "state") == "Releasing"
+        })
+        .await;
     fleet.wait_row("its vessel's environment, kept", "environment", "", of_convoy(&name, "Realised")).await;
     assert_eq!(fleet.counts().environments_destroyed, 0, "the vessel is kept while its checkout is held: {:?}", fleet.counts());
-    fleet.execute(CommandAction::CheckoutArchive { checkout: launch }).await;
+    fleet.execute(CommandAction::CheckoutArchive { checkout: launch.clone() }).await;
+    fleet
+        .wait_row("the ruled checkout gone", "checkout", "", |row| text(row, "resource.name") == launch && text(row, "state") == "Gone")
+        .await;
     // Its work's vessels are released, each environment destroyed: one of them shows Gone.
     fleet.wait_row("its vessel's environment destroyed", "environment", "", of_convoy(&name, "Gone")).await;
     assert!(fleet.counts().environments_destroyed >= 1, "{:?}", fleet.counts());

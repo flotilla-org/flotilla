@@ -364,11 +364,97 @@ pub struct StoreLoadMetrics {
     /// Reads the reader skipped because their caller gave up or their
     /// deadline passed while they queued; counted once, when skipped.
     pub reads_shed: Counter,
+    /// Each hold of the store's lock, summed by the caller that held it.
+    callers: Mutex<BTreeMap<Arc<str>, Arc<CallerHolds>>>,
+}
+
+/// One caller's holds of a store's lock, reads and writes apart.
+#[derive(Debug, Default)]
+struct CallerHolds {
+    read: HoldTotals,
+    write: HoldTotals,
+}
+
+#[derive(Debug, Default)]
+struct HoldTotals {
+    holds: AtomicU64,
+    wait_micros: AtomicU64,
+    held_micros: AtomicU64,
+}
+
+impl HoldTotals {
+    fn record(&self, wait: Duration, held: Duration) {
+        self.holds.fetch_add(1, Ordering::Relaxed);
+        self.wait_micros.fetch_add(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.held_micros.fetch_add(u64::try_from(held.as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> HoldSums {
+        HoldSums {
+            holds: self.holds.load(Ordering::Relaxed),
+            wait_micros: self.wait_micros.load(Ordering::Relaxed),
+            held_micros: self.held_micros.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Holds of a store's lock, and the time they waited for it and held it, summed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct HoldSums {
+    pub holds: u64,
+    pub wait_micros: u64,
+    pub held_micros: u64,
+}
+
+impl HoldSums {
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            holds: self.holds.saturating_sub(earlier.holds),
+            wait_micros: self.wait_micros.saturating_sub(earlier.wait_micros),
+            held_micros: self.held_micros.saturating_sub(earlier.held_micros),
+        }
+    }
+}
+
+/// One caller's holds of a store's lock as reads and as writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct CallerHoldSums {
+    pub read: HoldSums,
+    pub write: HoldSums,
+}
+
+impl CallerHoldSums {
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self { read: self.read.since(&earlier.read), write: self.write.since(&earlier.write) }
+    }
+
+    /// Time waited for the lock, reads and writes together.
+    pub fn wait_micros(&self) -> u64 {
+        self.read.wait_micros.saturating_add(self.write.wait_micros)
+    }
 }
 
 impl StoreLoadMetrics {
+    /// One released hold of the store's lock by `caller`: a write when it began a write transaction.
+    pub fn hold(&self, caller: &Arc<str>, write: bool, wait: Duration, held: Duration) {
+        let (wait_histogram, execution) =
+            if write { (&self.write_wait, &self.write_execution) } else { (&self.read_wait, &self.read_execution) };
+        wait_histogram.record(wait);
+        execution.record(held);
+        let totals = {
+            let mut callers = self.callers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(callers.entry(Arc::clone(caller)).or_default())
+        };
+        if write { &totals.write } else { &totals.read }.record(wait, held);
+    }
+
     pub fn snapshot(&self) -> StoreLoadSnapshot {
+        let callers = self.callers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         StoreLoadSnapshot {
+            callers: callers
+                .iter()
+                .map(|(caller, holds)| (caller.to_string(), CallerHoldSums { read: holds.read.snapshot(), write: holds.write.snapshot() }))
+                .collect(),
             write_wait: self.write_wait.snapshot(),
             write_execution: self.write_execution.snapshot(),
             write_queue_peak: self.write_queue_peak.get(),
@@ -391,11 +477,19 @@ pub struct StoreLoadSnapshot {
     pub read_queue_peak: u64,
     pub reads_shed: u64,
     pub read_contention: u64,
+    /// Holds of the store's lock by caller.
+    pub callers: BTreeMap<String, CallerHoldSums>,
 }
 
 impl StoreLoadSnapshot {
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
+            callers: self
+                .callers
+                .iter()
+                .map(|(caller, holds)| (caller.clone(), earlier.callers.get(caller).map_or(*holds, |earlier| holds.since(earlier))))
+                .filter(|(_, holds)| *holds != CallerHoldSums::default())
+                .collect(),
             write_wait: self.write_wait.since(&earlier.write_wait),
             write_execution: self.write_execution.since(&earlier.write_execution),
             write_queue_peak: self.write_queue_peak,
@@ -471,6 +565,15 @@ impl Drop for ControllerBusyGuard<'_> {
 }
 
 impl ControllerLoadMetrics {
+    /// The metrics of `kind`'s loop, whose passes and watches are callers named for it.
+    pub fn named(kind: &str) -> Self {
+        Self {
+            reads: Arc::new(CallerReads::named(kind)),
+            watch_reads: Arc::new(CallerReads::named(format!("{kind} watches"))),
+            ..Self::default()
+        }
+    }
+
     pub fn busy(&self) -> ControllerBusyGuard<'_> {
         let mut busy = self.busy.lock().expect("busy time");
         assert!(busy.active.is_none(), "one loop per controller metrics object");
@@ -569,7 +672,7 @@ impl ControllerMetricsRegistry {
     /// The kind's metrics, shared by every restart of its loop.
     pub fn for_kind(&self, kind: &str) -> Arc<ControllerLoadMetrics> {
         let mut kinds = self.kinds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(kinds.entry(kind.to_string()).or_default())
+        Arc::clone(kinds.entry(kind.to_string()).or_insert_with(|| Arc::new(ControllerLoadMetrics::named(kind))))
     }
 
     pub fn snapshot(&self) -> BTreeMap<String, ControllerLoadSnapshot> {

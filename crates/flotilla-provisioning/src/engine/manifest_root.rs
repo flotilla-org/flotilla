@@ -150,7 +150,7 @@ impl EngineManifestRoots {
         }
         let homes = self.service.homes();
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 for followed in resident.follower.pass(&mut read, &homes)? {
                     match followed {

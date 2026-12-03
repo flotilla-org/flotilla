@@ -113,7 +113,7 @@ impl Convoys {
     /// it: one read of the `by_launch` index at that home. Absence means no such replica.
     pub fn replica(&self, of: &str, project: &Address, home: &str) -> Result<Option<Resource<Convoy>>, String> {
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let query = ConvoySpec::by_launch(project, &of.to_owned());
                 let Some((id, _)) = read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first().copied() else {
@@ -268,7 +268,7 @@ impl Convoys {
         }
         let held = self
             .service
-            .with_store(|store| holds(&mut store.read()?, &current, &self.home_name))
+            .with_reader(|store| holds(&mut store.read()?, &current, &self.home_name))
             .map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
         if !held.is_empty() {
             return Ok(Retirement::Held(held));

@@ -101,6 +101,11 @@ impl<K: Eq + Hash, V: Clone> TwoGen<K, V> {
         self.old.remove(key);
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.young.clear();
+        self.old.clear();
+    }
+
     #[cfg(test)]
     fn len(&self) -> usize {
         self.young.len() + self.old.len()

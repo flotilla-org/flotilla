@@ -153,7 +153,8 @@ impl EngineClones {
                     held.spec().environment.name
                 )))
             }
-            Some(held) if held.state().live() => Ok(held.name().to_owned()),
+            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
+            Some(held) if held.state().releasing() => Err(super::releasing("clone", clone, held.name())),
             Some(held) => self.lifecycles.replace_launch(clone, held.name(), request.clone(), Self::now()),
             None => self.lifecycles.request(clone, request.clone(), Self::now()).map(|created| created.name().to_owned()),
         }
@@ -237,9 +238,12 @@ impl CloneRecords for EngineClones {
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String> {
         let held = self.lifecycles.newest_launch(clone).ok_or_else(|| format!("clone {clone} is not held here"))?;
         let latest = held.name().to_owned();
-        if held.state().live() {
+        if held.state().accepting() {
             let record = self.get(&latest, None)?.ok_or_else(|| format!("clone {latest} is not held here"))?;
             return Ok(CloneRenewal::Live(record));
+        }
+        if held.state().releasing() {
+            return Err(super::releasing("clone", clone, &latest).to_string());
         }
         self.lifecycles
             .replace_launch(clone, &latest, held.spec().clone(), Self::now())

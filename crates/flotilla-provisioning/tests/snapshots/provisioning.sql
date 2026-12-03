@@ -80,7 +80,7 @@ CREATE TABLE "checkout" (
   "source_url" TEXT,
   "clone" INTEGER REFERENCES "resource_identity" ("id"),
   "holder" INTEGER REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -138,6 +138,17 @@ CREATE TABLE "checkout" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -173,6 +184,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ck', 'source', 'wt', 'Worktree'),
   ('ck', 'state', 'go', 'Gone'),
   ('ck', 'state', 'gu', 'GaveUp'),
+  ('ck', 'state', 'rg', 'Releasing'),
   ('ck', 'state', 'rl', 'Realised'),
   ('ck', 'state', 'rq', 'Requested'),
   ('ck', 'last_failure_cause_category', 'ex', 'External'),
@@ -189,6 +201,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ck', 'cause_category', 'rf', 'Refused'),
   ('ck', 'cause_category', 'tr', 'Transient'),
   ('ck', 'log:edge', 'at', 'Attempted'),
+  ('ck', 'log:edge', 'br', 'BeginRelease'),
   ('ck', 'log:edge', 'fe', 'FailedEarly'),
   ('ck', 'log:edge', 'gu', 'GiveUp'),
   ('ck', 'log:edge', 'rl', 'Realise'),
@@ -196,6 +209,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ck', 'log:edge', 'va', 'Vanish'),
   ('ck', 'log:label', 'go', 'Gone'),
   ('ck', 'log:label', 'gu', 'GaveUp'),
+  ('ck', 'log:label', 'rg', 'Releasing'),
   ('ck', 'log:label', 'rl', 'Realised'),
   ('ck', 'log:label', 'rq', 'Requested');
 CREATE VIEW "checkout_view" AS SELECT
@@ -235,7 +249,7 @@ CREATE TABLE "clone" (
   "environment" INTEGER NOT NULL REFERENCES "resource_identity" ("id"),
   "path" TEXT NOT NULL,
   "discovered" INTEGER NOT NULL CHECK ("discovered" IN (0, 1)) DEFAULT 0,
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -284,6 +298,17 @@ CREATE TABLE "clone" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -314,6 +339,7 @@ CREATE INDEX "clone_by_repository" ON "clone" ("repository");
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cl', 'state', 'go', 'Gone'),
   ('cl', 'state', 'gu', 'GaveUp'),
+  ('cl', 'state', 'rg', 'Releasing'),
   ('cl', 'state', 'rl', 'Realised'),
   ('cl', 'state', 'rq', 'Requested'),
   ('cl', 'last_failure_cause_category', 'ex', 'External'),
@@ -330,6 +356,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cl', 'cause_category', 'rf', 'Refused'),
   ('cl', 'cause_category', 'tr', 'Transient'),
   ('cl', 'log:edge', 'at', 'Attempted'),
+  ('cl', 'log:edge', 'br', 'BeginRelease'),
   ('cl', 'log:edge', 'fe', 'FailedEarly'),
   ('cl', 'log:edge', 'gu', 'GiveUp'),
   ('cl', 'log:edge', 'rl', 'Realise'),
@@ -337,6 +364,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cl', 'log:edge', 'va', 'Vanish'),
   ('cl', 'log:label', 'go', 'Gone'),
   ('cl', 'log:label', 'gu', 'GaveUp'),
+  ('cl', 'log:label', 'rg', 'Releasing'),
   ('cl', 'log:label', 'rl', 'Realised'),
   ('cl', 'log:label', 'rq', 'Requested');
 CREATE VIEW "clone_view" AS SELECT
@@ -393,7 +421,7 @@ CREATE TABLE "environment" (
   "image_build" INTEGER REFERENCES "resource_identity" ("id"),
   "recipe" BLOB NOT NULL REFERENCES "objects" ("hash"),
   "holder" INTEGER REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -442,6 +470,17 @@ CREATE TABLE "environment" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -468,10 +507,11 @@ CREATE TABLE "environment" (
 ) STRICT;
 CREATE INDEX "environment_by_holder" ON "environment" ("holder") WHERE "holder" IS NOT NULL;
 CREATE INDEX "environment_by_image_build" ON "environment" ("image_build") WHERE "image_build" IS NOT NULL;
-CREATE INDEX "environment_live_by_provider" ON "environment" ("provider") WHERE "state" IN ('rq', 'rl');
+CREATE INDEX "environment_live_by_provider" ON "environment" ("provider") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ev', 'state', 'go', 'Gone'),
   ('ev', 'state', 'gu', 'GaveUp'),
+  ('ev', 'state', 'rg', 'Releasing'),
   ('ev', 'state', 'rl', 'Realised'),
   ('ev', 'state', 'rq', 'Requested'),
   ('ev', 'last_failure_cause_category', 'ex', 'External'),
@@ -488,6 +528,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ev', 'cause_category', 'rf', 'Refused'),
   ('ev', 'cause_category', 'tr', 'Transient'),
   ('ev', 'log:edge', 'at', 'Attempted'),
+  ('ev', 'log:edge', 'br', 'BeginRelease'),
   ('ev', 'log:edge', 'fe', 'FailedEarly'),
   ('ev', 'log:edge', 'gu', 'GiveUp'),
   ('ev', 'log:edge', 'rl', 'Realise'),
@@ -495,6 +536,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ev', 'log:edge', 'va', 'Vanish'),
   ('ev', 'log:label', 'go', 'Gone'),
   ('ev', 'log:label', 'gu', 'GaveUp'),
+  ('ev', 'log:label', 'rg', 'Releasing'),
   ('ev', 'log:label', 'rl', 'Realised'),
   ('ev', 'log:label', 'rq', 'Requested');
 CREATE VIEW "environment_view" AS SELECT
@@ -529,7 +571,7 @@ CREATE TABLE "image_build" (
   "delivery_repository" TEXT,
   "reservation_cpu" INTEGER NOT NULL,
   "reservation_disk_bytes" INTEGER NOT NULL,
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -584,6 +626,17 @@ CREATE TABLE "image_build" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -617,6 +670,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ib', 'delivery', 'rg', 'Registry'),
   ('ib', 'state', 'go', 'Gone'),
   ('ib', 'state', 'gu', 'GaveUp'),
+  ('ib', 'state', 'rg', 'Releasing'),
   ('ib', 'state', 'rl', 'Realised'),
   ('ib', 'state', 'rq', 'Requested'),
   ('ib', 'last_failure_cause_category', 'ex', 'External'),
@@ -633,6 +687,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ib', 'cause_category', 'rf', 'Refused'),
   ('ib', 'cause_category', 'tr', 'Transient'),
   ('ib', 'log:edge', 'at', 'Attempted'),
+  ('ib', 'log:edge', 'br', 'BeginRelease'),
   ('ib', 'log:edge', 'fe', 'FailedEarly'),
   ('ib', 'log:edge', 'gu', 'GiveUp'),
   ('ib', 'log:edge', 'rl', 'Realise'),
@@ -640,6 +695,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ib', 'log:edge', 'va', 'Vanish'),
   ('ib', 'log:label', 'go', 'Gone'),
   ('ib', 'log:label', 'gu', 'GaveUp'),
+  ('ib', 'log:label', 'rg', 'Releasing'),
   ('ib', 'log:label', 'rl', 'Realised'),
   ('ib', 'log:label', 'rq', 'Requested');
 CREATE VIEW "image_build_view" AS SELECT

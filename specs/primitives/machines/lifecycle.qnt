@@ -7,8 +7,14 @@ module lifecycle {
   // window is the whole history.
   type VanishCause = Lost | Failed(str)
   type Ending = Released | Vanished({ cause: VanishCause })
-  type State = Requested(List[AttemptOutcome]) | Realised(str) | Gone(Ending) | GaveUp(str)
+  // What a releasing thing was realised under, if it was.
+  type Held = NotRealised | RealisedAs(str)
+  // Releasing: the decision to tear it down is taken, at the writer, on its holder's explicit end
+  // and no live release blocker; nothing new may come to depend on it, and it stays live until
+  // its teardown completes or it vanishes.
+  type State = Requested(List[AttemptOutcome]) | Realised(str) | Releasing(Held) | Gone(Ending) | GaveUp(str)
   type Event = Realise({ present: bool, matches: bool, identity: str })
+    | BeginRelease({ holderEnded: bool, unblocked: bool })
     | Release({ teardownComplete: bool }) | Vanish({ absent: bool, cause: VanishCause })
     | Attempted(AttemptOutcome) | FailedEarly({ retryable: bool, cause: str }) | GiveUp({ cause: str })
   type Refusal = Ended | WrongState | MissingEvidence
@@ -38,9 +44,15 @@ module lifecycle {
           | Requested(_) => if (o.present and o.matches) Moved(Realised(o.identity)) else Refused(MissingEvidence)
           | _ => Refused(WrongState)
         }
+      | BeginRelease(o) => match s {
+          | Requested(_) => if (o.holderEnded and o.unblocked) Moved(Releasing(NotRealised)) else Refused(MissingEvidence)
+          | Realised(i) => if (o.holderEnded and o.unblocked) Moved(Releasing(RealisedAs(i))) else Refused(MissingEvidence)
+          | _ => Refused(WrongState)
+        }
       | Release(o) => if (o.teardownComplete) Moved(Gone(Released)) else Refused(MissingEvidence)
       | Vanish(o) => match s {
           | Realised(_) => if (o.absent) Moved(Gone(Vanished({ cause: o.cause }))) else Refused(MissingEvidence)
+          | Releasing(_) => if (o.absent) Moved(Gone(Vanished({ cause: o.cause }))) else Refused(MissingEvidence)
           | _ => Refused(WrongState)
         }
       | Attempted(o) => match s {
@@ -61,14 +73,20 @@ module lifecycle {
     }
   }
   pure def live(s: Slot): bool = match s {
+    | Present(a) => match a { | Requested(_) => true | Realised(_) => true | Releasing(_) => true | _ => false } | _ => false
+  }
+  // Live and not releasing: a new dependent may still take it.
+  pure def accepting(s: Slot): bool = match s {
     | Present(a) => match a { | Requested(_) => true | Realised(_) => true | _ => false } | _ => false
   }
+  pure def releasing(s: Slot): bool = match s { | Present(a) => match a { | Releasing(_) => true | _ => false } | _ => false }
   pure def gone(s: Slot): bool = match s { | Present(a) => match a { | Gone(_) => true | _ => false } | _ => false }
   pure def realised(s: Slot): bool = match s { | Present(a) => match a { | Realised(_) => true | _ => false } | _ => false }
 
   pure def terminalRefuses(s: State): bool = {
     val probes = Set(
       Realise({ present: true, matches: true, identity: "model" }),
+      BeginRelease({ holderEnded: true, unblocked: true }),
       Release({ teardownComplete: true }), Vanish({ absent: true, cause: Lost }),
       Attempted(AttemptFailed({ retryable: false, cause: "failure" })), FailedEarly({ retryable: true, cause: "failure" }),
       GiveUp({ cause: "failure" }))
@@ -96,6 +114,8 @@ module lifecycle {
         all { moved(n), resources' = resources.set(id, target(n, resources.get(id))) }
   }
   action realise(id: int, present: bool, matches: bool): bool = fire(id, Realise({ present: present, matches: matches, identity: "model" }))
+  action beginRelease(id: int, holderEnded: bool, unblocked: bool): bool =
+    fire(id, BeginRelease({ holderEnded: holderEnded, unblocked: unblocked }))
   action release(id: int, complete: bool): bool = fire(id, Release({ teardownComplete: complete }))
   action vanish(id: int, absent: bool, cause: VanishCause): bool = fire(id, Vanish({ absent: absent, cause: cause }))
   action attempt(id: int, outcome: AttemptOutcome): bool = fire(id, Attempted(outcome))

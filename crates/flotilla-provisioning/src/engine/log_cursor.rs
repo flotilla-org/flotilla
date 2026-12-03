@@ -1,5 +1,5 @@
 //! Reading the decided log's changes on the caller's thread (#3108): a view passes its cursors
-//! under the store's lock at each listing, so it reads every commit made before it.
+//! on a read connection at each listing, so it reads every commit made before it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +17,7 @@ use flotilla_schema_sqlite::stream::{CommitListener, Committed};
 use super::resume::WrittenSince;
 
 /// A [`ChangeCursor`](flotilla_resources::lifecycle_reads::ChangeCursor) over some kinds in the
-/// decided log at every home the store holds, passed on the caller's thread under the store's lock.
+/// decided log at every home the store holds, passed on the caller's thread on a read connection.
 pub struct LogCursor<C> {
     reads: super::reads::StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,

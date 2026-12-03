@@ -322,7 +322,7 @@ impl AwaitingReplies {
             let awaited = record.spec().message.clone();
             let message = self
                 .service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     let Some(id) = read.resolve(<Resource<Message> as flotilla_schema::Kind>::CODE, &awaited.name, &awaited.home)? else {
                         return Ok(None);
@@ -380,7 +380,7 @@ impl AwaitingReplies {
     /// A record homed here as the store holds it: one keyed read.
     fn stored(&self, name: &str) -> Result<Option<Resource<AwaitingReply>>, String> {
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let Some(id) = read.resolve(<Resource<AwaitingReply> as flotilla_schema::Kind>::CODE, name, &self.home_name)? else {
                     return Ok(None);

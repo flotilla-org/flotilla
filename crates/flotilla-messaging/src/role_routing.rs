@@ -271,26 +271,18 @@ impl CharterBriefRenderer for CharterProseRenderer {
     }
 }
 
-/// Where charter notifications are admitted (#3317): the engine's inbox. One pass at a time;
-/// admission and predecessor selection hold [`CharterNotices::admission`].
+/// Where charter notifications are admitted (#3317): the engine's inbox. One pass at a time.
 #[async_trait::async_trait]
 pub trait CharterNotices: Send + Sync {
     fn namespace(&self) -> &str;
     fn pass(&self) -> std::sync::Arc<tokio::sync::Mutex<()>>;
-    fn admission(&self) -> std::sync::Arc<tokio::sync::Mutex<()>>;
     /// The fleet-store role's inbox, which sends the notices; `None` until the fleet is designated,
     /// when nothing is admitted.
     async fn sender(&self) -> Result<Option<flotilla_address::Address>, ResourceError>;
     /// Whether `inbox` holds `name`.
     async fn existing(&self, inbox: &flotilla_address::Address, name: &str) -> Result<bool, ResourceError>;
-    /// The newest open notification from `sender` in `inbox` about `project`'s charter, which the
-    /// next one supersedes: its name.
-    async fn open_charter_notice(
-        &self,
-        inbox: &flotilla_address::Address,
-        sender: &flotilla_address::Address,
-        project: &str,
-    ) -> Result<Option<String>, ResourceError>;
+    /// Admits `intent` as `name`, superseding the newest open notification from its sender in its
+    /// inbox about its subject, its project's charter, as the admission's own write finds it.
     async fn admit(&self, name: &str, intent: &crate::Intent) -> Result<(), ResourceError>;
 }
 
@@ -353,12 +345,8 @@ async fn reconcile_charter_notifications_from_receivers(
         }
         let receiver_inbox = flotilla_resources::convoy::engine::role_inbox(&receiver).map_err(ResourceError::invalid)?;
         let name = charter_notice_name(&receiver_inbox, &sender, &revision);
-        {
-            let admission = inbox.admission();
-            let _admission = admission.lock().await;
-            if inbox.existing(&receiver_inbox, &name).await? {
-                continue;
-            }
+        if inbox.existing(&receiver_inbox, &name).await? {
+            continue;
         }
         if !cascades.contains_key(&project_name) {
             let cascade = sources.cascade(namespace, &project_name, &project.spec).await?;
@@ -381,19 +369,10 @@ async fn reconcile_charter_notifications_from_receivers(
                     .build(),
             )
             .await?;
-        // Only admission and predecessor selection serialize. Rendering and
-        // snapshot reads never block ordinary inbox producers.
-        let admission = inbox.admission();
-        let _admission = admission.lock().await;
-        if inbox.existing(&receiver_inbox, &name).await? {
-            continue;
-        }
-        let predecessor = inbox.open_charter_notice(&receiver_inbox, &sender, &project_name).await?;
         let body = format!("Project charter updated: charter@{revision}\n\n{rendered}");
         let mut intent = Intent::new(sender.clone(), receiver_inbox, MessageRelation::System, body);
         intent.references = vec![subject];
         intent.expectation = IntentExpectation::Nothing;
-        intent.supersedes = predecessor;
         inbox.admit(&name, &intent).await?;
     }
     Ok(())

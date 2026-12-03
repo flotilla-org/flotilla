@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
 
-use flotilla_store::load_metrics::{counts_since, HistogramSnapshot, LatencySummary, ReadCounts, StoreLoadSnapshot};
+use flotilla_store::load_metrics::{counts_since, CallerHoldSums, HistogramSnapshot, LatencySummary, ReadCounts, StoreLoadSnapshot};
 use serde::Serialize;
 
 use crate::target::{HomeSample, TargetSample};
@@ -110,6 +110,8 @@ pub struct StoreReport {
     pub reads_per_second: f64,
     pub read_queue_peak: u64,
     pub reads_shed: u64,
+    /// Holds of the store's lock over the window, by the caller that held it.
+    pub callers: BTreeMap<String, CallerHoldSums>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -189,6 +191,7 @@ pub fn window_metrics(start: &TargetSample, end: &TargetSample, window: Duration
                         reads_per_second: per_second(phase.read_execution.count(), seconds),
                         read_queue_peak: phase.read_queue_peak,
                         reads_shed: phase.reads_shed,
+                        callers: phase.callers,
                     }
                 })
             };
@@ -371,6 +374,27 @@ impl LoadReport {
                     controller.failures,
                     controller.parked
                 );
+            }
+            if let Some(store) = home.decided_store.as_ref().filter(|store| !store.callers.is_empty()) {
+                let _ = writeln!(
+                    out,
+                    "\n| Store lock holder | Reads | Read wait (s) | Read held (s) | Writes | Write wait (s) | Write held (s) |\n|---|---|---|---|---|---|---|"
+                );
+                let mut callers = store.callers.iter().collect::<Vec<_>>();
+                callers.sort_by(|left, right| right.1.wait_micros().cmp(&left.1.wait_micros()).then(left.0.cmp(right.0)));
+                for (caller, holds) in callers {
+                    let seconds = |micros: u64| micros as f64 / 1_000_000.0;
+                    let _ = writeln!(
+                        out,
+                        "| {caller} | {} | {:.3} | {:.3} | {} | {:.3} | {:.3} |",
+                        holds.read.holds,
+                        seconds(holds.read.wait_micros),
+                        seconds(holds.read.held_micros),
+                        holds.write.holds,
+                        seconds(holds.write.wait_micros),
+                        seconds(holds.write.held_micros)
+                    );
+                }
             }
         }
         if !self.open_at_end.is_empty() {

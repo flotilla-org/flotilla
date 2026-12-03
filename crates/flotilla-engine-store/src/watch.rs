@@ -1,6 +1,6 @@
 //! Following the decided log from async code: a pass runs when the store commits a write of a
-//! followed kind, never on a timer, and reads the log on a blocking thread, so the store's lock
-//! is never taken on an async worker. A commit of other kinds, or a keepalive, wakes nothing.
+//! followed kind, never on a timer, and reads the log on one of the store's read connections on
+//! a blocking thread, never on an async worker. A commit of other kinds, or a keepalive, wakes nothing.
 
 use std::{
     collections::BTreeSet,
@@ -67,7 +67,7 @@ impl EngineWatch {
         });
         let mut follower = Follower::new(kinds);
         let homes = service.homes();
-        service.with_store(|store| follower.start(&mut store.read()?, &homes))?;
+        service.with_reader(|store| follower.start(&mut store.read()?, &homes))?;
         Ok(Self { service, follower, wake, resets, _listener: listener, _hearing: hearing })
     }
 
@@ -97,7 +97,7 @@ impl EngineWatch {
         let reset = self.resets.swap(false, Ordering::SeqCst);
         let (follower, result) = tokio::task::spawn_blocking(carry(move || {
             let homes = service.homes();
-            let result = service.with_store(|store| {
+            let result = service.with_reader(|store| {
                 let mut store_read = store.read()?;
                 let followed = reset_or_pass(&mut follower, &mut store_read, &homes, reset)?;
                 read(&mut store_read, followed)
@@ -120,14 +120,14 @@ impl EngineWatch {
         read: impl FnOnce(&mut Read<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let service = Arc::clone(&self.service);
-        tokio::task::spawn_blocking(carry(move || service.with_store(|store| read(&mut store.read()?))))
+        tokio::task::spawn_blocking(carry(move || service.with_reader(|store| read(&mut store.read()?))))
             .await
             .map_err(|error| StoreError::Stream(format!("read did not finish: {error}")))?
     }
 }
 
 /// Whether the store has committed a write of some kinds since a reader of them last brought
-/// itself up to the log: a reader that finds nothing new skips its pass, and so the store's lock,
+/// itself up to the log: a reader that finds nothing new skips its pass, and so the store,
 /// entirely.
 pub struct CommitsSeen {
     dirty: Arc<std::sync::atomic::AtomicBool>,
