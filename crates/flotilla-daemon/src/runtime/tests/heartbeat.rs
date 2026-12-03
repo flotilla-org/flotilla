@@ -86,6 +86,7 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
         NAMESPACE.to_string(),
         profile,
         detection_registry(daemon.discovery_runtime().runner.clone()),
+        None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
         FULFILMENT_CHANGE_CHECK_INTERVAL,
@@ -175,6 +176,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
             &BTreeMap::new(),
             FulfilmentProbeContext {
                 providers: &detection_registry(probe_runner.clone()),
+                images: None,
                 runner: probe_runner.as_ref(),
                 env: &TestEnvVars::new([("FLOTILLA_PROBE_MODELS", "")]),
                 scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -255,6 +257,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         &cached,
         FulfilmentProbeContext {
             providers: &detection_registry(cache_runner.clone()),
+            images: None,
             runner: cache_runner.as_ref(),
             env: &TestEnvVars::default(),
             scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -286,6 +289,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         &previous,
         FulfilmentProbeContext {
             providers: &detection_registry(failing_runner.clone()),
+            images: None,
             runner: failing_runner.as_ref(),
             env: &TestEnvVars::new([("FLOTILLA_PROBE_MODELS", "")]),
             scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -611,6 +615,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                         &previous,
                         FulfilmentProbeContext {
                             providers: &providers,
+                            images: None,
                             runner: runner.as_ref(),
                             env: &TestEnvVars::default(),
                             scratch: Path::new("/tmp/probe"),
@@ -662,6 +667,7 @@ async fn headless_host_is_not_granted_a_gui_session() {
             &BTreeMap::new(),
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
+                images: None,
                 runner: runner.as_ref(),
                 env: &env,
                 scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -703,6 +709,7 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
             &BTreeMap::new(),
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
+                images: None,
                 runner: runner.as_ref(),
                 env: &TestEnvVars::default(),
                 scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -767,6 +774,7 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
                 &previous,
                 FulfilmentProbeContext {
                     providers: &detection_registry(runner.clone()),
+                    images: None,
                     runner: runner.as_ref(),
                     env: &TestEnvVars::default(),
                     scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -846,6 +854,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
         &BTreeMap::new(),
         FulfilmentProbeContext {
             providers: &flotilla_discovery::registry::ProviderRegistry::new(),
+            images: None,
             runner: runner.as_ref(),
             env: &TestEnvVars::default(),
             scratch: Path::new("/tmp/flotilla-probe-test"),
@@ -1119,6 +1128,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
         NAMESPACE.to_string(),
         profile,
         detection_registry(daemon.discovery_runtime().runner.clone()),
+        None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
     );

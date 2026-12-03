@@ -571,16 +571,18 @@ pub(super) const FULFILMENT_CHANGE_CHECK_INTERVAL: Duration = Duration::from_sec
 
 /// Probe local fulfilment facts. Changed facts are published at once; a probe
 /// that only refreshes `observed_at` is kept in `observations` and writes nothing.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_local_fulfilment_probe_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     profile: LocalProvisioningProfile,
     providers: Arc<ProviderRegistry>,
+    images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
     scratch: PathBuf,
     observations: HostObservations,
     interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, profile, providers, scratch, observations));
+    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, profile, providers, images, scratch, observations));
     spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
         let probe = Arc::clone(&probe);
         async move { probe.tick().await }
@@ -593,6 +595,7 @@ pub(super) struct LocalFulfilmentProbe {
     namespace: String,
     profile: LocalProvisioningProfile,
     providers: Arc<ProviderRegistry>,
+    images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
     scratch: PathBuf,
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
@@ -605,6 +608,7 @@ impl LocalFulfilmentProbe {
         namespace: String,
         profile: LocalProvisioningProfile,
         providers: Arc<ProviderRegistry>,
+        images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
@@ -613,6 +617,7 @@ impl LocalFulfilmentProbe {
             namespace,
             profile,
             providers,
+            images,
             scratch,
             observations,
             local_observation: StdMutex::default(),
@@ -621,7 +626,7 @@ impl LocalFulfilmentProbe {
     }
 
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, profile, providers, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, profile, providers, images, scratch, observations, local_observation, listings } = self;
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
@@ -651,6 +656,7 @@ impl LocalFulfilmentProbe {
             &previous,
             FulfilmentProbeContext {
                 providers,
+                images: images.as_deref(),
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
                 scratch,
@@ -744,6 +750,8 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                 &previous,
                 FulfilmentProbeContext {
                     providers: &providers,
+                    // An SSH host's probes run only host-direct kinds, which name no image.
+                    images: None,
                     runner: ssh.runner.as_ref(),
                     env: &BagEnvVars(&ssh.env_bag),
                     scratch: &scratch,

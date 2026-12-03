@@ -328,6 +328,7 @@ pub(super) async fn verify_cloud_image_needs(
         crate::fulfilment_probe::DetectionTarget {
             image: None,
             provider: detector.as_ref(),
+            images: None,
             context: &observation,
             harnesses,
             pinned_harnesses: &BTreeMap::new(),

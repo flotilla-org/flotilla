@@ -14,6 +14,8 @@ const TOOLCHAINS: &[&str] = &["rustc", "cargo", "node", "python3"];
 pub(crate) struct DetectionTarget<'a> {
     pub(crate) image: Option<&'a str>,
     pub(crate) provider: &'a dyn EnvironmentProvider,
+    /// The host's local image store, when it has one. Observation never pulls.
+    pub(crate) images: Option<&'a dyn flotilla_environment::environment::LocalImageCache>,
     /// The target's prepared base layer: what its crews run with, minus
     /// their account material.
     pub(crate) context: &'a ObservationContext,
@@ -92,9 +94,9 @@ async fn toolchain_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeM
     facts
 }
 
-/// Source: the provider's local image inventory; observation never pulls.
+/// Source: the host's local image inventory; observation never pulls.
 async fn image_fact(target: &DetectionTarget<'_>) -> Option<Option<flotilla_resources::PlacedImageIdentity>> {
-    let cache = target.provider.local_image_cache()?;
+    let cache = target.images?;
     tokio::time::timeout(Duration::from_secs(15), cache.inspect_reference(target.image?)).await.ok()?.ok()
 }
 
@@ -257,6 +259,7 @@ mod tests {
             DetectionTarget {
                 image: None,
                 provider: provider.as_ref(),
+                images: None,
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),
@@ -296,6 +299,7 @@ mod tests {
             DetectionTarget {
                 image: None,
                 provider: provider.as_ref(),
+                images: None,
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &pinned,
@@ -336,6 +340,7 @@ mod tests {
                 DetectionTarget {
                     image: None,
                     provider: provider.as_ref(),
+                    images: None,
                     context: &Default::default(),
                     harnesses: &harnesses,
                     pinned_harnesses: &BTreeMap::new(),
@@ -363,6 +368,7 @@ mod tests {
         for missing_image in [false, true] {
             let runner = Arc::new(NoInference { missing_image, ..Default::default() });
             let provider = command_provider(EnvironmentInput::Docker, runner.clone());
+            let images = flotilla_environment::environment::command_image_cache(runner.clone());
             let spec = FulfilmentKindSpec::builder()
                 .host_ref("host".into())
                 .pool("cleat".into())
@@ -373,6 +379,7 @@ mod tests {
                 DetectionTarget {
                     image: Some("crew:test"),
                     provider: provider.as_ref(),
+                    images: Some(images.as_ref()),
                     context: &Default::default(),
                     harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &BTreeMap::new(),
@@ -453,6 +460,7 @@ mod tests {
             DetectionTarget {
                 image: None,
                 provider: &provider,
+                images: None,
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),

@@ -197,15 +197,9 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         Some(Self::capability_declaration())
     }
 
-    fn image_build_service(&self, builder: super::OwnedBuilderSettings) -> Option<Arc<dyn super::ImageBuildService>> {
-        Some(Arc::new(super::docker_image::OwnedBuildKitService::new(self.inner.runner.clone(), builder)))
-    }
     #[cfg(unix)]
     fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
         Some(self.inner.readiness.subscribe())
-    }
-    fn local_image_cache(&self) -> Option<&dyn super::LocalImageCache> {
-        Some(self)
     }
 
     fn legacy_input(&self) -> Option<super::EnvironmentInput> {
