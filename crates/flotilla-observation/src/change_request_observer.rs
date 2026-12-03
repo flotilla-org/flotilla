@@ -757,7 +757,7 @@ impl ChangeRequestRefresher {
                 .lock()
                 .await
                 .iter()
-                .filter(|(candidate, refresh)| same_repository(candidate, subject) && !refresh.demands.is_empty())
+                .filter(|(candidate, _)| same_repository(candidate, subject))
                 .map(|(candidate, _)| candidate.clone())
                 .collect::<Vec<_>>();
             self.inner.source.observe_group(&group, subject).await
@@ -851,15 +851,7 @@ impl ChangeRequestRefresher {
     /// The relay only acts on live demand, and the same authority check used by
     /// refresh_once is repeated just before the forge read.
     pub async fn demanded_owned(&self) -> Result<Vec<ChangeRequestKey>, String> {
-        let subjects = self
-            .inner
-            .active
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, refresh)| !refresh.demands.is_empty())
-            .map(|(subject, _)| subject.clone())
-            .collect::<Vec<_>>();
+        let subjects = self.inner.active.lock().await.keys().cloned().collect::<Vec<_>>();
         let mut owned = Vec::new();
         for subject in subjects {
             if self.owns_record(&subject, false, false).await? {
@@ -881,7 +873,7 @@ impl ChangeRequestRefresher {
             .lock()
             .await
             .iter()
-            .filter(|(subject, refresh)| !refresh.demands.is_empty() && subject.address() == hint)
+            .filter(|(subject, _)| subject.address() == hint)
             .map(|(subject, _)| subject.clone())
             .collect::<Vec<_>>();
         let mut first_error = None;
@@ -966,7 +958,7 @@ impl ChangeRequestRefresher {
                 .lock()
                 .await
                 .iter()
-                .filter(|(candidate, refresh)| same_repository(candidate, &subject) && !refresh.demands.is_empty())
+                .filter(|(candidate, _)| same_repository(candidate, &subject))
                 .map(|(candidate, _)| candidate.clone())
                 .collect::<Vec<_>>();
             match self.inner.source.observe_group(&group, &subject).await {
