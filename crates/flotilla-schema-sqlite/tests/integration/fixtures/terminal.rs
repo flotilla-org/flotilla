@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{Edge, Frozen, Ref, State, Stored};
 use flotilla_state_machines::{
     machines::lifecycle::{
-        Absence, Attempted, FailedEarly, GiveUp, Lifecycle, LifecycleKind, LifecycleState, LifecycleWorld, MemoryLifecycleWorld, Observed,
-        Realisation, Realise, Release, Teardown, Vanish,
+        Absence, Attempted, BeginRelease, Blockers, FailedEarly, GiveUp, Holders, Lifecycle, LifecycleKind, LifecycleState, LifecycleWorld,
+        MemoryLifecycleWorld, Observed, Realisation, Realise, Release, Teardown, Vanish,
     },
     machines::vessel::Vessel,
     Cause, CauseCategory, Failure, Outcome, Resource,
@@ -113,7 +113,9 @@ pub struct Brief {
 }
 
 /// Covering indexes: the label is digit 0 (base 4), the source digit 2 (base 2), and Requested's
-/// tally digits 3 and 4 (base 2). Gone reuses the inactive tally digit at place 16 for its three endings.
+/// tally digits 3 and 4 (base 2). Gone reuses the inactive tally digit at place 16 for its three
+/// endings; the last label is GaveUp or, by the inactive tally digit at place 8, Releasing, whose
+/// identity the digit at place 16 leaves out.
 pub const COVERING: usize = 48;
 
 pub fn state_value(tc: &TestCase, pick: Pick) -> LifecycleState {
@@ -130,7 +132,8 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> LifecycleState {
                 _ => flotilla_state_machines::machines::lifecycle::Ending::Failed { reason: text(tc) },
             },
         },
-        _ => LifecycleState::GaveUp { cause: cause(tc, pick) },
+        _ if pick.digit(tc, 2, 8) == 0 => LifecycleState::GaveUp { cause: cause(tc, pick) },
+        _ => LifecycleState::Releasing { identity: (pick.digit(tc, 3, 16) != 0).then(|| text(tc)) },
     }
 }
 
@@ -176,7 +179,7 @@ fn boxed(world: MemoryLifecycleWorld) -> Box<dyn LifecycleWorld> {
 }
 
 /// Every edge a live lifecycle resource in `state` may take: realising under an observed identity,
-/// releasing once torn down, vanishing when observed absent, an attempt of either outcome, an
+/// deciding its release once a holder ended with nothing blocking it, releasing once torn down, vanishing when observed absent, an attempt of either outcome, an
 /// early failure, and giving up with its last failure's cause.
 pub fn candidates<K: LifecycleKind>(tc: &TestCase, state: &LifecycleState) -> Vec<Candidate<Lifecycle<K>>> {
     let now = timestamp(tc);
@@ -189,6 +192,12 @@ pub fn candidates<K: LifecycleKind>(tc: &TestCase, state: &LifecycleState) -> Ve
     let mut world = MemoryLifecycleWorld::default();
     world.teardowns.put(&teardown, true);
     candidates.push((Release { teardown }.into(), boxed(world), now));
+    let (holders, blockers) =
+        (flotilla_state_machines::Ref::<Holders>::new(name(tc)), flotilla_state_machines::Ref::<Blockers>::new(name(tc)));
+    let mut world = MemoryLifecycleWorld::default();
+    world.holders.put(&holders, true);
+    world.blockers.put(&blockers, 0);
+    candidates.push((BeginRelease { holders, blockers }.into(), boxed(world), now));
     let absent = flotilla_state_machines::Ref::<Absence>::new(name(tc));
     let mut world = MemoryLifecycleWorld::default();
     world.absences.put(&absent, true);

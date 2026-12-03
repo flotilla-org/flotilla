@@ -73,6 +73,6 @@ pub use machine::{
     launch_name, Check, DeclaredEdge, DefError, Diagram, EdgeDef, EdgeKind, EndDef, Ended, Fault, Label, Machine, MachineDef, NoRecords,
     RecordWrite, StepError, WrongState,
 };
-pub use read::{Admission, Handle, InputRead, Judged, Kind, Ref, Source, Table, Version};
+pub use read::{Admission, Gathered, Handle, InputRead, Judged, Kind, Ref, Source, Table, Version};
 pub use record::{EdgeEventOf, EdgePayload, Transport};
 pub use stored::{kinds, StoredState, StoredWrite};

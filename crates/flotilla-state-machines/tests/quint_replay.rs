@@ -324,7 +324,7 @@ fn lifecycle_outcome_value(outcome: &Outcome) -> Value {
     }
 }
 
-/// The spec's `Requested(List[AttemptOutcome]) | Realised(str) | Gone | GaveUp(str)`,
+/// The spec's `Requested(List[AttemptOutcome]) | Realised(str) | Releasing(Held) | Gone | GaveUp(str)`,
 /// with Requested's history the resource's `Attempted` log entries. Checks
 /// the Requested tally against them.
 fn lifecycle_value<K: LifecycleKind>(home: &Home<Lifecycle<K>>, resource: &Resource<Lifecycle<K>>) -> Value {
@@ -351,6 +351,9 @@ fn lifecycle_value<K: LifecycleKind>(home: &Home<Lifecycle<K>>, resource: &Resou
             variant("Requested", Value::Array(attempts.iter().map(lifecycle_outcome_value).collect()))
         }
         LifecycleState::Realised { identity } => variant("Realised", json!(identity)),
+        LifecycleState::Releasing { identity } => {
+            variant("Releasing", flotilla_quint_testkit::lifecycle::releasing_value(identity.as_deref()))
+        }
         LifecycleState::Gone { ending } => variant("Gone", flotilla_quint_testkit::lifecycle::ending_value(ending)),
         LifecycleState::GaveUp { cause } => variant("GaveUp", json!(cause.detail)),
     }
@@ -358,7 +361,8 @@ fn lifecycle_value<K: LifecycleKind>(home: &Home<Lifecycle<K>>, resource: &Resou
 
 /// Applies a lifecycle operation the model took, with evidence as the model
 /// saw it: `seen` makes the observation present and `matches` gives it the
-/// expected identity. Each operation reads a fresh world, so missing evidence
+/// expected identity; for `beginRelease`, `seen` is the holder's end and `matches` no blocker.
+/// Each operation reads a fresh world, so missing evidence
 /// cannot inherit an earlier observation.
 #[allow(clippy::too_many_arguments)]
 fn lifecycle_step<K: LifecycleKind>(
@@ -380,6 +384,11 @@ fn lifecycle_step<K: LifecycleKind>(
                 world.realisations.put(&observed, Observed { identity: if matches { identity } else { "other" }.into() });
             }
             lifecycle::Realise { identity: identity.into(), observed }.into()
+        }
+        "beginRelease" => {
+            world.holders.put(&Ref::new(name), seen);
+            world.blockers.put(&Ref::new(name), if matches { 0 } else { 1 });
+            lifecycle::BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into()
         }
         "release" => {
             let teardown = Ref::new(name);
@@ -415,8 +424,11 @@ fn lifecycle_end_refuses<K: LifecycleKind>(
     world.realisations.put(&witness, Observed { identity: identity.into() });
     world.teardowns.put(&Ref::new("witness"), true);
     world.absences.put(&Ref::new("witness"), true);
+    world.holders.put(&Ref::new("witness"), true);
+    world.blockers.put(&Ref::new("witness"), 0);
     let probes = vec![
         lifecycle::Realise { identity: identity.into(), observed: witness }.into(),
+        lifecycle::BeginRelease { holders: Ref::new("witness"), blockers: Ref::new("witness") }.into(),
         lifecycle::Release { teardown: Ref::new("witness") }.into(),
         lifecycle::Vanish { cause: flotilla_state_machines::machines::lifecycle::VanishCause::lost(), observed: Ref::new("witness") }
             .into(),
@@ -467,7 +479,9 @@ fn machine_edges(trace: &Trace, tally: &mut Tally) {
                 create(&mut things, ONE, (), &MemoryLifecycleWorld::default(), &step, tally);
             }
             "request" => create(&mut sessions, ONE, agent_session_request(), &MemoryAgentSessionWorld::default(), &step, tally),
-            op @ ("realise" | "release" | "vanish") => lifecycle_step(&mut things, ONE, op, seen, matches, "model", now, &step, tally),
+            op @ ("realise" | "beginRelease" | "release" | "vanish") => {
+                lifecycle_step(&mut things, ONE, op, seen, matches, "model", now, &step, tally)
+            }
             "attempt" => {
                 let outcome = match tag(step.pick("outcome")) {
                     "Succeeded" => Outcome::Succeeded,

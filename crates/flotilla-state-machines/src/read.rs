@@ -171,6 +171,15 @@ pub trait Source<K: Kind> {
     fn lookup(&self, reference: &Ref<K>) -> Option<(Version, &K::Value)>;
 }
 
+/// Serves typed reads of kind `K` whose value rests on several records, such as whether any of a
+/// thing's holders has ended: the reads of those records, each a read of its own, and the value.
+/// A record at the reading home is read by its kind's name and at its version, so the home's log
+/// checks it when it takes the write ([`InputRead`]); one homed elsewhere is read under another
+/// name, as evidence that cannot be undone. None when there is nothing to judge from.
+pub trait Gathered<K: Kind> {
+    fn gather(&self, reference: &Ref<K>) -> Option<(Vec<InputRead>, &K::Value)>;
+}
+
 /// An in-memory [`Source`]: named values, each version rising on every write.
 pub struct Table<K: Kind> {
     rows: BTreeMap<String, (Version, K::Value)>,
@@ -220,6 +229,14 @@ impl<K: Kind> Table<K> {
 impl<K: Kind> Source<K> for Table<K> {
     fn lookup(&self, reference: &Ref<K>) -> Option<(Version, &K::Value)> {
         self.rows.get(&reference.name).map(|(version, value)| (*version, value))
+    }
+}
+
+/// An in-memory table's value rests on itself alone: one read, of its own name and version.
+impl<K: Kind> Gathered<K> for Table<K> {
+    fn gather(&self, reference: &Ref<K>) -> Option<(Vec<InputRead>, &K::Value)> {
+        let (version, value) = self.lookup(reference)?;
+        Some((vec![InputRead { kind: Cow::Borrowed(K::NAME), name: reference.name.clone(), version: Some(version) }], value))
     }
 }
 
@@ -280,6 +297,21 @@ impl<'a, M: Machine> Admission<'a, M> {
             self.reads.push(read);
         }
         found.map(|(_, value)| value)
+    }
+
+    /// Reads `reference` from the records it rests on, recording each: see [`Gathered`].
+    pub fn gather<K: Kind>(&mut self, reference: &Ref<K>) -> Option<&'a K::Value>
+    where
+        M::World: Gathered<K>,
+    {
+        let world: &'a M::World = self.world;
+        let (reads, value) = world.gather(reference)?;
+        for read in reads {
+            if !self.reads.contains(&read) {
+                self.reads.push(read);
+            }
+        }
+        Some(value)
     }
 
     /// The distinct reads recorded so far, in order.
@@ -357,6 +389,19 @@ impl<'a, M: Machine> Handle<'a, M> {
         let found = world.lookup(reference);
         self.record(InputRead { kind: Cow::Borrowed(K::NAME), name: reference.name.clone(), version: found.map(|(version, _)| version) });
         found.map(|(_, value)| value)
+    }
+
+    /// Reads `reference` from the records it rests on, recording each: see [`Gathered`].
+    pub fn gather<K: Kind>(&mut self, reference: &Ref<K>) -> Option<&'a K::Value>
+    where
+        M::World: Gathered<K>,
+    {
+        let world: &'a M::World = self.world;
+        let (reads, value) = world.gather(reference)?;
+        for read in reads {
+            self.record(read);
+        }
+        Some(value)
     }
 
     /// Records `read` once: a gate and an effect reading the same value at

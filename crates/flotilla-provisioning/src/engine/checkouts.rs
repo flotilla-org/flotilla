@@ -415,7 +415,8 @@ impl EngineCheckouts {
             Some(held) if held.state().live() && CheckoutRequest { launch: request.launch, ..held.spec().clone() } != *request => {
                 Err(EngineError::Failed(format!("checkout {checkout} is held for another request ({})", held.name())))
             }
-            Some(held) if held.state().live() => Ok(held.name().to_owned()),
+            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
+            Some(held) if held.state().releasing() => Err(super::releasing("checkout", checkout, held.name())),
             Some(held) => created(&|| self.lifecycles.replace_launch(checkout, held.name(), request.clone(), Self::now())),
             None => created(&|| self.lifecycles.request(checkout, request.clone(), Self::now()).map(|launch| launch.name().to_owned())),
         }

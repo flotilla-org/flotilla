@@ -21,20 +21,21 @@ use async_trait::async_trait;
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
 use flotilla_schema::{Address, Identity, Kind, KindCode, Ref};
-use flotilla_schema_sqlite::{Read, StoreError};
+use flotilla_schema_sqlite::{Cursor, Loaded, Page, Read, ResourceId, StoreError, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Lifecycle, LifecycleState},
         vessel::VesselKind,
     },
-    Cause, CauseCategory, Resource,
+    Cause, CauseCategory, ReadMoved, Resource, Version,
 };
 
 use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
     environments::{launch_facts, spec_of},
-    launch_log::StagedFacts,
+    launch_log::{Fence, StagedFacts},
     reads::{latest, StoreReads},
+    record_read, Gather,
 };
 use crate::{
     reconcilers::environment::{EnvironmentProvisioning, EnvironmentRuntime},
@@ -118,6 +119,7 @@ impl<R> EnvironmentActuator<R> {
 
 const IMAGE_BUILD: KindCode = <Resource<Lifecycle<ImageBuildKind>> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
+const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
@@ -345,15 +347,82 @@ where
     /// The checkouts made in it and the terminal sessions running in it: each is released
     /// before the environment it lives in.
     fn release_blockers(&self, read: &mut Read<'_>, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, StoreError> {
-        let environment = Ref::new(name.to_owned(), self.home.clone());
-        let mut blockers = live::<CheckoutKind, _>(read, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
-        blockers.extend(live::<TerminalSessionKind, _>(read, &TerminalSessionRequest::by_environment(&environment), TERMINAL_SESSION)?);
-        Ok(blockers)
+        Ok(blockers(read, name, &self.home)?.into_iter().map(|(identity, _)| identity).collect())
     }
 }
 
-/// The live resources of kind `K` that `query` selects, as `code` identities.
-fn live<K, Q>(read: &mut Read<'_>, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<Identity>, StoreError>
+/// The live checkouts and terminal sessions in environment `name` at `home`, each at its version.
+fn blockers(reads: &mut impl Pages, name: &str, home: &str) -> Result<Vec<(Identity, u64)>, StoreError> {
+    let environment = Ref::new(name.to_owned(), home.to_owned());
+    let mut blockers = live::<CheckoutKind, _>(reads, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
+    blockers.extend(live::<TerminalSessionKind, _>(reads, &TerminalSessionRequest::by_environment(&environment), TERMINAL_SESSION)?);
+    Ok(blockers)
+}
+
+/// An environment's release decision, as its log takes it: refused while a checkout or session
+/// lives in it. Its step read its blockers as none, but one made since is a record its read did not
+/// name, so its log reads them again in the decision's own transaction.
+pub fn release_fence() -> Fence {
+    Arc::new(|write: &mut Write<'_>, name: &str| {
+        let home = flotilla_schema_sqlite::LogReads::home(write).to_owned();
+        Ok(blockers(write, name, &home)?.into_iter().next().map(|(blocker, version)| ReadMoved {
+            kind: if blocker.kind == CHECKOUT {
+                Resource::<Lifecycle<CheckoutKind>>::KIND
+            } else {
+                Resource::<Lifecycle<TerminalSessionKind>>::KIND
+            }
+            .to_owned(),
+            name: blocker.name,
+            read: None,
+            now: Some(Version(version)),
+        }))
+    })
+}
+
+/// Whether environment `environment` is releasing, as admitting a record made in it reads it from
+/// `store`: none when this store does not hold it.
+pub fn fenced(
+    store: &StoreHandle,
+    environment: &Ref<Resource<Lifecycle<EnvironmentKind>>>,
+    here: &str,
+) -> Result<Option<Gather<bool>>, String> {
+    let mut store = store.lock().map_err(|_| "decided store lock poisoned".to_owned())?;
+    let mut read = store.read().map_err(|error| error.to_string())?;
+    let identity = Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() };
+    let Some(id) = read.resolve(ENVIRONMENT, &identity.name, &identity.home).map_err(|error| error.to_string())? else { return Ok(None) };
+    let Some(loaded) = read.load::<Resource<Lifecycle<EnvironmentKind>>>(id).map_err(|error| error.to_string())? else { return Ok(None) };
+    let reads = vec![record_read(&mut read, &identity, here).map_err(|error| error.to_string())?];
+    Ok(Some(Gather { reads, value: loaded.value.state().releasing() }))
+}
+
+/// The reads [`live`] makes: a read's, or a write's inside its own transaction.
+trait Pages {
+    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError>;
+    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError>;
+}
+
+impl Pages for Read<'_> {
+    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError> {
+        self.page(query, after, 256)
+    }
+
+    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
+        self.load(id)
+    }
+}
+
+impl Pages for Write<'_> {
+    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError> {
+        self.page(query, after, 256)
+    }
+
+    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
+        self.load(id)
+    }
+}
+
+/// The live resources of kind `K` that `query` selects, as `code` identities, each at its version.
+fn live<K, Q>(reads: &mut impl Pages, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<(Identity, u64)>, StoreError>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
     Resource<Lifecycle<K>>: Kind,
@@ -361,11 +430,11 @@ where
     let mut live = Vec::new();
     let mut after = None;
     loop {
-        let page = read.page(query, after.as_ref(), 256)?;
+        let page = reads.page_of(query, after.as_ref())?;
         for id in page.ids {
-            let Some(loaded) = read.load::<Resource<Lifecycle<K>>>(id)? else { continue };
+            let Some(loaded) = reads.load_of::<Resource<Lifecycle<K>>>(id)? else { continue };
             if loaded.value.state().live() {
-                live.push(Identity { kind: code, name: loaded.name, home: loaded.home });
+                live.push((Identity { kind: code, name: loaded.name, home: loaded.home }, loaded.version));
             }
         }
         match page.next {

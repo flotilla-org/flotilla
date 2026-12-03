@@ -39,7 +39,7 @@ pub type Environment = Lifecycle<EnvironmentKind>;
     kind = "Environment",
     code = "ev",
     state = LifecycleState,
-    index(name = "live_by_provider", eq(provider), when(state in [Requested, Realised])),
+    index(name = "live_by_provider", eq(provider), when(state in [Requested, Realised, Releasing])),
     index(name = "by_image_build", eq(image_build), when(image_build is_some)),
     index(name = "by_holder", eq(holder), when(holder is_some))
 )]

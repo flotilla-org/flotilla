@@ -125,7 +125,8 @@ impl EngineFeeders {
                     held.spec().holder
                 )))
             }
-            Some(held) if held.state().live() => Ok(held.name().to_owned()),
+            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
+            Some(held) if held.state().releasing() => Err(super::releasing("feeder", process, held.name())),
             Some(held) => self.lifecycles.replace_launch(process, held.name(), request.clone(), Self::now()),
             None => self.lifecycles.request(process, request.clone(), Self::now()).map(|created| created.name().to_owned()),
         }

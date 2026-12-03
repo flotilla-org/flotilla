@@ -341,7 +341,8 @@ impl EngineTerminals {
                     held.spec().holder
                 )))
             }
-            Some(held) if held.state().live() => Ok(held.name().to_owned()),
+            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
+            Some(held) if held.state().releasing() => Err(super::releasing("terminal session", session, held.name())),
             Some(held) => self.lifecycles.replace_launch(session, held.name(), request.clone(), Self::now()),
             None => self.lifecycles.request(session, request.clone(), Self::now()).map(|created| created.name().to_owned()),
         }
@@ -484,9 +485,12 @@ impl TerminalRecords for EngineTerminals {
     fn renew(&self, session: &str) -> Result<TerminalRenewal, String> {
         let held = self.lifecycles.newest_launch(session).ok_or_else(|| format!("terminal session {session} is not held here"))?;
         let newest = held.name().to_owned();
-        if held.state().live() {
+        if held.state().accepting() {
             let record = self.get(&newest, None)?.ok_or_else(|| format!("terminal session {newest} is not held here"))?;
             return Ok(TerminalRenewal::Live(Box::new(record)));
+        }
+        if held.state().releasing() {
+            return Err(super::releasing("terminal session", session, &newest).to_string());
         }
         self.lifecycles
             .replace_launch(session, &newest, held.spec().clone(), Self::now())

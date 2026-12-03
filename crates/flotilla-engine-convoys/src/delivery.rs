@@ -112,11 +112,11 @@ impl Log<Convoy> for ConvoyLog {
         let pending = Arc::clone(&self.pending);
         self.log.edge_and(writer, previous, next, event, writes, move |write, _| {
             let Some((homes, evidence)) = check else { return Ok(()) };
-            match moved(write, &homes, &evidence)? {
+            match moved(write, &homes, &evidence).map_err(LogError::new)? {
                 None => Ok(()),
                 Some(why) => {
                     pending.lock().unwrap_or_else(PoisonError::into_inner).moved = Some(why.clone());
-                    Err(StoreError::Stream(why))
+                    Err(LogError::new(StoreError::Stream(why)))
                 }
             }
         })

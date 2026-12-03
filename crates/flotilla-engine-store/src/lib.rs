@@ -436,7 +436,7 @@ impl StoreLog {
         next: &Resource<M>,
         event: &EdgeEventOf<M>,
         writes: &[M::Write],
-        also: impl FnOnce(&mut Write<'_>, ChangeId) -> Result<(), StoreError>,
+        also: impl FnOnce(&mut Write<'_>, ChangeId) -> Result<(), LogError>,
     ) -> Result<Version, LogError>
     where
         M: Machine,
@@ -457,7 +457,7 @@ impl StoreLog {
         self.validate(&mut write, M::NAME, &format!("{:?}", event.edge), &event.arguments.reads)?;
         let change = write.open_change(&self.change(writer, event.at, &event.arguments.reads)).map_err(refused)?;
         let stamp = write.apply_edge(Stamp { id, version: next.version().0 }, edge, change).map_err(refused)?;
-        also(&mut write, change).map_err(refused)?;
+        also(&mut write, change)?;
         write.commit().map_err(refused)?;
         Ok(Version(stamp.version))
     }

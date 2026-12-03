@@ -83,6 +83,9 @@ pub fn judge<K: LifecycleKind>(state: &LifecycleState) -> Judgement {
         }
         LifecycleState::Requested { last_failure: None, .. } => Judgement::InProgress,
         LifecycleState::Realised { identity } => Judgement::Ready { identity: identity.clone() },
+        // Its readers see it as they did before its release was decided: as realised, or in progress.
+        LifecycleState::Releasing { identity: Some(identity) } => Judgement::Ready { identity: identity.clone() },
+        LifecycleState::Releasing { identity: None } => Judgement::InProgress,
         LifecycleState::Gone { ending } => match ending {
             Ending::Released => Judgement::Released,
             Ending::Lost => Judgement::Lost { reason: None },

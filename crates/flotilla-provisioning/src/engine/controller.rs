@@ -76,7 +76,7 @@ pub use runner::{homed_here, DoorChanges, DoorListener, Policy, Runner, Trigger}
 
 use super::{
     reads::{judge, Judgement},
-    EngineError, Lifecycles, Step,
+    record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 
 /// What a provider finds for a resource.
@@ -256,6 +256,25 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     }
 }
 
+/// What `name`'s release is decided on, read from the store: its holders, and the live records
+/// blocking it, each record read as the step records it.
+fn release_evidence<K: LifecycleKind, A: Actuator<K>>(
+    read: &mut Read<'_>,
+    actuator: &A,
+    name: &str,
+    request: &K::Request,
+    home: &str,
+) -> Result<ReleaseEvidence, StoreError> {
+    let holding = actuator.holder(read, name, request)?;
+    let holders = holding.records.iter().map(|record| record_read(read, record, home)).collect::<Result<_, _>>()?;
+    let blocking = actuator.release_blockers(read, name, request)?;
+    let blockers = blocking.iter().map(|record| record_read(read, record, home)).collect::<Result<_, _>>()?;
+    Ok(ReleaseEvidence {
+        holders: Gather { reads: holders, value: holding.ended },
+        blockers: Gather { reads: blockers, value: blocking.len() },
+    })
+}
+
 /// What to do with one resource now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
@@ -264,6 +283,11 @@ enum Action {
     Hold,
     Observe,
     Realise,
+    /// Decide its release, then tear it down.
+    BeginRelease {
+        identity: Option<String>,
+    },
+    /// Tear down what its release decided.
     Release {
         identity: Option<String>,
     },
@@ -307,15 +331,19 @@ impl Found {
     }
 }
 
-/// The decision for one resource, from its state and what was read for it. A release held back
-/// (`release_held`) is tried again only when a record it depends on changed, or a host probe or a
-/// person's ruling rechecks it.
+/// The decision for one resource, from its state and what was read for it. Its release is decided
+/// by the `BeginRelease` step, whose gate reads its holders and blockers again; a read here only
+/// says when to try it. A release held back (`release_held`) is tried again only when a record it
+/// depends on changed, or a host probe or a person's ruling rechecks it.
 fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, release_held: bool) -> Action {
     let usable = found.usable();
     let release_again = !release_held || matches!(trigger, Trigger::Dependency | Trigger::Recheck);
     match state {
-        LifecycleState::Requested { .. } if found.release() && release_again => Action::Release { identity: None },
-        LifecycleState::Realised { identity } if found.release() && release_again => Action::Release { identity: Some(identity.clone()) },
+        LifecycleState::Releasing { identity } if release_again => Action::Release { identity: identity.clone() },
+        LifecycleState::Releasing { .. } => Action::Nothing,
+        LifecycleState::Requested { .. } | LifecycleState::Realised { .. } if found.release() => {
+            Action::BeginRelease { identity: state.identity().map(str::to_owned) }
+        }
         // Its holder ended, but a record it serves is still live: it waits for that one.
         _ if found.holder_ended => Action::Nothing,
         LifecycleState::Requested { .. } if trigger == Trigger::Start => Action::Observe,
@@ -448,6 +476,8 @@ pub struct Controller<K: LifecycleKind, A: Actuator<K>> {
 struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     records: Arc<dyn ControlledRecords<K>>,
     actuator: Arc<A>,
+    /// The store a release decision reads its holders and blockers from.
+    service: Arc<Service>,
     /// Whether each resource's provider was last read usable.
     usable: BTreeMap<String, bool>,
     /// The resources whose last release was held back: tried again only on a dependency's change
@@ -547,13 +577,14 @@ where
         service: Arc<Service>,
         doors: &DoorChanges,
     ) -> Result<Self, StoreError> {
-        let mut runner = Runner::start(records.code(), records.home().to_owned(), actuator.followed(), clock, service)?;
+        let mut runner = Runner::start(records.code(), records.home().to_owned(), actuator.followed(), clock, Arc::clone(&service))?;
         runner.follow_doors(doors);
         Ok(Self {
             runner,
             policy: LifecyclePolicy {
                 records,
                 actuator,
+                service,
                 usable: BTreeMap::new(),
                 release_held: BTreeSet::new(),
                 holdings: BTreeMap::new(),
@@ -664,13 +695,11 @@ where
 
     async fn woken(&mut self, runner: &mut Runner<Done>, wake: LifecycleWake) -> ControlFlow<()> {
         match wake {
-            LifecycleWake::Backing(event) => {
-                let trigger = match self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
-                    Landed::Again => Trigger::Recheck,
-                    Landed::Judge | Landed::Waits => Trigger::Own,
-                };
-                self.evaluate(runner, BTreeMap::from([(event.name, trigger)])).await;
-            }
+            LifecycleWake::Backing(event) => match self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
+                // Looked at again once a try under way has ended, if one is.
+                Landed::Again => self.recheck(runner, event.name, false).await,
+                Landed::Judge | Landed::Waits => self.evaluate(runner, BTreeMap::from([(event.name, Trigger::Own)])).await,
+            },
             LifecycleWake::BackingClosed => return ControlFlow::Break(()),
             LifecycleWake::Recheck(Recheck { name, ruled_release }) => self.recheck(runner, name, ruled_release).await,
         }
@@ -841,21 +870,58 @@ where
                 let span = info_span!("engine_controller.realise", kind = K::NAME, name);
                 runner.spawn(name, async move { Done::Realised(actuator.realise(&owned, &request).await) }.instrument(span));
             }
-            Action::Release { identity } => {
-                let ruled = self.ruled.as_deref() == Some(name);
-                let span = info_span!("engine_controller.release", kind = K::NAME, name);
-                runner.spawn(
-                    name,
-                    async move {
-                        let released = if ruled {
-                            actuator.release_ruled(&owned, &request, identity.as_deref()).await
-                        } else {
-                            actuator.release(&owned, &request, identity.as_deref()).await
-                        };
-                        Done::Released(released)
-                    }
-                    .instrument(span),
-                );
+            Action::BeginRelease { identity } => {
+                if self.begin_release(runner, name, request.clone()).await {
+                    self.release(runner, name, request, identity);
+                }
+            }
+            Action::Release { identity } => self.release(runner, name, request, identity),
+        }
+    }
+
+    /// Tears `name` down, under the ruling this pass carries for it, if any.
+    fn release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, identity: Option<String>) {
+        let actuator = Arc::clone(&self.actuator);
+        let owned = name.to_owned();
+        let ruled = self.ruled.as_deref() == Some(name);
+        let span = info_span!("engine_controller.release", kind = K::NAME, name);
+        runner.spawn(
+            name,
+            async move {
+                let released = if ruled {
+                    actuator.release_ruled(&owned, &request, identity.as_deref()).await
+                } else {
+                    actuator.release(&owned, &request, identity.as_deref()).await
+                };
+                Done::Released(released)
+            }
+            .instrument(span),
+        );
+    }
+
+    /// Writes `name`'s release decision, its holders and blockers read for the step itself; true
+    /// once it is releasing. A refusal, as its gate finds a holder live or a blocker, or its log a
+    /// record read since moved, waits for the change that wakes it: it is no failure.
+    async fn begin_release(&self, runner: &Runner<Done>, name: &str, request: K::Request) -> bool {
+        let (records, actuator, service) = (Arc::clone(&self.records), Arc::clone(&self.actuator), Arc::clone(&self.service));
+        let (owned, home, at) = (name.to_owned(), self.records.home().to_owned(), runner.now());
+        let written = tokio::task::spawn_blocking(carry(move || {
+            let evidence = service
+                .with_store(|store| release_evidence(&mut store.read()?, actuator.as_ref(), &owned, &request, &home))
+                .map_err(|error| EngineError::Failed(format!("release evidence: {error}")))?;
+            records.step(&owned, &Step::BeginRelease(evidence), at)
+        }))
+        .await
+        .unwrap_or_else(|error| Err(EngineError::Failed(format!("lifecycle write did not finish: {error}"))));
+        match written {
+            Ok(()) => true,
+            Err(error @ (EngineError::Refused(_) | EngineError::Moved(_))) => {
+                debug!(kind = K::NAME, name, %error, "release not decided yet");
+                false
+            }
+            Err(error) => {
+                warn!(kind = K::NAME, name, %error, "release decision not written");
+                false
             }
         }
     }
@@ -939,6 +1005,9 @@ where
                 warn!(kind = K::NAME, name, ?cause, "observation failed; realised instead, on its backoff");
                 self.schedule(runner, name, Some(runner.now()));
             }
+            // Its release is decided: a backing gone or broken is what releasing it does, not a loss,
+            // and a held release is tried again.
+            (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Releasing { .. }) => again = true,
             (Done::Observed(Ok(Backing::Absent { reason }), _), LifecycleState::Realised { .. }) => {
                 again = self.vanish(runner, name, resource.spec(), VanishCause::Lost { reason }).await;
             }

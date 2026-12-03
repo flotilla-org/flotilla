@@ -15,9 +15,10 @@ use std::{
 
 use flotilla_engine_store::StoreLog;
 use flotilla_schema::{ChangeItem, Kind, Timestamp};
+use flotilla_schema_sqlite::{StoreError, Write};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleLabel},
-    EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Version,
+    EdgeEventOf, InputRead, Log, LogError, ReadMoved, Resource, StoredState, Version,
 };
 
 #[cfg(doc)]
@@ -58,24 +59,41 @@ impl<F> StagedFacts<F> {
     }
 }
 
+/// What a launch's release decision must find in its own transaction, as its log reads it there:
+/// the record whose presence refuses it, if any.
+pub type Fence = Arc<dyn Fn(&mut Write<'_>, &str) -> Result<Option<ReadMoved>, StoreError> + Send + Sync>;
+
 /// Kind `K`'s log over the store: [`StoreLog`]'s writes, with each Realise also inserting the
 /// launch's staged facts `F`.
 pub struct LaunchLog<K = EnvironmentKind, F = EnvironmentLaunchFacts> {
     inner: StoreLog,
     staged: StagedFacts<F>,
     inputs: StagedFacts<Vec<ChangeItem>>,
+    fence: Option<Fence>,
     kind: PhantomData<fn() -> K>,
 }
 
 impl<K, F> Clone for LaunchLog<K, F> {
     fn clone(&self) -> Self {
-        Self { inner: self.inner.clone(), staged: self.staged.clone(), inputs: self.inputs.clone(), kind: PhantomData }
+        Self {
+            inner: self.inner.clone(),
+            staged: self.staged.clone(),
+            inputs: self.inputs.clone(),
+            fence: self.fence.clone(),
+            kind: PhantomData,
+        }
     }
 }
 
 impl<K, F> LaunchLog<K, F> {
     pub fn new(inner: StoreLog, staged: StagedFacts<F>) -> Self {
-        Self { inner, staged, inputs: StagedFacts::default(), kind: PhantomData }
+        Self { inner, staged, inputs: StagedFacts::default(), fence: None, kind: PhantomData }
+    }
+
+    /// This log, taking each launch's release decision only while `fence` finds nothing.
+    pub fn with_fence(mut self, fence: Fence) -> Self {
+        self.fence = Some(fence);
+        self
     }
 
     /// This log, creating each launch under a change whose items are those staged in `inputs`
@@ -131,6 +149,24 @@ where
         writes: &[<Lifecycle<K> as flotilla_state_machines::Machine>::Write],
     ) -> Result<Version, LogError> {
         let name = next.name();
+        if let Some(fence) = self.fence.as_ref().filter(|_| event.to == LifecycleLabel::Releasing) {
+            return self.inner.edge_and(writer, previous, next, event, writes, |write, _| match fence(write, name) {
+                Ok(None) => Ok(()),
+                Ok(Some(moved)) => {
+                    // Counted as the log counts a refused read: the same event, on the current span.
+                    tracing::info!(
+                        target: "flotilla_engine_store",
+                        kind = K::NAME,
+                        edge = ?event.edge,
+                        record.kind = %moved.kind,
+                        record.name = %moved.name,
+                        "write refused: a record its step read moved"
+                    );
+                    Err(LogError::new(moved))
+                }
+                Err(error) => Err(LogError::new(error)),
+            });
+        }
         if event.to != LifecycleLabel::Realised {
             // A launch that ends unrealised drops what was staged for it.
             if matches!(event.to, LifecycleLabel::Gone | LifecycleLabel::GaveUp) {
@@ -139,8 +175,9 @@ where
             return self.inner.edge_with_writes(writer, previous, next, event, writes);
         }
         let facts = self.staged.take(name).ok_or_else(|| LogError::new(format!("launch {name} is realised without its facts")))?;
-        let written =
-            self.inner.edge_and(writer, previous, next, event, writes, |write, change| write.insert(name, &facts, change).map(|_| ()));
+        let written = self.inner.edge_and(writer, previous, next, event, writes, |write, change| {
+            write.insert(name, &facts, change).map(|_| ()).map_err(LogError::new)
+        });
         if written.is_err() {
             // Not written: the facts wait for the next try.
             self.staged.stage(name, facts);

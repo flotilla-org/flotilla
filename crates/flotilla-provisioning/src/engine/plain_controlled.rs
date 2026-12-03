@@ -93,8 +93,9 @@ impl<S: Kind + Clone + Send + Sync + 'static> ControlledRecords<PlainLifecycle<S
         match step {
             // Its release is complete, or what it stood for is gone: it goes.
             Step::Released | Step::Vanished { .. } => self.delete(name, at),
-            // A record held is realised already.
-            Step::Realised { .. } => Ok(()),
+            // A record held is realised already, and has no state to decide its release in: it
+            // goes once released.
+            Step::Realised { .. } | Step::BeginRelease(_) => Ok(()),
             Step::Attempted(_) | Step::FailedEarly { .. } => {
                 Err(EngineError::Failed(format!("{} {name} is never requested, so it records no attempt", S::KIND)))
             }

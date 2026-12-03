@@ -637,6 +637,18 @@ impl Read<'_> {
         Ok(ids)
     }
 
+    /// The version of resource `id` of `kind`; none once it is deleted.
+    pub fn version(&mut self, kind: KindCode, id: ResourceId) -> Result<Option<u64>, StoreError> {
+        let ctx = self.ctx();
+        let sql = &ctx.sql(kind)?.root_version;
+        Ok(ctx.conn.prepare_cached(sql)?.query_row([id.0], |row| row.get(0)).optional()?)
+    }
+
+    /// The name of the registered kind `code`.
+    pub fn kind_name(&self, code: KindCode) -> Option<&str> {
+        self.runtime.kinds.iter().find(|set| set.code == code).map(|set| set.kind.as_str())
+    }
+
     pub fn load<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
         let loaded = self.ctx().load(id)?;
         if loaded.is_some() {

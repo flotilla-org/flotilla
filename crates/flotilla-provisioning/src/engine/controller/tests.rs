@@ -723,7 +723,7 @@ async fn a_held_release_is_tried_again_at_an_event_not_on_time() {
     world.until("a's release tried and held", |world| world.actuator.script().release_tries == ["a"] && world.actuator.settled()).await;
     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     assert_eq!(world.actuator.script().release_tries, ["a"], "not tried again on time");
-    assert!(world.state("a").realised(), "a held release keeps the resource");
+    assert!(world.state("a").releasing(), "a held release stays releasing");
     world.record_step("input-a", Step::Realised { identity: "changed".into() });
     world.until("a released at its second try", |world| world.state("a").gone()).await;
     assert_eq!(world.actuator.script().release_tries, ["a", "a"]);
@@ -842,7 +842,7 @@ async fn an_absence_pushed_after_a_held_release_ends_the_resource_released() {
 
     world.record_step("holder-a", Step::Released);
     world.until("a's release tried and held", |world| world.actuator.script().release_tries == ["a"] && world.actuator.settled()).await;
-    assert!(world.state("a").realised(), "a held release leaves a realised");
+    assert!(world.state("a").releasing(), "a held release leaves a releasing");
     let backing = world.backing.as_ref().expect("started");
     backing
         .send(BackingEvent { name: "a".into(), observed: Backing::Absent { reason: Some("container gone".into()) } })

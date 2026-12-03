@@ -71,7 +71,7 @@ CREATE TABLE "process" (
   "shape" TEXT NOT NULL,
   "effort" TEXT,
   "brief" BLOB NOT NULL REFERENCES "objects" ("hash"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -120,6 +120,17 @@ CREATE TABLE "process" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -152,6 +163,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('pc', 'kind', 'fd', 'Feeder'),
   ('pc', 'state', 'go', 'Gone'),
   ('pc', 'state', 'gu', 'GaveUp'),
+  ('pc', 'state', 'rg', 'Releasing'),
   ('pc', 'state', 'rl', 'Realised'),
   ('pc', 'state', 'rq', 'Requested'),
   ('pc', 'last_failure_cause_category', 'ex', 'External'),
@@ -168,6 +180,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('pc', 'cause_category', 'rf', 'Refused'),
   ('pc', 'cause_category', 'tr', 'Transient'),
   ('pc', 'log:edge', 'at', 'Attempted'),
+  ('pc', 'log:edge', 'br', 'BeginRelease'),
   ('pc', 'log:edge', 'fe', 'FailedEarly'),
   ('pc', 'log:edge', 'gu', 'GiveUp'),
   ('pc', 'log:edge', 'rl', 'Realise'),
@@ -175,6 +188,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('pc', 'log:edge', 'va', 'Vanish'),
   ('pc', 'log:label', 'go', 'Gone'),
   ('pc', 'log:label', 'gu', 'GaveUp'),
+  ('pc', 'log:label', 'rg', 'Releasing'),
   ('pc', 'log:label', 'rl', 'Realised'),
   ('pc', 'log:label', 'rq', 'Requested');
 CREATE VIEW "process_view" AS SELECT
@@ -251,7 +265,7 @@ CREATE TABLE "terminal_session" (
   "source_model" TEXT,
   "source_brief" BLOB REFERENCES "objects" ("hash"),
   "agent_session" INTEGER REFERENCES "resource_identity" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -312,6 +326,17 @@ CREATE TABLE "terminal_session" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -352,6 +377,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ts', 'source', 'tl', 'Tool'),
   ('ts', 'state', 'go', 'Gone'),
   ('ts', 'state', 'gu', 'GaveUp'),
+  ('ts', 'state', 'rg', 'Releasing'),
   ('ts', 'state', 'rl', 'Realised'),
   ('ts', 'state', 'rq', 'Requested'),
   ('ts', 'last_failure_cause_category', 'ex', 'External'),
@@ -368,6 +394,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ts', 'cause_category', 'rf', 'Refused'),
   ('ts', 'cause_category', 'tr', 'Transient'),
   ('ts', 'log:edge', 'at', 'Attempted'),
+  ('ts', 'log:edge', 'br', 'BeginRelease'),
   ('ts', 'log:edge', 'fe', 'FailedEarly'),
   ('ts', 'log:edge', 'gu', 'GiveUp'),
   ('ts', 'log:edge', 'rl', 'Realise'),
@@ -375,6 +402,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ts', 'log:edge', 'va', 'Vanish'),
   ('ts', 'log:label', 'go', 'Gone'),
   ('ts', 'log:label', 'gu', 'GaveUp'),
+  ('ts', 'log:label', 'rg', 'Releasing'),
   ('ts', 'log:label', 'rl', 'Realised'),
   ('ts', 'log:label', 'rq', 'Requested');
 CREATE VIEW "terminal_session_view" AS SELECT
@@ -421,7 +449,7 @@ CREATE TABLE "vessel" (
   "class" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "priority" INTEGER NOT NULL,
   "host" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rl', 'rq')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('go', 'gu', 'rg', 'rl', 'rq')),
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
   "last_failure_at" INTEGER,
@@ -470,6 +498,17 @@ CREATE TABLE "vessel" (
       AND "cause_category" IS NULL
       AND "cause_detail" IS NULL
       END),
+  CHECK (CASE WHEN "state" = 'rg'
+      THEN "failures" IS NULL
+      AND "last_failure_at" IS NULL
+      AND "last_failure_cause_category" IS NULL
+      AND "last_failure_cause_detail" IS NULL
+      AND "last_failure_retryable" IS NULL
+      AND "ending" IS NULL
+      AND "ending_reason" IS NULL
+      AND "cause_category" IS NULL
+      AND "cause_detail" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'go'
       THEN "ending" IS NOT NULL
       AND "failures" IS NULL
@@ -502,10 +541,11 @@ CREATE TABLE "vessel_shape" (
   FOREIGN KEY ("vessel") REFERENCES "vessel" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "vessel_by_launch" ON "vessel" ("convoy", "launch_of", "launch");
-CREATE INDEX "vessel_live_by_host" ON "vessel" ("host") WHERE "state" IN ('rq', 'rl');
+CREATE INDEX "vessel_live_by_host" ON "vessel" ("host") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ve', 'state', 'go', 'Gone'),
   ('ve', 'state', 'gu', 'GaveUp'),
+  ('ve', 'state', 'rg', 'Releasing'),
   ('ve', 'state', 'rl', 'Realised'),
   ('ve', 'state', 'rq', 'Requested'),
   ('ve', 'last_failure_cause_category', 'ex', 'External'),
@@ -522,6 +562,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ve', 'cause_category', 'rf', 'Refused'),
   ('ve', 'cause_category', 'tr', 'Transient'),
   ('ve', 'log:edge', 'at', 'Attempted'),
+  ('ve', 'log:edge', 'br', 'BeginRelease'),
   ('ve', 'log:edge', 'fe', 'FailedEarly'),
   ('ve', 'log:edge', 'gu', 'GiveUp'),
   ('ve', 'log:edge', 'rl', 'Realise'),
@@ -529,6 +570,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ve', 'log:edge', 'va', 'Vanish'),
   ('ve', 'log:label', 'go', 'Gone'),
   ('ve', 'log:label', 'gu', 'GaveUp'),
+  ('ve', 'log:label', 'rg', 'Releasing'),
   ('ve', 'log:label', 'rl', 'Realised'),
   ('ve', 'log:label', 'rq', 'Requested');
 CREATE VIEW "vessel_view" AS SELECT
