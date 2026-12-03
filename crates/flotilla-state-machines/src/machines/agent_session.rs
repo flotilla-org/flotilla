@@ -4,8 +4,7 @@
 //! until its end is observed: then it is Ended, carrying the reason, so a
 //! listing shows whether it completed or was lost. An ended session that
 //! nothing holds any more retires, keeping what it ended with: its home stops
-//! keeping it in memory, and listings leave it out, while it still reads by
-//! name. The session's name is its identity. A receipt is the session's
+//! keeping it in memory, while it still reads by name. The session's name is its identity. A receipt is the session's
 //! [`Receive`] edge (R4, G11): Live to the same Live, refused once the session
 //! has ended. Its master is the message it is for, so the message's gates read
 //! the receipts about it. "Running" is a judgement, not a state.

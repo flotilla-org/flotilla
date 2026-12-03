@@ -938,6 +938,21 @@ async fn retired(fleet: &TestDaemon, name: &str) {
         .await;
 }
 
+// An ended crew session that nothing holds retires once its convoy has landed. It is still read by
+// its name, also once the daemon restarts.
+#[tokio::test(start_paused = true)]
+async fn an_ended_session_that_nothing_holds_retires_and_reads_by_name() {
+    let fleet = TestDaemon::builder().start().await;
+    let (landed, _) = deliver(&fleet, CrewMix::Coder).await;
+    let name = landed.metadata.name;
+    let session = field(&session_reached(&fleet, &name, "coder", "Retired").await, "resource.name").expect("its name");
+    let fleet = fleet.restart().await;
+    let read = fleet.rows("agent_session", "").await.into_iter().find(|row| field(row, "resource.name").as_deref() == Some(&session));
+    let read = read.expect("a retired session reads by name");
+    assert_eq!(field(&read, "state").as_deref(), Some("Retired"));
+    assert_eq!(field(&read, "reason").as_deref(), Some("Completed"), "it keeps how it ended");
+}
+
 // A crew session whose change request is open stays Ended once its convoy is abandoned and its
 // terminal gone, and retires when the change request closes.
 #[tokio::test(start_paused = true)]
