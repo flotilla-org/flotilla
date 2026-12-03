@@ -124,9 +124,6 @@ impl TableSql {
         let mut values: Vec<Value> =
             self.data()[range.clone()].iter().map(|column| column.previous_generation_default().map_or(Value::Null, Value::Int)).collect();
         for (name, value) in named {
-            if self.retired.contains(name) {
-                continue;
-            }
             let current = self.current(name);
             let at = self.data()[range.clone()]
                 .iter()
@@ -262,6 +259,10 @@ impl KindSql {
                 Change::Set { row, field, values } => {
                     let (table, key) = self.row(row)?;
                     let sql = &self.tables[table];
+                    // A field the previous generation stored and this one retired is dropped.
+                    if sql.retired.contains(field) {
+                        continue;
+                    }
                     let field = sql.field(field)?;
                     let columns = sql.fields[field].columns.clone();
                     let values = sql.values(columns.clone(), values)?;

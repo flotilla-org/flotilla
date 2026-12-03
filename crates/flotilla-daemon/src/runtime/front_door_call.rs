@@ -76,15 +76,11 @@ impl TenderDoors {
             .bindings()
             .await
             .map_err(|error| format!("this host's Tender instance did not list its Bindings: {error}"))?;
-        // The Binding whose publication names `home`; of several, one that is available.
-        let mut named_for_home =
-            bindings.into_iter().filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home));
-        let first = named_for_home.next();
-        let binding = match first {
-            Some(first) if matches!(first.state, BindingState::Available { .. }) => Some(first),
-            Some(first) => named_for_home.find(|binding| matches!(binding.state, BindingState::Available { .. })).or(Some(first)),
-            None => None,
-        };
+        // The Binding whose publication names `home`; of several, an available one first.
+        let binding = bindings
+            .into_iter()
+            .filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home))
+            .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
             Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(

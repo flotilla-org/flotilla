@@ -323,6 +323,33 @@ fn a_tampered_object_is_refused() {
     assert_eq!(write.resolve(Dossier::CODE, "c", LOCAL).expect("resolve"), None);
 }
 
+// Behaviour (ADR 0047 N→N+1): an entry the previous generation wrote, setting a field this one
+// retired, applies and drops that field; a field never declared is still refused.
+#[test]
+fn an_entry_setting_a_retired_field_applies_and_drops_it() {
+    let mut source = store();
+    let mut write = source.write().expect("write");
+    write.insert("m", &messages::sample(), &origin()).expect("insert");
+    write.commit().expect("commit");
+    let change = first_change(&mut source, LOCAL);
+    let mut effect = change.effect.clone();
+    effect.changes.push(Change::Set {
+        row: vec![],
+        field: "legacy".into(),
+        values: Named::from([("legacy".to_owned(), Value::Text("x".into()))]),
+    });
+    let old = Event { effect, ..change.clone() };
+
+    let mut kinds = registry();
+    let table = kinds.get(Resource::<Message>::CODE).expect("kind").tables[0].name.clone();
+    kinds.retire_columns(Resource::<Message>::CODE, &table, &["legacy"]);
+    let mut target = Store::open(Connection::open_in_memory().expect("in-memory database"), REPLICA, kinds).expect("open replica");
+    let mut write = target.write().expect("write");
+    carry_changes(&mut source, &mut write, std::slice::from_ref(&change));
+    assert!(matches!(write.apply(&old), Ok(Applied::Applied(_))), "{:?}", write.apply(&old));
+    assert!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").is_some());
+}
+
 // Behaviour (#3392 G8): `apply` refuses an effect that does not fit the kind: a collection the
 // kind does not declare, a field its row does not declare, a column its field does not declare,
 // a key missing its own columns, and a delete carrying changes. Each writes nothing.
