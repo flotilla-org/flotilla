@@ -268,6 +268,13 @@ async fn an_unknown_outcome_does_not_withdraw_a_message_sharing_its_condition_te
     let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
     assert_eq!((report.outcomes, report.withdrawn), (0, 0));
     assert_eq!(*engine_message(primitives, &crew, &waiting).await.state(), MessageState::Pending, "unobserved is not failed");
+    // The drop gate reads the same entry: with none, a withdrawal nobody authorised is refused.
+    let by: flotilla_address::Address = "fleet:lab/role:turn-rules".parse().expect("address");
+    let stranger: flotilla_address::Address = "fleet:lab/role:nudge".parse().expect("address");
+    let name = engine_message(primitives, &crew, &waiting).await.name().to_owned();
+    let reason = flotilla_state_machines::machines::message::DropReason::Withdrawn { by, authority: stranger };
+    assert!(primitives.inbox().drop(&name, reason).await.is_err(), "no evidence the condition failed");
+    assert_eq!(*engine_message(primitives, &crew, &waiting).await.state(), MessageState::Pending);
 }
 
 // Behaviour: a message dropped undelivered, its inbox unbound past the threshold, tells the
