@@ -259,6 +259,10 @@ impl KindSql {
                 Change::Set { row, field, values } => {
                     let (table, key) = self.row(row)?;
                     let sql = &self.tables[table];
+                    // A field the previous generation stored and this one retired is dropped.
+                    if sql.retired.contains(field) {
+                        continue;
+                    }
                     let field = sql.field(field)?;
                     let columns = sql.fields[field].columns.clone();
                     let values = sql.values(columns.clone(), values)?;

@@ -54,6 +54,15 @@ impl KindRegistry {
         Ok(())
     }
 
+    /// Declares `columns` of `table`, a table of kind `code`, retired (ADR 0047 N→N+1): a store
+    /// the previous generation wrote still holds them, and opening rebuilds the table without them.
+    /// Call it with a note of the roll after which it can go.
+    pub fn retire_columns(&mut self, code: KindCode, table: &str, columns: &[&str]) {
+        let table = self.kinds.get_mut(&code).and_then(|set| set.tables.iter_mut().find(|candidate| candidate.name == table));
+        let table = table.unwrap_or_else(|| panic!("retired columns name a table of kind {code:?}"));
+        table.retired.extend(columns.iter().map(|column| (*column).to_owned()));
+    }
+
     pub fn get(&self, code: KindCode) -> Option<&TableSet> {
         self.kinds.get(&code)
     }

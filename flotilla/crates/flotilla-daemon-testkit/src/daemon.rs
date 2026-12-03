@@ -364,6 +364,18 @@ impl TestDaemon {
         b.bound_to_front_door_of(&a_instance).await;
     }
 
+    /// The home this daemon is: its node id, as another home names it.
+    pub fn home(&self) -> String {
+        self.daemon.node_id().to_string()
+    }
+
+    /// Run `action` at `home` through its front door, as the daemon does for work about a record
+    /// that home owns.
+    pub async fn call_home(&self, home: &str, action: CommandAction) -> flotilla_core::owner_calls::Called {
+        let calls = self.daemon.owner_calls().expect("the way to other homes is installed");
+        calls.call(home, action, flotilla_core::owner_calls::ANSWER_DEADLINE).await
+    }
+
     /// Restart the daemon over the same store, as a process restart does.
     /// Vendor backings and crew processes survive; the new daemon adopts them.
     pub async fn restart(self) -> Self {

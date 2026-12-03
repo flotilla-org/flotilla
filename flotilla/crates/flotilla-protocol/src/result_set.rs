@@ -888,10 +888,22 @@ pub const FEARNOUGHT_PUBLICATION_NAME: &str = "agent-view/fearnought";
 /// The protocol label of flotillad's HTTP front door publication.
 pub const FRONT_DOOR_PUBLICATION_LABEL: &str = "http";
 
-/// The name of flotillad's HTTP front door publication, under its Tender instance's own scope
-/// (`tender/<fingerprint>`): a viewer computes the Binding's Local Endpoint from the host's scope
-/// and this name.
+/// The start of the name of flotillad's HTTP front door publication, under its Tender instance's
+/// own scope (`tender/<fingerprint>`). The name ends with the home the door serves, as
+/// [`front_door_publication_name`] makes it.
 pub const FRONT_DOOR_PUBLICATION_NAME: &str = "flotilla/http";
+
+/// The name of the front door publication of `home`, the node id of the daemon it serves. The
+/// name is an identifier Tender carries to every Binding of it, so another host finds the door of
+/// a home from its Bindings alone.
+pub fn front_door_publication_name(home: &str) -> String {
+    format!("{FRONT_DOOR_PUBLICATION_NAME}/{home}")
+}
+
+/// The home a front door publication named `name` serves, if it is one.
+pub fn front_door_home(name: &str) -> Option<&str> {
+    name.strip_prefix(FRONT_DOOR_PUBLICATION_NAME)?.strip_prefix('/').filter(|home| !home.is_empty())
+}
 
 /// The Tender identity a vessel's Cleat daemon is published under (#4401), and its label.
 #[derive(Debug, Clone, PartialEq, Eq)]

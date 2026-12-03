@@ -427,6 +427,7 @@ pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Res
                 Some(_) => vec![set.parent_key_column().to_owned()],
             };
             expected.extend(table.key.iter().chain(&table.columns).map(|column| column.name.clone()));
+            // A retired column was rebuilt away by `check_kind_codes`; one still here is drift.
             let found = statement.query_map([&table.name], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
             if found.iter().collect::<BTreeSet<_>>() != expected.iter().collect::<BTreeSet<_>>() {
                 return Err(StoreError::KindTableDrift { table: table.name.clone(), expected, found });
@@ -505,12 +506,15 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
             // never altered in place: `ADD COLUMN` would leave text this build does not render.
             let absent: Vec<&ColumnDef> = table.columns.iter().filter(|column| !present.contains(&column.name)).collect();
             let lacks_columns = !absent.is_empty() && absent.iter().all(|column| opening_adds(column));
+            // A retired column is dropped by the same rebuild (ADR 0047 N→N+1): the stored text
+            // names it, so no other comparison holds.
+            let holds_retired = present.iter().any(|column| table.retired.contains(column));
             // A table an earlier build's `ADD COLUMN` changed is rebuilt once to this build's text.
             let altered = absent.is_empty()
                 && !nullability_widens
                 && crate::ddl::create_table(set, &stored_table, "") != sql
                 && added_in_place(set, &stored_table, &present, &sql);
-            if lacks_columns || altered {
+            if lacks_columns || altered || holds_retired {
                 widen_table(conn, set, table, &present)?;
                 tables = stored_schema(conn, "table")?;
                 continue;
@@ -571,7 +575,7 @@ fn widen_table(conn: &Connection, set: &TableSet, table: &Table, present: &[Stri
         "{};\nINSERT INTO {temporary_name} ({copied}) SELECT {copied} FROM {name};\nDROP TABLE {name};\nALTER TABLE {temporary_name} RENAME TO {name};\n",
         crate::ddl::create_table(set, &temporary, ""),
         temporary_name = quote_ident(&temporary.name),
-        copied = present.iter().map(|column| quote_ident(column)).collect::<Vec<_>>().join(", "),
+        copied = present.iter().filter(|column| !table.retired.contains(column)).map(|column| quote_ident(column)).collect::<Vec<_>>().join(", "),
     ));
     for (_, _, sql) in &dependents {
         batch.push_str(&format!("{sql};\n"));

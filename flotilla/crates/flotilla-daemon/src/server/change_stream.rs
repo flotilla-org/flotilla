@@ -787,6 +787,7 @@ mod tests {
                         subject: None,
                         described: vec![],
                         aliases: vec![],
+                        retired: vec![],
                     }],
                 })
                 .expect("test descriptor");
