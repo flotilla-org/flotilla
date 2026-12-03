@@ -159,7 +159,8 @@ impl Table {
             .filter_map(|mark| match *mark {
                 Described::Facet { recipe, label, endpoint, state, reachable, reason, presentation } => {
                     let endpoint: BTreeMap<_, _> = endpoint.iter().copied().collect();
-                    let mut facet = json!({"recipe":recipe,"label":label,"endpoint":endpoint,"state":state,"reachable":reachable,"reason":reason});
+                    let mut facet =
+                        json!({"recipe":recipe,"label":label,"endpoint":endpoint,"state":state,"reachable":reachable,"reason":reason});
                     if let Some(presentation) = presentation {
                         facet["presentation"] = json!(presentation);
                     }

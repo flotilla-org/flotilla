@@ -1448,9 +1448,14 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(agents.row_related(session, &Relation::FacetOf), None);
     let address = agents.row_subject(session).expect("a session's address").to_owned();
     assert_eq!(address, format!("host:home/convoy:{}/role:coder/session:{}", launched.replace('#', "%23"), running.replace('#', "%23")));
-    // A client opens a session by its terminal launch's `Terminal` facet; `flotilla attach` would
-    // take the controller seat as a second view of the same agent (#4552).
-    assert!(agents.schema().unwrap().facets.iter().all(|facet| facet.recipe != "command"), "{:?}", agents.schema());
+    // A session's terminal is one presentation with two routes: `flotilla attach` here, and
+    // `terminal_session`'s `cleat-session` facet (#4582).
+    let schema = agents.schema().expect("a schema");
+    let attach = schema.facets.iter().find(|facet| facet.recipe == "command").expect("attach");
+    assert_eq!(attach.presentation.as_deref(), Some("terminal"));
+    let launches = described(&router, "terminal_session").await;
+    let cleat = launches.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "cleat-session").expect("cleat facet");
+    assert_eq!(cleat.presentation, attach.presentation);
 }
 
 /// The rows a watch with no namespace sends before it is synced, as JSON text.
@@ -1576,6 +1581,10 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
     let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
     assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
+    // It opens all the project's terminals, so it is not the `terminal` presentation.
+    assert_eq!(attach.facet.presentation.as_deref(), Some("agents"));
+    let convoy_attach = convoy_rows.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "command").expect("attach");
+    assert_eq!(convoy_attach.presentation.as_deref(), Some("agents"));
 
     convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
     let convoy_rows = described(&router, "convoys").await;
