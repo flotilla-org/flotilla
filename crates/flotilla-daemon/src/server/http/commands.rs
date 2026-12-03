@@ -734,7 +734,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::blob_store::{BlobStore, TieredBlobStore};
+    use crate::blobs::{BlobStore, TieredBlobStore};
     use crate::server::http::{HttpRouter, ListenerOrigin, LoginStore};
     use crate::server::tests::{caller_mountinfo, engine_environments, placed_crew_daemon, supervisor_daemon};
     use crate::server::{caller, http::auth::PeerEvidence};

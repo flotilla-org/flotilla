@@ -1,7 +1,7 @@
 //! Artifact retention runs on artifact changes and its next deadline (#3108).
 
 use super::*;
-use crate::blob_store::{BlobDigest, BlobStore, TieredBlobStore};
+use crate::blobs::{BlobDigest, BlobStore, TieredBlobStore};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{Artifact, ArtifactSpec};

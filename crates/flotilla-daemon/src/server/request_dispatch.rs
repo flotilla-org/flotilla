@@ -260,7 +260,7 @@ impl<'a> RequestDispatcher<'a> {
             let artifact = service.artifact_for_reference(&reference).await?;
             let view_url =
                 artifact.as_ref().and_then(|artifact| flotilla_config::artifact_view_url(&artifact.spec, &stores)).or_else(|| {
-                    crate::blob_store::BlobDigest::parse(&reference)
+                    crate::blobs::BlobDigest::parse(&reference)
                         .ok()
                         .and_then(|digest| flotilla_config::artifact_view_url_for_digest(digest.as_str(), &stores))
                 });

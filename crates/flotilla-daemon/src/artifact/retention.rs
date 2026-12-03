@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use flotilla_resources::{Artifact, ReadResourceObject, ReadWatchEvent, ResourceProvenance};
 
-use crate::blob_store::BlobDigest;
+use crate::blobs::BlobDigest;
 
 /// An artifact by name and the home it is held at: none for this home's.
 type Key = (String, Option<String>);

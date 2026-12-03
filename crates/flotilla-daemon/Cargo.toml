@@ -44,6 +44,7 @@ flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
 flotilla-provisioning = { path = "../flotilla-provisioning" }
 flotilla-review-bundle-object-store = { path = "../flotilla-review-bundle-object-store" }
 rigging-tls = { workspace = true }
+object_store = { version = "0.12", features = ["aws"] }
 rigging-http-serve = { workspace = true }
 rigging-http-wire = { workspace = true }
 tender-types = { workspace = true }
@@ -104,6 +105,8 @@ flotilla-drydock = { path = "../flotilla-drydock" }
 libc = { workspace = true }
 
 [dev-dependencies]
+# The S3 stand-in reads request bodies object_store hands it.
+http-body-util = "0.1"
 binnacle-described = { workspace = true }
 flotilla-log-testkit = { path = "../flotilla-log-testkit" }
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }

@@ -1073,17 +1073,17 @@ async fn a_floor_crossing_publishes_once() {
 struct UnreachableFleet;
 
 #[async_trait]
-impl crate::blob_store::BlobStore for UnreachableFleet {
-    async fn put(&self, _: &[u8]) -> Result<crate::blob_store::BlobDigest, String> {
+impl crate::blobs::BlobStore for UnreachableFleet {
+    async fn put(&self, _: &[u8]) -> Result<crate::blobs::BlobDigest, String> {
         Err("fleet unreachable".into())
     }
-    async fn get(&self, _: &crate::blob_store::BlobDigest) -> Result<Option<Vec<u8>>, String> {
+    async fn get(&self, _: &crate::blobs::BlobDigest) -> Result<Option<Vec<u8>>, String> {
         Err("fleet unreachable".into())
     }
-    async fn has(&self, _: &crate::blob_store::BlobDigest) -> Result<bool, String> {
+    async fn has(&self, _: &crate::blobs::BlobDigest) -> Result<bool, String> {
         Err("fleet unreachable".into())
     }
-    async fn delete(&self, _: &crate::blob_store::BlobDigest) -> Result<(), String> {
+    async fn delete(&self, _: &crate::blobs::BlobDigest) -> Result<(), String> {
         Err("fleet unreachable".into())
     }
 }
@@ -1092,14 +1092,14 @@ impl crate::blob_store::BlobStore for UnreachableFleet {
 // sync as read in memory now, none of which the stored Host carries.
 #[tokio::test(start_paused = true)]
 async fn the_local_fleet_row_reads_its_figures_in_memory() {
-    use crate::blob_store::BlobStore as _;
+    use crate::blobs::BlobStore as _;
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-row-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     engine(&daemon);
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let blobs =
-        Arc::new(crate::blob_store::TieredBlobStore::new(&temp.path().join("blobs"), vec![("fleet".into(), Arc::new(UnreachableFleet))]));
+        Arc::new(crate::blobs::TieredBlobStore::new(&temp.path().join("blobs"), vec![("fleet".into(), Arc::new(UnreachableFleet))]));
     blobs.put(b"written while the fleet is away").await.expect("local-first put");
     blobs.sync_once().await.expect("sync pass");
     let started_at = flotilla_resources::clock::now() - chrono::Duration::minutes(5);
