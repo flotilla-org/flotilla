@@ -370,10 +370,15 @@ impl DockerControllerRuntime {
         provisioned_mounts.extend(spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from));
         let capabilities = provider.capabilities().ok_or("environment provider has not declared its capabilities")?;
         deliver_agent_material(&capabilities, &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
-        if capabilities.material_modes.contains(&flotilla_protocol::provider::MaterialMode::Shared) {
+        if let Some(registry) = self
+            .state
+            .agent_material
+            .as_deref()
+            .filter(|_| capabilities.material_modes.contains(&flotilla_protocol::provider::MaterialMode::Shared))
+        {
             // The vessel's harness homes stay on this host, where its session logs are read
-            // (#3796) and where they outlive the vessel.
-            provisioned_mounts.push(super::session_logs::vessel_homes_mount(self.state.config.state_dir().as_path(), name).await?);
+            // (#3796), and are archived with the environment's home at teardown.
+            provisioned_mounts.push(super::session_logs::vessel_homes_mount(registry, name).await?);
         }
         let jobs = context.rust_build_jobs().await?;
         let opts = CreateOpts {

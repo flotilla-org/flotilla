@@ -25,7 +25,7 @@ async fn a_codex_rollout_ships_as_it_grows_and_a_revert_starts_a_generation() {
     let home = tempfile::tempdir().unwrap();
     let files = Codex.session_log("0.160.0").expect("Codex 0.160.0's session log").files();
     let thread = ThreadId::new(THREAD).unwrap();
-    let source = HomeTail::new(home.path(), files, thread.clone()).searching_every(Duration::ZERO);
+    let source = HomeTail::new(home.path(), files, thread.clone());
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     let key = StreamKey::new("codex", thread).unwrap();
     let mut stream = Stream::open(Arc::clone(&store), key.clone(), "agent-session", 64).await.unwrap();

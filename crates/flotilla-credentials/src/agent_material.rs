@@ -292,6 +292,15 @@ impl AgentMaterialRegistry {
         &self.codex_central_auth_path
     }
 
+    /// The host directory holding `environment_ref`'s persistent homes: what teardown captures
+    /// into and archives ([`Self::archive_environment_home`]).
+    pub fn environment_home(&self, environment_ref: &str) -> Result<PathBuf, String> {
+        if !matches!(Path::new(environment_ref).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]) {
+            return Err("environment identity must name one directory".into());
+        }
+        Ok(self.homes_dir.join(environment_ref))
+    }
+
     /// Only this registry's own host directory establishes Shared Codex transport.
     /// A user mount at the same guest path must retain pushed rotation/capture.
     pub fn codex_home_is_shared(&self, environment_ref: &str, mounts: &[ProvisionedMount]) -> bool {

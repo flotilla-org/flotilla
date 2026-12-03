@@ -1,20 +1,18 @@
 //! Ships each running feeder crew's session log to every fleet blob store as it grows (#3796).
 //!
-//! A Docker vessel's harness homes are kept on this host, in [`vessel_homes`], and mounted at the
-//! vessel's homes base, so the daemon reads a crew's transcript there ([`HomeTail`]) and the
-//! store's write credential never enters the vessel. A crew is shipped once its AgentSession has
-//! named its harness and thread; one stream per thread and store, written by this AgentSession's
-//! launch. A turn's end flushes it; the feeder stopping closes its generation; the daemon
-//! stopping leaves it open, and the next daemon carries it on from the store.
+//! A Docker vessel's harness homes are kept on this host, under its environment's home in the
+//! agent material registry ([`vessel_homes_mount`]), and mounted at the vessel's homes base. The
+//! daemon reads a crew's transcript there ([`HomeTail`]), so the store's write credential never
+//! enters the vessel, and teardown archives the homes with the rest of the environment's home. A
+//! crew is shipped once its AgentSession has named its harness and thread; one stream per thread
+//! and store, written by this AgentSession's launch. A turn's end flushes it; the feeder stopping
+//! closes its generation; the daemon stopping leaves it open, and the next daemon carries it on
+//! from the store.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use flotilla_agent_connector::{StreamKey, ThreadId};
+use flotilla_credentials::AgentMaterialRegistry;
 use flotilla_environment::environment::{runner::CONTAINED_WRITABLE_CONFIG_BASE, ProvisionedMount, ProvisionedMountMode};
 use flotilla_resources::{
     account_access::{requester_home, REQUESTER_HOME_DIR},
@@ -22,7 +20,6 @@ use flotilla_resources::{
 };
 use flotilla_session_log_shipper::{spawn, HomeTail, Settings, Shipping, Stream};
 use object_store::ObjectStore;
-use sha2::{Digest, Sha256};
 use tokio::{
     sync::{broadcast::error::RecvError, mpsc},
     task::JoinHandle,
@@ -32,26 +29,14 @@ use tracing::{debug, info, warn};
 use super::{fearnought::FearnoughtServers, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
 
-/// Where this host keeps its vessels' harness homes, under its state directory.
-const VESSEL_HOMES: &str = "vessel-homes";
+/// The wait before shipping again the feeders whose start failed, such as on a store that did not
+/// answer. Nothing is looked at again while every running feeder is shipped.
+const RETRY: Duration = Duration::from_secs(30);
 
-/// How often running feeders are looked at again, for a thread named after the feeder started.
-const LOOK_AGAIN: Duration = Duration::from_secs(10);
-
-/// The host directory standing for `environment`'s homes base: a vessel's harness homes are under
-/// its `agent-homes`, as [`requester_home`] lays them out.
-pub(crate) fn vessel_homes(state_dir: &Path, environment: &str) -> PathBuf {
-    let plain = !environment.is_empty()
-        && !environment.starts_with('.')
-        && environment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    let name = if plain { environment.to_owned() } else { format!("{:x}", Sha256::digest(environment.as_bytes()))[..24].to_owned() };
-    state_dir.join(VESSEL_HOMES).join(name)
-}
-
-/// The mount that keeps `environment`'s harness homes on this host: its [`vessel_homes`] at the
-/// vessel's homes base.
-pub(super) async fn vessel_homes_mount(state_dir: &Path, environment: &str) -> Result<ProvisionedMount, String> {
-    let host = vessel_homes(state_dir, environment).join(REQUESTER_HOME_DIR);
+/// The mount that keeps `environment`'s harness homes on this host: under the environment's home
+/// in the agent material registry, which teardown archives, at the vessel's homes base.
+pub(super) async fn vessel_homes_mount(registry: &AgentMaterialRegistry, environment: &str) -> Result<ProvisionedMount, String> {
+    let host = registry.environment_home(environment)?.join(REQUESTER_HOME_DIR);
     tokio::fs::create_dir_all(&host).await.map_err(|error| format!("create the vessel's homes at {}: {error}", host.display()))?;
     Ok(ProvisionedMount::new(host, Path::new(CONTAINED_WRITABLE_CONFIG_BASE).join(REQUESTER_HOME_DIR), ProvisionedMountMode::Rw))
 }
@@ -102,16 +87,16 @@ async fn ship(
         Err(error) => return warn!(%error, "the feeder launches cannot be followed; no session log is shipped"),
     };
     let mut shipped = BTreeMap::<String, Shipped>::new();
-    let mut look_again = tokio::time::interval(LOOK_AGAIN);
+    let mut retry = follow(&state, &stores, &settings, &mut shipped).await;
     loop {
         tokio::select! {
             change = changes.recv() => match change {
                 Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => {
-                    follow(&state, &stores, &settings, &mut shipped).await;
+                    retry = follow(&state, &stores, &settings, &mut shipped).await;
                 }
                 Err(RecvError::Closed) => return,
             },
-            _ = look_again.tick() => follow(&state, &stores, &settings, &mut shipped).await,
+            () = tokio::time::sleep(RETRY), if retry => retry = follow(&state, &stores, &settings, &mut shipped).await,
             Some(session) = turns.recv() => {
                 for shipped in shipped.values().filter(|shipped| shipped.session == session) {
                     for shipping in &shipped.shipping {
@@ -125,13 +110,14 @@ async fn ship(
     }
 }
 
-/// Ships each running feeder not yet shipped, and closes the logs of those that stopped.
+/// Ships each running feeder not yet shipped, and closes the logs of those that stopped. Whether
+/// any start failed, to be tried again after [`RETRY`].
 async fn follow(
     state: &Arc<ControllerRuntimeState>,
     stores: &[Arc<dyn ObjectStore>],
     settings: &Settings,
     shipped: &mut BTreeMap<String, Shipped>,
-) {
+) -> bool {
     let reads = state.daemon.lifecycle_reads();
     // A store read: off the async workers.
     let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.feeders()?.live()))
@@ -139,7 +125,10 @@ async fn follow(
         .unwrap_or_else(|error| Err(error.to_string()));
     let running: Vec<FeederRecord> = match live {
         Ok(live) => live.into_iter().filter(FeederRecord::is_running).collect(),
-        Err(error) => return warn!(%error, "this home's feeders could not be read; their logs wait for the next change"),
+        Err(error) => {
+            warn!(%error, "this home's feeders could not be read; their logs are tried again");
+            return true;
+        }
     };
     let stopped: Vec<String> = shipped.keys().filter(|name| !running.iter().any(|record| &record.name == *name)).cloned().collect();
     for name in stopped {
@@ -154,6 +143,7 @@ async fn follow(
         });
     }
     let unshipped: Vec<FeederRecord> = running.into_iter().filter(|record| !shipped.contains_key(&record.name)).collect();
+    let mut failed = false;
     for record in unshipped {
         match start(state, stores, settings, &record).await {
             Ok(Some(started)) => {
@@ -161,9 +151,13 @@ async fn follow(
                 shipped.insert(record.name.clone(), started);
             }
             Ok(None) => {}
-            Err(error) => warn!(feeder = %record.name, %error, "session log: not shipped yet"),
+            Err(error) => {
+                warn!(feeder = %record.name, %error, "session log: not shipped yet; tried again shortly");
+                failed = true;
+            }
         }
     }
+    failed
 }
 
 /// Starts shipping `record`'s log, or none while there is nothing to ship it from: no thread named
@@ -182,7 +176,8 @@ async fn start(
     });
     // No thread observed, no stream key assumed.
     let Some((harness, thread)) = identity else { return Ok(None) };
-    let homes = vessel_homes(state.config.state_dir().as_path(), &record.environment);
+    let Some(registry) = &state.agent_material else { return Ok(None) };
+    let homes = registry.environment_home(&record.environment)?;
     if !tokio::fs::try_exists(homes.join(REQUESTER_HOME_DIR)).await.unwrap_or(false) {
         debug!(feeder = %record.name, "session log: the vessel's homes are not on this host");
         return Ok(None);
@@ -216,24 +211,28 @@ async fn start(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     // A crew's home as the vessel names it, under the mount's guest path, is the same home under
-    // the mount's host path: the daemon reads the file the harness writes. Names that are not
-    // plain get the same encoding on both sides.
+    // the mount's host path, inside the environment's home that teardown archives: the daemon
+    // reads the file the harness writes, and the file goes with the environment's home.
     #[tokio::test]
     async fn the_host_reads_the_home_the_vessel_writes() {
-        let state = tempfile::tempdir().unwrap();
-        for (environment, convoy, role, harness) in
-            [("env-convoy-80d3-work-29934", "convoy-80d3#29921", "coder", "codex"), ("env/with:odd chars", "c", "governor.1", "claude")]
-        {
-            let mount = vessel_homes_mount(state.path(), environment).await.unwrap();
-            assert!(mount.host_path.as_path().is_dir());
+        let host = tempfile::tempdir().unwrap();
+        let env = flotilla_discovery_testkit::TestEnvVars::new([("HOME", host.path().display().to_string())]);
+        let registry = AgentMaterialRegistry::new(Arc::new(env));
+        let environment = "env-convoy-80d3-work-29934";
+        let mount = vessel_homes_mount(&registry, environment).await.unwrap();
+        assert!(mount.host_path.as_path().is_dir());
+        let home = registry.environment_home(environment).unwrap();
+        assert!(mount.host_path.as_path().starts_with(&home));
+        for (convoy, role, harness) in [("convoy-80d3#29921", "coder", "codex"), ("c", "governor.1", "claude")] {
             let guest = requester_home(Path::new(CONTAINED_WRITABLE_CONFIG_BASE), convoy, role, harness);
             let below = guest.strip_prefix(mount.environment_path.as_path()).expect("the vessel's home is under the mount");
-            let host = requester_home(&vessel_homes(state.path(), environment), convoy, role, harness);
-            assert_eq!(host, mount.host_path.as_path().join(below));
-            assert!(host.starts_with(state.path().join(VESSEL_HOMES)), "{}", host.display());
+            assert_eq!(requester_home(&home, convoy, role, harness), mount.host_path.as_path().join(below));
         }
+        assert!(vessel_homes_mount(&registry, "env/../escape").await.is_err(), "an environment names one directory");
     }
 }

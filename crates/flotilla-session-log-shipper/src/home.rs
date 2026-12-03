@@ -5,8 +5,8 @@ use std::{
     fs, io,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
+    sync::Arc,
+    time::SystemTime,
 };
 
 use async_trait::async_trait;
@@ -14,31 +14,20 @@ use flotilla_agent_connector::{identify, LogFilePattern, LogRole, ThreadId};
 
 use crate::source::{ByteSource, SourceFile};
 
-/// How often the home is searched again for a newer transcript, such as the one a Codex revert
-/// starts. Between searches only the current transcript is looked at.
-const SEARCH_AGAIN: Duration = Duration::from_secs(10);
-
 /// One thread's transcript under a harness home on this host, found by the connector's
-/// declared log files. When the thread has several transcripts, the one written last is current.
+/// declared log files, searched each time it is asked, so a newer transcript (the one a Codex
+/// revert starts) is current as soon as it is written. The search reads only the declared trees.
 pub struct HomeTail(Arc<Home>);
 
 struct Home {
     home: PathBuf,
     files: &'static [LogFilePattern],
     thread: ThreadId,
-    search_again: Duration,
-    current: Mutex<Option<(String, Instant)>>,
 }
 
 impl HomeTail {
     pub fn new(home: impl Into<PathBuf>, files: &'static [LogFilePattern], thread: ThreadId) -> Self {
-        Self(Arc::new(Home { home: home.into(), files, thread, search_again: SEARCH_AGAIN, current: Mutex::new(None) }))
-    }
-
-    /// Searches the home for a newer transcript every `interval` instead.
-    pub fn searching_every(self, interval: Duration) -> Self {
-        let home = Arc::into_inner(self.0).expect("not yet shared");
-        Self(Arc::new(Home { search_again: interval, ..home }))
+        Self(Arc::new(Home { home: home.into(), files, thread }))
     }
 }
 
@@ -77,26 +66,17 @@ impl Home {
         Ok(found)
     }
 
+    /// The transcript written last, as it is now.
     fn transcript_now(&self) -> io::Result<Option<SourceFile>> {
-        let mut current = self.current.lock().expect("the current transcript");
-        let cached = current.as_ref().filter(|(_, searched)| searched.elapsed() < self.search_again).map(|(path, _)| path.clone());
-        let path = match cached {
-            Some(path) => Some(path),
-            None => {
-                let path = self.search()?.into_iter().next().map(|(_, path)| path);
-                *current = path.clone().map(|path| (path, Instant::now()));
-                path
+        for (_, path) in self.search()? {
+            match fs::metadata(self.home.join(&path)) {
+                Ok(metadata) => return Ok(Some(SourceFile { path, len: metadata.len() })),
+                // Gone since the search: the next one is current.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
             }
-        };
-        let Some(path) = path else { return Ok(None) };
-        match fs::metadata(self.home.join(&path)) {
-            Ok(metadata) => Ok(Some(SourceFile { path, len: metadata.len() })),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                *current = None;
-                Ok(None)
-            }
-            Err(error) => Err(error),
         }
+        Ok(None)
     }
 }
 

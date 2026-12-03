@@ -608,10 +608,12 @@ chunk_bytes = 262144       # default
 flush_interval_secs = 30   # default
 ```
 
-Today this covers Docker vessels' feeder crews. Their harness homes are kept in
-`<state>/vessel-homes/<environment>/` on the host and mounted into the vessel,
-so the daemon reads the log there, and the write credential never enters the
-vessel.
+Today this covers Docker vessels' feeder crews. Their harness homes are kept on
+the host in the environment's agent home
+(`~/.local/share/flotilla/agent-homes/<environment>/agent-homes`) and mounted
+into the vessel, so the daemon reads the log there and the write credential
+never enters the vessel. Teardown archives them with the rest of that home,
+under `session-archive/<convoy>/<environment>`.
 
 ## OpenTelemetry traces
 
