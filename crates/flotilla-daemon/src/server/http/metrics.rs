@@ -484,17 +484,17 @@ mod tests {
     struct UnreachableFleet;
 
     #[async_trait::async_trait]
-    impl crate::blob_store::BlobStore for UnreachableFleet {
-        async fn put(&self, _: &[u8]) -> Result<crate::blob_store::BlobDigest, String> {
+    impl crate::blobs::BlobStore for UnreachableFleet {
+        async fn put(&self, _: &[u8]) -> Result<crate::blobs::BlobDigest, String> {
             Err("fleet unreachable".into())
         }
-        async fn get(&self, _: &crate::blob_store::BlobDigest) -> Result<Option<Vec<u8>>, String> {
+        async fn get(&self, _: &crate::blobs::BlobDigest) -> Result<Option<Vec<u8>>, String> {
             Err("fleet unreachable".into())
         }
-        async fn has(&self, _: &crate::blob_store::BlobDigest) -> Result<bool, String> {
+        async fn has(&self, _: &crate::blobs::BlobDigest) -> Result<bool, String> {
             Err("fleet unreachable".into())
         }
-        async fn delete(&self, _: &crate::blob_store::BlobDigest) -> Result<(), String> {
+        async fn delete(&self, _: &crate::blobs::BlobDigest) -> Result<(), String> {
             Err("fleet unreachable".into())
         }
     }
@@ -503,7 +503,7 @@ mod tests {
     // and blob sync, which the stored Host does not carry; remote readers take them from here.
     #[tokio::test]
     async fn metrics_export_the_local_host_figures() {
-        use crate::blob_store::BlobStore as _;
+        use crate::blobs::BlobStore as _;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("daemon.toml"), "machine_id = \"metrics-local\"\n").unwrap();
         let config = Arc::new(flotilla_config::ConfigStore::with_base(dir.path().to_path_buf()));
@@ -515,10 +515,8 @@ mod tests {
             Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
-        let blobs = Arc::new(crate::blob_store::TieredBlobStore::new(
-            &dir.path().join("blobs"),
-            vec![("fleet".into(), Arc::new(UnreachableFleet))],
-        ));
+        let blobs =
+            Arc::new(crate::blobs::TieredBlobStore::new(&dir.path().join("blobs"), vec![("fleet".into(), Arc::new(UnreachableFleet))]));
         blobs.put(b"written while the fleet is away").await.unwrap();
         blobs.sync_once().await.unwrap();
         let started_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();

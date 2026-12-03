@@ -52,7 +52,7 @@ use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
 use crate::{
     artifact::ArtifactService,
-    blob_store::TieredBlobStore,
+    blobs::TieredBlobStore,
     dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReads, DispatchReconciler},
     resource_manifest::{materialize_bound_manifest_root, ResourceManifestReconciler},
     sleep_inhibitor,

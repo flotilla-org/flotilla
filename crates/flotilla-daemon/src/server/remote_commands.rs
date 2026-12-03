@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, Instrument};
 
 use crate::{
-    blob_store::TieredBlobStore,
+    blobs::TieredBlobStore,
     peer::{PeerManager, PeerSender},
 };
 
