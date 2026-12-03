@@ -106,3 +106,11 @@ pub(crate) fn encode(value: &impl Serialize) -> std::io::Result<String> {
     let query = serde_urlencoded::to_string(value).map_err(crate::invalid)?;
     Ok(if query.is_empty() { query } else { format!("?{query}") })
 }
+
+/// A file read that stays open for appends.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadQuery {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
+}

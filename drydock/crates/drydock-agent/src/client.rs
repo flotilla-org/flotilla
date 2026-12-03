@@ -1,6 +1,6 @@
 use crate::{
     frames::Frame,
-    query::{AttachQuery, DigestQuery, DirQuery, LinkQuery, RemoveQuery, WithBlob, encode as query},
+    query::{AttachQuery, DigestQuery, DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob, encode as query},
     rest::{encode_path, encode_segment},
     *,
 };
@@ -534,7 +534,7 @@ impl Client {
     }
     /// Stream a whole file.
     pub async fn read(&self, path: &Path) -> io::Result<Download> {
-        self.download(path, None, None).await
+        self.download(path, None, None, false).await
     }
     /// Stream `length` bytes from `start`, or to the end without a length.
     /// With `etag`, the read is refused (412) if the file has changed since.
@@ -544,11 +544,17 @@ impl Client {
             Some(length) => headers::Range::bytes(start..start + length),
             None => headers::Range::bytes(start..),
         };
-        self.download(path, Some(range.map_err(invalid)?), etag).await
+        self.download(path, Some(range.map_err(invalid)?), etag, false).await
     }
-    async fn download(&self, path: &Path, range: Option<headers::Range>, etag: Option<&str>) -> io::Result<Download> {
+    /// Stream a file from `start`, then each append as it lands. The download
+    /// ends once the path names another file or the file shrinks below what
+    /// was sent; a broken connection is an error instead.
+    pub async fn follow_file(&self, path: &Path, start: u64, etag: Option<&str>) -> io::Result<Download> {
+        self.download(path, Some(headers::Range::bytes(start..).map_err(invalid)?), etag, true).await
+    }
+    async fn download(&self, path: &Path, range: Option<headers::Range>, etag: Option<&str>, follow: bool) -> io::Result<Download> {
         use headers::HeaderMapExt;
-        let uri = route("/files", path)?;
+        let uri = format!("{}{}", route("/files", path)?, query(&ReadQuery { follow })?);
         let mut headers = Vec::new();
         if let Some(range) = range {
             let mut map = http::HeaderMap::new();
@@ -1001,7 +1007,8 @@ fn head_error(error: io::Error, operation: &str, subject: &Path) -> io::Error {
 
 /// A streamed file read.
 pub struct Download {
-    /// Bytes in this reply: the whole file, or the requested range.
+    /// Bytes in this reply: the whole file, or the requested range; 0 when
+    /// following.
     pub length: u64,
     pub etag: String,
     /// For a ranged read: first and last byte, and the file's size.
@@ -1016,7 +1023,10 @@ impl Download {
         loop {
             match self.body.frame().await {
                 Some(Ok(frame)) => {
-                    if let Ok(data) = frame.into_data() {
+                    // Any body may carry an empty frame; one without a length ends with one.
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
                         self.received += data.len() as u64;
                         return Ok(Some(data));
                     }

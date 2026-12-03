@@ -3,7 +3,7 @@
 use crate::{
     AgentError, Attributes, Compression, Entry, EntryKind, ErrorKind, FileOptions, Link, Rename, TreeOptions, Written,
     durable::{exchange, rename_noreplace, sync_directory},
-    query::{DirQuery, LinkQuery, RemoveQuery, WithBlob},
+    query::{DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob},
     rest::{check_path, header_value, if_match, tail_path},
     server::Shared,
 };
@@ -536,7 +536,7 @@ async fn open_regular(operation: &str, path: &Path) -> Refusal<(tokio::fs::File,
     }
     Ok((file, metadata))
 }
-async fn read(path: &Path, headers: &HeaderMap, head: bool) -> Refusal<Response> {
+async fn read(path: &Path, headers: &HeaderMap, head: bool, follow: bool) -> Refusal<Response> {
     const OP: &str = "file.read";
     let (mut file, metadata) = open_regular(OP, path).await?;
     let tag = etag(&metadata);
@@ -545,13 +545,30 @@ async fn read(path: &Path, headers: &HeaderMap, head: bool) -> Refusal<Response>
     }
     use headers::{ContentRange, HeaderMapExt};
     let size = metadata.len();
+    let unsatisfied = |message: String| {
+        let mut response = AgentError::new(OP, path.display(), ErrorKind::RangeNotSatisfiable, message).into_response();
+        response.headers_mut().typed_insert(ContentRange::unsatisfied_bytes(size));
+        Ok(response)
+    };
+    if follow {
+        use std::ops::Bound::{Included, Unbounded};
+        let start = match headers.typed_try_get::<headers::Range>() {
+            Ok(Some(range)) => match range.satisfiable_ranges(u64::MAX).collect::<Vec<_>>()[..] {
+                [(Included(start), Unbounded)] if start <= size => start,
+                _ => return unsatisfied(format!("follow takes one range bytes=N- with N at most {size}")),
+            },
+            _ => 0,
+        };
+        file.seek(io::SeekFrom::Start(start)).await.map_err(|e| AgentError::io(OP, path.display(), e))?;
+        return Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::ETAG, header_value(&tag))
+            .body(Body::from_stream(follow_file(file, metadata, path.to_owned(), start)))
+            .unwrap());
+    }
     let span = match requested_range(headers, size) {
         Ok(span) => span,
-        Err(message) => {
-            let mut response = AgentError::new(OP, path.display(), ErrorKind::RangeNotSatisfiable, message).into_response();
-            response.headers_mut().typed_insert(ContentRange::unsatisfied_bytes(size));
-            return Ok(response);
-        }
+        Err(message) => return unsatisfied(message),
     };
     let (status, start, length) = match span {
         Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
@@ -573,11 +590,42 @@ async fn read(path: &Path, headers: &HeaderMap, head: bool) -> Refusal<Response>
     let stream = tokio_util::io::ReaderStream::with_capacity(file.take(length), 256 * 1024);
     Ok(response.body(Body::from_stream(stream)).unwrap())
 }
-pub(crate) async fn get_file(uri: Uri, headers: HeaderMap) -> Refusal<Response> {
-    read(&tail_path("file.read", &uri, "/files")?, &headers, false).await
+const FOLLOW_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// The file's bytes from where it was opened, then each append, until the
+/// path names another file or the file shrinks below what was sent. Appends
+/// are noticed by polling, which works alike on every platform.
+fn follow_file(
+    file: tokio::fs::File,
+    opened: std::fs::Metadata,
+    path: PathBuf,
+    start: u64,
+) -> impl futures_util::Stream<Item = io::Result<bytes::Bytes>> {
+    let opened = (opened.dev(), opened.ino());
+    futures_util::stream::unfold(Some((file, start, bytes::BytesMut::new())), move |state| {
+        let path = path.clone();
+        async move {
+            let (mut file, sent, mut buffer) = state?;
+            loop {
+                // Checked before reading, so bytes written before a
+                // replacement or truncation are still sent.
+                let same = tokio::fs::metadata(&path).await.is_ok_and(|now| (now.dev(), now.ino()) == opened);
+                let shrunk = !file.metadata().await.is_ok_and(|now| now.len() >= sent);
+                buffer.reserve(256 * 1024);
+                match file.read_buf(&mut buffer).await {
+                    Ok(0) if !same || shrunk => return None,
+                    Ok(0) => tokio::time::sleep(FOLLOW_POLL).await,
+                    Ok(n) => return Some((Ok(buffer.split().freeze()), Some((file, sent + n as u64, buffer)))),
+                    Err(error) => return Some((Err(error), None)),
+                }
+            }
+        }
+    })
+}
+pub(crate) async fn get_file(uri: Uri, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Refusal<Response> {
+    read(&tail_path("file.read", &uri, "/files")?, &headers, false, query.follow).await
 }
 pub(crate) async fn head_file(uri: Uri, headers: HeaderMap) -> Refusal<Response> {
-    read(&tail_path("file.read", &uri, "/files")?, &headers, true).await
+    read(&tail_path("file.read", &uri, "/files")?, &headers, true, false).await
 }
 
 pub(crate) async fn get_entry(uri: Uri) -> Refusal<Json<Entry>> {

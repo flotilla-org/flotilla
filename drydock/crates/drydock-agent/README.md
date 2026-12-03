@@ -192,7 +192,7 @@ refused. Forward IDs are one percent-encoded route segment.
 | POST | `/processes/{id}/signals` | `{ "signal": N }` to the process group |
 | GET | `/services` | Every service the agent has a record of, as `ServiceInfo` |
 | GET / PUT / DELETE | `/services/{name}` | `ServiceInfo` / start a `Service` unless it already runs (201 or 200) / stop it and forget it |
-| GET / HEAD / PUT | `/files/{path}` | Stream a file (Range, `ETag`, `If-Match`) / its size / an atomic streamed write |
+| GET / HEAD / PUT | `/files/{path}` | Stream a file (Range, `ETag`, `If-Match`; `?follow=true` stays open for appends) / its size / an atomic streamed write |
 | GET / PATCH / DELETE | `/entries/{path}` | Stat without following links / change mode and owner / remove (`?recursive=true`) |
 | GET / PUT | `/dirs/{path}` | List a directory / create one |
 | PUT | `/links/{path}` | `{ "target": ... }`; create or atomically replace a symlink |
@@ -252,6 +252,16 @@ control bodies are capped at 16 MiB, and nothing else is.
   ranged resume never splices two versions; any listed tag may match, and an
   `If-Match` that is not a list of tags is refused (400). The tag is a strong validator of
   inode, size and modification time; writes replace the inode.
+- `GET /files/{path}?follow=true` follows a growing file: 200 with the `ETag`
+  of the file as opened and no `Content-Length`, the bytes from the offset of
+  an optional `Range: bytes=N-` (default 0) to the end, then each append
+  within a fraction of a second, until the client closes it. The body ends
+  cleanly once the path names a different inode, or nothing, or the file
+  shrinks below what was sent; the client re-stats and decides. Appends are
+  polled every 100 ms, so a truncation followed by regrowth past that point
+  within one poll (`copytruncate` rotation) is not seen. A broken
+  connection is an error, not an end. An offset past the end is 416; a
+  missing file and a non-regular one are refused as for any read.
 - Stat, list, remove, rename, symlink, mkdir and chmod/chown have their own
   routes, so callers need no shell commands for them. A mode or owner change
   acts on a descriptor opened without following a symlink, so it always
@@ -808,6 +818,8 @@ reattach and bounded output (`tests/processes.rs`); services with unread
 output, log rotation, idempotent starts, stops escalating to SIGKILL, and
 status, stop and the exit event across a re-exec (`tests/services.rs`); file operations, ranges,
 modes, digests, resumable uploads and tree unpacks (`tests/files.rs`);
+following a growing file from an offset to its replacement or truncation
+(`tests/follow.rs`);
 fetches by digest from upstream, OCI and push sources against in-process
 stand-ins, with resume, fall-through, unpack refusals and links
 (`tests/artifacts.rs`); a streamed transfer and a fetch larger than 512 MiB
