@@ -226,6 +226,10 @@ pub struct ChangeRequestStatus {
     pub review_decision: Observation<ObservedReviewDecision>,
     #[serde(default)]
     pub review_requested_from_owner: Observation<bool>,
+    /// The URL the forge reports for the change request's web page (`html_url`).
+    /// Never built from forge, scope and number; unknown until the forge reports it.
+    #[serde(default)]
+    pub web_url: Observation<String>,
     pub state: Observation<ObservedChangeRequestState>,
     pub head_sha: Observation<String>,
     pub checks: Observation<ObservedChecks>,

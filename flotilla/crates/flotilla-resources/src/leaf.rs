@@ -516,6 +516,7 @@ mod tests {
                 .observing_authority("feta".to_string())
                 .build(),
             status: Some(crate::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -594,6 +595,7 @@ mod tests {
                 .observing_authority("feta".to_string())
                 .build(),
             status: Some(crate::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

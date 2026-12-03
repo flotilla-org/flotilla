@@ -929,6 +929,7 @@ async fn observe_pr_as(
             &name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

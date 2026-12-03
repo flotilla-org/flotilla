@@ -144,7 +144,7 @@ impl GitHubChangeRequest {
         &self,
         number: u64,
         crew_logins: &flotilla_change_request::CrewGithubLoginsByRequest,
-    ) -> Result<String, flotilla_forge_github::github::GhApiFailure> {
+    ) -> Result<(String, Option<String>), flotilla_forge_github::github::GhApiFailure> {
         let endpoint = format!("repos/{}/pulls/{number}", self.repo_slug);
         let response = match self.api.get_classified_response(&endpoint, execution_root(), &gh_api_channel_label("GET", &endpoint)).await {
             Ok(response) => response,
@@ -173,7 +173,8 @@ impl GitHubChangeRequest {
         let revision =
             serde_json::to_string(&(response.etag, &value["updated_at"], &value["head"]["sha"], checks, crew_logins.get(&number)))
                 .map_err(|e| e.to_string())?;
-        Ok(revision)
+        // The web URL the forge reports; the revision does not cover it.
+        Ok((revision, value["html_url"].as_str().map(str::to_string)))
     }
 
     async fn poll_pull_requests(&self) -> Result<Vec<serde_json::Value>, String> {
@@ -442,10 +443,11 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         let mut changed = Vec::new();
         let mut revisions = HashMap::new();
         let mut statuses = HashMap::new();
+        let mut web_urls = HashMap::new();
         for number in numbers {
             let id = number.to_string();
-            let revision = match self.poll_revision(*number, crew_logins).await {
-                Ok(revision) => revision,
+            let (revision, web_url) = match self.poll_revision(*number, crew_logins).await {
+                Ok(read) => read,
                 Err(failure) => {
                     // Authentication, throttling and failures without an HTTP
                     // response apply to the whole scope. Other HTTP failures
@@ -466,6 +468,7 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
                     let mut validated: flotilla_resources::ChangeRequestStatus =
                         serde_json::from_value(detail.clone()).map_err(|e| e.to_string())?;
                     let now = flotilla_resources::clock::now();
+                    validated.web_url = flotilla_resources::Observation { value: web_url, observed_at: now };
                     validated.title.observed_at = now;
                     validated.author.observed_at = now;
                     validated.review_decision.observed_at = now;
@@ -480,10 +483,13 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
                 }
             }
             revisions.insert(*number, revision);
+            web_urls.insert(*number, web_url);
             changed.push(*number);
         }
-        for (number, result) in self.observe_changed(&changed, crew_logins).await? {
-            if let Ok(detail) = &result {
+        for (number, mut result) in self.observe_changed(&changed, crew_logins).await? {
+            if let Ok(detail) = &mut result {
+                detail.web_url =
+                    flotilla_resources::Observation { value: web_urls.remove(&number).flatten(), observed_at: detail.title.observed_at };
                 let id = number.to_string();
                 next.pulls.revisions.insert(id.clone(), revisions.remove(&number).ok_or("changed PR has no revision")?);
                 next.pulls.details.insert(id, serde_json::to_value(detail).map_err(|e| e.to_string())?);
@@ -1376,9 +1382,10 @@ mod tests {
             }},"rateLimit":{"cost":1}}})
             )
         }
+        const WEB_URL: &str = "https://github.com/team/repo/pull/1";
         let unchanged = "HTTP/2 304 Not Modified\r\n\r\n".to_string();
         let runner = Arc::new(MockRunner::new(vec![
-            Ok(rest("pr", serde_json::json!({"number":1,"updated_at":"2026-10-07T00:00:00Z","head":{"sha":"abc"}}))),
+            Ok(rest("pr", serde_json::json!({"number":1,"updated_at":"2026-10-07T00:00:00Z","head":{"sha":"abc"},"html_url":WEB_URL}))),
             Ok(rest("status", serde_json::json!({"state":"pending"}))),
             Ok(rest("checks-1", serde_json::json!({"check_runs":[]}))),
             Ok(detail("Initial")),
@@ -1406,6 +1413,7 @@ mod tests {
         let provider = make();
         let first = provider.observe_bound(&[1], &Default::default(), None).await.expect("first");
         assert_eq!(first[&1].as_ref().expect("observed").title.value.as_deref(), Some("Initial"));
+        assert_eq!(first[&1].as_ref().expect("observed").web_url.value.as_deref(), Some(WEB_URL), "the forge's html_url, as read");
         provider.observe_bound(&[1], &Default::default(), None).await.expect("quiet");
         drop(provider);
         let provider = make();
@@ -1413,6 +1421,7 @@ mod tests {
         assert_eq!(restarted[&1].as_ref().expect("cached").title.value.as_deref(), Some("Initial"));
         let changed = provider.observe_bound(&[1], &Default::default(), None).await.expect("checks updated");
         assert_eq!(changed[&1].as_ref().expect("refreshed").title.value.as_deref(), Some("Refreshed"));
+        assert_eq!(changed[&1].as_ref().expect("refreshed").web_url.value.as_deref(), Some(WEB_URL));
         let calls = runner.calls();
         assert_eq!(calls.iter().filter(|(_, args)| args.contains(&"graphql".into())).count(), 2);
         assert!(calls[4..10].iter().all(|(_, args)| args.iter().any(|arg| arg.starts_with("If-None-Match:"))));

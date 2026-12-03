@@ -196,6 +196,7 @@ impl ChangeRequestTracker for DummyChangeRequestTracker {
             .map(|number| {
                 let status = self
                     .with_request(*number, |request| ChangeRequestStatus {
+                        web_url: Default::default(),
                         title: Observation::known(request.title.clone(), observed_at),
                         author: Observation::known("dummy-crew".into(), observed_at),
                         review_decision: Observation::unknown(observed_at),

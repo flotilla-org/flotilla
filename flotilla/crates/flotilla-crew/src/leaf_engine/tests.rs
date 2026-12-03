@@ -116,6 +116,7 @@ impl observation::ChangeRequestObservationSource for ControlledChangeRequests {
             flotilla_resources::ObservedChangeRequestState::Open
         };
         Ok(flotilla_resources::ChangeRequestStatus {
+            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -137,6 +138,7 @@ impl observation::ChangeRequestObservationSource for CountingChangeRequests {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let observed_at = flotilla_resources::clock::now();
         Ok(flotilla_resources::ChangeRequestStatus {
+            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -942,6 +944,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         assert_eq!(status.stalled.as_ref().expect("crew stall").rung, StallRung::Operator);
     }
     let observed = flotilla_resources::ChangeRequestStatus {
+        web_url: Default::default(),
         state: Observation::known(ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
         head_sha: if unknown_head {
             Observation::unknown(flotilla_resources::clock::now())
@@ -1473,6 +1476,7 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     for (index, pass) in outcomes.iter().enumerate() {
         for checks in [None, Some(ObservedChecks::Pending), Some(if *pass { ObservedChecks::Pass } else { ObservedChecks::Fail })] {
             let observed = flotilla_resources::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -1685,6 +1689,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
         .expect("change request");
     let stale_at = flotilla_resources::clock::now();
     let stale_status = flotilla_resources::ChangeRequestStatus {
+        web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),
@@ -1749,6 +1754,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
         tokio::time::advance(Duration::from_secs(2)).await;
         let observed_at = flotilla_resources::clock::now();
         let cr_status = flotilla_resources::ChangeRequestStatus {
+            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

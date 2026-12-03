@@ -236,6 +236,10 @@ pub const KEY_CHANGE_REQUEST_TITLE_OBSERVED_AT: &str = "flotilla.change_request.
 /// Observed value; absent when Unknown. Its companion time is RFC 3339.
 pub const KEY_CHANGE_REQUEST_AUTHOR: &str = "flotilla.change_request.author";
 pub const KEY_CHANGE_REQUEST_AUTHOR_OBSERVED_AT: &str = "flotilla.change_request.author.observed_at";
+/// The web URL the forge reports for the change request; absent when Unknown, never built from
+/// forge, scope and number. Its companion time is RFC 3339.
+pub const KEY_CHANGE_REQUEST_WEB_URL: &str = "flotilla.change_request.web_url";
+pub const KEY_CHANGE_REQUEST_WEB_URL_OBSERVED_AT: &str = "flotilla.change_request.web_url.observed_at";
 /// Observed value; absent when Unknown. Its companion time is RFC 3339.
 pub const KEY_CHANGE_REQUEST_STATE: &str = "flotilla.change_request.state";
 pub const KEY_CHANGE_REQUEST_STATE_OBSERVED_AT: &str = "flotilla.change_request.state.observed_at";

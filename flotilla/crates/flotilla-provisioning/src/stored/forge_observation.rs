@@ -189,6 +189,8 @@ pub struct ChangeRequestRecord {
     pub state: Option<ChangeRequestState>,
     pub review_decision: Option<ReviewDecision>,
     pub review_requested_from_owner: Option<bool>,
+    /// The URL the forge reports for the change request's web page; null until reported.
+    pub web_url: Option<String>,
     pub head_sha: Option<String>,
     /// The branch the change request merges from, when that branch is in the change request's
     /// own repository. A request from a fork has none, so a fork's branch of the same name never
@@ -213,6 +215,7 @@ impl ChangeRequestRecord {
             state: status.state.value.map(Into::into),
             review_decision: status.review_decision.value.map(Into::into),
             review_requested_from_owner: status.review_requested_from_owner.value,
+            web_url: status.web_url.value.clone(),
             head_sha: status.head_sha.value.clone(),
             head_branch: None,
             checks: status.checks.value.map(Into::into),
@@ -233,6 +236,7 @@ impl ChangeRequestRecord {
             state: None,
             review_decision: None,
             review_requested_from_owner: None,
+            web_url: None,
             head_sha: None,
             head_branch: None,
             checks: None,
@@ -260,6 +264,7 @@ impl ChangeRequestRecord {
             author: at(self.author.clone(), observed_at),
             review_decision: at(self.review_decision.map(Into::into), observed_at),
             review_requested_from_owner: at(self.review_requested_from_owner, observed_at),
+            web_url: at(self.web_url.clone(), observed_at),
             state: at(self.state.map(Into::into), observed_at),
             head_sha: at(self.head_sha.clone(), observed_at),
             checks: at(self.checks.map(Into::into), observed_at),

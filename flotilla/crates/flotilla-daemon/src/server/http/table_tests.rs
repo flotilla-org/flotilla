@@ -1693,3 +1693,61 @@ async fn the_listing_names_each_kind_once() {
     assert!(!delivery.tables.iter().any(|table| table == "accessdeliveries"), "{delivery:?}");
     assert_eq!(call(&router, "/tables/accessdeliveries", false).await.status(), StatusCode::NOT_FOUND);
 }
+
+// #4587: the `change_request` table gives a change request's web URL as its forge reported it; a
+// request whose forge has reported none gives a null cell, not an empty string or a built guess.
+#[tokio::test(start_paused = true)]
+async fn the_change_request_table_gives_the_url_its_forge_reported() {
+    use flotilla_provisioning::engine::observations::EngineObservations;
+    use flotilla_resources::{
+        address::record_name, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Observation,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let service = Arc::new(
+        flotilla_schema_sqlite::stream::Service::open(
+            &directory.path().join("decided.sqlite"),
+            "home",
+            flotilla_provisioning::stored::decided_registry().unwrap(),
+        )
+        .unwrap(),
+    );
+    let reads = surface_in("test");
+    serve(&reads, Arc::new(EngineObservations::open(Arc::clone(&service), paused_clock()).unwrap()));
+    let at = flotilla_resources::clock::now();
+    let change_requests = reads.listed::<ChangeRequest>();
+    for (number, web_url) in [(1, Some("https://forgejo.example/team/repo/pulls/1")), (2, None)] {
+        let spec = ChangeRequestSpec::builder()
+            .service("github.com".into())
+            .scope("team/repo".into())
+            .number(number)
+            .observing_authority("home".into())
+            .build();
+        let name = record_name(&spec.address(&[]).unwrap()).unwrap();
+        let created = change_requests.create("test", &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
+        let status = ChangeRequestStatus {
+            web_url: Observation { value: web_url.map(str::to_string), observed_at: at },
+            title: Observation::unknown(at),
+            author: Observation::unknown(at),
+            review_decision: Observation::unknown(at),
+            review_requested_from_owner: Observation::unknown(at),
+            state: Observation::unknown(at),
+            head_sha: Observation::unknown(at),
+            checks: Observation::unknown(at),
+            review: ChangeRequestReviewObservation { actionable_at_head: Observation::unknown(at) },
+            mergeable: Observation::unknown(at),
+        };
+        change_requests.set_status("test", &name, &created.metadata.resource_version, &status).await.unwrap();
+    }
+    let router = router(reads, &EngineStore { service, _directory: directory });
+    let rows = messages(&router, "/tables/change_request/rows", false).await;
+    let urls: BTreeMap<u64, serde_json::Value> = rows
+        .iter()
+        .filter_map(|message| match message {
+            Message::Rows { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten()
+        .map(|row| (row["number"].as_u64().unwrap(), row["web_url"].clone()))
+        .collect();
+    assert_eq!(urls, BTreeMap::from([(1, json!("https://forgejo.example/team/repo/pulls/1")), (2, serde_json::Value::Null)]));
+}

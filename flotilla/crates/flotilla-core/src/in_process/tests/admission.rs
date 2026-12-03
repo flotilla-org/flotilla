@@ -785,6 +785,7 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
             &observation.metadata.name,
             &observation.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

@@ -123,6 +123,7 @@ async fn forge_grace_case(field: &str, age: i64, missing: bool, merged: bool) {
         .await
         .unwrap();
     let mut observation = flotilla_resources::ChangeRequestStatus {
+        web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),
@@ -396,6 +397,7 @@ fn merged_submission_entering_landing_owes_settlement_or_names_no_exit(tc: hegel
             .await
             .unwrap();
         let observation = flotilla_resources::ChangeRequestStatus {
+            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

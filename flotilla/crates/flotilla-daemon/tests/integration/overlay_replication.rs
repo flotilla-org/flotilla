@@ -280,6 +280,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
             &record_name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
