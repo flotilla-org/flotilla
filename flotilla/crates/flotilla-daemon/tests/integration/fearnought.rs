@@ -84,7 +84,91 @@ async fn a_feeder_starts_its_vessels_server_on_demand_and_the_last_one_gone_stop
     daemon.wait_row("the feeder released", "process", "", |row| text(row, "state") == "Gone" && text(row, "ending") == "Released").await;
     let socket = server.endpoint.clone().expect("a socket");
     servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
-    assert!(!socket.exists(), "the server stopped and its directory went");
+    socket_gone(&socket, "the server stopped and its directory went").await;
+}
+
+// A feeder freshly started, slow to declare its thread as one loading its harness's SDK is, takes
+// its brief as its conversation's first run: the brief, under the feeder's id, and its agent's
+// answer are its thread's first turn.
+#[tokio::test(start_paused = true)]
+async fn a_freshly_started_feeder_takes_its_brief_as_its_first_run() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "brief", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let session = text(&running, "resource.name").to_owned();
+    let identified = daemon
+        .wait_row("the coder's AgentSession identified", "agent_session", "", |row| {
+            text(row, "resource.name") == session && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    let page = ask(&socket, reqwest::Method::GET, &format!("/threads/{thread}/events?before={}&limit=500", u64::MAX), None).await;
+    let events = page["events"].as_array().expect("events");
+    let turn: Vec<_> = events.iter().skip_while(|event| event["type"] != "RunStarted").collect();
+    let briefed = |event: &&serde_json::Value| event["messageId"].as_str().is_some_and(|id| id.ends_with("-brief"));
+    assert!(
+        turn.iter().any(|event| event["type"] == "TextMessageStart" && event["role"] == "user" && briefed(event)),
+        "the brief opens the first run: {events:?}"
+    );
+    assert!(
+        turn.iter().any(|event| event["delta"].as_str().is_some_and(|delta| delta.starts_with("echo: "))),
+        "the agent answers it: {events:?}"
+    );
+}
+
+// A feeder that exits before it declares its thread fails its launch with its exit and what it
+// wrote last, which its Process and its convoy carry.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_that_exits_at_start_fails_with_its_exit_and_last_output() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    // The test feeder serves no model, so it refuses one and exits.
+    let started = start(&daemon, "dies", &kind, "coding=dummy:no-model:feeder").await;
+    let CommandValue::ConvoyStarted { name: convoy, .. } = started else { panic!("the convoy was refused: {started:?}") };
+    let said = |message: &str| message.contains("exit status: 2") && message.contains("test feeder: unknown argument --model");
+    daemon
+        .wait_row("the feeder's launch failed", "process", "", |row| text(row, "state") == "GaveUp" && said(text(row, "cause_detail")))
+        .await;
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()), name: convoy };
+    let mut explained = None;
+    for _ in 0..600 {
+        let CommandValue::ConvoyExplanation(explanation) = daemon.execute(explain.clone()).await else { panic!("an explanation") };
+        if explanation.message.as_deref().is_some_and(said) {
+            return;
+        }
+        explained = Some(explanation.message);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("the convoy failed with the feeder's exit and output: {explained:?}");
+}
+
+// The log of a server whose feeder failed, the feeder's stderr with the server's own, is kept as an
+// artifact of the feeder's convoy, which its explanation lists, before the server and its
+// directory go.
+#[tokio::test(start_paused = true)]
+async fn a_failed_feeders_server_log_is_kept_as_an_artifact_of_its_convoy() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "kept", &kind, "coding=dummy:no-model:feeder").await;
+    let CommandValue::ConvoyStarted { name: convoy, .. } = started else { panic!("the convoy was refused: {started:?}") };
+    let record = daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|record| record.spec.role == "kept").expect("convoy");
+    daemon.wait_row("the feeder's launch failed", "process", "", |row| text(row, "state") == "GaveUp").await;
+    let kept = daemon
+        .wait::<flotilla_resources::Artifact>("the server's log kept", |artifact| {
+            artifact.spec.convoy == record.metadata.name && artifact.spec.kind == "server-log"
+        })
+        .await;
+    assert_eq!((kept.spec.producer.as_str(), kept.spec.media_type.as_str()), ("fearnought", "text/plain"));
+    assert!(kept.spec.size > 0, "{kept:?}");
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()), name: convoy };
+    let CommandValue::ConvoyExplanation(explained) = daemon.execute(explain).await else { panic!("an explanation") };
+    assert!(explained.artifacts.iter().any(|artifact| artifact.kind == "server-log"), "{:?}", explained.artifacts);
+    servers_until(&daemon, "the server stopped and withdrawn", |listed| listed.is_empty()).await;
 }
 
 // A role in the terminal shape, on a host that could run feeders, runs as it does without them:
@@ -122,9 +206,20 @@ async fn a_feeder_that_exits_stops_its_idle_server_and_stays_stopped() {
         .await;
     assert_eq!(text(&ended, "ending"), "Lost");
     servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
-    assert!(!socket.exists(), "the server stopped");
+    socket_gone(&socket, "the server stopped").await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(daemon.rows("process", "").await.len(), 1, "no next launch");
+}
+
+/// Waits, in virtual time, until the server's socket is gone with its directory.
+async fn socket_gone(socket: &std::path::Path, what: &str) {
+    for _ in 0..600 {
+        if !socket.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{what}: {} is still there", socket.display());
 }
 
 /// Ends feeder `id` on the server at `socket`, as its own exit would.
@@ -232,6 +327,8 @@ async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body
         request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(serde_json::to_vec(&body).expect("json").into());
     }
+    // The server is another process: the runtime waits on it as its own work.
+    let _busy = rigging_process::busy::busy();
     let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
     assert!(response.status().is_success(), "{path}: {} {}", response.status(), String::from_utf8_lossy(response.body()));
     serde_json::from_slice(response.body()).expect("a JSON answer")
