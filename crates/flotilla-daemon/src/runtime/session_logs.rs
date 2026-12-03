@@ -29,10 +29,6 @@ use tracing::{debug, info, warn};
 use super::{fearnought::FearnoughtServers, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
 
-/// The wait before shipping again the feeders whose start failed, such as on a store that did not
-/// answer. Nothing is looked at again while every running feeder is shipped.
-const RETRY: Duration = Duration::from_secs(30);
-
 /// The mount that keeps `environment`'s harness homes on this host: under the environment's home
 /// in the agent material registry, which teardown archives, at the vessel's homes base.
 pub(super) async fn vessel_homes_mount(registry: &AgentMaterialRegistry, environment: &str) -> Result<ProvisionedMount, String> {
@@ -87,16 +83,15 @@ async fn ship(
         Err(error) => return warn!(%error, "the feeder launches cannot be followed; no session log is shipped"),
     };
     let mut shipped = BTreeMap::<String, Shipped>::new();
-    let mut retry = follow(&state, &stores, &settings, &mut shipped).await;
+    follow(&state, &stores, &settings, &mut shipped).await;
     loop {
         tokio::select! {
             change = changes.recv() => match change {
                 Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => {
-                    retry = follow(&state, &stores, &settings, &mut shipped).await;
+                    follow(&state, &stores, &settings, &mut shipped).await;
                 }
                 Err(RecvError::Closed) => return,
             },
-            () = tokio::time::sleep(RETRY), if retry => retry = follow(&state, &stores, &settings, &mut shipped).await,
             Some(session) = turns.recv() => {
                 for shipped in shipped.values().filter(|shipped| shipped.session == session) {
                     for shipping in &shipped.shipping {
@@ -110,14 +105,14 @@ async fn ship(
     }
 }
 
-/// Ships each running feeder not yet shipped, and closes the logs of those that stopped. Whether
-/// any start failed, to be tried again after [`RETRY`].
+/// Ships each running feeder not yet shipped, and closes the logs of those that stopped. A feeder
+/// whose start failed is tried again at the next feeder change.
 async fn follow(
     state: &Arc<ControllerRuntimeState>,
     stores: &[Arc<dyn ObjectStore>],
     settings: &Settings,
     shipped: &mut BTreeMap<String, Shipped>,
-) -> bool {
+) {
     let reads = state.daemon.lifecycle_reads();
     // A store read: off the async workers.
     let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.feeders()?.live()))
@@ -125,10 +120,7 @@ async fn follow(
         .unwrap_or_else(|error| Err(error.to_string()));
     let running: Vec<FeederRecord> = match live {
         Ok(live) => live.into_iter().filter(FeederRecord::is_running).collect(),
-        Err(error) => {
-            warn!(%error, "this home's feeders could not be read; their logs are tried again");
-            return true;
-        }
+        Err(error) => return warn!(%error, "this home's feeders could not be read; their logs wait for the next change"),
     };
     let stopped: Vec<String> = shipped.keys().filter(|name| !running.iter().any(|record| &record.name == *name)).cloned().collect();
     for name in stopped {
@@ -143,7 +135,6 @@ async fn follow(
         });
     }
     let unshipped: Vec<FeederRecord> = running.into_iter().filter(|record| !shipped.contains_key(&record.name)).collect();
-    let mut failed = false;
     for record in unshipped {
         match start(state, stores, settings, &record).await {
             Ok(Some(started)) => {
@@ -151,13 +142,9 @@ async fn follow(
                 shipped.insert(record.name.clone(), started);
             }
             Ok(None) => {}
-            Err(error) => {
-                warn!(feeder = %record.name, %error, "session log: not shipped yet; tried again shortly");
-                failed = true;
-            }
+            Err(error) => warn!(feeder = %record.name, %error, "session log: not shipped; tried again at the next feeder change"),
         }
     }
-    failed
 }
 
 /// Starts shipping `record`'s log, or none while there is nothing to ship it from: no thread named
