@@ -393,7 +393,8 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     use flotilla_resources::Resource;
     use flotilla_schema::Described;
     const PROJECTS: &str = flotilla_resources::Project::API_PATHS.plural;
-    const ATTACH: Described = Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"] };
+    const ATTACH: Described =
+        Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"], presentation: Some("agents") };
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Project,
         table: PROJECTS,
