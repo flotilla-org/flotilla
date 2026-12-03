@@ -94,7 +94,16 @@ pub trait Router: Dial {
 pub struct Published {
     pub lease: Lease,
     /// One accepted raw channel per successful connect.
-    pub incoming: mpsc::UnboundedReceiver<ByteStream>,
+    pub incoming: mpsc::UnboundedReceiver<Incoming>,
+}
+
+/// One accepted raw channel, and who opened it: the caller authenticated end
+/// to end, and the relay that delivered it, if any. Nothing about the caller
+/// enters the stream.
+pub struct Incoming {
+    pub caller: Fingerprint,
+    pub via: Option<Fingerprint>,
+    pub stream: ByteStream,
 }
 
 /// A Local Endpoint for a publication, keyed by its identity and the instance

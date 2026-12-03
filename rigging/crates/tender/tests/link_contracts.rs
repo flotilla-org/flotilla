@@ -20,7 +20,8 @@ use hegel::{TestCase, generators as gs};
 use sha2::{Digest, Sha256};
 use tempfile::{Builder, TempDir};
 use tender::{
-    Availability, ByteStream, Dial, Error, Fingerprint, PublicationId, PublishRequest, Published, Route, Scope, Session, Tender, Watch,
+    Availability, ByteStream, Dial, Error, Fingerprint, Incoming, PublicationId, PublishRequest, Published, Route, Scope, Session, Tender,
+    Watch,
     api::RouteStatus,
     links::{Link, Links},
     memory::MemoryTender,
@@ -97,8 +98,8 @@ fn own_id(instance: &Instance, name: &str) -> PublicationId {
     PublicationId { scope: Scope::instance(&instance.fp()), name: name.into() }
 }
 
-async fn round_trip(mut stream: ByteStream, incoming: &mut UnboundedReceiver<ByteStream>) {
-    let mut service = incoming.recv().await.expect("service channel");
+async fn round_trip(mut stream: ByteStream, incoming: &mut UnboundedReceiver<Incoming>) {
+    let mut service = incoming.recv().await.expect("service channel").stream;
     stream.write_all(b"ping").await.expect("caller write");
     let mut ping = [0; 4];
     service.read_exact(&mut ping).await.expect("service read");

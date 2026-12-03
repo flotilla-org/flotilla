@@ -71,6 +71,13 @@ pub fn bindings_dir(runtime: &Path) -> PathBuf {
     runtime.join("b")
 }
 
+/// Where the daemon binds its own end of each connection it opens to a
+/// published endpoint, one socket per connection, so the service can ask
+/// who is calling (`api::caller_path`).
+pub fn callers_dir(runtime: &Path) -> PathBuf {
+    runtime.join("c")
+}
+
 /// A Binding's Local Endpoint: one name below [`bindings_dir`], which is
 /// `<scope>,<name>` with every byte outside `[a-z0-9._-]` written as `%XX`, so
 /// distinct identities never share a name, even where names fold case, as

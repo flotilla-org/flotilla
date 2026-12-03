@@ -28,7 +28,7 @@ use node::{Node, eventually};
 #[cfg(any(target_os = "linux", windows))]
 use serde_json::from_slice;
 use tender::{
-    BindingState, Label, PublicationId, PublishRequest, Route, Scope, Session, Tender, UnavailableReason,
+    BindingState, Incoming, Label, PublicationId, PublishRequest, Route, Scope, Session, Tender, UnavailableReason,
     api::{self, BindingEntry, Diagnostics, PeerState},
     paths::{self, binding_path},
     ssh::{Identity, SshTender},
@@ -104,7 +104,7 @@ async fn bindings_follow_publications_between_paired_daemons() {
     let request = PublishRequest { id: id.clone(), label: Label("echo".into()), display: "Echo, taken over".into(), audience: None };
     let mut published = client.publish(&session, request).await.expect("granted takeover");
     let serving = spawn(async move {
-        while let Some(mut stream) = published.incoming.recv().await {
+        while let Some(Incoming { mut stream, .. }) = published.incoming.recv().await {
             spawn(async move {
                 let (mut reader, mut writer) = split(&mut stream);
                 let _ = copy(&mut reader, &mut writer).await;

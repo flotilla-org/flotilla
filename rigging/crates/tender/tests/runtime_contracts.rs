@@ -153,7 +153,7 @@ async fn expiry(mut rig: Rig) {
     rig.authorize(10);
     let mut published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
     let mut held = rig.client.connect(&rig.session, &published.lease.id).await.unwrap();
-    let mut service = timeout(Duration::from_secs(2), published.incoming.recv()).await.unwrap().unwrap();
+    let mut service = timeout(Duration::from_secs(2), published.incoming.recv()).await.unwrap().unwrap().stream;
     rig.clock.set(9);
     assert!(rig.client.connect(&rig.session, &published.lease.id).await.is_ok());
     rig.clock.set(10);
@@ -473,7 +473,7 @@ async fn storage_failure_closes_streams_and_refuses_new_work() {
     rig.authorize(10);
     let mut published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
     let mut stream = rig.client.connect(&rig.session, &published.lease.id).await.unwrap();
-    let _service = published.incoming.recv().await.unwrap();
+    let _service = published.incoming.recv().await.unwrap().stream;
     store.fail.store(true, Ordering::SeqCst);
     assert_eq!(rig.authority.allow_connect(Fingerprint("other".into())), Err(Error::Storage));
     assert!(matches!(rig.client.publish(&rig.session, rig.request("service")).await, Err(Error::Storage)));
@@ -588,7 +588,7 @@ async fn clock_failure(rig: Rig) {
     rig.authorize(100);
     let mut published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
     let mut stream = rig.client.connect(&rig.session, &published.lease.id).await.unwrap();
-    let _service = timeout(Duration::from_secs(2), published.incoming.recv()).await.unwrap().unwrap();
+    let _service = timeout(Duration::from_secs(2), published.incoming.recv()).await.unwrap().unwrap().stream;
     rig.clock.1.store(true, Ordering::SeqCst);
     assert!(matches!(rig.client.publish(&rig.session, rig.request("service")).await, Err(Error::Storage)));
     assert!(matches!(rig.client.connect(&rig.session, &published.lease.id).await, Err(Error::Storage)));

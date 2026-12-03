@@ -19,8 +19,8 @@ use tokio::{
 };
 
 use crate::{
-    Availability, Binding, BindingState, ByteStream, Error, Fingerprint, Grant, Label, Lease, Publication, PublicationId, PublishRequest,
-    Published, Route, Scope, Session, Tender, UnavailableReason, Watch,
+    Availability, Binding, BindingState, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId,
+    PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Watch,
     runtime::{Clock, ClockReading, Store},
 };
 
@@ -40,7 +40,7 @@ struct Record {
     requested_audience: Option<BTreeSet<Fingerprint>>,
     expires_at: u64,
     withdrawn_at: Option<u64>,
-    sender: Option<mpsc::UnboundedSender<ByteStream>>,
+    sender: Option<mpsc::UnboundedSender<Incoming>>,
     streams: Vec<OpenStream>,
 }
 
@@ -702,7 +702,7 @@ impl State {
         &mut self,
         session: &Session,
         request: PublishRequest,
-        sender: Option<mpsc::UnboundedSender<ByteStream>>,
+        sender: Option<mpsc::UnboundedSender<Incoming>>,
     ) -> Result<Lease, Error> {
         self.authenticate(session)?;
         let (ceiling, expires_at) = self.ceiling(&session.caller, &request.id.scope).ok_or(Error::Denied)?;
@@ -877,7 +877,8 @@ impl Tender for MemoryTender {
         // control without embedding a control frame in either raw pipe.
         let (client, mut relay_client) = io::duplex(64);
         let (service, mut relay_service) = io::duplex(64);
-        sender.send(Box::new(service)).map_err(|_| Error::Unavailable)?;
+        let incoming = Incoming { caller: session.caller.clone(), via: session.via.clone(), stream: Box::new(service) };
+        sender.send(incoming).map_err(|_| Error::Unavailable)?;
         record.streams.retain(|stream| !stream.task.is_finished());
         let task = tokio::spawn(async move {
             let _ = io::copy_bidirectional(&mut relay_client, &mut relay_service).await;

@@ -270,7 +270,7 @@ async fn configuration_publishes_endpoints_and_grants_scopes() {
     assert_eq!(vessel.audience, BTreeSet::from([member.fingerprint(), host.clone()]));
     let as_member = Session { caller: member.fingerprint(), pinned_host: host, via: None };
     let stream = client.connect(&as_member, &published.lease.id).await.expect("member connects");
-    let mut service = timeout(Duration::from_secs(5), published.incoming.recv()).await.expect("accept deadline").expect("accepted");
+    let mut service = timeout(Duration::from_secs(5), published.incoming.recv()).await.expect("accept deadline").expect("accepted").stream;
     let pump = spawn(async move {
         let (mut reader, mut writer) = split(&mut service);
         let _ = copy(&mut reader, &mut writer).await;

@@ -39,8 +39,8 @@ use tokio::{
 #[cfg(unix)]
 use crate::paths::MAX_SOCKET_PATH;
 use crate::{
-    Binding, BindingState, ByteStream, Dial, Error, Fingerprint, Lease, PublicKey, Publication, PublicationId, PublishRequest, Published,
-    Router, Session, Tender, UnavailableReason, Watch,
+    Binding, BindingState, ByteStream, Dial, Error, Fingerprint, Incoming, Lease, PublicKey, Publication, PublicationId, PublishRequest,
+    Published, Router, Session, Tender, UnavailableReason, Watch,
     links::Links,
     memory::MemoryTender,
     runtime::{Clock, FileStore},
@@ -220,6 +220,12 @@ pub(crate) enum Response {
     Publications(Vec<Publication>),
     Binding(Binding),
     Open,
+    /// An `Accept` opened: the caller and its relay, as the host
+    /// authenticated them. Raw bytes follow, as after `Open`.
+    Accepted {
+        caller: Fingerprint,
+        via: Option<Fingerprint>,
+    },
     Done,
     Error(Error),
 }
@@ -228,7 +234,7 @@ type Registrations = Arc<Mutex<BTreeMap<(PublicationId, u64), Arc<Registration>>
 
 struct Registration {
     lease: Lease,
-    incoming: AsyncMutex<mpsc::UnboundedReceiver<ByteStream>>,
+    incoming: AsyncMutex<mpsc::UnboundedReceiver<Incoming>>,
 }
 
 /// A host-side listener. Its policy controls are the slice-1 host authority;
@@ -425,7 +431,7 @@ impl Server {
         let authority = self.policy.clone();
         let session = session.clone();
         tokio::spawn(async move {
-            while let Some(mut stream) = published.incoming.recv().await {
+            while let Some(Incoming { mut stream, .. }) = published.incoming.recv().await {
                 let endpoint = endpoint.clone();
                 let authority = authority.clone();
                 let session = session.clone();
@@ -577,9 +583,9 @@ async fn serve(
                     tokio::select! {
                         service = incoming.recv() => {
                             match service {
-                                Some(mut service) => {
+                                Some(Incoming { caller, via, stream: mut service }) => {
                                     drop(incoming);
-                                    write_control(&mut stream, &Response::Open).await?;
+                                    write_control(&mut stream, &Response::Accepted { caller, via }).await?;
                                     tokio::io::copy_bidirectional(&mut stream, &mut service).await?;
                                     return Ok(());
                                 }
@@ -952,7 +958,7 @@ enum RetryPause {
 }
 
 async fn pause_publisher_retry(
-    sender: &mpsc::UnboundedSender<ByteStream>,
+    sender: &mpsc::UnboundedSender<Incoming>,
     registration: &mut (impl AsyncRead + Unpin),
     delay: Duration,
 ) -> RetryPause {
@@ -988,7 +994,7 @@ impl Tender for SshTender {
                 let accept = async {
                     let mut stream = adapter.request(&session, Request::Accept(held_lease.clone())).await?;
                     match read_control(&mut stream).await.map_err(|_| Error::Unavailable)? {
-                        Response::Open => Ok(stream),
+                        Response::Accepted { caller, via } => Ok(Incoming { caller, via, stream }),
                         Response::Error(error) => Err(error),
                         _ => Err(Error::Unavailable),
                     }

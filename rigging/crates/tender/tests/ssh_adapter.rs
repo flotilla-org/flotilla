@@ -378,7 +378,7 @@ async fn binding_is_revoked_and_restored_in_place() {
     let restored = adapter.bind(&session, &published.lease.id).await.expect("restored binding");
     assert_eq!(restored, first);
     let mut client = UnixStream::connect(&restored.local_endpoint).await.expect("restored listener");
-    let mut service = timeout(Duration::from_secs(2), published.incoming.recv()).await.expect("service channel").expect("open");
+    let mut service = timeout(Duration::from_secs(2), published.incoming.recv()).await.expect("service channel").expect("open").stream;
     client.write_all(b"back").await.expect("write");
     let mut back = [0; 4];
     service.read_exact(&mut back).await.expect("read");
@@ -447,7 +447,7 @@ async fn forward_carries_contract_and_reclaims_after_route_replacement() {
     let adapter = SshTender::new(forward.socket().to_owned(), host.fingerprint(), vec![caller.clone()]).expect("adapter");
     let mut first = adapter.publish(&session, request(caller.fingerprint())).await.expect("publisher");
     let mut client = adapter.connect(&session, &first.lease.id).await.expect("first client");
-    let mut service = first.incoming.recv().await.expect("accepted raw channel");
+    let mut service = first.incoming.recv().await.expect("accepted raw channel").stream;
     client.write_all(b"before").await.expect("input");
     let mut before = [0; 6];
     service.read_exact(&mut before).await.expect("service input");
@@ -476,7 +476,7 @@ async fn forward_carries_contract_and_reclaims_after_route_replacement() {
     assert_eq!(next.lease.generation, first.lease.generation + 1);
     assert_eq!(adapter.disconnect(&session, &first.lease).await, Err(Error::StaleGeneration));
     let mut fresh = adapter.connect(&session, &next.lease.id).await.expect("fresh connection");
-    let mut service = next.incoming.recv().await.expect("fresh channel");
+    let mut service = next.incoming.recv().await.expect("fresh channel").stream;
     let mut byte = [0];
     assert!(timeout(Duration::from_millis(30), service.read(&mut byte)).await.is_err(), "no replay across generations");
     fresh.write_all(b"after").await.expect("new input");

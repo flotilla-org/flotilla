@@ -1,9 +1,11 @@
-use std::sync::Arc;
+#[cfg(unix)]
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{path::PathBuf, sync::Arc};
 
 use axum::{
     Router,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -27,6 +29,9 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::UNTRUST, post(untrust))
         .route(api::DIAGNOSTICS, get(diagnostics))
         .route(api::BINDINGS, get(bindings))
+        // The socket is the rest of the path, which may be empty.
+        .route(&format!("{}/", api::CALLERS), get(caller))
+        .route(&format!("{}/{{*socket}}", api::CALLERS), get(caller))
         .with_state(inner)
 }
 
@@ -76,6 +81,28 @@ async fn untrust(State(inner): Daemon, encoding: Encoding, Wire(untrust): Wire<U
 
 async fn bindings(State(inner): Daemon, encoding: Encoding) -> Response {
     encoding.ok(inner.bindings()).into_response()
+}
+
+/// The path is the client socket's own, from `api::caller_path`, decoded
+/// here so that any bytes survive; an axum path parameter must be UTF-8.
+async fn caller(State(inner): Daemon, encoding: Encoding, uri: Uri) -> Response {
+    let socket = api::caller_socket(uri.path()).and_then(socket_path);
+    match socket.and_then(|socket| inner.caller(&socket)) {
+        Some(caller) => encoding.ok(caller).into_response(),
+        None => encoding.error_code(StatusCode::NOT_FOUND, "unknown_caller", "no open connection from that client socket"),
+    }
+}
+
+#[cfg(unix)]
+fn socket_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    Some(OsStr::from_bytes(&bytes).into())
+}
+
+/// No caller is recorded on Windows, so a path that is not UTF-8 is simply
+/// unknown, like any other.
+#[cfg(windows)]
+fn socket_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    String::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
 async fn diagnostics(State(inner): Daemon, encoding: Encoding) -> Response {

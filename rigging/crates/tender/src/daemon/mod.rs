@@ -1,4 +1,5 @@
 mod bindings;
+mod callers;
 mod config;
 mod control;
 
@@ -18,7 +19,6 @@ use std::{
 #[cfg(unix)]
 use libc::geteuid;
 use rand_core::{OsRng, RngCore};
-use rigging_http_serve::Caller;
 #[cfg(windows)]
 use rigging_http_serve::PipeServer;
 #[cfg(unix)]
@@ -40,16 +40,21 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use self::bindings::{BINDING_GRACE, Bindings, Endpoints};
 pub use self::config::{Config, ConfiguredGrant, ConfiguredPublication, TrustedFile};
+use self::{
+    bindings::{BINDING_GRACE, Bindings, Endpoints},
+    callers::{Callers, Entry},
+};
 #[cfg(target_os = "linux")]
 use crate::runtime::BootClock;
 #[cfg(not(target_os = "linux"))]
 use crate::runtime::ProcessClock;
 use crate::{
-    Availability, ByteStream, Error, Fingerprint, Grant, Label, Lease, Publication, PublicationId, PublishRequest, Scope, Session, Tender,
+    Availability, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId, PublishRequest, Scope,
+    Session, Tender,
     api::{
-        BindingEntry, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, TrustedInstance, TrustedMember,
+        BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, TrustedInstance,
+        TrustedMember,
     },
     memory::MemoryTender,
     paths,
@@ -148,6 +153,7 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     endpoints: Endpoints,
     bindings: Bindings,
+    callers: Callers,
     /// Told when a publication is reserved because its endpoint did not
     /// answer, so maintenance starts probing it.
     reserved: watch::Sender<()>,
@@ -211,6 +217,7 @@ impl Daemon {
             grace,
         )?;
         bindings.trust(state.trusted.clone());
+        let callers = Callers::start(&paths.runtime)?;
         let mut epoch = [0; 16];
         OsRng.fill_bytes(&mut epoch);
         // Followed from before the configured publications go out, so
@@ -226,6 +233,7 @@ impl Daemon {
             state: Mutex::new(state),
             endpoints,
             bindings,
+            callers,
             reserved: reserving,
         });
         let (configured, relative): (Vec<_>, Vec<_>) = config
@@ -248,9 +256,9 @@ impl Daemon {
             let _ = stopped.await;
         };
         #[cfg(unix)]
-        let control = spawn(control.serve(router, Caller::<()>::Unix, stopped));
+        let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Unix, stopped));
         #[cfg(windows)]
-        let control = spawn(control.serve(router, Caller::<()>::Custom(()), stopped));
+        let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Custom(()), stopped));
         let maintenance = spawn(maintain(Arc::downgrade(&inner), leases, reserved));
         Ok(Self { inner, stop_control: Some(stop_control), control, maintenance })
     }
@@ -337,6 +345,10 @@ impl Inner {
         self.bindings.peers()
     }
 
+    pub(crate) fn caller(&self, socket: &Path) -> Option<Caller> {
+        self.callers.get(socket)
+    }
+
     fn policy(&self) -> &MemoryTender {
         &self.server.policy
     }
@@ -380,7 +392,8 @@ impl Inner {
             let published = self.policy().publish(&self.session, claim).await?;
             let lease = published.lease;
             let endpoint = request.endpoint.clone();
-            (lease.clone(), Some(spawn(pump(published.incoming, endpoint, self.policy().clone(), self.session.clone(), lease))))
+            let pump = pump(published.incoming, endpoint, self.callers.clone(), self.policy().clone(), self.session.clone(), lease.clone());
+            (lease, Some(spawn(pump)))
         } else {
             (self.policy().reserve(&self.session, claim)?, None)
         };
@@ -589,18 +602,30 @@ async fn reachable(endpoint: &Path) -> bool {
     matches!(timeout(ENDPOINT_TIMEOUT, local::connect(endpoint)).await, Ok(Ok(_)))
 }
 
-/// Carry each accepted stream to the local endpoint. A failed open marks the
+/// Carry each accepted stream to the local endpoint, from a client socket
+/// that names its caller for as long as it is open. A failed open marks the
 /// publication unavailable; maintenance publishes it again once it answers.
-async fn pump(mut incoming: mpsc::UnboundedReceiver<ByteStream>, endpoint: PathBuf, policy: MemoryTender, session: Session, lease: Lease) {
-    while let Some(mut stream) = incoming.recv().await {
+async fn pump(
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+    endpoint: PathBuf,
+    callers: Callers,
+    policy: MemoryTender,
+    session: Session,
+    lease: Lease,
+) {
+    while let Some(Incoming { caller, via, mut stream }) = incoming.recv().await {
+        let caller = Caller { instance: caller, via, publication: lease.id.clone() };
         let endpoint = endpoint.clone();
+        let callers = callers.clone();
         let policy = policy.clone();
         let session = session.clone();
         let lease = lease.clone();
         spawn(async move {
-            match open(&endpoint).await {
-                Some(mut service) => {
+            match open(&callers, &endpoint, caller).await {
+                Some((mut service, entry)) => {
                     let _ = copy_bidirectional(&mut stream, &mut service).await;
+                    // Forgotten before the daemon closes its end of the connection.
+                    drop(entry);
                 }
                 None => {
                     let _ = policy.disconnect(&session, &lease).await;
@@ -610,12 +635,12 @@ async fn pump(mut incoming: mpsc::UnboundedReceiver<ByteStream>, endpoint: PathB
     }
 }
 
-async fn open(endpoint: &Path) -> Option<ByteStream> {
+async fn open(callers: &Callers, endpoint: &Path, caller: Caller) -> Option<(ByteStream, Option<Entry>)> {
     for attempt in 0..OPEN_ATTEMPTS {
         if attempt > 0 {
             sleep(OPEN_RETRY * attempt).await;
         }
-        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, local::connect(endpoint)).await {
+        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, callers.connect(endpoint, caller.clone())).await {
             return Some(service);
         }
     }

@@ -1,7 +1,10 @@
 //! Request and response bodies of the daemon's control API, served as JSON or
 //! CBOR under `/v1` on the account's control socket.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +18,8 @@ pub const TRUSTED: &str = "/v1/trusted";
 pub const UNTRUST: &str = "/v1/trusted/remove";
 pub const DIAGNOSTICS: &str = "/v1/diagnostics";
 pub const BINDINGS: &str = "/v1/bindings";
+/// Followed by a client socket's path: see [`caller_path`].
+pub const CALLERS: &str = "/v1/callers";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct Instance {
@@ -141,9 +146,91 @@ pub struct Diagnostics {
     pub routes: Vec<RouteStatus>,
 }
 
+/// `GET /v1/callers/<client socket>`: who is behind one open connection the
+/// daemon made to a published endpoint. The service reads the client socket
+/// with `getpeername`; Tender adds nothing to the stream.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Caller {
+    /// The calling instance, authenticated end to end.
+    pub instance: Fingerprint,
+    /// The relay that delivered the caller, if any.
+    pub via: Option<Fingerprint>,
+    /// The publication the caller connected to.
+    pub publication: PublicationId,
+}
+
+/// The control API path that asks who is behind `socket`, the peer address of
+/// a connection to a published endpoint: [`CALLERS`] then the socket's path,
+/// with every byte outside `[A-Za-z0-9._~/-]` written `%XX`.
+pub fn caller_path(socket: &Path) -> String {
+    let mut path = String::from(CALLERS);
+    if !socket.as_os_str().as_encoded_bytes().starts_with(b"/") {
+        path.push('/');
+    }
+    for &byte in socket.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"._~/-".contains(&byte) {
+            path.push(char::from(byte));
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    path
+}
+
+/// The client socket a [`caller_path`] names, or `None` for a path no
+/// [`caller_path`] gives.
+pub fn caller_socket(path: &str) -> Option<Vec<u8>> {
+    let encoded = path.strip_prefix(CALLERS)?;
+    if !encoded.starts_with('/') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut rest = encoded.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = tail.get(..2).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    Some(bytes)
+}
+
 /// The `{"code", "message"}` shape of every error body.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct ErrorBody {
     pub code: String,
     pub message: String,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use hegel::{TestCase, generators as gs};
+
+    use super::*;
+
+    // Any absolute socket path, whatever its bytes, survives the trip
+    // through the URL path, and the URL path needs no further escaping.
+    #[hegel::test]
+    fn caller_paths_round_trip(tc: TestCase) {
+        let tail = tc.draw(gs::vecs(gs::integers::<u8>().min_value(1)).max_size(120));
+        let socket = [b"/".as_slice(), &tail].concat();
+        let path = caller_path(Path::new(OsStr::from_bytes(&socket)));
+        assert!(path.bytes().all(|byte| byte.is_ascii_graphic() && !b"?#".contains(&byte)), "{path}");
+        assert_eq!(caller_socket(&path), Some(socket));
+    }
+
+    #[test]
+    fn caller_paths_name_the_socket_below_callers() {
+        assert_eq!(caller_path(Path::new("/run/user/1000/tender/c/0a1b")), "/v1/callers/run/user/1000/tender/c/0a1b");
+        assert_eq!(caller_path(Path::new("/tmp/a b%")), "/v1/callers/tmp/a%20b%25");
+        for unknown in ["/v1/callers", "/v1/callersx", "/v1/callers/%2", "/v1/callers/%+1", "/v1/other/x"] {
+            assert_eq!(caller_socket(unknown), None, "{unknown}");
+        }
+    }
 }

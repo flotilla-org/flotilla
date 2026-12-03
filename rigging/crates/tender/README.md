@@ -93,6 +93,7 @@ closes or the system shuts down.
   | `POST /v1/trusted/remove` | `Untrust` | 404 unless a member |
   | `GET /v1/bindings` | | this machine's `BindingEntry`s |
   | `GET /v1/diagnostics` | | `Diagnostics`, with each member's `PeerStatus` |
+  | `GET /v1/callers/<client socket>` | | `Caller` behind one open connection to a published endpoint (see [Who is calling](#who-is-calling)); 404 `unknown_caller` otherwise |
 
 - **`config.toml`** (read at start) lists `[[publication]]`s, each with an
   optional `scope` (default `tender/<fingerprint>`), `name`, `label`,
@@ -130,6 +131,34 @@ endpoint = "/run/user/1000/cleat/default/socket"
 grantee = "<helper fingerprint>"
 scope = "vessel/7"
 ```
+
+### Who is calling
+
+A published service can ask who is behind a connection. Tender adds nothing
+to the stream: no header, no framing. The service receives exactly the bytes
+the caller sent.
+
+- On Unix the daemon opens each connection to a published endpoint from a
+  client socket of its own, `runtime/c/<16 hex digits>`, one per connection.
+  The service reads that path with `getpeername` and asks
+  `GET /v1/callers/<client socket>`. `api::caller_path` builds the request
+  path: the socket's path follows `/v1/callers`, with each byte outside
+  `[A-Za-z0-9._~/-]` written `%XX`.
+- The answer is an `api::Caller`: `instance`, the calling instance's
+  fingerprint, authenticated end to end; `via`, the relay that delivered it,
+  if any; and `publication`, the identity it connected to.
+- It answers only while the connection is open. A closed connection, or a
+  path that was never one, is 404 `unknown_caller`, never a guess. The
+  daemon's own probes of the endpoint come from no named socket.
+- A local client of this instance's own publication reaches the socket
+  through its Binding's link, without the daemon, so there is no caller to
+  ask about.
+- The caller is the calling instance. Tender knows nothing of a person or
+  crew acting through it.
+- Windows: Unix only for now. A named pipe's server learns only its client's
+  process (`GetNamedPipeClientProcessId`), and that is the daemon for every
+  connection; a pipe client has no name of its own to look up. The route is
+  there and answers 404.
 
 ### Eager Bindings
 
@@ -259,6 +288,9 @@ a raw bidirectional stream. Each accepted Binding connection authenticates and
 checks host authority anew. Stream-local SSH channels provide multiplexing and
 flow control; local byte pumps use bounded buffers and preserve directional EOF.
 No control/error bytes enter an ordinary bound application connection.
+A publisher receives each stream as an `Incoming`, with the caller and any
+relay as the host authenticated them; a remote publisher's `Accept` answer
+carries both before the raw bytes.
 
 `bind` creates one private, user-only Unix socket, or pipe, per caller and publication
 identity. It stays bound for the adapter's lifetime,

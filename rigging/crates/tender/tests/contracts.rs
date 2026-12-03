@@ -9,7 +9,7 @@ use tempfile::{Builder, TempDir};
 #[cfg(unix)]
 use tender::ssh::{Identity, Server, SshTender};
 use tender::{
-    Availability, BindingState, ByteStream, Error, Fingerprint, Grant, Label, Lease, PublicationId, PublishRequest, Route, Scope, Session,
+    Availability, BindingState, Error, Fingerprint, Grant, Incoming, Label, Lease, PublicationId, PublishRequest, Route, Scope, Session,
     Tender, UnavailableReason,
     memory::{MemoryTender, WITHDRAWN_RETENTION},
 };
@@ -190,9 +190,10 @@ fn unavailable(rig: &Rig, reason: UnavailableReason) -> BindingState {
     BindingState::Unavailable { reason, route: Some(Route { instance: rig.host_id.clone(), via: None }) }
 }
 
-async fn round_trip(rig: &Rig, client: &Session, id: &PublicationId, incoming: &mut UnboundedReceiver<ByteStream>) {
+async fn round_trip(rig: &Rig, client: &Session, id: &PublicationId, incoming: &mut UnboundedReceiver<Incoming>) {
     let mut stream = rig.tender.connect(client, id).await.expect("connect");
-    let mut service = incoming.recv().await.expect("service channel");
+    let Incoming { caller, via, stream: mut service } = incoming.recv().await.expect("service channel");
+    assert_eq!((caller, via), (client.caller.clone(), client.via.clone()), "the publisher learns who called, and through which relay");
     stream.write_all(b"ordered bytes").await.expect("request write");
     stream.shutdown().await.expect("client half close");
     let mut request = Vec::new();
@@ -324,7 +325,7 @@ async fn grant_loss_and_expiry(rig: Rig) {
     grant(&rig, "owner", "n", &["consumer"], 10);
     let mut first = rig.tender.publish(&publisher, request("n", "service", &["consumer"])).await.expect("publish");
     let mut connection = rig.tender.connect(&client, &first.lease.id).await.expect("open");
-    let mut service = first.incoming.recv().await.expect("incoming");
+    let mut service = first.incoming.recv().await.expect("incoming").stream;
     rig.host.advance_to(10);
     assert!(matches!(rig.tender.connect(&client, &first.lease.id).await, Err(Error::Withdrawn)));
     assert!(matches!(rig.tender.publish(&publisher, request("n", "new", &["consumer"])).await, Err(Error::GrantExpired)));
@@ -342,7 +343,7 @@ async fn grant_loss_and_expiry(rig: Rig) {
     service.read_exact(&mut byte).await.expect("on its original route");
     assert_eq!(&byte, b"!");
     let mut newer = rig.tender.connect(&client, &second.lease.id).await.expect("open");
-    let _service = second.incoming.recv().await.expect("incoming");
+    let _service = second.incoming.recv().await.expect("incoming").stream;
     rig.host.revoke(&fp("owner"), &Scope("n".into()));
     assert!(matches!(rig.tender.connect(&client, &second.lease.id).await, Err(Error::Withdrawn)));
     assert!(matches!(rig.tender.publish(&publisher, request("n", "newer", &["consumer"])).await, Err(Error::Denied)));
@@ -362,7 +363,7 @@ async fn takeover_keeps_binding_without_replay(rig: Rig) {
     let mut first = rig.tender.publish(&first_helper, request("n", "same-name", &["consumer"])).await.expect("publish");
     let binding = rig.tender.bind(&client, &first.lease.id).await.expect("bind");
     let mut old_stream = rig.tender.open_binding(&client, &binding).await.expect("open");
-    let mut old_service = first.incoming.recv().await.expect("incoming");
+    let mut old_service = first.incoming.recv().await.expect("incoming").stream;
     old_stream.write_all(b"before").await.expect("write");
     let mut bytes = [0; 6];
     old_service.read_exact(&mut bytes).await.expect("read");
@@ -382,7 +383,7 @@ async fn takeover_keeps_binding_without_replay(rig: Rig) {
     let rebound = rig.tender.bind(&client, &first.lease.id).await.expect("rebind");
     assert_eq!((rebound.local_endpoint.as_str(), &rebound.state), (binding.local_endpoint.as_str(), &available(&rig, None)));
     let mut new_stream = rig.tender.open_binding(&client, &binding).await.expect("reopen");
-    let mut new_service = second.incoming.recv().await.expect("new channel");
+    let mut new_service = second.incoming.recv().await.expect("new channel").stream;
     assert!(timeout(Duration::from_millis(30), new_service.read(&mut byte)).await.is_err(), "no bytes replayed");
     new_stream.write_all(b"fresh").await.expect("new write");
     let mut fresh = [0; 5];
@@ -526,7 +527,7 @@ async fn narrowed_grant_revokes_binding(rig: Rig) {
     let kept_binding = rig.tender.bind(&kept, &id).await.expect("kept's own binding");
     assert_ne!(kept_binding.local_endpoint, binding.local_endpoint, "a Binding is authorised as the instance that bound it");
     let mut old_stream = rig.tender.connect(&removed, &id).await.expect("old access");
-    let _service = published.incoming.recv().await.expect("incoming");
+    let _service = published.incoming.recv().await.expect("incoming").stream;
     grant(&rig, "owner", "n", &["kept"], 100);
     assert!(watch.recv().await.expect("narrowed").is_empty());
     assert!(matches!(rig.tender.connect(&removed, &id).await, Err(Error::Denied)));
@@ -551,7 +552,7 @@ async fn backpressure_and_cancel(rig: Rig) {
     let mut published = rig.tender.publish(&publisher, request("n", "service", &["consumer"])).await.expect("publish");
     let mut connection =
         rig.tender.connect_with_deadline(&client, &published.lease.id, Duration::from_secs(1)).await.expect("bounded open");
-    let mut service = published.incoming.recv().await.expect("incoming");
+    let mut service = published.incoming.recv().await.expect("incoming").stream;
     // Exceeds SSH channel windows and OS socket buffers as well as the
     // in-memory pipe, without assuming an adapter-specific capacity.
     assert!(
