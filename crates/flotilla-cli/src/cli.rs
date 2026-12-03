@@ -490,14 +490,6 @@ fn format_host_status_human(response: &HostStatusResponse) -> String {
         if let Some(error) = &stream.last_error {
             out.push_str(&format!("Change stream error: {error}\n"));
         }
-        for path in &stream.paths {
-            let route = path.via.as_ref().map_or_else(|| "direct".to_owned(), |via| format!("via {via}"));
-            out.push_str(&format!("Change stream path {route}: last round {}", format_last_round(path.followed_at)));
-            if let Some(error) = &path.last_error {
-                out.push_str(&format!(", {} consecutive failures: {error}", path.consecutive_failures));
-            }
-            out.push('\n');
-        }
     }
     if let Some(sync) = &response.blob_sync {
         out.push_str(&format!("Blob sync: {} pending\n", sync.pending_count));

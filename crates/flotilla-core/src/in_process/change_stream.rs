@@ -16,27 +16,17 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
 
 struct Session {
     peer: String,
-    /// The home whose log the round serves: this store's own, or one it relays.
-    home: Option<String>,
     receiver: Mutex<mpsc::Receiver<Result<Vec<u8>, String>>>,
     touched: std::sync::Mutex<tokio::time::Instant>,
 }
 type Receiver = Arc<Session>;
-/// A follower: the peer and the home it follows here (this store's own when absent).
-type Follower = (String, Option<String>);
-/// The homes each follower was last told this store holds.
-type Told = std::sync::Mutex<HashMap<Follower, Vec<String>>>;
 pub(super) struct Rounds {
     sessions: Arc<Mutex<HashMap<String, Receiver>>>,
-    /// The homes each peer was last told this store holds, by the peer and the home it follows:
-    /// a held round ends at once when they differ, so a home that arrived between two rounds is
-    /// not left to the hold's end.
-    told: Arc<Told>,
     workers: Arc<Semaphore>,
 }
 impl Default for Rounds {
     fn default() -> Self {
-        Self { sessions: Default::default(), told: Default::default(), workers: Arc::new(Semaphore::new(MAX_ROUNDS)) }
+        Self { sessions: Default::default(), workers: Arc::new(Semaphore::new(MAX_ROUNDS)) }
     }
 }
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -58,12 +48,10 @@ impl Rounds {
         self.sessions.lock().await.get(session).map(|session| session.peer.clone()).ok_or_else(|| "change-stream session expired".into())
     }
 
-    /// A frame of a round of `home`'s log (this store's own when absent) for `peer`. Each peer
-    /// holds one current round per home it follows here.
+    /// A frame of a round of this store's own log for `peer`. Each peer holds one current round.
     pub(super) async fn next(
         &self,
         peer: &str,
-        home: Option<String>,
         service: Arc<Service>,
         after: Option<u64>,
         session: Option<String>,
@@ -74,17 +62,12 @@ impl Rounds {
             if receiver.peer != peer {
                 return Err("change-stream session belongs to another peer".into());
             }
-            // A continuation names its home by its session alone.
-            if home.is_some() && receiver.home != home {
-                return Err("change-stream session follows another home".into());
-            }
             (session, receiver)
         } else {
             let session = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = mpsc::channel(2);
             let receiver = Arc::new(Session {
                 peer: peer.to_owned(),
-                home: home.clone(),
                 receiver: Mutex::new(rx),
                 touched: std::sync::Mutex::new(tokio::time::Instant::now()),
             });
@@ -92,7 +75,7 @@ impl Rounds {
             // A reconnect starts a new round immediately. Dropping the abandoned
             // receiver makes its producer fail at its next send, releasing its permit
             // only when the blocking worker exits (which may still await a writer).
-            rounds.retain(|_, session| session.peer != peer || session.home != home);
+            rounds.retain(|_, session| session.peer != peer);
             if rounds.len() >= MAX_ROUNDS {
                 return Err("too many change-stream sessions".into());
             }
@@ -124,14 +107,11 @@ impl Rounds {
             });
             let sessions = Arc::clone(&self.sessions);
             let key = session.clone();
-            let told = Arc::clone(&self.told);
-            let follower = (peer.to_owned(), home.clone());
             tokio::spawn(async move {
                 let (frames, mut incoming) = mpsc::channel(2);
-                let home = home.unwrap_or_else(|| service.home().to_owned());
                 // A consumer that leaves while the round is held ends it.
                 let held = tokio::select! {
-                    held = hold(&service, &home, after, &told, &follower) => held,
+                    held = hold(&service, after) => held,
                     () = tx.closed() => {
                         sessions.lock().await.remove(&key);
                         return;
@@ -143,11 +123,9 @@ impl Rounds {
                     sessions.lock().await.remove(&key);
                     return;
                 }
-                // Recorded before the round reads them, so what the keepalive says is never less.
-                told.lock().expect("told homes").insert(follower, service.homes());
                 let worker = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    service.serve_home(&home, after, now(), |bytes| {
+                    service.serve(after, now(), |bytes| {
                         frames.blocking_send(bytes.to_vec()).map_err(|_| StoreError::Stream("routed consumer closed".into()))
                     })
                 });
@@ -193,15 +171,15 @@ impl Rounds {
     }
 }
 
-/// Holds a tail round open until `home`'s log here passes `after`, a home is newly held here
-/// (so a follower hears of it at once), or [`HOLD`] passes. It waits on the store's commits that
-/// move `home` or add a home, not a timer, and holds no thread while it waits. A snapshot round
-/// (`after` absent) is not held.
-async fn hold(service: &Arc<Service>, home: &str, after: Option<u64>, told: &Told, follower: &Follower) -> Result<(), String> {
+/// Holds a tail round open until this store's own log passes `after`, or [`HOLD`] passes. It
+/// waits on the store's commits that move the home, not a timer, and holds no thread while it
+/// waits. A snapshot round (`after` absent) is not held.
+async fn hold(service: &Arc<Service>, after: Option<u64>) -> Result<(), String> {
     let Some(after) = after else { return Ok(()) };
+    let home = service.home().to_owned();
     let wake = Arc::new(tokio::sync::Notify::new());
     let listener: Arc<CommitListener> = {
-        let (wake, home) = (Arc::clone(&wake), home.to_owned());
+        let (wake, home) = (Arc::clone(&wake), home.clone());
         Arc::new(move |committed: &Committed<'_>| {
             if committed.moved(&home) {
                 wake.notify_one()
@@ -209,16 +187,15 @@ async fn hold(service: &Arc<Service>, home: &str, after: Option<u64>, told: &Tol
         })
     };
     service.on_commit(Arc::downgrade(&listener));
-    let homes = told.lock().expect("told homes").get(follower).cloned().unwrap_or_default();
     let until = tokio::time::Instant::now() + HOLD;
     loop {
         let read = Arc::clone(service);
-        let home = home.to_owned();
+        let home = home.clone();
         let last = tokio::task::spawn_blocking(move || read.last_sequence(&home))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        if last > after || service.homes() != homes {
+        if last > after {
             return Ok(());
         }
         tokio::select! {
@@ -244,37 +221,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = Arc::new(Service::open(&dir.path().join("home.db"), "home", KindRegistry::new()).unwrap());
         let rounds = Rounds::default();
-        let CommandValue::ChangeStreamFrame { session, .. } =
-            rounds.next("peer", None, Arc::clone(&service), None, None, at(1)).await.unwrap()
+        let CommandValue::ChangeStreamFrame { session, .. } = rounds.next("peer", Arc::clone(&service), None, None, at(1)).await.unwrap()
         else {
             panic!("frame");
         };
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
         let CommandValue::ChangeStreamFrame { frame, .. } =
-            rounds.next("peer", None, Arc::clone(&service), None, Some(session.clone()), at(1)).await.unwrap()
+            rounds.next("peer", Arc::clone(&service), None, Some(session.clone()), at(1)).await.unwrap()
         else {
             panic!("frame");
         };
         assert!(matches!(Frame::decode(&frame).unwrap(), Frame::End { .. }));
         tokio::time::advance(Duration::from_secs(10)).await;
         let CommandValue::ChangeStreamFrame { frame, .. } =
-            rounds.next("peer", None, Arc::clone(&service), None, Some(session.clone()), at(1)).await.unwrap()
+            rounds.next("peer", Arc::clone(&service), None, Some(session.clone()), at(1)).await.unwrap()
         else {
             panic!("frame");
         };
         assert!(matches!(Frame::decode(&frame).unwrap(), Frame::Keepalive { .. }));
-        assert!(rounds.next("peer", None, Arc::clone(&service), None, Some(session), at(1)).await.is_err());
+        assert!(rounds.next("peer", Arc::clone(&service), None, Some(session), at(1)).await.is_err());
         // Resume with a fresh wall clock while the blocking source takes its read cut.
         tokio::time::resume();
-        let CommandValue::ChangeStreamFrame { session, .. } =
-            rounds.next("peer", None, Arc::clone(&service), None, None, at(2)).await.unwrap()
+        let CommandValue::ChangeStreamFrame { session, .. } = rounds.next("peer", Arc::clone(&service), None, None, at(2)).await.unwrap()
         else {
             panic!("frame");
         };
         tokio::time::pause();
         tokio::time::advance(DEADLINE + Duration::from_secs(1)).await;
-        assert!(rounds.next("peer", None, service, None, Some(session), at(2)).await.is_err());
+        assert!(rounds.next("peer", service, None, Some(session), at(2)).await.is_err());
     }
     // A fresh round replaces the peer's abandoned cursor immediately. Other peers
     // progress independently, and an opaque session token grants no cross-peer access.
@@ -283,25 +258,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = Arc::new(Service::open(&dir.path().join("home.db"), "home", KindRegistry::new()).unwrap());
         let rounds = Rounds::default();
-        let CommandValue::ChangeStreamFrame { session, .. } =
-            rounds.next("first", None, Arc::clone(&service), None, None, at(1)).await.unwrap()
+        let CommandValue::ChangeStreamFrame { session, .. } = rounds.next("first", Arc::clone(&service), None, None, at(1)).await.unwrap()
         else {
             panic!("frame");
         };
         let CommandValue::ChangeStreamFrame { session: active, .. } =
-            rounds.next("first", None, Arc::clone(&service), None, None, at(1)).await.unwrap()
+            rounds.next("first", Arc::clone(&service), None, None, at(1)).await.unwrap()
         else {
             panic!("replacement frame");
         };
         assert_eq!(
-            rounds.next("first", None, Arc::clone(&service), None, Some(session), at(1)).await.unwrap_err(),
+            rounds.next("first", Arc::clone(&service), None, Some(session), at(1)).await.unwrap_err(),
             "change-stream session expired"
         );
-        assert!(rounds.next("other", None, Arc::clone(&service), None, Some(active), at(1)).await.unwrap_err().contains("another peer"));
+        assert!(rounds.next("other", Arc::clone(&service), None, Some(active), at(1)).await.unwrap_err().contains("another peer"));
         for index in 1..MAX_ROUNDS {
-            assert!(rounds.next(&format!("peer-{index}"), None, Arc::clone(&service), None, None, at(1)).await.is_ok());
+            assert!(rounds.next(&format!("peer-{index}"), Arc::clone(&service), None, None, at(1)).await.is_ok());
         }
-        assert!(rounds.next("overflow", None, service, None, None, at(1)).await.unwrap_err().contains("too many"));
+        assert!(rounds.next("overflow", service, None, None, at(1)).await.unwrap_err().contains("too many"));
     }
 
     // A source failure releases its cursor as soon as it is delivered, so the same peer
@@ -315,7 +289,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let rounds = Rounds::default();
         for _ in 0..2 {
-            let error = rounds.next("peer", None, Arc::clone(&service), None, None, at(1)).await.unwrap_err();
+            let error = rounds.next("peer", Arc::clone(&service), None, None, at(1)).await.unwrap_err();
             assert!(error.contains("unable to open database file"), "{error}");
         }
     }

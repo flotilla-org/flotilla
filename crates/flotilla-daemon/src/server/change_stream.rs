@@ -38,7 +38,7 @@ pub(super) fn body(
         if done {
             return Ok(None);
         }
-        let value = match daemon.next_change_stream_frame(&peer, None, None, Some(session.clone())).await {
+        let value = match daemon.next_change_stream_frame(&peer, None, Some(session.clone())).await {
             Ok(value) => value,
             Err(message) => {
                 let frame = Frame::Failure { message }.encode().map_err(std::io::Error::other)?;
@@ -165,10 +165,9 @@ impl flotilla_engine_messages::ports::HomeReads for DecidedHomeReads {
     }
 }
 
-/// One installed round: the homes its keepalive says its server holds, and what it installed.
+/// What one installed round installed.
 #[derive(Debug, Default)]
 pub(super) struct Round {
-    homes: Vec<String>,
     received: stream::Received,
 }
 
@@ -226,19 +225,16 @@ impl StreamHolds {
     }
 }
 
-/// The stream query for one round of `home`'s log through `peer`: the peer's own log, or another
-/// home's the peer passes on.
-fn stream_query(peer: &str, home: &str, after: Option<u64>, session: Option<String>) -> flotilla_protocol::Command {
+/// The stream query for one round of `home`'s own log.
+fn stream_query(home: &str, after: Option<u64>, session: Option<String>) -> flotilla_protocol::Command {
     use flotilla_protocol::{Command, CommandAction, NodeId};
-    let home = (home != peer).then(|| home.to_owned());
-    Command::builder().node_id(NodeId::new(peer)).action(CommandAction::QueryChangeStream { home, after, session }).build()
+    Command::builder().node_id(NodeId::new(home)).action(CommandAction::QueryChangeStream { after, session }).build()
 }
 
-/// One round of `home`'s log through `peer`, which is `home` itself or a peer passing it on.
-/// It selects the socket transport when available, otherwise command routing.
+/// One round of `home`'s log. It selects the socket transport when available, otherwise command
+/// routing.
 pub(super) async fn follow_round(
     service: Arc<Service>,
-    peer: &str,
     home: &str,
     client: Option<&reqwest::Client>,
     router: &super::remote_commands::RemoteCommandRouter,
@@ -253,29 +249,28 @@ pub(super) async fn follow_round(
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .map(|mark| mark.home_seq);
-            let command = stream_query(peer, home, after, None);
+            let command = stream_query(home, after, None);
             let value = tokio::time::timeout(ROUTED_PULL_DEADLINE, router.dispatch_replication_query(command))
                 .await
                 .map_err(|_| "routed stream timed out")??;
             let CommandValue::ChangeStreamFrame { session, frame } = value else {
                 return Err(format!("unexpected routed stream response: {value:?}"));
             };
-            match follow_connection(Arc::clone(&service), home, peer != home, client, &session, &frame, holds).await {
+            match follow_connection(Arc::clone(&service), home, client, &session, &frame, holds).await {
                 Ok(round) => Ok(round),
                 Err(HttpRoundError::RouteUnavailable(error)) => {
-                    tracing::debug!(%peer, %home, %error, "peer socket unavailable; using peer route for this round");
-                    routed_round(service, peer, home, router, holds).await
+                    tracing::debug!(%home, %error, "peer socket unavailable; using peer route for this round");
+                    routed_round(service, home, router, holds).await
                 }
                 Err(HttpRoundError::Failed(error)) => Err(error),
             }
         }
-        None => routed_round(service, peer, home, router, holds).await,
+        None => routed_round(service, home, router, holds).await,
     }
 }
 
 async fn routed_round(
     service: Arc<Service>,
-    peer: &str,
     home: &str,
     router: &super::remote_commands::RemoteCommandRouter,
     holds: &StreamHolds,
@@ -286,7 +281,7 @@ async fn routed_round(
     let mut session = None;
     let mut spool = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
     loop {
-        let command = stream_query(peer, home, after, session);
+        let command = stream_query(home, after, session);
         let value = tokio::time::timeout(ROUTED_PULL_DEADLINE, router.dispatch_replication_query(command))
             .await
             .map_err(|_| "routed stream timed out")??;
@@ -301,24 +296,18 @@ async fn routed_round(
         session = Some(next);
     }
     spool.flush().await.map_err(|e| e.to_string())?;
-    install_spool(service, home, peer != home, spool.into_std().await, holds).await
+    install_spool(service, home, spool.into_std().await, holds).await
 }
 
-/// Records a round of `home`'s log, followed directly or through `via`, in the host's fleet health.
-fn report(
-    daemon: &flotilla_core::in_process::InProcessDaemon,
-    service: &Service,
-    home: &str,
-    via: Option<&flotilla_protocol::NodeId>,
-    result: &Result<Round, String>,
-) {
+/// Records a round of `home`'s log in the host's fleet health.
+fn report(daemon: &flotilla_core::in_process::InProcessDaemon, service: &Service, home: &str, result: &Result<Round, String>) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let watermark = service.watermark(home).expect("cached watermark").home_seq;
     let update = match result {
         Ok(_) => ChangeStreamUpdate::Healthy { watermark, at: daemon.clock().now() },
         Err(error) => ChangeStreamUpdate::Failure { watermark: Some(watermark), message: error.clone() },
     };
-    daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), via, update);
+    daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), update);
 }
 
 /// Every reachable home is followed over its socket or command route. Dropping the
@@ -335,52 +324,27 @@ pub(super) fn follow(
         use flotilla_projections::fleet::ChangeStreamUpdate;
         let service = daemon.decided_store();
         let peer = flotilla_protocol::NodeId::new(&home);
-        daemon.report_change_stream(
-            &peer,
-            None,
-            ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq),
-        );
+        daemon.report_change_stream(&peer, ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq));
         let client = match socket.as_deref().map(http_client).transpose() {
             Ok(client) => client,
             Err(error) => {
-                daemon.report_change_stream(&peer, None, ChangeStreamUpdate::Failure { watermark: None, message: error.clone() });
+                daemon.report_change_stream(&peer, ChangeStreamUpdate::Failure { watermark: None, message: error.clone() });
                 tracing::warn!(%home, %error, "home client unavailable");
                 return;
             }
         };
         let mut failures: u32 = 0;
-        // The other homes this peer passes on, each followed through it while its link lasts:
-        // the set ends with this task.
-        let own = service.home().to_owned();
-        let mut relayed = std::collections::BTreeSet::new();
-        let mut relays = tokio::task::JoinSet::new();
         loop {
             holds.released(&home).await;
-            let result = follow_round(Arc::clone(&service), &home, &home, client.as_ref(), &router, &holds).await;
+            let result = follow_round(Arc::clone(&service), &home, client.as_ref(), &router, &holds).await;
             count(&metrics, &result);
-            report(&daemon, &service, &home, None, &result);
+            report(&daemon, &service, &home, &result);
             // The home holds each round open until its log advances, so the next round starts at
             // once. A failed round is retried at once from the committed prefix; a home that fails
             // every round in a row is given up until its link reconnects, which starts a new
             // follower.
             match result {
-                Ok(round) => {
-                    failures = 0;
-                    for other in round.homes {
-                        if other != own && other != home && relayed.insert(other.clone()) {
-                            relays.spawn(relay(
-                                Arc::clone(&daemon),
-                                Arc::clone(&service),
-                                home.clone(),
-                                other,
-                                client.clone(),
-                                router.clone(),
-                                holds.clone(),
-                                Arc::clone(&metrics),
-                            ));
-                        }
-                    }
-                }
+                Ok(_) => failures = 0,
                 Err(error) => {
                     failures += 1;
                     if failures >= MAX_CONSECUTIVE_FAILURES {
@@ -392,41 +356,6 @@ pub(super) fn follow(
             }
         }
     })
-}
-
-/// Follows `home`'s log through `peer`, which passes it on, until the peer's link ends (the
-/// caller drops this task) or every round fails in a row. Applying another home's entries is
-/// idempotent, so the same home followed through two peers converges.
-#[allow(clippy::too_many_arguments)]
-async fn relay(
-    daemon: Arc<flotilla_core::in_process::InProcessDaemon>,
-    service: Arc<Service>,
-    peer: String,
-    home: String,
-    client: Option<reqwest::Client>,
-    router: super::remote_commands::RemoteCommandRouter,
-    holds: StreamHolds,
-    metrics: Arc<ReplicationLoadMetrics>,
-) {
-    let mut failures: u32 = 0;
-    let via = flotilla_protocol::NodeId::new(&peer);
-    loop {
-        holds.released(&home).await;
-        let result = follow_round(Arc::clone(&service), &peer, &home, client.as_ref(), &router, &holds).await;
-        count(&metrics, &result);
-        report(&daemon, &service, &home, Some(&via), &result);
-        match result {
-            Ok(_) => failures = 0,
-            Err(error) => {
-                failures += 1;
-                if failures >= MAX_CONSECUTIVE_FAILURES {
-                    tracing::warn!(%peer, %home, %error, failures, "relayed stream keeps failing; following again when the link reconnects");
-                    return;
-                }
-                tracing::debug!(%peer, %home, %error, "relayed stream disconnected; resuming");
-            }
-        }
-    }
 }
 
 fn http_client(socket: &std::path::Path) -> Result<reqwest::Client, String> {
@@ -453,7 +382,6 @@ impl From<String> for HttpRoundError {
 async fn follow_connection(
     service: Arc<Service>,
     home: &str,
-    relayed: bool,
     client: &reqwest::Client,
     session: &str,
     first: &[u8],
@@ -465,7 +393,7 @@ async fn follow_connection(
     spool.write_all(first).await.map_err(|e| e.to_string())?;
     if matches!(Frame::decode(first).map_err(|e| e.to_string())?, Frame::Keepalive { .. }) {
         spool.flush().await.map_err(|e| e.to_string())?;
-        return install_spool(service, home, relayed, spool.into_std().await, holds).await.map_err(Into::into);
+        return install_spool(service, home, spool.into_std().await, holds).await.map_err(Into::into);
     }
     let response = client
         .get(target)
@@ -522,19 +450,12 @@ async fn follow_connection(
         return Err("truncated home stream".to_owned().into());
     }
     spool.flush().await.map_err(|e| e.to_string())?;
-    install_spool(service, home, relayed, spool.into_std().await, holds).await.map_err(Into::into)
+    install_spool(service, home, spool.into_std().await, holds).await.map_err(Into::into)
 }
 
-/// Installs a staged round, `relayed` when a peer passed it on; the homes its keepalive says the
-/// server holds. A held home's round is dropped: the spool was complete before the hold is read,
-/// so nothing the home committed after the hold is installed.
-async fn install_spool(
-    service: Arc<Service>,
-    home: &str,
-    relayed: bool,
-    mut spool: std::fs::File,
-    holds: &StreamHolds,
-) -> Result<Round, String> {
+/// Installs a staged round. A held home's round is dropped: the spool was complete before the
+/// hold is read, so nothing the home committed after the hold is installed.
+async fn install_spool(service: Arc<Service>, home: &str, mut spool: std::fs::File, holds: &StreamHolds) -> Result<Round, String> {
     if holds.is_held(home) {
         tracing::debug!(%home, "change stream held; dropping round");
         return Ok(Round::default());
@@ -543,24 +464,16 @@ async fn install_spool(
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Seek};
         spool.rewind().map_err(transport)?;
-        let mut held = Vec::new();
         let received = flotilla_schema::reads::within(&flotilla_schema::reads::caller("replication follower"), || {
             service.with_store(|store| {
-                let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
-                follower.receive(&home, |sink| loop {
+                Follower::new(store).receive(&home, |sink| loop {
                     let mut header = [0; HEADER_LEN];
                     spool.read_exact(&mut header).map_err(transport)?;
                     let length = FRAMING.body_len(&header).map_err(transport)?;
                     let mut frame = header.to_vec();
                     frame.resize(HEADER_LEN + length, 0);
                     spool.read_exact(&mut frame[HEADER_LEN..]).map_err(transport)?;
-                    let end = match Frame::decode(&frame)? {
-                        Frame::Keepalive { homes, .. } => {
-                            held = homes;
-                            true
-                        }
-                        _ => false,
-                    };
+                    let end = matches!(Frame::decode(&frame)?, Frame::Keepalive { .. });
                     sink(&frame)?;
                     if end {
                         return Ok(());
@@ -568,7 +481,7 @@ async fn install_spool(
                 })
             })
         })?;
-        Ok::<_, StoreError>(Round { homes: held, received })
+        Ok::<_, StoreError>(Round { received })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -600,9 +513,8 @@ mod tests {
             if known {
                 service
                     .with_store(|store| {
-                        Follower::new(store).receive("home", |sink| {
-                            sink(&Frame::Keepalive { home: "home".into(), watermark: Watermark::ZERO, homes: Vec::new() }.encode()?)
-                        })
+                        Follower::new(store)
+                            .receive("home", |sink| sink(&Frame::Keepalive { home: "home".into(), watermark: Watermark::ZERO }.encode()?))
                     })
                     .expect("baseline");
             }
@@ -625,11 +537,7 @@ mod tests {
                 } else {
                     vec![
                         Frame::End { home: "home".into(), home_seq: 0 },
-                        Frame::Keepalive {
-                            home: "home".into(),
-                            watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) },
-                            homes: Vec::new(),
-                        },
+                        Frame::Keepalive { home: "home".into(), watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) } },
                     ]
                 };
                 let bytes: Vec<u8> = frames.iter().flat_map(|frame| frame.encode().expect("encode")).collect();
@@ -642,7 +550,6 @@ mod tests {
             let result = follow_connection(
                 Arc::clone(&service),
                 "home",
-                false,
                 &http_client(&socket).unwrap(),
                 "peer-session",
                 &Frame::Begin { home: "home".into(), home_seq: 0 }.encode().unwrap(),
@@ -690,11 +597,7 @@ mod tests {
             }
             let rest: Vec<u8> = [
                 Frame::End { home: "home".into(), home_seq: 0 },
-                Frame::Keepalive {
-                    home: "home".into(),
-                    watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) },
-                    homes: Vec::new(),
-                },
+                Frame::Keepalive { home: "home".into(), watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) } },
             ]
             .iter()
             .flat_map(|frame| frame.encode().expect("frame"))
@@ -712,7 +615,6 @@ mod tests {
             follow_connection(
                 target,
                 "home",
-                false,
                 &http_client(&socket).unwrap(),
                 "peer-session",
                 &Frame::Begin { home: "home".into(), home_seq: 0 }.encode().unwrap(),
@@ -729,12 +631,8 @@ mod tests {
             other.with_store(|store| {
                 Follower::new(store).receive("other", |sink| {
                     sink(
-                        &Frame::Keepalive {
-                            home: "other".into(),
-                            watermark: Watermark { home_seq: 0, applied_through: Timestamp(3) },
-                            homes: Vec::new(),
-                        }
-                        .encode()?,
+                        &Frame::Keepalive { home: "other".into(), watermark: Watermark { home_seq: 0, applied_through: Timestamp(3) } }
+                            .encode()?,
                     )
                 })
             })?;

@@ -187,28 +187,19 @@ pub async fn spawn_in_memory_request_mesh_with_replication_metrics(
     if replication_metrics.len() != hosts.len() {
         return Err("replication metrics must name one entry per host".into());
     }
-    Ok(spawn_request_graph(hosts, Arc::new(Some), replication_metrics, |_, _| true).await?.holding(homes))
-}
-
-/// Hosts linked in a line, each only to the next: the first and last are not directly connected,
-/// so what crosses between them is passed on by the hosts between.
-pub async fn spawn_in_memory_request_line(hosts: Vec<impl Into<HomedDaemon>>) -> Result<InMemoryRequestMesh, String> {
-    let (hosts, homes) = homed(hosts);
-    let replication_metrics = hosts.iter().map(|_| Arc::default()).collect();
-    Ok(spawn_request_graph(hosts, Arc::new(Some), replication_metrics, |left, right| right == left + 1).await?.holding(homes))
+    Ok(spawn_request_graph(hosts, Arc::new(Some), replication_metrics).await?.holding(homes))
 }
 
 async fn spawn_request_mesh(hosts: Vec<Arc<InProcessDaemon>>, filter: EnvelopeFilter) -> Result<InMemoryRequestMesh, String> {
     let replication_metrics = hosts.iter().map(|_| Arc::default()).collect();
-    spawn_request_graph(hosts, filter, replication_metrics, |_, _| true).await
+    spawn_request_graph(hosts, filter, replication_metrics).await
 }
 
-/// Hosts linked wherever `linked(left, right)` holds, for `left < right`.
+/// Every pair of hosts linked.
 async fn spawn_request_graph(
     hosts: Vec<Arc<InProcessDaemon>>,
     filter: EnvelopeFilter,
     replication_metrics: Vec<Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>>,
-    linked: fn(usize, usize) -> bool,
 ) -> Result<InMemoryRequestMesh, String> {
     if hosts.is_empty() {
         return Err("request mesh needs at least one host".into());
@@ -224,9 +215,6 @@ async fn spawn_request_graph(
     }
     for left in 0..hosts.len() {
         for right in (left + 1)..hosts.len() {
-            if !linked(left, right) {
-                continue;
-            }
             let (left_transport, right_transport) = channel_transport_pair_with_nodes(
                 NodeInfo::new(hosts[left].node_id().clone(), hosts[left].host_name().to_string()),
                 NodeInfo::new(hosts[right].node_id().clone(), hosts[right].host_name().to_string()),
@@ -297,10 +285,9 @@ async fn spawn_request_graph(
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let mut ready = true;
-            for (index, host) in hosts.iter().enumerate() {
+            for host in &hosts {
                 let topology = host.get_topology().await.map_err(|error| error.to_string())?;
-                let links = (0..hosts.len()).filter(|other| *other != index && linked(index.min(*other), index.max(*other))).count();
-                ready &= topology.routes.iter().filter(|route| route.connected).count() >= links;
+                ready &= topology.routes.iter().filter(|route| route.connected).count() >= hosts.len() - 1;
             }
             if ready {
                 return Ok::<(), String>(());

@@ -14,7 +14,6 @@ use flotilla_resources::{
     TerminalSessionSpec,
 };
 use flotilla_store::kind_ports::ApplyMeta;
-use futures::StreamExt;
 
 fn config(path: std::path::PathBuf, machine_id: &str) -> Arc<ConfigStore> {
     std::fs::create_dir_all(&path).expect("create config");
@@ -361,69 +360,6 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     drop(topology);
 }
 
-fn project_spec(display_name: &str, workflow: &str) -> ProjectSpec {
-    ProjectSpec::builder()
-        .display_name(display_name.to_string())
-        .default_workflow_ref(workflow.to_string())
-        .repositories(Vec::new())
-        .build()
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_relays_another_origins_project_definition() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
-    let feta = daemon(temp.path().join("feta"), "feta-root", "feta").await;
-    let gouda = daemon(temp.path().join("gouda"), "gouda-root", "gouda").await;
-    kiwi.resource_reads()
-        .keyed::<Project>()
-        .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name("widgets".to_string()).build()), project_spec("Widgets", "default"))
-        .await
-        .expect("create Project on kiwi");
-
-    let kiwi_feta = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if feta.resource_reads().keyed::<Project>().get("flotilla", "widgets").await.is_ok() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("kiwi-to-feta replication timed out");
-    drop(kiwi_feta);
-
-    let feta_gouda = spawn_in_memory_request_topology(Arc::clone(&feta), Arc::clone(&gouda)).await.expect("connect feta and gouda");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if gouda
-                .resource_reads()
-                .keyed::<Project>()
-                .get("flotilla", "widgets")
-                .await
-                .is_ok_and(|project| project.spec.display_name == "Widgets")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("feta did not relay kiwi Project to gouda");
-    assert!(
-        gouda.resource_reads().listed::<Project>().local("flotilla").await.expect("gouda local Project log").is_empty(),
-        "relay must preserve the kiwi origin instead of re-authoring on gouda"
-    );
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let mut raw_project_watch = feta.resource_reads().listed::<Project>().watch("flotilla").await.expect("watch every home's Projects");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), raw_project_watch.next()).await.is_err(),
-        "peers must not echo an unchanged third-origin Project indefinitely"
-    );
-    drop(feta_gouda);
-}
-
 // A record the engine holds is deleted at its home: with its home disconnected, a replica
 // delete of another home's Host is refused naming that home, and the Host is still followed.
 #[tokio::test(start_paused = true)]
@@ -727,10 +663,9 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
     drop(topology);
 }
 
-// Governor relay contract (moved from server::replication::relay_tests, #3108): a workflow
-// template authored at feta reaches udder through kiwi with feta as its origin, and admission
-// freezes what was relayed. Only feta--kiwi and kiwi--udder are linked.
-mod governor_relay {
+// Governor template contract (#3108): a workflow template authored at feta reaches kiwi and udder
+// with feta as its origin, and admission freezes what was replicated.
+mod governor_template {
     use std::collections::BTreeSet;
 
     use flotilla_daemon_api::daemon::DaemonHandle;
@@ -853,7 +788,7 @@ mod governor_relay {
     }
 
     #[tokio::test]
-    async fn http_relays_governor_template_across_three_roots() {
+    async fn a_governor_template_replicates_across_three_roots() {
         let temp = tempfile::tempdir().expect("temporary stores");
         let mut roots = Vec::new();
         for host in ["feta", "kiwi", "udder"] {
@@ -902,7 +837,7 @@ mod governor_relay {
         templates.apply("flotilla", ApplyMeta::of(&metadata), workflow.clone()).await.expect("author feta governor");
 
         // Copied manifests can retain read-view annotations. A local source must
-        // not poison the relay stream for unrelated third-origin definitions.
+        // not poison the stream for unrelated third-origin definitions.
         kiwi.resource_reads()
             .keyed::<WorkflowTemplate>()
             .apply(
@@ -918,14 +853,13 @@ mod governor_relay {
             .await
             .expect("author local template with retained annotation");
 
-        // Only A--B and B--C exist: feta's records reach udder only as kiwi passes them on.
-        let _line = flotilla_daemon_testkit::server::spawn_in_memory_request_line(vec![
+        let _mesh = flotilla_daemon_testkit::server::spawn_in_memory_request_mesh(vec![
             Arc::clone(&roots[0].0),
             Arc::clone(&roots[1].0),
             Arc::clone(&roots[2].0),
         ])
         .await
-        .expect("connect feta--kiwi--udder");
+        .expect("connect feta, kiwi and udder");
         for root in [kiwi, udder] {
             await_template(root, "governor", &workflow).await;
             let backend = root.resource_reads();
@@ -937,7 +871,7 @@ mod governor_relay {
                     .expect("local templates")
                     .iter()
                     .any(|template| template.metadata.name == "governor"),
-                "relay must not author locally"
+                "a replica must not author locally"
             );
             let sources = backend.listed::<WorkflowTemplate>().sources("flotilla").await.expect("raw sources");
             let source = sources.iter().find(|source| source.object.metadata.name == "governor").expect("governor replica");
@@ -949,7 +883,7 @@ mod governor_relay {
         assert_eq!(first_snapshot.allocation.len(), 1);
         let mut expected_snapshot = workflow.clone();
         expected_snapshot.allocation = first_snapshot.allocation.clone();
-        // Admission freezes local cascade inputs alongside the relayed workflow.
+        // Admission freezes local cascade inputs alongside the replicated workflow.
         let cascade = first_snapshot.cascade.as_ref().expect("frozen cascade");
         assert_eq!(cascade.project_chain, ["andamento"]);
         assert_eq!(cascade.settings["workflow"].value, "governor");
@@ -962,7 +896,7 @@ mod governor_relay {
         for root in [kiwi, udder] {
             await_template(root, "governor", &workflow).await;
         }
-        assert_eq!(governor_snapshot(udder).await.1, first_snapshot, "relay must not rewrite an admitted snapshot");
+        assert_eq!(governor_snapshot(udder).await.1, first_snapshot, "replication must not rewrite an admitted snapshot");
         // A convoy ends on the engine and is never deleted: the first admission is retired by abandoning it.
         udder.convoy_engine_path().abandon(&first_convoy, "operator", "retire first admission").await.expect("retire first admission");
         let result = admit_governor(udder).await;
@@ -970,7 +904,7 @@ mod governor_relay {
         expected_snapshot = workflow.clone();
         expected_snapshot.cascade = first_snapshot.cascade.clone();
         expected_snapshot.allocation = first_snapshot.allocation;
-        assert_eq!(governor_snapshot(udder).await.1, expected_snapshot, "re-admission must capture the newly relayed merge view");
+        assert_eq!(governor_snapshot(udder).await.1, expected_snapshot, "re-admission must capture the newly replicated merge view");
 
         // Also cover a record first authored after all watches are already live.
         templates

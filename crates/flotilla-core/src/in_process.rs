@@ -2671,15 +2671,9 @@ impl InProcessDaemon {
 
     /// Peer replication entry point; the router supplies the originating node from
     /// the trusted peer transport envelope.
-    pub async fn next_change_stream_frame(
-        &self,
-        peer: &str,
-        home: Option<String>,
-        after: Option<u64>,
-        session: Option<String>,
-    ) -> Result<CommandValue, String> {
+    pub async fn next_change_stream_frame(&self, peer: &str, after: Option<u64>, session: Option<String>) -> Result<CommandValue, String> {
         self.change_stream_rounds
-            .next(peer, home, self.decided_store(), after, session, {
+            .next(peer, self.decided_store(), after, session, {
                 let clock = Arc::clone(&self.clock);
                 Arc::new(move || flotilla_schema::Timestamp::from_datetime(&clock.now()))
             })
@@ -2930,8 +2924,8 @@ impl InProcessDaemon {
             .await;
     }
 
-    pub fn report_change_stream(&self, home: &NodeId, via: Option<&NodeId>, update: flotilla_projections::fleet::ChangeStreamUpdate) {
-        self.fleet.report_change_stream(home, via, update);
+    pub fn report_change_stream(&self, home: &NodeId, update: flotilla_projections::fleet::ChangeStreamUpdate) {
+        self.fleet.report_change_stream(home, update);
     }
 
     /// Legacy presentation fixtures; production descriptions come from Host status.
