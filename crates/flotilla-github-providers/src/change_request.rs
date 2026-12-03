@@ -488,9 +488,8 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         }
         for (number, mut result) in self.observe_changed(&changed, crew_logins).await? {
             if let Ok(detail) = &mut result {
-                if let Some(value) = web_urls.remove(&number).flatten() {
-                    detail.web_url = flotilla_resources::Observation { value: Some(value), observed_at: detail.title.observed_at };
-                }
+                detail.web_url =
+                    flotilla_resources::Observation { value: web_urls.remove(&number).flatten(), observed_at: detail.title.observed_at };
                 let id = number.to_string();
                 next.pulls.revisions.insert(id.clone(), revisions.remove(&number).ok_or("changed PR has no revision")?);
                 next.pulls.details.insert(id, serde_json::to_value(detail).map_err(|e| e.to_string())?);
