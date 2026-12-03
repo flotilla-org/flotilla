@@ -1,11 +1,13 @@
 //! A timed store handle reports each hold: as a write when it began a write transaction, as a
-//! read otherwise, with its lock's wait when another hold had the store.
+//! read otherwise, with its lock's wait when another hold had the store, and named for the caller
+//! that held it.
 
 use std::{
     sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 
+use flotilla_schema::reads::{within, CallerReads, UNATTRIBUTED};
 use flotilla_schema_sqlite::{Hold, StoreHandle};
 
 use crate::fixtures::store;
@@ -30,6 +32,16 @@ fn each_hold_reports_as_a_read_or_a_write() {
     let holds = holds.lock().expect("holds");
     assert_eq!(holds.iter().map(|hold| hold.write).collect::<Vec<_>>(), [false, true, true], "a hold that writes is a write");
     assert!(holds.iter().all(|hold| hold.wait == Duration::ZERO), "a free lock waits for nothing: {holds:?}");
+}
+
+#[test]
+fn each_hold_is_named_for_its_caller() {
+    let (handle, holds) = timed();
+    let controller = Arc::new(CallerReads::named("controller Checkout"));
+    within(&controller, || drop(handle.lock().expect("lock")));
+    drop(handle.lock().expect("lock"));
+    let holds = holds.lock().expect("holds");
+    assert_eq!(holds.iter().map(|hold| &*hold.caller).collect::<Vec<_>>(), ["controller Checkout", UNATTRIBUTED]);
 }
 
 // The handle times real lock holds, so the hold is a real thread's real sleep.

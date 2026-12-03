@@ -1,6 +1,7 @@
 //! The shared handle every writer, gate and follower of one store locks. Once a timer is
 //! installed, each hold reports how long its lock waited and how long it was held, as a write
-//! when the hold began a write transaction and as a read otherwise.
+//! when the hold began a write transaction and as a read otherwise, named for the caller that
+//! held it ([`flotilla_schema::reads::current_name`]).
 
 use std::{
     ops::{Deref, DerefMut},
@@ -11,8 +12,10 @@ use std::{
 use crate::Store;
 
 /// One released hold of a [`StoreHandle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
+    /// The caller current where the lock was asked for.
+    pub caller: Arc<str>,
     /// Whether the hold began a write transaction.
     pub write: bool,
     /// From asking for the lock until holding it; zero when it was free.
@@ -58,7 +61,8 @@ impl StoreHandle {
             }
         };
         let taken = Instant::now();
-        let timed = Some(Timed { timer: timer.as_ref(), wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
+        let caller = flotilla_schema::reads::current_name();
+        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
         match locked {
             Ok(guard) => Ok(StoreGuard { guard, timed }),
             Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed })),
@@ -77,6 +81,7 @@ impl StoreHandle {
 
 struct Timed<'a> {
     timer: &'a HoldTimer,
+    caller: Arc<str>,
     wait: Duration,
     taken: Instant,
 }
@@ -104,8 +109,8 @@ impl DerefMut for StoreGuard<'_> {
 impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
         let write = self.guard.take_wrote();
-        if let Some(timed) = &self.timed {
-            (timed.timer)(Hold { write, wait: timed.wait, held: timed.taken.elapsed() });
+        if let Some(timed) = self.timed.take() {
+            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed() });
         }
     }
 }

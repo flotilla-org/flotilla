@@ -4,12 +4,20 @@ use flotilla_schema::{ColumnType, Described, Value as Cell};
 use flotilla_schema_sqlite::stream::Service;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
+
+use flotilla_schema::reads::{caller, within};
+
+/// The caller the table routes' store holds count for.
+const TABLE_ROUTES: &str = "table routes";
 pub(super) async fn blocking<T: Send + 'static>(
     service: &Arc<Service>,
     op: impl FnOnce(&mut flotilla_schema_sqlite::Store) -> Result<T, flotilla_schema_sqlite::StoreError> + Send + 'static,
 ) -> Result<T, String> {
     let service = Arc::clone(service);
-    tokio::task::spawn_blocking(move || service.with_store(op)).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(move || within(&caller(TABLE_ROUTES), || service.with_store(op)))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 pub(super) async fn list(service: &Arc<Service>) -> Result<Vec<Value>, String> {
@@ -52,7 +60,9 @@ pub(super) fn home(namespace: &str, local: &str) -> String {
 
 pub(super) async fn read(service: &Arc<Service>, name: &str, query: &Query) -> Result<(u64, Table, Vec<Row>), String> {
     let (service, name, query) = (Arc::clone(service), name.to_owned(), query.clone());
-    tokio::task::spawn_blocking(move || read_sync(&service, &name, &query)).await.map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || within(&caller(TABLE_ROUTES), || read_sync(&service, &name, &query)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn read_sync(service: &Service, name: &str, query: &Query) -> Result<(u64, Table, Vec<Row>), String> {
