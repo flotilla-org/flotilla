@@ -315,7 +315,14 @@ impl Builder {
             WRAPPER,
         ));
         let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
-        let controller = Controller::start(Arc::clone(&self.lifecycles), actuator, clock, Arc::clone(&self.service)).expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&self.lifecycles),
+            actuator,
+            clock,
+            Arc::clone(&self.service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         self.tasks.push(tokio::spawn(launcher.run()));
         // The sender is kept by the controller's task: a build's backing is never pushed.

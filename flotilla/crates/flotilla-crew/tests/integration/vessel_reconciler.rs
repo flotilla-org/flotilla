@@ -2309,6 +2309,7 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         Arc::new(flotilla_provisioning::engine::vessel_actuator::VesselActuator::new(Arc::clone(&planning) as _)),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         Arc::clone(service),
+        &flotilla_provisioning::engine::controller::DoorChanges::default(),
     )
     .expect("vessel controller");
     let (_unobserved, backings) = tokio::sync::mpsc::channel(1);

@@ -2178,6 +2178,7 @@ async fn crew_caller_dispatch_routes_admission_to_the_placement_host() {
                 .crew_id("crew-governor".to_string())
                 .build(),
         ),
+        host: None,
     };
     assert_remote_placement_admission_routes_to_the_actuator(Some(caller)).await;
 }
@@ -5367,6 +5368,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
 }
 
 mod ssh_host_forward;
+mod tender_callers;
 
 // #3270: the transport's environment constrains every request, independently of
 // command context. Exercise the real store and dispatcher over in-memory framing.
@@ -5400,6 +5402,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
+        host: None,
     };
     let claims = std::collections::HashMap::from([
         ("FLOTILLA_NAMESPACE".into(), "flotilla".into()),
@@ -5865,6 +5868,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
+        host: None,
     };
     // A host-direct environment cannot establish container authority, even when realised under
     // the caller's container ID and its dedicated mount name matches.
@@ -5896,6 +5900,7 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
+        host: None,
     };
     let caller = super::caller::resolve_main_caller(&daemon, evidence, &placed_caller_claims(&daemon), None).await.unwrap().caller;
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
@@ -5955,6 +5960,7 @@ async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
+        host: None,
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
@@ -6010,6 +6016,7 @@ fn bound_caller_surface_cannot_replace_principal() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: None,
         crew: None,
+        host: None,
     };
     for bound in [false, true] {
         let mut surface = flotilla_protocol::SurfaceDeclaration::focal_for_namespace("forged");
@@ -6648,6 +6655,7 @@ async fn routed_change_stream_origin_admission_rows() {
         principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
         process: None,
         crew: None,
+        host: None,
     };
     for (name, caller, session, allowed) in [
         ("surface-session", None, Some(uuid::Uuid::new_v4()), false),

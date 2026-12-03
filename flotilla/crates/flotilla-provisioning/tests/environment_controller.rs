@@ -218,8 +218,14 @@ impl World {
             staged,
             Arc::new(Credentials),
         ));
-        let controller =
-            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&service)).expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&lifecycles),
+            actuator,
+            Arc::new(PausedClock::start()),
+            Arc::clone(&service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run(receiver));
         Self {

@@ -206,6 +206,7 @@ impl RunningClones {
             actuator,
             Arc::new(flotilla_store_testkit::PausedClock::start()),
             Arc::clone(&running.service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
         )
         .expect("checkout controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
@@ -251,9 +252,14 @@ impl RunningClones {
         );
         terminals.reads = reads.clone();
         let actuator = Arc::new(CloneActuator::new(runtime, StoreReads::new(service.store()), home, staged, Arc::new(NoRemotes)));
-        let controller =
-            Controller::start(lifecycles, actuator, Arc::new(flotilla_store_testkit::PausedClock::start()), Arc::clone(&service))
-                .expect("controller");
+        let controller = Controller::start(
+            lifecycles,
+            actuator,
+            Arc::new(flotilla_store_testkit::PausedClock::start()),
+            Arc::clone(&service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         // The sender is kept by the controller's task: a clone's backing is never pushed.
         let controller = tokio::spawn(async move {

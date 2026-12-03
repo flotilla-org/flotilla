@@ -26,7 +26,8 @@ mod seed;
 pub(crate) mod ssh_host_vessels;
 mod state;
 mod tasks;
-mod tender_link;
+mod tender_events;
+pub(crate) mod tender_link;
 mod terminal;
 mod vessel_requests_controller;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
@@ -282,6 +283,11 @@ impl DaemonRuntime {
         })?;
         let runtime_health = RuntimeHealth::default().with_restart_history_dir(config.state_dir().as_path().to_path_buf());
         runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
+        // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
+        let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
+            let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
+            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, daemon.node_id().to_string()))
+        });
 
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
         // The dummy fleet brings its own stand-in; any other host discovers
@@ -596,10 +602,12 @@ impl DaemonRuntime {
                 .provisioning(provisioning)
                 .options(options)
                 .runtime_health(runtime_health)
+                .maybe_front_door(front_door.clone())
                 .build(),
         ));
 
-        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components: vec![daemon_work] })
+        let process_components = front_door.into_iter().map(|door| door as Arc<dyn ProcessComponent>).chain([daemon_work]).collect();
+        Ok(Self { tasks, blob_store, controller_metrics, stop_expected: false, delivery_stop, process_components })
     }
 }
 
@@ -616,6 +624,8 @@ struct StartupRestoration {
     provisioning: ProvisioningLifecycles,
     options: RuntimeOptions,
     runtime_health: RuntimeHealth,
+    /// The main socket's publication through Tender, when the daemon serves one and has Tender.
+    front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -727,12 +737,13 @@ impl StartupRestoration {
                 runtime_health.clone(),
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
-            if let Some(socket) = state.daemon.daemon_socket_path().await {
-                let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
-                let front_door =
-                    Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, state.daemon.node_id().to_string()));
-                controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(front_door)));
-            }
+        }
+        if let Some(Ok(runtime)) = &options.tender_runtime {
+            let doors = state.door_changes.clone();
+            controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(runtime.clone(), doors)));
+        }
+        if let Some(front_door) = &self.front_door {
+            controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(Arc::clone(front_door))));
         }
         controller_tasks.extend(
             spawn_controller_loops(
@@ -1076,7 +1087,13 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
             namespace: state.namespace.clone(),
         }),
     );
-    match Controller::start(Arc::clone(&engine.environments), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(
+        Arc::clone(&engine.environments),
+        Arc::new(actuator),
+        state.daemon.clock_for_scenarios(),
+        service,
+        &state.door_changes,
+    ) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run(backings))))),
         Err(error) => {
             error!(%error, "the Environment controller could not start; environments will not launch");
@@ -1099,7 +1116,13 @@ fn spawn_clone_controller(state: &Arc<ControllerRuntimeState>, engine: &Provisio
         engine.clone_facts.clone(),
         Arc::clone(&state.remote_reachability) as _,
     );
-    match Controller::start(Arc::clone(&engine.clones), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(
+        Arc::clone(&engine.clones),
+        Arc::new(actuator),
+        state.daemon.clock_for_scenarios(),
+        service,
+        &state.door_changes,
+    ) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Clone", async move {
             // No probe observes a clone's backing: what it waits on is in the log.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);
@@ -1150,7 +1173,13 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
             return Vec::new();
         }
     };
-    match Controller::start(Arc::clone(&engine.image_builds), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(
+        Arc::clone(&engine.image_builds),
+        Arc::new(actuator),
+        state.daemon.clock_for_scenarios(),
+        service,
+        &state.door_changes,
+    ) {
         Ok(controller) => vec![
             tokio::spawn(counted(state, "engine ImageBuild launcher", launcher.run())),
             tokio::spawn(counted(state, "engine ImageBuild", async move {
@@ -1193,7 +1222,13 @@ fn spawn_terminal_controller(
         engine.terminal_facts.clone(),
     );
     let awaited = actuator.awaited_briefs();
-    match Controller::start(Arc::clone(&engine.terminal_sessions), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(
+        Arc::clone(&engine.terminal_sessions),
+        Arc::new(actuator),
+        state.daemon.clock_for_scenarios(),
+        service,
+        &state.door_changes,
+    ) {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
@@ -1245,7 +1280,13 @@ fn spawn_feeder_controller(
         Arc::new(fearnought::FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner)));
     let records = Arc::clone(&engine.feeder_records) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>;
     let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home);
-    match Controller::start(Arc::clone(&engine.processes), Arc::new(actuator), state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(
+        Arc::clone(&engine.processes),
+        Arc::new(actuator),
+        state.daemon.clock_for_scenarios(),
+        service,
+        &state.door_changes,
+    ) {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let probe = FeederProbe::new(provider, records, backings);
@@ -1312,7 +1353,7 @@ fn spawn_checkout_controller(
     let observer = Arc::new(checkouts::ForgeObserver { daemon: Arc::clone(&state.daemon) });
     tasks.push(tokio::spawn(attributed(caller("forge observer"), role_consumer::serve_role(primitives, observer))));
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
-    match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Checkout", async move {
             // A checkout's backing is observed at a recheck, not pushed.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);
@@ -1496,7 +1537,7 @@ fn spawn_vessel_controller(
         .recheck(state.namespace.clone(), state.vessel_rechecks.clone()),
     )));
     let actuator = Arc::new(VesselActuator::new(planning));
-    match Controller::start(Arc::clone(&engine.vessels), actuator, state.daemon.clock_for_scenarios(), service) {
+    match Controller::start(Arc::clone(&engine.vessels), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Vessel", async move {
             // No probe observes a vessel: its holdings' commits and its rechecks look at it.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);
@@ -1516,7 +1557,7 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
     use flotilla_provisioning::engine::controller::Controller;
     let records = Arc::new(state.access_deliveries().controlled());
     let actuator = Arc::new(access_layer::status::AccessDeliveryActuator::new(Arc::clone(state)));
-    match Controller::over(records, actuator, state.daemon.clock_for_scenarios(), state.daemon.decided_store()) {
+    match Controller::over(records, actuator, state.daemon.clock_for_scenarios(), state.daemon.decided_store(), &state.door_changes) {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine AccessDelivery", async move {
             // No probe observes a delivery: its place's and its convoy's commits look at it.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);

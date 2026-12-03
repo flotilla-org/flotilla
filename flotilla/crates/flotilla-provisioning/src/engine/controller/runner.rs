@@ -10,7 +10,8 @@
 //! - its flights, at most one per resource, whose finishing hands the policy what they found;
 //! - each resource's next try on the injected clock: one deadline for the kind, never an
 //!   interval;
-//! - the resources waiting to hear from a home, touched when the store hears from it;
+//! - the resources waiting on a home they could not reach, touched when that home's front door
+//!   changes, as this host's Tender tells it ([`DoorChanges`]);
 //! - the wakes its policy is given from outside the log, such as a provider's pushed facts.
 //!
 //! The policy decides what to do for the resources a wake touches, and records what its flights
@@ -31,10 +32,7 @@ use async_trait::async_trait;
 use flotilla_engine_store::follow::Followed;
 use flotilla_resources::Clock;
 use flotilla_schema::{reads::inherit, Identity, KindCode, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{CommitListener, Committed, HeardListener, Service},
-    StoreError,
-};
+use flotilla_schema_sqlite::{stream::Service, StoreError};
 use futures::{Stream, StreamExt};
 use tokio::{sync::mpsc, task::JoinSet};
 use tracing::warn;
@@ -50,8 +48,8 @@ pub enum Trigger {
     Own,
     /// A record it depends on changed: a failed attempt may run again.
     Dependency,
-    /// A home it waited to hear from was heard: a try that never reached it may run again.
-    Heard,
+    /// The front door of a home it could not reach changed: a try that never reached it may run again.
+    DoorChanged,
     /// The time set for another try came.
     Retry,
     /// The controller started, or its home's log was rescanned.
@@ -113,51 +111,98 @@ pub struct Runner<D, N = String> {
     in_flight: BTreeSet<N>,
     /// When each resource is tried again.
     retries: BTreeMap<N, Timestamp>,
-    hearing: Hearing<N>,
+    doors: Awaiting<N>,
 }
 
-/// The homes resources wait to hear from, and the homes the store says it heard.
-struct Hearing<N> {
-    waiting: BTreeMap<String, BTreeSet<N>>,
-    /// The homes waited on, as the store's listeners read them: they must not wait on the runner.
-    awaited: Arc<std::sync::Mutex<BTreeSet<String>>>,
-    heard: mpsc::UnboundedReceiver<String>,
-    // The store holds the listeners weakly: they lapse with the runner.
-    _listeners: (Arc<HeardListener>, Arc<CommitListener>),
-}
+/// Called with a home whose front door changed; listeners must not block.
+pub type DoorListener = dyn Fn(&str) + Send + Sync;
 
-impl<N: Ord> Hearing<N> {
-    fn start(service: &Service) -> Self {
-        let awaited = Arc::new(std::sync::Mutex::new(BTreeSet::<String>::new()));
-        let (tell, heard) = mpsc::unbounded_channel();
-        let told = {
-            let awaited = Arc::clone(&awaited);
-            move |home: &str| {
-                if awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(home) {
-                    let _ = tell.send(home.to_owned());
-                }
+/// The homes whose front door changed, as this host's Tender tells them: a Binding of the door
+/// appearing, changing state or going. A try that never reached a home waits for this, not for time.
+#[derive(Clone, Default)]
+pub struct DoorChanges(Arc<std::sync::Mutex<Vec<std::sync::Weak<DoorListener>>>>);
+
+impl DoorChanges {
+    /// Tells each listener that `home`'s front door changed.
+    pub fn changed(&self, home: &str) {
+        let mut listeners = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        listeners.retain(|listener| match listener.upgrade() {
+            Some(listener) => {
+                listener(home);
+                true
             }
-        };
-        let told = Arc::new(told);
-        let on_heard: Arc<HeardListener> = told.clone();
-        let on_commit: Arc<CommitListener> = Arc::new(move |committed: &Committed<'_>| {
-            for home in committed.heard {
-                told(home);
-            }
+            None => false,
         });
-        service.on_heard(Arc::downgrade(&on_heard));
-        service.on_commit(Arc::downgrade(&on_commit));
-        Self { waiting: BTreeMap::new(), awaited, heard, _listeners: (on_heard, on_commit) }
     }
 
-    fn wait<Q: ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, home: &str) {
-        self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(home.to_owned());
+    /// Calls `listener` with each home whose front door changed, while the caller keeps it alive.
+    pub fn listen(&self, listener: std::sync::Weak<DoorListener>) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(listener);
+    }
+}
+
+/// The homes resources wait on, and the homes whose front doors changed. A change the runner takes
+/// while a flight is out counts for the wait that flight's failure starts: the flight may have read
+/// the door before it changed, and the change is told only once.
+struct Awaiting<N> {
+    waiting: BTreeMap<String, BTreeSet<N>>,
+    /// How many door changes the runner has taken, and the count at each home's latest change.
+    taken: u64,
+    last_change: BTreeMap<String, u64>,
+    /// The count when each resource's latest flight started.
+    flown_at: BTreeMap<N, u64>,
+    tell: mpsc::UnboundedSender<String>,
+    changed: mpsc::UnboundedReceiver<String>,
+    // [`DoorChanges`] holds its listeners weakly: they lapse with the runner.
+    listeners: Vec<Arc<DoorListener>>,
+}
+
+impl<N: Ord> Awaiting<N> {
+    fn new() -> Self {
+        let (tell, changed) = mpsc::unbounded_channel();
+        Self {
+            waiting: BTreeMap::new(),
+            taken: 0,
+            last_change: BTreeMap::new(),
+            flown_at: BTreeMap::new(),
+            tell,
+            changed,
+            listeners: Vec::new(),
+        }
+    }
+
+    fn follow(&mut self, doors: &DoorChanges) {
+        let tell = self.tell.clone();
+        let listener: Arc<DoorListener> = Arc::new(move |home: &str| {
+            let _ = tell.send(home.to_owned());
+        });
+        doors.listen(Arc::downgrade(&listener));
+        self.listeners.push(listener);
+    }
+
+    fn flying(&mut self, name: N) {
+        self.flown_at.insert(name, self.taken);
+    }
+
+    /// `name` waits on `home`; at once, when `home`'s door changed since `name`'s flight started.
+    fn wait<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, home: &str)
+    where
+        N: std::borrow::Borrow<Q>,
+    {
         self.waiting.entry(home.to_owned()).or_default().insert(name.to_owned());
+        let changed_since = match (self.last_change.get(home), self.flown_at.get(name)) {
+            (Some(changed), Some(flown)) => changed > flown,
+            _ => false,
+        };
+        if changed_since {
+            let _ = self.tell.send(home.to_owned());
+        }
     }
 
-    /// The resources waiting to hear from `home`, which no longer wait.
-    fn heard(&mut self, home: &str) -> BTreeSet<N> {
-        self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(home);
+    /// Takes a change of `home`'s door: the resources waiting on it, which no longer wait.
+    fn changed(&mut self, home: &str) -> BTreeSet<N> {
+        self.taken += 1;
+        self.last_change.insert(home.to_owned(), self.taken);
         self.waiting.remove(home).unwrap_or_default()
     }
 
@@ -165,14 +210,10 @@ impl<N: Ord> Hearing<N> {
     where
         N: std::borrow::Borrow<Q>,
     {
-        let mut awaited = self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.waiting.retain(|home, names| {
+        self.flown_at.remove(name);
+        self.waiting.retain(|_, names| {
             names.remove(name);
-            let waits = !names.is_empty();
-            if !waits {
-                awaited.remove(home);
-            }
-            waits
+            !names.is_empty()
         });
     }
 }
@@ -186,7 +227,6 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
     ) -> Result<Self, StoreError> {
-        let hearing = Hearing::start(&service);
         let watch = EngineWatch::start(service, std::iter::once(code).chain(followed))?;
         Ok(Self {
             watch,
@@ -198,7 +238,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             flights: JoinSet::new(),
             in_flight: BTreeSet::new(),
             retries: BTreeMap::new(),
-            hearing,
+            doors: Awaiting::new(),
         })
     }
 
@@ -220,6 +260,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     pub fn spawn<Q: ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, flight: impl Future<Output = D> + Send + 'static) {
         let owned = name.to_owned();
         self.in_flight.insert(owned.clone());
+        self.doors.flying(owned.clone());
         self.flights.spawn(inherit(async move { (owned, flight.await) }));
     }
 
@@ -244,17 +285,26 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         self.retries.remove(name)
     }
 
-    /// Tries `name` again once `home` is heard from, and not on time.
-    pub fn when_heard<Q: ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, home: &str) {
-        self.hearing.wait(name, home);
+    /// Touches what waits on a home whenever `doors` says that home's front door changed.
+    pub fn follow_doors(&mut self, doors: &DoorChanges) {
+        self.doors.follow(doors);
     }
 
-    /// Whether `name` waits to hear from a home.
-    pub fn waits_to_hear<Q: Ord + ?Sized>(&self, name: &Q) -> bool
+    /// Tries `name` again once `home`'s front door changes, and not on time: at once, when it changed
+    /// while `name`'s latest flight was out.
+    pub fn when_door_changes<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, home: &str)
     where
         N: std::borrow::Borrow<Q>,
     {
-        self.hearing.waiting.values().any(|names| names.contains(name))
+        self.doors.wait(name, home);
+    }
+
+    /// Whether `name` waits on a home's front door.
+    pub fn waits_on_a_door<Q: Ord + ?Sized>(&self, name: &Q) -> bool
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        self.doors.waiting.values().any(|names| names.contains(name))
     }
 
     /// Records the records `name` depends on now, whose commits touch it.
@@ -272,13 +322,13 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         self.depends.insert(name.to_owned(), depends);
     }
 
-    /// Forgets `name`: what it depends on, its next try and the home it waits to hear from.
+    /// Forgets `name`: what it depends on, its next try and the home whose door it waits on.
     pub fn forget<Q: Ord + ?Sized>(&mut self, name: &Q)
     where
         N: std::borrow::Borrow<Q>,
     {
         self.retries.remove(name);
-        self.hearing.forget(name);
+        self.doors.forget(name);
         self.unlink(name);
     }
 
@@ -331,12 +381,12 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                         Err(error) => warn!(kind, %error, "controller log pass failed"),
                     }
                 }
-                Some(home) = self.hearing.heard.recv() => {
-                    let heard = self.hearing.heard(&home);
-                    if heard.is_empty() {
+                Some(home) = self.doors.changed.recv() => {
+                    let waited = self.doors.changed(&home);
+                    if waited.is_empty() {
                         continue;
                     }
-                    policy.evaluate(&mut self, heard.into_iter().map(|name| (name, Trigger::Heard)).collect()).await;
+                    policy.evaluate(&mut self, waited.into_iter().map(|name| (name, Trigger::DoorChanged)).collect()).await;
                 }
                 Some(joined) = self.flights.join_next(), if !self.flights.is_empty() => match joined {
                     Ok((name, done)) => {

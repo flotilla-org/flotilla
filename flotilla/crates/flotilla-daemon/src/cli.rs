@@ -88,6 +88,8 @@ pub async fn run(
             timeout,
         )
         .await?;
+        let tender_runtime = tender_types::paths::runtime_dir_from_env();
+        let server = server.with_tender_runtime(tender_runtime.clone());
         let server = match http_listen {
             Some(address) => server.with_http_listener(address),
             None => server,
@@ -104,7 +106,7 @@ pub async fn run(
                 startup_ready: Some(server.startup_ready()),
                 environment_sockets: Some(server.environment_socket_service()),
                 hook_endpoint: Some(server.hook_endpoint()),
-                tender_runtime: Some(tender_types::paths::runtime_dir_from_env()),
+                tender_runtime: Some(tender_runtime),
                 ..RuntimeOptions::default()
             },
         )

@@ -55,8 +55,12 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let command = Command::builder()
         .action(CommandAction::CrewFail { context: context(&held), message: "operator failure".into(), force: true })
         .build();
-    let operator =
-        CommandCaller { principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }, process: None, crew: None };
+    let operator = CommandCaller {
+        principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
+        process: None,
+        crew: None,
+        host: None,
+    };
     let crew_caller = CommandCaller {
         principal_ref: operator.principal_ref.clone(),
         process: None,
@@ -69,6 +73,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
                 .crew_id(held.session.clone())
                 .build(),
         ),
+        host: None,
     };
     for (id, caller) in [(1, None), (2, Some(crew_caller))] {
         assert_eq!(actions.execute_action_crew_fail(id, &command, &caller).await.unwrap(), id);

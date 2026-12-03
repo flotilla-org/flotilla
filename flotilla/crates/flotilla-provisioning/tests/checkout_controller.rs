@@ -18,7 +18,7 @@ use flotilla_provisioning::{
             Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutHolds, CheckoutInputs, CheckoutProvider, FreshClone,
             HolderInputs, NamedHolderInputs,
         },
-        controller::Controller,
+        controller::{Controller, DoorChanges},
         reads::StoreReads,
     },
     stored::decided_registry,
@@ -211,12 +211,21 @@ impl HolderInputs for SearchedOnRelease {
 struct ScriptedValidation {
     answers: Mutex<Vec<Result<Option<String>, BranchLookupError>>>,
     asked: Mutex<Vec<String>>,
+    /// When set, the first lookup is answered only once this is notified.
+    first_held: Option<Arc<Notify>>,
 }
 
 #[async_trait]
 impl BranchValidation for ScriptedValidation {
     async fn validate_new_branch(&self, _: &str, branch: &str, _: bool, _: &str) -> Result<Option<String>, BranchLookupError> {
-        self.asked.lock().expect("asked").push(branch.into());
+        let first = {
+            let mut asked = self.asked.lock().expect("asked");
+            asked.push(branch.into());
+            asked.len() == 1
+        };
+        if let Some(held) = self.first_held.as_ref().filter(|_| first) {
+            held.notified().await;
+        }
         let mut answers = self.answers.lock().expect("answers");
         if answers.is_empty() {
             Ok(None)
@@ -241,6 +250,8 @@ struct World {
     _listener: Arc<CommitListener>,
     /// What a host probe sends when it sees a checkout's backing change.
     rechecks: tokio::sync::mpsc::Sender<String>,
+    /// What this account's Tender says of other homes' front doors.
+    doors: DoorChanges,
 }
 
 fn host_direct() -> EnvironmentSpec {
@@ -311,8 +322,9 @@ impl World {
             .with_branch_validation(Arc::clone(&validation) as Arc<dyn BranchValidation>)
             .with_holds(Arc::clone(&holds) as Arc<dyn CheckoutHolds>),
         );
-        let controller =
-            Controller::start(Arc::clone(&checkouts.lifecycles), Arc::clone(&actuator), clock, Arc::clone(&service)).expect("controller");
+        let doors = DoorChanges::default();
+        let controller = Controller::start(Arc::clone(&checkouts.lifecycles), Arc::clone(&actuator), clock, Arc::clone(&service), &doors)
+            .expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(1);
         let (rechecks, recheck_receiver) = tokio::sync::mpsc::channel(8);
         // The sender is kept by the controller's task: a checkout's backing is never pushed.
@@ -332,6 +344,7 @@ impl World {
             commits,
             _listener: listener,
             rechecks,
+            doors,
         }
     }
 
@@ -800,11 +813,11 @@ async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
 }
 
 // Behaviour: a lookup that never reached the home observing the repository's change requests says
-// nothing of the branch. It is not counted and not tried again on time; it is asked again each time
-// that home is heard, recording nothing new while the cause is the same, and the branch is made
-// when a lookup is answered.
+// nothing of the branch. It is not counted, and asked again neither on time nor when that home is
+// heard, but each time that home's front door changes, recording nothing new while the cause is the
+// same; the branch is made when a lookup is answered.
 #[tokio::test(start_paused = true)]
-async fn a_lookup_that_never_reached_its_owner_is_asked_again_once_the_owner_is_heard() {
+async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_door_changes() {
     let unreached = BranchLookupError::Unreached {
         home: "feta".into(),
         host: "feta".into(),
@@ -830,21 +843,56 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_once_the_owner_is_
     };
     assert_eq!(
         waiting_for.cause.detail,
-        "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta is heard"
+        "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta's front door changes"
     );
 
     let recorded = world.checkouts.lifecycles.get(&waiting).expect("held").version();
 
-    // Heard while still unreachable, later: asked again, and the same cause writes nothing.
+    // Heard, and another home's door changed: not asked again.
     clock.advance(chrono::Duration::seconds(30));
     replicate_home_tail(feta.service(), "feta", &world.service);
+    world.doors.changed("brie");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(world.validation.asked.lock().expect("asked").len(), 1, "asked only when feta's door changes");
+
+    // Its door changes while it is still unreachable: asked again, and the same cause writes nothing.
+    world.doors.changed("feta");
     world.until("asked again", |world| world.validation.asked.lock().expect("asked").len() == 2).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(world.checkouts.lifecycles.get(&waiting).expect("held").version(), recorded, "the same cause is no news");
 
-    replicate_home_tail(feta.service(), "feta", &world.service);
+    world.doors.changed("feta");
     world.until("made", |world| world.ready(&waiting)).await;
-    assert_eq!(world.validation.asked.lock().expect("asked").len(), 3, "asked again each time feta was heard");
+    assert_eq!(world.validation.asked.lock().expect("asked").len(), 3, "asked again each time feta's door changed");
+}
+
+// Behaviour: a front door that changes while the lookup is still out counts for the wait its failure
+// starts: the lookup is asked again at once, not left waiting for a change that already came.
+#[tokio::test(start_paused = true)]
+async fn a_door_change_while_the_lookup_is_out_is_not_lost() {
+    let unreached = BranchLookupError::Unreached {
+        home: "feta".into(),
+        host: "feta".into(),
+        repository: "forge.example o/widgets".into(),
+        reason: "feta's front door: this host holds no Binding of it".into(),
+    };
+    let held = Arc::new(Notify::new());
+    let validation = ScriptedValidation {
+        answers: Mutex::new(vec![Err(unreached)]),
+        first_held: Some(Arc::clone(&held)),
+        ..ScriptedValidation::default()
+    };
+    let world = World::validated(RecordingProvider::default(), validation);
+    world.checkouts.open_convoy("c1");
+    let clone = world.clone(true);
+    let waiting = world.checkouts.request("waiting", &world.worktree(&clone, "waiting"), Some(&world.checkouts.holder("c1")));
+    world.until("asked", |world| world.validation.asked.lock().expect("asked").len() == 1).await;
+
+    world.doors.changed("feta");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    held.notify_one();
+    world.until("made", |world| world.ready(&waiting)).await;
+    assert_eq!(world.validation.asked.lock().expect("asked").len(), 2, "asked again once, at once");
 }
 
 // Behaviour: a host probe's recheck observes a realised worktree again: one still there has its

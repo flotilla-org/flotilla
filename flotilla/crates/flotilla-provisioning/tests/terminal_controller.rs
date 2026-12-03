@@ -231,9 +231,14 @@ impl World {
             terminals.staged.clone(),
         );
         let awaited = actuator.awaited_briefs();
-        let controller =
-            Controller::start(Arc::clone(&terminals.lifecycles), Arc::new(actuator), Arc::new(PausedClock::start()), Arc::clone(&service))
-                .expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&terminals.lifecycles),
+            Arc::new(actuator),
+            Arc::new(PausedClock::start()),
+            Arc::clone(&service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (backings, backing_events) = tokio::sync::mpsc::channel(8);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run_with(backing_events, recheck_events));

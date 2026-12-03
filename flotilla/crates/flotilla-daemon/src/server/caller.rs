@@ -35,7 +35,7 @@ pub(super) fn caller_from_peer(peer: Option<PeerCredential>, namespace: &str) ->
         return Err("CallerIdentityUnavailable: socket peer PID unavailable".into());
     }
     let process = credentials.pid.map(|pid| process_identity(pid, credentials.uid)).transpose()?;
-    Ok(CommandCaller { principal_ref, process, crew: None })
+    Ok(CommandCaller { principal_ref, process, crew: None, host: None })
 }
 
 pub(super) fn missing_crew_message(action: &str) -> String {

@@ -170,8 +170,14 @@ impl World {
             staged,
             Arc::clone(&remotes) as Arc<dyn RemoteReachability>,
         ));
-        let controller =
-            Controller::start(Arc::clone(&lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&service)).expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&lifecycles),
+            actuator,
+            Arc::new(PausedClock::start()),
+            Arc::clone(&service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (_backing, receiver) = tokio::sync::mpsc::channel(1);
         // The sender is kept by the controller's task: a clone's backing is never pushed.
         tokio::spawn(async move {

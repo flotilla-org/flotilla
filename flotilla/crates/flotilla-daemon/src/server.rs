@@ -11,9 +11,11 @@ pub mod remote_commands;
 mod request_dispatch;
 mod shared;
 mod tables;
+mod tender_callers;
 mod verbs;
 
 pub use http::{HookEndpoint, HookLaunch};
+pub use tender_callers::{main_socket_caller, MainSocketCaller};
 
 use std::{
     collections::HashMap,
@@ -339,6 +341,9 @@ pub struct DaemonServer {
     http_listen: Option<http::ListenAddress>,
     /// Where the TCP listener's token file lives.
     state_dir: PathBuf,
+    /// This account's Tender runtime directory, or why there is none: Tender names the callers
+    /// that reach the main socket through this host's front door.
+    tender_runtime: Arc<Result<PathBuf, String>>,
 }
 
 struct ClientActivityLease {
@@ -598,6 +603,7 @@ impl DaemonServer {
             hook_endpoint,
             http_listen: None,
             state_dir,
+            tender_runtime: Arc::new(Err("this daemon runs without Tender".to_owned())),
         })
     }
 
@@ -605,6 +611,13 @@ impl DaemonServer {
     /// configuration; nothing opens one at runtime (ADR 0065).
     pub fn with_http_listener(mut self, address: HttpListenAddress) -> Self {
         self.http_listen = Some(address.0);
+        self
+    }
+
+    /// The Tender runtime directory of the account the daemon runs as, which names the callers
+    /// arriving through its front door, or why it has none.
+    pub fn with_tender_runtime(mut self, runtime: Result<PathBuf, String>) -> Self {
+        self.tender_runtime = Arc::new(runtime);
         self
     }
 
@@ -715,6 +728,7 @@ impl DaemonServer {
         let remote_command_router = self.remote_command_router;
         let peer_resource_socket_dir = self.peer_resource_socket_dir;
         let http_router = self.http_router;
+        let tender_runtime = self.tender_runtime;
 
         let idle_client_count = Arc::clone(&client_count);
         let idle_shutdown_request_tx = shutdown_request_tx.clone();
@@ -782,9 +796,15 @@ impl DaemonServer {
                             let peer_connected_tx = peer_connected_tx.clone();
                             let agent_state_store = Arc::clone(&agent_state_store);
                             let http_router = http_router.clone();
+                            let tender_runtime = Arc::clone(&tender_runtime);
 
                             let shutdown_request_tx = shutdown_request_tx.clone();
                             connection_tasks.spawn(async move {
+                                let host = match main_socket_caller(&stream, &tender_runtime).await {
+                                    Ok(MainSocketCaller::Local) => None,
+                                    Ok(MainSocketCaller::Host(host)) => Some(host),
+                                    Err(reason) => return refuse_main_socket(stream, reason).await,
+                                };
                                 handle_client_with_caller(
                                     stream,
                                     http_router,
@@ -799,7 +819,7 @@ impl DaemonServer {
                                     peer_connected_tx,
                                     agent_state_store,
                                     None,
-                                    None,
+                                    host,
                                 )
                                 .await;
                             });
@@ -1000,22 +1020,34 @@ async fn handle_client_with_caller(
     peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
-    caller: Option<flotilla_protocol::CommandCaller>,
+    host: Option<flotilla_protocol::CallerHost>,
 ) {
     let Some(first_byte) = read_preface(&mut stream).await else { return };
     if http::is_http_preface(first_byte) {
-        // The main socket is a full-trust context (ADR 0065); a per-environment context
-        // binds the caller to that environment.
-        let caller = move |peer| match environment_context {
-            Some(environment) => http::CallerAuth::Environment { environment, peer: Some(peer) },
-            None => http::CallerAuth::Socket(Some(peer)),
+        // The main socket is a full-trust context (ADR 0065) for this machine's processes; a
+        // per-environment context binds the caller to that environment, and another host's
+        // flotillad arriving through the front door is that host.
+        let caller = move |peer| match (environment_context, host) {
+            (Some(environment), _) => http::CallerAuth::Environment { environment, peer: Some(peer) },
+            (None, Some(host)) => http::CallerAuth::Host(host),
+            (None, None) => http::CallerAuth::Socket(Some(peer)),
         };
         let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown_rx.clone()));
         serve_until_drained(serving, shutdown_rx, "main socket").await;
         return;
     }
-    let peer = caller::socket_peer_credential(&stream);
-    let socket_path = stream.local_addr().ok().and_then(|address| address.as_pathname().map(Path::to_path_buf));
+    let identity = match host {
+        Some(host) => {
+            let principal_ref = flotilla_protocol::PrincipalRef::implicit_for_namespace(daemon.provisioning_namespace().await);
+            let caller = flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host) };
+            CallerIdentity::Supplied(Some(Box::new(caller)))
+        }
+        None => {
+            let peer = caller::socket_peer_credential(&stream);
+            let socket_path = stream.local_addr().ok().and_then(|address| address.as_pathname().map(Path::to_path_buf));
+            CallerIdentity::UnixPeer { peer, socket_path }
+        }
+    };
     handle_client_session_with_identity(
         unix_message_session_with_prefix(stream, vec![first_byte]),
         daemon,
@@ -1029,9 +1061,34 @@ async fn handle_client_with_caller(
         peer_connected_tx,
         agent_state_store,
         environment_context,
-        caller.map_or(CallerIdentity::UnixPeer { peer, socket_path }, |caller| CallerIdentity::Supplied(Some(Box::new(caller)))),
+        identity,
     )
     .await;
+}
+
+/// Refuses a connection to the main socket whose caller is not known, saying why: an HTTP
+/// request is answered 403, and a framed client's Hello with the reason.
+async fn refuse_main_socket(mut stream: tokio::net::UnixStream, reason: String) {
+    warn!(%reason, "main socket caller refused");
+    let Some(first_byte) = read_preface(&mut stream).await else { return };
+    if http::is_http_preface(first_byte) {
+        let body = serde_json::json!({ "message": reason }).to_string();
+        let response = format!(
+            "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+        return;
+    }
+    refuse_client_session(unix_message_session_with_prefix(stream, vec![first_byte]), reason).await;
+}
+
+/// Answers a framed client's Hello on `session` with `reason`, the refusal of a caller that is not
+/// known, and ends the session.
+pub async fn refuse_client_session(session: MessageSession, reason: String) {
+    if let Ok(Ok(Some(Message::Hello { .. }))) = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, session.read()).await {
+        let _ = session.write(Message::error_response(0, reason)).await;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1265,6 +1322,7 @@ async fn handle_client_session_with_identity(
                         principal_ref: surface.principal_ref.clone(),
                         process: None,
                         crew: None,
+                        host: None,
                     });
                 ClientConnection::new(
                     daemon,
@@ -1279,6 +1337,14 @@ async fn handle_client_session_with_identity(
                 .run_stateful(Arc::clone(&session), session_id, surface)
                 .await;
             } else {
+                if let CallerIdentity::Supplied(Some(caller)) = &identity {
+                    if caller.host.is_some() {
+                        let refusal = format!("{caller} may not connect as a peer");
+                        warn!(%refusal, "main socket caller refused");
+                        let _ = session.write(Message::error_response(0, refusal)).await;
+                        return;
+                    }
+                }
                 // Peer path (ConnectionRole::Peer or None) — existing behavior.
                 PeerConnection::new(daemon, shutdown_rx, inbound_peer_tx, peer_manager, peer_connected_tx, client_count, client_notify)
                     .run(session, protocol_version, node_id, display_name, session_id)

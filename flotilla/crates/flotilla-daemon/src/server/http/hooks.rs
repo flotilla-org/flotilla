@@ -354,7 +354,9 @@ async fn handle(
         }
         CallerAuth::Socket(_) | CallerAuth::Bearer => (None, HookIdentityPolicy::NativeSession),
         CallerAuth::Anonymous => return auth::unauthenticated(),
-        CallerAuth::Session(_) => return auth::refusal(StatusCode::FORBIDDEN, "agent hooks are not accepted from this caller"),
+        CallerAuth::Session(_) | CallerAuth::Host(_) => {
+            return auth::refusal(StatusCode::FORBIDDEN, "agent hooks are not accepted from this caller")
+        }
     };
     let Some(agent_state_store) = state.agent_state_store.as_ref() else {
         return auth::refusal(StatusCode::SERVICE_UNAVAILABLE, "agent hooks are unavailable");

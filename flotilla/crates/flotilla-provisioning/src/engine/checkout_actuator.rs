@@ -665,7 +665,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             Ok(Some(conflict)) => Err(refused(conflict)),
             Err(BranchLookupError::Unreached { home, host, repository, reason }) => Err(ProviderFailure::unreached(
                 transient_cause(format!(
-                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host} is heard",
+                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host}'s front door changes",
                     request.branch
                 )),
                 home,

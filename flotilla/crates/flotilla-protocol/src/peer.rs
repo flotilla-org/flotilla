@@ -289,6 +289,7 @@ mod tests {
                 principal_ref: crate::PrincipalRef { namespace: "flotilla".into(), name: "governor agent".into() },
                 process: None,
                 crew: None,
+                host: None,
             })),
             session_id: None,
         };

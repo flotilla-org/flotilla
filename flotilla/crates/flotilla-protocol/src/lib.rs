@@ -115,6 +115,19 @@ pub struct CommandCaller {
     pub process: Option<CallerProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<CallerCrew>,
+    /// Another host's flotillad, arriving through this host's front door. Nothing names the person
+    /// or crew it acts for, so it reaches only the calls one host makes of another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<CallerHost>,
+}
+
+/// The calling host, as this host's Tender names the instance a connection came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallerHost {
+    /// The name this host's Trusted Group gives that instance.
+    pub name: String,
+    /// The instance's fingerprint.
+    pub instance: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -143,6 +156,9 @@ pub struct CallerCrew {
 
 impl fmt::Display for CommandCaller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(host) = &self.host {
+            return write!(f, "host:{}", host.name);
+        }
         if let Some(crew) = &self.crew {
             return write!(f, "crew:{}/{}/{}/{}#{}", crew.namespace, crew.convoy, crew.vessel, crew.role, crew.crew_id);
         }

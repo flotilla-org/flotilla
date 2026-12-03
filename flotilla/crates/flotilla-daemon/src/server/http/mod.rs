@@ -356,7 +356,8 @@ async fn resource_api(
         if request.method() != axum::http::Method::GET {
             return auth::refusal(StatusCode::METHOD_NOT_ALLOWED, "resource API is read-only");
         }
-        if !matches!(caller, CallerAuth::Socket(_)) {
+        // A replication read is one of the calls one host makes of another.
+        if !matches!(caller, CallerAuth::Socket(_) | CallerAuth::Host(_)) {
             return auth::refusal(StatusCode::FORBIDDEN, "change-stream requires peer replication transport");
         }
         let Some(session) = request.headers().get(super::change_stream::SESSION_HEADER).and_then(|value| value.to_str().ok()) else {

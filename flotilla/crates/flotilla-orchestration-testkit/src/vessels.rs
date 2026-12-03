@@ -48,6 +48,7 @@ pub fn run_vessels(
         Arc::new(VesselActuator::new(planning as _)),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         service,
+        &flotilla_provisioning::engine::controller::DoorChanges::default(),
     )
     .expect("vessel controller");
     RunningVessels {

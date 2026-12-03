@@ -215,8 +215,12 @@ pub(super) async fn serve(
             }
         };
         let caller_namespace = crew.namespace.clone();
-        let caller =
-            CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace(&crew.namespace), process: None, crew: Some(crew) };
+        let caller = CommandCaller {
+            principal_ref: PrincipalRef::implicit_for_namespace(&crew.namespace),
+            process: None,
+            crew: Some(crew),
+            host: None,
+        };
         let completion = daemon.capture_completion();
         let dispatcher = RequestDispatcher::new_with_caller(
             &daemon,

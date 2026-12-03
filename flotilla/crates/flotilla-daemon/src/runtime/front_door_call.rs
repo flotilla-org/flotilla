@@ -1,8 +1,7 @@
 //! Another home's flotillad front door, reached through the Binding this account's Tender holds of
 //! its publication: the way a message is admitted at, and an operator command run at, the home
-//! that owns it. This host's Tender says whether its Binding
-//! reaches it. A caller arriving there acts as the
-//! user, as one on its socket does: the Trusted Group is the authority.
+//! that owns it. This host's Tender says whether its Binding reaches it. The home sees the call as
+//! this host's, by the name its Trusted Group gives this host's instance.
 
 use std::{
     path::PathBuf,

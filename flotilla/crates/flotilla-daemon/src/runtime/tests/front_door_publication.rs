@@ -79,10 +79,10 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
     serving.abort();
 }
 
-// A front door of this instance that is not the current one, left by an earlier daemon, is
-// withdrawn when the publisher passes: only the current one stays published.
+// A pass withdraws the retired bare front door of this instance, and leaves another home's door,
+// which another daemon on the same Tender publishes, as it is.
 #[tokio::test]
-async fn an_old_shape_front_door_is_withdrawn_on_start() {
+async fn a_pass_withdraws_only_the_retired_bare_front_door() {
     let dir = TestSocketDir::new();
     let tender = TestTender::start(&dir.path().join("t")).await;
     let socket = dir.path().join("flotilla.sock");
@@ -90,7 +90,7 @@ async fn an_old_shape_front_door_is_withdrawn_on_start() {
     let link = || TenderLink::new(Ok(tender.paths.runtime.clone()), RuntimeHealth::default());
     let scope = tender.scope().await;
     let old = PublicationId { scope: scope.clone(), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
-    let other = PublicationId { scope: scope.clone(), name: front_door_publication_name("old-node") };
+    let other = PublicationId { scope: scope.clone(), name: front_door_publication_name("other-node") };
     let control = TenderControl::open(&tender.paths.runtime).expect("control");
     for id in [&old, &other] {
         let request = PublishEndpoint {
@@ -105,7 +105,7 @@ async fn an_old_shape_front_door_is_withdrawn_on_start() {
 
     FrontDoorPublisher::new(link(), socket.clone(), "kiwi-node".to_owned()).pass().await;
 
-    let live: Vec<String> = control
+    let mut live: Vec<String> = control
         .publications()
         .await
         .expect("listing")
@@ -114,7 +114,8 @@ async fn an_old_shape_front_door_is_withdrawn_on_start() {
         .filter(|entry| entry.publication.availability != Availability::Withdrawn)
         .map(|entry| entry.publication.id.name)
         .collect();
-    assert_eq!(live, vec![front_door_publication_name("kiwi-node")]);
+    live.sort();
+    assert_eq!(live, vec![front_door_publication_name("kiwi-node"), front_door_publication_name("other-node")]);
 }
 
 /// Waits until the Binding answers an HTTP request.

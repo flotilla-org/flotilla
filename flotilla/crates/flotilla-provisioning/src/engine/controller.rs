@@ -72,7 +72,7 @@ use tracing::{debug, info_span, warn, Instrument};
 
 mod runner;
 
-pub use runner::{homed_here, Policy, Runner, Trigger};
+pub use runner::{homed_here, DoorChanges, DoorListener, Policy, Runner, Trigger};
 
 use super::{
     reads::{judge, Judgement},
@@ -102,7 +102,8 @@ pub struct ProviderFailure {
     /// starts again from its observation.
     pub retry_at: Option<Timestamp>,
     /// The home a request never reached, when that is why it failed: the failure says nothing
-    /// about the resource, so it is not counted, and it is tried again once that home is heard.
+    /// about the resource, so it is not counted, and it is tried again once that home's front door
+    /// changes.
     pub unreached: Option<String>,
 }
 
@@ -112,8 +113,8 @@ impl ProviderFailure {
         Self { cause, retryable, retry_at: None, unreached: None }
     }
 
-    /// A request to `home` that never reached it: not counted, and tried again once `home` is
-    /// heard.
+    /// A request to `home` that never reached it: not counted, and tried again once `home`'s front
+    /// door changes.
     pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
         Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()) }
     }
@@ -326,8 +327,10 @@ fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Tr
             // Holdings are read only for an event that would try again: their read judges the try.
             Judgement::Retrying { .. }
                 if usable
-                    && (matches!(trigger, Trigger::Dependency | Trigger::Heard | Trigger::Retry | Trigger::Recheck | Trigger::Held)
-                        || usable_again) =>
+                    && (matches!(
+                        trigger,
+                        Trigger::Dependency | Trigger::DoorChanged | Trigger::Retry | Trigger::Recheck | Trigger::Held
+                    ) || usable_again) =>
             {
                 Action::Realise
             }
@@ -526,22 +529,26 @@ where
         actuator: Arc<A>,
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
+        doors: &DoorChanges,
     ) -> Result<Self, StoreError>
     where
         Resource<Lifecycle<K>>: flotilla_schema::Kind,
     {
-        Self::over(Arc::new(LifecycleRecords(lifecycles)), actuator, clock, service)
+        Self::over(Arc::new(LifecycleRecords(lifecycles)), actuator, clock, service, doors)
     }
 
     /// Follows the kind `records` holds and the records the actuator names from now, as
-    /// [`Controller::start`] does for a lifecycle kind's home.
+    /// [`Controller::start`] does for a lifecycle kind's home. A request that never reached its
+    /// home is tried again when `doors` says that home's front door changed.
     pub fn over(
         records: Arc<dyn ControlledRecords<K>>,
         actuator: Arc<A>,
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
+        doors: &DoorChanges,
     ) -> Result<Self, StoreError> {
-        let runner = Runner::start(records.code(), records.home().to_owned(), actuator.followed(), clock, service)?;
+        let mut runner = Runner::start(records.code(), records.home().to_owned(), actuator.followed(), clock, service)?;
+        runner.follow_doors(doors);
         Ok(Self {
             runner,
             policy: LifecyclePolicy {
@@ -611,8 +618,8 @@ where
 
     /// Decides and acts for each touched resource, in a span of its kind.
     async fn evaluate(&mut self, runner: &mut Runner<Done>, mut touched: BTreeMap<String, Trigger>) {
-        // One waiting to hear from a home recorded why itself: its own commit is no news.
-        touched.retain(|name, trigger| !(*trigger == Trigger::Own && runner.waits_to_hear(name)));
+        // One waiting on a home's front door recorded why itself: its own commit is no news.
+        touched.retain(|name, trigger| !(*trigger == Trigger::Own && runner.waits_on_a_door(name)));
         let now = runner.now();
         for (name, trigger) in touched.iter_mut().filter(|(_, trigger)| **trigger == Trigger::Retry) {
             let Some(Requeued { trigger: requeued, displaced }) = self.requeued.remove(name) else { continue };
@@ -984,7 +991,7 @@ where
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
-    /// reached its home is tried again once that home is heard, not at once.
+    /// reached its home is tried again once that home's front door changes, not at once.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
@@ -1000,11 +1007,11 @@ where
             // Nothing is learned of the resource: the try is recorded with its cause and counts
             // none, and a retry a counted failure had stays due.
             self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
-            warn!(kind = K::NAME, name, %home, cause = %cause.detail, "a try never reached its home; tried again once it is heard");
+            warn!(kind = K::NAME, name, %home, cause = %cause.detail, "a try never reached its home; tried again once its front door changes");
             if let Some(at) = scheduled {
                 runner.retry_at(name, at);
             }
-            runner.when_heard(name, &home);
+            runner.when_door_changes(name, &home);
             return true;
         }
         match judge::<K>(state) {

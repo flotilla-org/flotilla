@@ -90,9 +90,14 @@ impl World {
 
     fn run(&mut self) {
         let actuator = Arc::new(VesselActuator::new(Arc::clone(&self.planner) as Arc<dyn VesselPlanner>));
-        let controller =
-            Controller::start(Arc::clone(&self.vessels.lifecycles), actuator, Arc::new(PausedClock::start()), Arc::clone(&self.service))
-                .expect("controller");
+        let controller = Controller::start(
+            Arc::clone(&self.vessels.lifecycles),
+            actuator,
+            Arc::new(PausedClock::start()),
+            Arc::clone(&self.service),
+            &flotilla_provisioning::engine::controller::DoorChanges::default(),
+        )
+        .expect("controller");
         let (backing, backings) = tokio::sync::mpsc::channel(1);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {

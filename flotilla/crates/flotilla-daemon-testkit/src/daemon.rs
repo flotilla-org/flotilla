@@ -167,6 +167,8 @@ impl TestDaemon {
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
+        /// Share this daemon's Tender, as a second flotillad of the same account does.
+        tender_of: Option<&TestDaemon>,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
@@ -184,7 +186,10 @@ impl TestDaemon {
             forges,
             host_direct,
             fearnought,
-            tender: tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
+            tender: match tender_of {
+                Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
+                None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
+            },
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -325,13 +330,16 @@ async fn compose(
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes
     // there; the sender ends it with the environment sockets.
-    let main_socket = composition.tender.as_ref().map(|_| {
+    let main_socket = composition.tender.as_ref().map(|tender| {
         let path = dir.path().join("flotilla.sock");
+        // A restart binds afresh where the stopped daemon's socket was, as flotillad does.
+        let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
         let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
+        let runtime = Ok(tender.runtime.clone());
         tokio::spawn(async move {
             tokio::select! {
-                () = super::front_door::serve_socket(listener, serving) => {}
+                () = super::front_door::serve_socket(listener, serving, runtime) => {}
                 _ = ended.changed() => {}
             }
         });
