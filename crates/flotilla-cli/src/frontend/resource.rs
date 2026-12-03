@@ -56,7 +56,7 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
                 plan,
                 binding.as_ref(),
                 reference,
-                flotilla_protocol::commands::AttachMode::PreferTake,
+                flotilla_protocol::commands::AttachMode::Shared,
                 || ConfigStore::with_base(&cli.client_paths()?.config_dir).load_hosts(),
             )
             .map_err(color_eyre::eyre::Report::msg)?;
