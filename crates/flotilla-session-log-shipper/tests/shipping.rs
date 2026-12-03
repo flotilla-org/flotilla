@@ -352,3 +352,27 @@ async fn chunks_go_on_size_timer_or_turn_end() {
     assert!(stored[0].closed);
     assert!(stored[0].bytes.ends_with(b"after the daemon stopped\n"));
 }
+
+// A launch taking over a thread counts as waiting only what the last launch left unshipped, so
+// it writes nothing until its own lines reach a chunk's size, the timer or a turn's end; then its
+// generation starts where the last one ended.
+#[tokio::test(start_paused = true)]
+async fn a_new_launch_waits_for_its_own_lines() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let source = Transcripts::default();
+    let earlier = "e".repeat(40) + "\n";
+    source.write("projects/p/t.jsonl", earlier.repeat(3).as_bytes());
+    let settings = Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1) };
+    Stream::open(Arc::clone(&store), key(), "first", settings.chunk_bytes).await.unwrap().flush(&source).await.unwrap();
+
+    let stream = Stream::open(Arc::clone(&store), key(), "second", settings.chunk_bytes).await.unwrap();
+    let _shipping = spawn(stream, Arc::new(source.clone()), settings);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    source.append(b"resumed\n");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(read(store.as_ref(), &key()).await.unwrap().len(), 1, "nothing of its own has waited long enough");
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let stored = read(store.as_ref(), &key()).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!((stored[1].start, stored[1].bytes.as_slice()), (earlier.len() as u64 * 3, b"resumed\n".as_slice()));
+}

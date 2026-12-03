@@ -102,10 +102,13 @@ impl Stream {
         &self.key
     }
 
-    /// The bytes of `file` not yet in this launch's part of the stream.
+    /// The bytes of `file` not yet shipped: past the stream's end where `file` is the file it
+    /// shipped from, whichever launch shipped it, and all of it where not.
     pub fn pending(&self, file: &SourceFile) -> u64 {
         match &self.tail {
-            Some(tail) if self.writing(tail) && tail.header.file == file.path => file.len.saturating_sub(tail.header.end),
+            Some(tail) if tail.header.file == file.path && (self.writing(tail) || file.len >= tail.header.end) => {
+                file.len.saturating_sub(tail.header.end)
+            }
             _ => file.len,
         }
     }

@@ -11,6 +11,7 @@ flotilla-agent-connector = { path = "../flotilla-agent-connector" }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
+# `aws` is not used here; ci/build-graph/check.py wants the workspace's feature set.
 object_store = { version = "0.12", features = ["aws"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

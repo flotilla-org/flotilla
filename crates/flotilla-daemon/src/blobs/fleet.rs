@@ -24,8 +24,7 @@ pub struct S3Credentials {
 }
 
 /// One fleet object store under its configured prefix: content-addressed blobs keyed by their
-/// digest, named objects beside them (the archive's bundles), and the raw store for other writers
-/// such as the session-log shipper.
+/// digest, and named objects beside them (the archive's bundles).
 pub struct FleetStore {
     objects: Arc<dyn ObjectStore>,
     location: String,
@@ -53,11 +52,6 @@ impl FleetStore {
     /// Where the store's objects live, for errors and alerts: endpoint, bucket and prefix.
     pub fn location(&self) -> String {
         self.location.clone()
-    }
-
-    /// The store under its prefix.
-    pub fn objects(&self) -> Arc<dyn ObjectStore> {
-        Arc::clone(&self.objects)
     }
 
     /// Stores `bytes` under a named key beside the content-addressed blobs: the archive's bundles
