@@ -155,6 +155,7 @@ impl ForgejoChangeRequestProvider {
             })
         });
         ObservedStatus {
+            web_url: Observation { value: value["html_url"].as_str().map(str::to_string), observed_at },
             title: Observation { value: value["title"].as_str().map(str::to_string), observed_at },
             author: Observation { value: value["user"]["login"].as_str().map(str::to_string), observed_at },
             // The review endpoint supplies this separately during bound observation.
@@ -1006,6 +1007,7 @@ mod tests {
     // lookup by a deleted head's synthetic head.ref, which only an unfiltered
     // scan finds. An absent branch is proven by a complete scan.
     async fn contract_lab_head_filter_capability(provider: ForgejoChangeRequestProvider) {
+        let mut pull_two = None;
         for (head, expected) in [
             ("drop-retired-stance", &["2"][..]),
             ("robert:drop-retired-stance", &[]),
@@ -1026,7 +1028,17 @@ mod tests {
             let numbers: Vec<String> =
                 result.as_array().expect("pull list").iter().filter_map(|pull| pull["number"].as_i64()).map(|n| n.to_string()).collect();
             assert_eq!(numbers, expected, "head filter {head}");
+            if head == "drop-retired-stance" {
+                pull_two = result.as_array().and_then(|pulls| pulls.first()).cloned();
+            }
         }
+        let mut pull = pull_two.expect("the head filter finds pull 2");
+        // The observed web URL is the one the forge reports; a pull without one has none.
+        let reported = pull["html_url"].as_str().expect("the forge reports html_url").to_string();
+        assert!(reported.ends_with("/pulls/2"), "{reported}");
+        assert_eq!(provider.observed_status(&pull).web_url.value.as_deref(), Some(reported.as_str()));
+        pull.as_object_mut().expect("pull object").remove("html_url");
+        assert_eq!(provider.observed_status(&pull).web_url.value, None, "absent means absent, not a constructed guess");
         let (id, request) =
             provider.find_change_request_by_branch("refs/pull/1/head").await.expect("unfiltered lookup").expect("deleted head PR");
         assert_eq!(id, "1");

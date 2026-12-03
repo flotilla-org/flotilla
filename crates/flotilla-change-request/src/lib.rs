@@ -88,6 +88,7 @@ pub trait ChangeRequestTracker: Send + Sync {
             statuses.insert(
                 *number,
                 Ok(ChangeRequestStatus {
+                    web_url: Default::default(),
                     title: Observation::known(request.title, observed_at),
                     author: Observation::unknown(observed_at),
                     review_decision: Observation::unknown(observed_at),
