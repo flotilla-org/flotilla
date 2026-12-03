@@ -54,6 +54,11 @@ impl FleetStore {
         self.location.clone()
     }
 
+    /// The store under its prefix, for other writers such as the session-log shipper.
+    pub fn objects(&self) -> Arc<dyn ObjectStore> {
+        Arc::clone(&self.objects)
+    }
+
     /// Stores `bytes` under a named key beside the content-addressed blobs: the archive's bundles
     /// (#3939), named by the identity they hold. `key` is percent-encoded; the object is named
     /// by its decoded form, as an S3 request path names it.

@@ -45,6 +45,7 @@ mod checkout_providers;
 mod composed_attentions;
 pub mod decided;
 pub mod local_host;
+pub mod memory_tables;
 mod resubscribe;
 use flotilla_executor::executor_actions;
 use flotilla_projections::projections_actions;
@@ -812,6 +813,8 @@ pub struct InProcessDaemon {
     forge_budgets: flotilla_forge_github::forge_budget::ForgeBudgets,
     /// Set once by the daemon runtime: this daemon's version, start time and blob sync reading.
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
+    /// The tables the daemon runtime serves from this host's memory.
+    memory_tables: std::sync::Mutex<Vec<Arc<dyn memory_tables::MemoryTable>>>,
     dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
     checkout_providers: Arc<CheckoutProviders>,
@@ -1574,6 +1577,7 @@ impl InProcessDaemon {
             issue_query_port: Arc::clone(&issue_query_port),
             forge_budgets,
             local_host_identity: std::sync::OnceLock::new(),
+            memory_tables: std::sync::Mutex::default(),
             checkout_providers: Arc::clone(&checkout_providers),
             checkout_namespace_changes: tokio::sync::watch::channel(()).0,
             repository_providers: Mutex::new(HashMap::new()),
@@ -4721,6 +4725,16 @@ impl InProcessDaemon {
     /// Set once, by the daemon runtime as it starts; refused a second time.
     pub fn install_local_host_identity(&self, identity: local_host::LocalHostIdentity) -> Result<(), String> {
         self.local_host_identity.set(identity).map_err(|_| "the local host identity is already installed".to_string())
+    }
+
+    /// Serve `table` from this host's memory, beside those installed before it.
+    pub fn install_memory_table(&self, table: Arc<dyn memory_tables::MemoryTable>) {
+        self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(table);
+    }
+
+    /// The tables this host serves from its memory.
+    pub fn memory_tables(&self) -> Vec<Arc<dyn memory_tables::MemoryTable>> {
+        self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// This daemon's own host as read in memory now.

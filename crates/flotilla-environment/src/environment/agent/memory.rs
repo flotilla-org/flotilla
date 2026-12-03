@@ -2,7 +2,10 @@
 //! running commands and touching files on this machine as a vessel's agent
 //! would in its vessel. Drydock's own agent is tested where its client is.
 use super::client::*;
-use super::{AgentConnector, EntryKind};
+use super::{
+    super::{DirEntry, FileFollow},
+    AgentConnector, EntryKind,
+};
 use async_trait::async_trait;
 use std::{
     collections::BTreeMap,
@@ -194,6 +197,12 @@ impl AgentClient for Agent {
             tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await?;
         }
         Ok(())
+    }
+    async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("the memory agent does not list {}", path.display())))
+    }
+    async fn follow_file(&self, path: &Path, _start: u64) -> io::Result<FileFollow> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("the memory agent does not follow {}", path.display())))
     }
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         self.live()?;

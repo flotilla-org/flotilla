@@ -330,15 +330,19 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
         table: "agent_session",
         address: |row| {
             let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
-            let (home, convoy, role, name) = (text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?);
-            Address::root(AddressKind::Host, home)
-                .and_then(|host| host.child(AddressKind::Convoy, convoy))
-                .and_then(|convoy| convoy.child(AddressKind::Role, role))
-                .and_then(|role| role.child(AddressKind::Session, name))
-                .ok()
+            session_address(text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?)
         },
         described: &[],
     })
+}
+
+/// Session `name`'s address, as role `role`'s in convoy `convoy` at `home`.
+pub fn session_address(home: &str, convoy: &str, role: &str, name: &str) -> Option<Address> {
+    Address::root(AddressKind::Host, home)
+        .and_then(|host| host.child(AddressKind::Convoy, convoy))
+        .and_then(|convoy| convoy.child(AddressKind::Role, role))
+        .and_then(|role| role.child(AddressKind::Session, name))
+        .ok()
 }
 
 /// The inbox's consumer port for one session: `Receive` on its own record.

@@ -20,4 +20,9 @@ pub trait ByteSource: Send + Sync {
     async fn transcript(&self) -> io::Result<Option<SourceFile>>;
     /// Up to `len` bytes of `file` from `offset`, fewer only where the file ends.
     async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// No read of `file` before `offset` follows, while it is the file being shipped: the store
+    /// holds a chunk that starts there.
+    async fn release(&self, file: &SourceFile, offset: u64) {
+        let _ = (file, offset);
+    }
 }

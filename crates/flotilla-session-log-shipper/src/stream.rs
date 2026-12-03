@@ -102,6 +102,12 @@ impl Stream {
         &self.key
     }
 
+    /// The store's newest chunk of this stream as this writer last saw it: its generation and
+    /// sequence, and where in the transcript it ends.
+    pub fn last_chunk(&self) -> Option<(u64, u64, u64)> {
+        self.tail.as_ref().map(|tail| (tail.generation, tail.next_seq - 1, tail.header.end))
+    }
+
     /// The bytes of `file` not yet shipped: past the stream's end where `file` is the file it
     /// shipped from, whichever launch shipped it, and all of it where not.
     pub fn pending(&self, file: &SourceFile) -> u64 {
@@ -187,6 +193,7 @@ impl Stream {
         };
         match self.put(generation, seq, &header, &body).await? {
             Put::Done => {
+                source.release(file, offset).await;
                 let bytes = body.len() as u64;
                 self.tail = Some(Tail { generation, next_seq: seq + 1, header, last: Some((offset, body)) });
                 Ok(Step::Wrote(bytes))

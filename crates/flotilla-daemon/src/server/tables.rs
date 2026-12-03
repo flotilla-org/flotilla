@@ -8,6 +8,7 @@ mod query;
 pub(crate) mod summary_tests;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use flotilla_address::Address;
+use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
 use flotilla_resources::{ResourceError, WatchStart};
@@ -588,6 +589,8 @@ pub(crate) struct Catalog {
     pub service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
     pub subjects: SubjectTables,
     pub derived: Vec<Arc<DerivedSet>>,
+    /// Tables this host serves from its memory.
+    pub memory: Vec<Arc<dyn MemoryTable>>,
     pub queries: Option<Arc<QueryFeed>>,
     /// The daemon run, the incarnation of tables whose sequences restart with it.
     pub incarnation: String,
@@ -603,7 +606,7 @@ impl Catalog {
         subjects: SubjectTables,
         incarnation: String,
     ) -> Self {
-        Self { reads, service, subjects, derived: Vec::new(), queries: None, incarnation, positions: Arc::default() }
+        Self { reads, service, subjects, derived: Vec::new(), memory: Vec::new(), queries: None, incarnation, positions: Arc::default() }
     }
 
     /// The row of the subject at `address`, read from `table`, the table its kind's owner
@@ -703,6 +706,12 @@ pub(crate) enum TableSource {
         name: String,
         incarnation: String,
     },
+    /// A table this host serves from its memory, which starts again with each daemon run.
+    Memory {
+        table: Arc<dyn MemoryTable>,
+        name: String,
+        incarnation: String,
+    },
     Query(query::Source),
 }
 pub(crate) struct Description {
@@ -727,6 +736,12 @@ impl TableSource {
         kinds.extend(catalog.derived.iter().map(|derived| {
             let names: Vec<_> = derived.set.tables.iter().map(|table| table.name.clone()).collect();
             json!({"kind":derived.set.kind,"root":names[0],"tables":names})
+        }));
+        kinds.extend(catalog.memory.iter().map(|memory| {
+            let set = memory.description();
+            let table = &set.tables[0];
+            let subjects: Vec<_> = table.subject.iter().map(|_| table.name.clone()).collect();
+            json!({"kind":set.kind,"root":table.name,"tables":[table.name],"subjects":subjects})
         }));
         if catalog.queries.is_some() {
             kinds.extend(query::list());
@@ -782,6 +797,9 @@ impl TableSource {
         if let Some(derived) = catalog.derived.iter().find(|derived| derived.table(&name).is_some()) {
             return Ok(Self::Derived { derived: Arc::clone(derived), name, incarnation: catalog.incarnation.clone() });
         }
+        if let Some(table) = catalog.memory.iter().find(|memory| memory.description().tables[0].name == name) {
+            return Ok(Self::Memory { table: Arc::clone(table), name, incarnation: catalog.incarnation.clone() });
+        }
         if let Some(source) = query::Source::open(&name, catalog.queries.as_ref()) {
             return Ok(Self::Query(source));
         }
@@ -806,7 +824,7 @@ impl TableSource {
     }
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::Resource { name, .. } | Self::Decided { name, .. } | Self::Derived { name, .. } => name,
+            Self::Resource { name, .. } | Self::Decided { name, .. } | Self::Derived { name, .. } | Self::Memory { name, .. } => name,
             Self::Query(source) => source.name(),
         }
     }
@@ -821,6 +839,12 @@ impl TableSource {
                 let mut table = derived.set.tables[derived.table(name).expect("opened table")].clone();
                 mark_scalar_columns(&mut table);
                 Ok(Description { schema: derived.set.frictionless(&table), markdown: flotilla_schema::render_view([&derived.set]), table })
+            }
+            Self::Memory { table, .. } => {
+                let set = table.description();
+                let mut table = set.tables[0].clone();
+                mark_scalar_columns(&mut table);
+                Ok(Description { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([&set]), table })
             }
             Self::Query(source) => {
                 let set = source.set();
@@ -876,7 +900,7 @@ impl TableSource {
                 mark_scalar_columns(&mut table);
                 Ok(Description { schema: set.frictionless(&table), table, markdown })
             }
-            Self::Derived { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
+            Self::Derived { .. } | Self::Memory { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
         }
     }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
@@ -986,6 +1010,15 @@ impl TableSource {
                 // that reloads (verbs from `verbs/*.yaml`, #4198) needs events here.
                 Ok(Snapshot { rows, sequence: 1, incarnation: incarnation.clone(), summary: None })
             }
+            Self::Memory { table, incarnation, .. } => {
+                let (rows, sequence) = table.rows();
+                Ok(Snapshot {
+                    rows: rows.into_iter().filter(|row| query.keeps(row)).collect(),
+                    sequence,
+                    incarnation: incarnation.clone(),
+                    summary: None,
+                })
+            }
             Self::Query(source) => {
                 let (rows, sequence, incarnation) = source.rows().await?;
                 Ok(Snapshot { rows: rows.into_iter().filter(|row| query.keeps(row)).collect(), sequence, incarnation, summary: None })
@@ -1048,6 +1081,13 @@ impl TableSource {
                 .boxed()
             }
             Self::Derived { .. } => futures::stream::pending().boxed(),
+            Self::Memory { table, .. } => {
+                // The first read covers changes between the snapshot and this receiver.
+                let changes = futures::stream::unfold(table.changes(), |mut changes| async move {
+                    changes.changed().await.ok().map(|()| (Ok(()), changes))
+                });
+                futures::stream::once(async { Ok(()) }).chain(changes).boxed()
+            }
             Self::Query(source) => source.events(),
         }
     }
