@@ -139,6 +139,7 @@ mod retention;
 mod seed;
 mod ssh_host_harness;
 mod supervisor_turns;
+mod tender_events;
 mod terminal;
 mod vessel_seats;
 mod work_credentials;

@@ -97,7 +97,7 @@ pub(super) struct TenderWatch {
 }
 
 impl TenderWatch {
-    fn new(runtime: PathBuf, wake: mpsc::UnboundedSender<()>) -> Self {
+    pub(super) fn new(runtime: PathBuf, wake: mpsc::UnboundedSender<()>) -> Self {
         let (directory, control) = (runtime.clone(), control_socket(&runtime));
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             // An error may hide a change, so it wakes a pass too; reading the directory changes nothing.

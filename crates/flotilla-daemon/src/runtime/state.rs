@@ -109,6 +109,9 @@ pub(super) struct ControllerRuntimeState {
     pub(super) remote_reachability: Arc<RemoteProbe>,
     /// The credential delivery controller's inbox, for crew operations and people to reach it.
     pub(super) credential_events: Arc<super::credential_delivery::CredentialEvents>,
+    /// The homes whose front door this account's Tender says changed, which the controllers'
+    /// requests that never reached a home wait for.
+    pub(super) door_changes: flotilla_provisioning::engine::controller::DoorChanges,
 }
 
 impl ControllerRuntimeState {
@@ -373,6 +376,7 @@ impl ControllerRuntimeState {
             vessel_recheck_events: StdMutex::new(Some(vessel_recheck_events)),
             remote_reachability: Arc::new(RemoteProbe::new(super::health::RuntimeHealth::default())),
             credential_events: Arc::default(),
+            door_changes: Default::default(),
         }
     }
 
