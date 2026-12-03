@@ -823,7 +823,7 @@ impl MessagePrimitives {
     /// When each of `messages`, held with its home, was created, read by its identity.
     fn created_of(&self, messages: &[(String, Resource<Message>)]) -> Result<Vec<CreatedAt>, ResourceError> {
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let mut created = Vec::with_capacity(messages.len());
                 for (home, message) in messages {
@@ -1049,7 +1049,7 @@ impl MessagePrimitives {
     /// this home holds none.
     fn answer_at(&self, home: &str, message: &str) -> Result<Option<RequestAnswer>, String> {
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let Some(stored) = read.resolve(Resource::<Message>::CODE, message, home)? else { return Ok(None) };
                 Ok(read.load::<Resource<Message>>(stored)?.map(|loaded| RequestAnswer::of(loaded.value.state())))
@@ -1378,7 +1378,7 @@ impl MessagePrimitives {
             }
             // A reply may have landed before the record: replies are indexed by what they answer.
             let replies = service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     let mut found = Vec::new();
                     let mut after = None;
@@ -1572,7 +1572,7 @@ impl MessagePrimitives {
     pub fn locate_in_versioned(&self, inbox: &Address, record: &str) -> Result<Option<(String, String, u64)>, String> {
         let id = Address::message(inbox, record).map_err(|error| error.to_string())?.as_str().to_owned();
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 for home in self.service.homes() {
                     let Some(stored) = read.resolve(Resource::<Message>::CODE, &id, &home)? else { continue };
@@ -1662,7 +1662,7 @@ impl MessagePrimitives {
     fn walk<K>(&self, query: &IndexQuery<K>, down: bool, mut take: impl FnMut(String, Resource<Message>) -> bool) -> Result<(), String> {
         const PAGE: u32 = 32;
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let mut cursor = None;
                 loop {
@@ -1730,7 +1730,7 @@ impl MessagePrimitives {
             loop {
                 let page = self
                     .service
-                    .with_store(|store| {
+                    .with_reader(|store| {
                         let mut read = store.read()?;
                         let page = read.scan::<Resource<Message>>(&home, after, PAGE)?;
                         let mut loaded = Vec::with_capacity(page.ids.len());
@@ -1792,7 +1792,7 @@ impl MessagePrimitives {
     fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
         let resource = self
             .service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let Some(stored) = read.resolve(Resource::<Message>::CODE, &id, &home)? else { return Ok(None) };
                 let Some(loaded) = read.load::<Resource<Message>>(stored)? else { return Ok(None) };

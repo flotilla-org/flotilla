@@ -296,7 +296,7 @@ impl AccessDeliveryActuator {
         let (service, delivery) = (Arc::clone(&self.service), delivery.clone());
         let (home, host_direct) = (self.home.clone(), self.state.host_direct_environment_name.clone());
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            service.with_store(|store| ending(&mut store.read()?, &delivery, &home, &host_direct))
+            service.with_reader(|store| ending(&mut store.read()?, &delivery, &home, &host_direct))
         }))
         .await
         .map_err(|error| format!("read access delivery ending: {error}"))?

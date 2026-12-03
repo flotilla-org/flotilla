@@ -14,7 +14,7 @@ pub(super) async fn blocking<T: Send + 'static>(
     op: impl FnOnce(&mut flotilla_schema_sqlite::Store) -> Result<T, flotilla_schema_sqlite::StoreError> + Send + 'static,
 ) -> Result<T, String> {
     let service = Arc::clone(service);
-    tokio::task::spawn_blocking(move || within(&caller(TABLE_ROUTES), || service.with_store(op)))
+    tokio::task::spawn_blocking(move || within(&caller(TABLE_ROUTES), || service.with_reader(op)))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
@@ -67,7 +67,7 @@ pub(super) async fn read(service: &Arc<Service>, name: &str, query: &Query) -> R
 
 fn read_sync(service: &Service, name: &str, query: &Query) -> Result<(u64, Table, Vec<Row>), String> {
     service
-        .with_store(|store| {
+        .with_reader(|store| {
             // The filter checked against the served description, which is the store's own readable one.
             let result = store.table_read(name, query.filter.as_ref(), query.limit + 1)?;
             let columns: BTreeMap<_, _> =

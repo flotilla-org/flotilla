@@ -417,7 +417,7 @@ impl EngineDefinitions {
             let Resident { follower, records, forges } = &mut *resident;
             let mut forges_followed = false;
             self.service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     for followed in follower.pass(&mut read, &homes)? {
                         match followed {

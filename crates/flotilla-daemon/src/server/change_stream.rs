@@ -70,7 +70,7 @@ pub async fn read_record(
 ) -> Result<stream::ReadResult, String> {
     let lookup = identity.clone();
     let local = tokio::task::spawn_blocking(move || {
-        service.with_store(|store| {
+        service.with_reader(|store| {
             let mut read = store.read()?;
             read.resolve(lookup.kind, &lookup.name, &lookup.home)?.map(|id| read.load_snapshot(id)).transpose().map(Option::flatten)
         })

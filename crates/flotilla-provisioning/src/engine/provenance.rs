@@ -189,7 +189,7 @@ enum Stamped {
 pub(crate) fn resolve_stamped_root(service: &Service, home: &str, origin: DefinitionOrigin) -> Result<DefinitionOrigin, String> {
     let Some(root) = stamped_root(&origin) else { return Ok(origin) };
     let stamped = service
-        .with_store(|store| {
+        .with_reader(|store| {
             let mut read = store.read()?;
             if read.resolve(ROOT, root, home)?.is_some() {
                 return Ok(Stamped::Here);

@@ -134,10 +134,9 @@ pub trait ProvisioningReads: Send + Sync {
 
 /// The read port over one decided store.
 ///
-/// Each read takes the store's lock for one keyed load or one index page: 3 to 30 µs at the
-/// 10,000-convoy ceiling (`provisioning_bench`), so a view that reads per checkout stays well
-/// inside a frame. A write holds the same lock for one
-/// short transaction (about 0.1 to 0.4 ms), which bounds how long a read can wait for it.
+/// Each read takes one of the store's read-only connections for one keyed load or one index page:
+/// 3 to 30 µs at the 10,000-convoy ceiling (`provisioning_bench`), so a view that reads per
+/// checkout stays well inside a frame. It waits for no write.
 #[derive(Clone)]
 pub struct StoreReads {
     store: Arc<StoreHandle>,
@@ -316,7 +315,7 @@ impl StoreReads {
     }
 
     pub(crate) fn read<T>(&self, read: impl FnOnce(&mut Read<'_>) -> Result<T, ReadError>) -> Result<T, ReadError> {
-        let mut store = self.store.lock().map_err(|_| ReadError("decided store lock poisoned".into()))?;
+        let mut store = self.store.reader()?;
         let mut reader = store.read()?;
         read(&mut reader)
     }

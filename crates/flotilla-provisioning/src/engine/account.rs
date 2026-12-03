@@ -63,8 +63,8 @@ struct Resident {
 
 /// The account records of the decided store at one home.
 ///
-/// Reads catch the resident maps up with the log first, synchronously under the store's lock,
-/// on the caller's thread: a short read of the entries since the last pass, as the Convoy and
+/// Reads catch the resident maps up with the log first, synchronously on a read connection, on
+/// the caller's thread: a short read of the entries since the last pass, as the Convoy and
 /// Message paths read the store. The change stream does the same every [`POLL`].
 pub struct EngineAccounts {
     service: Arc<Service>,
@@ -134,7 +134,7 @@ impl EngineAccounts {
         }
         let homes = self.service.homes();
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let followed = resident.follower.pass(&mut read, &homes)?;
                 for followed in followed {
@@ -392,7 +392,7 @@ impl AccountRecords for EngineAccounts {
 
     async fn binding_archived(&self, _namespace: &str, binding: &Ref<AccountBindingSpec>) -> Result<bool, String> {
         let identity = Identity { kind: BINDING, name: binding.name.clone(), home: binding.home.clone() };
-        self.service.with_store(|store| flotilla_engine_store::archive::archived(&mut store.read()?, &identity)).map_err(store_error)
+        self.service.with_reader(|store| flotilla_engine_store::archive::archived(&mut store.read()?, &identity)).map_err(store_error)
     }
 
     async fn requester_binding(

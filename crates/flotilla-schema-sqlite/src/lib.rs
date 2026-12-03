@@ -54,7 +54,7 @@ pub mod stream;
 
 pub use audit::{audit_domains, stored_last_sequence};
 pub use error::{Malformed, StoreError, StreamResourceLimit};
-pub use handle::{Hold, HoldTimer, StoreGuard, StoreHandle};
+pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle};
 pub use query::{Cursor, Page, MAX_PAGE};
 pub use shared::{schema_ddl, SORTED_STATEMENTS};
 pub use store::{

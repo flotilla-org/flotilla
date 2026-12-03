@@ -319,7 +319,7 @@ mod agent_sessions {
             let home = origin.unwrap_or(own);
             let reading = self
                 .service
-                .with_store(|store| load(&mut store.read()?, name, home))
+                .with_reader(|store| load(&mut store.read()?, name, home))
                 .map_err(|error| format!("AgentSession/{name}: {error}"))?;
             let (current, stale_at) = if home == own {
                 (true, None)

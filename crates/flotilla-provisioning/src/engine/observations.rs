@@ -442,7 +442,7 @@ impl EngineObservations {
         {
             let Resident { follower, records, .. } = &mut *resident;
             self.service
-                .with_store(|store| {
+                .with_reader(|store| {
                     let mut read = store.read()?;
                     for followed in follower.pass(&mut read, &homes)? {
                         match followed {
@@ -774,7 +774,7 @@ impl ChangeRequestBranches for EngineObservations {
     async fn on_branch(&self, service: &str, scope: &str, branch: &str) -> Result<Vec<BranchChangeRequest>, String> {
         let query = ChangeRequestRecord::by_branch(&service.to_owned(), &scope.to_owned(), &branch.to_owned());
         self.service
-            .with_store(|store| {
+            .with_reader(|store| {
                 let mut read = store.read()?;
                 let mut found = Vec::new();
                 let mut after = None;

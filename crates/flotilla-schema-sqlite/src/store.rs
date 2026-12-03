@@ -197,6 +197,10 @@ struct Runtime {
     carriers: Carriers,
     /// The writer's checkpoints, when this store's connection owns its write-ahead log.
     wal: Option<crate::wal::Checkpointer>,
+    /// Identities expunged by the store's writer, counted as each expunge commits, and how many
+    /// this connection's caches have forgotten: an expunged identity's id may be given again.
+    expunges: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    forgotten: u64,
 }
 
 /// What a write did to a resource of the kind an observer watches, told inside the write's
@@ -362,8 +366,37 @@ impl Store {
             observers: Vec::new(),
             carriers: Carriers::default(),
             wal: None,
+            expunges: Default::default(),
+            forgotten: 0,
         };
         Ok(Store { conn, runtime, wrote: false })
+    }
+
+    /// `count` read-only connections to this store's file at `path`, each sharing what the writer
+    /// keeps in memory: the watermarks, the edges its snapshots carry and the identities it
+    /// expunged.
+    pub(crate) fn readers_at(&self, path: &std::path::Path, count: usize) -> Result<Vec<Store>, StoreError> {
+        (0..count)
+            .map(|_| {
+                let mut reader = Store::open_reader(path, &self.runtime.home, self.runtime.kinds.clone())?;
+                reader.runtime.watermarks = std::sync::Arc::clone(&self.runtime.watermarks);
+                reader.runtime.carriers = std::sync::Arc::clone(&self.runtime.carriers);
+                reader.runtime.expunges = std::sync::Arc::clone(&self.runtime.expunges);
+                reader.runtime.forgotten = self.runtime.expunges.load(std::sync::atomic::Ordering::SeqCst);
+                Ok(reader)
+            })
+            .collect()
+    }
+
+    /// Forgets every cached identity once the writer has expunged one since this connection last
+    /// looked.
+    pub(crate) fn forget_expunged(&mut self) {
+        let expunged = self.runtime.expunges.load(std::sync::atomic::Ordering::SeqCst);
+        if expunged != self.runtime.forgotten {
+            self.runtime.identities.clear();
+            self.runtime.ids.clear();
+            self.runtime.forgotten = expunged;
+        }
     }
 
     /// Whether a write transaction began since the last call; for a [`crate::StoreGuard`].
@@ -803,6 +836,8 @@ struct Pending {
     /// What observers staged, run in order once the transaction commits.
     staged: Vec<Staged>,
     journal: Vec<Journal>,
+    /// Whether the transaction expunged an identity.
+    expunged: bool,
 }
 
 enum Journal {
@@ -1256,7 +1291,10 @@ impl Write<'_> {
             wal.committing();
         }
         self.tx.commit()?;
-        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, rescan, staged, .. } = self.pending;
+        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, rescan, staged, expunged, .. } = self.pending;
+        if expunged {
+            self.runtime.expunges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         // First, still under the store's lock: what any listener or later read sees follows them.
         for staged in staged {
             staged();
@@ -2022,6 +2060,7 @@ impl Ctx<'_> {
         if let Some(pending) = &mut self.pending {
             pending.identities.remove(identity);
             pending.ids.remove(&id);
+            pending.expunged = true;
         }
         self.runtime.identities.remove(identity);
         self.runtime.ids.remove(&id);
