@@ -9,8 +9,9 @@ fn key(harness: &str, thread: &str) -> StreamKey {
     StreamKey::new(harness, ThreadId::new(thread).expect("a thread id")).expect("a stream key")
 }
 
-// Chunk keys parse back to their generation and sequence, list in (generation, sequence) order,
-// and are never read as another thread's chunks.
+// Chunk keys parse back to their generation and sequence, sit under their generation's prefix
+// (which a listing returns without its last `/`), list in (generation, sequence) order, and are
+// never read as another thread's chunks.
 #[hegel::test]
 fn chunk_keys_parse_back_and_list_in_order(tc: hegel::TestCase) {
     let thread: String = tc.draw(thread_id());
@@ -22,6 +23,9 @@ fn chunk_keys_parse_back_and_list_in_order(tc: hegel::TestCase) {
     for (key, chunk) in keys.iter().zip(&chunks) {
         assert!(key.starts_with(&format!("sessions/codex/{thread}/")));
         assert_eq!(stream.parse_chunk(key), Some(*chunk));
+        assert!(key.starts_with(&stream.generation(chunk.0)));
+        assert_eq!(stream.parse_generation(key), Some(chunk.0));
+        assert_eq!(stream.parse_generation(stream.generation(chunk.0).trim_end_matches('/')), Some(chunk.0));
         if other != thread {
             assert_eq!(key_of(&other).parse_chunk(key), None);
         }

@@ -92,6 +92,7 @@ absolute-paths-allowed-crates = [
     "flotilla_resources",
     "flotilla_review_bundle_object_store",
     "flotilla_schema",
+    "flotilla_session_log_shipper",
     "flotilla_schema_sqlite",
     "flotilla_state_machines",
     "flotilla_store",

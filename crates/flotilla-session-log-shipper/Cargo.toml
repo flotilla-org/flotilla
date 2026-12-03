@@ -1,0 +1,41 @@
+# The harness-neutral session-log shipper (#3796): a thread's transcript, read through a byte
+# source, shipped to an object store as write-once chunks. No resource types and no store.
+[package]
+name = "flotilla-session-log-shipper"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+object_store = { version = "0.12", features = ["aws"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hegeltest = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "macros", "rt"] }
+
+[lints]
+workspace = true
+
+# Keep native library features stable across build and test commands.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features-async = { path = "../flotilla-build-features-async" }
+flotilla-build-features-base = { path = "../flotilla-build-features-base" }
+flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
+flotilla-build-features-http = { path = "../flotilla-build-features-http" }
+flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
+flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+
+# tempfile reaches rustix in tests; match the workspace test feature context.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+flotilla-build-features-os = { path = "../flotilla-build-features-os" }
