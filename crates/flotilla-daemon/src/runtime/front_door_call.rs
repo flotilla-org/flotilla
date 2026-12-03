@@ -72,10 +72,10 @@ impl TenderDoors {
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
     async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
         let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
-        let host = daemon.home_host(home).await?;
-        let instance = host
-            .and_then(|host| host.status.and_then(|status| status.tender_instance))
-            .ok_or_else(|| format!("{named} publishes no front door through Tender"))?;
+        // The Host record no longer names a Tender instance (#4584). The Binding lookup by the
+        // home's publication follows once the schema is reviewed.
+        let _ = (&daemon, home);
+        let instance = Err(format!("{named} publishes no front door through Tender"))?;
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
