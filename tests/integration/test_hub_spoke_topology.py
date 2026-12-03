@@ -254,20 +254,22 @@ def test_topology_shows_star_shape(hub_spoke_topology):
 
 
 def test_provider_heterogeneity(hub_spoke_topology):
-    """Each follower detects its own distinct tool inventory; a peer's is not shown on the hub."""
-    homelab_1 = hub_json("homelab-1", "host homelab-1 providers")
-    homelab_2 = hub_json("homelab-2", "host homelab-2 providers")
+    """Asked on the hub, each follower's host query runs on that follower and reports its own tools.
 
-    assert homelab_1["is_local"] and homelab_2["is_local"]
+    A host's tool inventory is held only on that host; it is not replicated. The CLI
+    addresses `host <name> providers` to the named host's node, so the hub's answer is
+    the follower's own live detector run.
+    """
+    homelab_1 = hub_json("workstation", "host homelab-1 providers")
+    homelab_2 = hub_json("workstation", "host homelab-2 providers")
+
+    assert homelab_1["host_name"] == "homelab-1" and homelab_1["is_local"], homelab_1
+    assert homelab_2["host_name"] == "homelab-2" and homelab_2["is_local"], homelab_2
     binaries_1 = {binary["name"] for binary in homelab_1["summary"]["inventory"]["binaries"]}
     binaries_2 = {binary["name"] for binary in homelab_2["summary"]["inventory"]["binaries"]}
     assert "codex" in binaries_1
     assert "codex" not in binaries_2
     assert binaries_1 != binaries_2
-
-    peer = hub_exec("workstation", "flotilla host homelab-1 providers")
-    assert peer.returncode == 0, peer.stderr
-    assert "Held on that host; not shown here" in peer.stdout, peer.stdout
 
     gemini = hub_exec("homelab-2", "command -v gemini")
     assert gemini.returncode == 0, gemini.stderr
