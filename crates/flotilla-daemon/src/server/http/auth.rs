@@ -12,7 +12,7 @@ use axum::{
     Json,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{AgentHookTerminalRef, CommandCaller, EnvironmentId, PrincipalRef};
+use flotilla_protocol::{AgentHookTerminalRef, CallerHost, CommandCaller, EnvironmentId, PrincipalRef};
 use rigging_http_wire::Encoding;
 
 use super::{login::SessionId, RouterState};
@@ -62,22 +62,26 @@ pub(in crate::server) enum CallerAuth {
     Hook { terminal: AgentHookTerminalRef, generation: String },
     /// Loopback TCP without credentials. It reaches only the login exchange.
     Anonymous,
+    /// Another host's flotillad, arriving through this host's front door as Tender names it. It
+    /// reaches only the calls one host makes of another.
+    Host(CallerHost),
 }
 
 impl CallerAuth {
     /// The refusal for a caller that does not act as the user: an environment or an
     /// anonymous caller.
-    pub(super) fn user_refusal(&self) -> Option<(StatusCode, &'static str)> {
+    pub(super) fn user_refusal(&self) -> Option<(StatusCode, String)> {
         match self {
             Self::Socket(_) | Self::Bearer | Self::Session(_) => None,
-            Self::Environment { .. } => Some((StatusCode::FORBIDDEN, "this route is not available to an environment")),
-            Self::Hook { .. } => Some((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes")),
-            Self::Anonymous => Some((StatusCode::UNAUTHORIZED, "authentication required")),
+            Self::Environment { .. } => Some((StatusCode::FORBIDDEN, "this route is not available to an environment".into())),
+            Self::Hook { .. } => Some((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
+            Self::Anonymous => Some((StatusCode::UNAUTHORIZED, "authentication required".into())),
+            Self::Host(host) => Some((StatusCode::FORBIDDEN, format!("this route is not available to host:{}", host.name))),
         }
     }
     pub(super) fn refusal_unless_user(&self) -> Option<Response> {
         self.user_refusal()
-            .map(|(status, message)| if status == StatusCode::UNAUTHORIZED { unauthenticated() } else { refusal(status, message) })
+            .map(|(status, message)| if status == StatusCode::UNAUTHORIZED { unauthenticated() } else { refusal(status, &message) })
     }
 
     /// The refusal for an anonymous caller, or a hook token outside the hook routes.
@@ -164,14 +168,22 @@ pub(super) async fn command_caller(
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
             let crew = caller::check_claims(crews, &claims).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let principal_ref = PrincipalRef::implicit_for_namespace(&crew.namespace);
-            Ok(CallerResolution { caller: CommandCaller { principal_ref, process: None, crew: Some(crew) }, transport_bound: true })
+            Ok(CallerResolution {
+                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None },
+                transport_bound: true,
+            })
         }
         CallerAuth::Bearer | CallerAuth::Session(_) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            Ok(CallerResolution { caller: CommandCaller { principal_ref, process: None, crew: None }, transport_bound: false })
+            Ok(CallerResolution { caller: CommandCaller { principal_ref, process: None, crew: None, host: None }, transport_bound: false })
         }
         CallerAuth::Hook { .. } => Err((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
         CallerAuth::Anonymous => Err((StatusCode::UNAUTHORIZED, "authentication required".into())),
+        CallerAuth::Host(host) => {
+            let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
+            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()) };
+            Ok(CallerResolution { caller, transport_bound: false })
+        }
     }
 }
 

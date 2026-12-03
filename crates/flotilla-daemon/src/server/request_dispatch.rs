@@ -31,6 +31,25 @@ fn is_interactive_request(request: &Request) -> bool {
         )
 }
 
+/// Why `caller`, when it is another host's flotillad, may not make `request`: a host reaches only
+/// the calls one host makes of another, which are commands about a record run at its home (among
+/// them a Message's admission and a request intent, both applies of a record) and replication reads.
+fn host_refusal(caller: &CommandCaller, request: &Request) -> Option<String> {
+    caller.host.as_ref()?;
+    let what = match request {
+        Request::Execute { command, .. }
+            if command.about_record().is_some() || matches!(command.action, CommandAction::QueryChangeStream { .. }) =>
+        {
+            return None
+        }
+        Request::Execute { command, .. } => command.description().trim_end_matches("...").to_owned(),
+        _ => "make this request".to_owned(),
+    };
+    Some(format!(
+        "{caller} may not {what}: another host's flotillad reaches only commands about a record run at its home and replication reads"
+    ))
+}
+
 fn absolute_crew_path(path: &Path, cwd: &str) -> std::path::PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -74,7 +93,7 @@ impl<'a> RequestDispatcher<'a> {
             agent_state_store,
             session_id,
             query_subscriptions,
-            CommandCaller { principal_ref: flotilla_protocol::PrincipalRef::default(), process: None, crew: None },
+            CommandCaller { principal_ref: flotilla_protocol::PrincipalRef::default(), process: None, crew: None, host: None },
         )
     }
 
@@ -542,6 +561,10 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     async fn dispatch_inner(&self, id: u64, request: Request) -> Message {
+        if let Some(refusal) = host_refusal(&self.caller, &request) {
+            warn!(%refusal, "host caller refused");
+            return Message::error_response(id, refusal);
+        }
         match request {
             request @ Request::Shutdown => Box::pin(self.dispatch_request_shutdown(id, request)).await,
             request @ Request::ListRepos => Box::pin(self.dispatch_request_list_repos(id, request)).await,

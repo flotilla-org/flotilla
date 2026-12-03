@@ -30,7 +30,7 @@ use flotilla_state_machines::{
 use flotilla_store_testkit::{PausedClock, VirtualClock};
 use tokio::sync::{mpsc, Notify};
 
-use super::{Actuator, Backing, BackingEvent, Controller, Holding, Holdings, ProviderFailure, Recheck, Unreleased, Usability};
+use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Recheck, Unreleased, Usability};
 use crate::{
     engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
     stored::{
@@ -329,6 +329,7 @@ impl World {
             Arc::clone(&self.actuator),
             clock,
             Arc::clone(&self.service),
+            &DoorChanges::default(),
         )
         .expect("controller");
         let (sender, receiver) = mpsc::channel(8);
@@ -977,6 +978,7 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
         Arc::clone(&world.actuator),
         Arc::new(VirtualClock::new(flotilla_resources::clock::now())),
         Arc::clone(&world.service),
+        &DoorChanges::default(),
     )
     .expect("controller");
     let (_backing, receiver) = mpsc::channel(8);
