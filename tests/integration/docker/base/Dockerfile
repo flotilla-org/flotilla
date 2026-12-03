@@ -1,26 +1,26 @@
-# === Cargo build stages (only executed when building 'full' target) ===
-FROM rust:slim-trixie AS chef
+# === Cargo build stage (only executed when building the 'full' target) ===
+FROM rust:slim-trixie AS builder
 ARG FLOTILLA_BUILD_ID=compose-integration
 ENV FLOTILLA_BUILD_ID=$FLOTILLA_BUILD_ID
-RUN cargo install cargo-chef
+ENV CARGO_TARGET_DIR=/cargo-target
 WORKDIR /app
-
-FROM chef AS planner
-COPY Cargo.toml Cargo.lock ./
-COPY src/ src/
-COPY crates/ crates/
-COPY docs/agents/decision-ledger.md docs/agents/decision-ledger.md
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS builder
-COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
-COPY Cargo.toml Cargo.lock ./
-COPY assets/ assets/
-COPY src/ src/
-COPY crates/ crates/
-COPY docs/agents/decision-ledger.md docs/agents/decision-ledger.md
-RUN cargo build --release
+# rustup installs the compiler rust-toolchain.toml pins, in its own layer so a
+# source change does not reinstall it.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && cargo --version
+# The whole context, as .dockerignore trims it: crates read files outside
+# their own directories at compile time (docs/agents/, ci/, stdlib/, views/).
+COPY . .
+# A plain build, not a dependency-only pre-build: Cargo.toml patches a git
+# dependency's crate to a workspace path, which a stubbed workspace cannot
+# compile (#4616). Cache mounts keep the registry and target dir between local
+# builds; the binaries are copied out of the mount.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/cargo-target,sharing=locked \
+    cargo build --release --locked --bin flotilla --bin flotillad \
+    && mkdir -p /out \
+    && cp /cargo-target/release/flotilla /cargo-target/release/flotillad /out/
 
 # === Shared runtime base (used by both full and dev) ===
 FROM debian:trixie-slim AS runtime-base
@@ -55,8 +55,8 @@ CMD ["sleep", "infinity"]
 
 # --- Full build target (default): cargo-built binary ---
 FROM runtime-base AS full
-COPY --from=builder /app/target/release/flotilla /usr/local/bin/flotilla
-COPY --from=builder /app/target/release/flotillad /usr/local/bin/flotillad
+COPY --from=builder /out/flotilla /usr/local/bin/flotilla
+COPY --from=builder /out/flotillad /usr/local/bin/flotillad
 
 # --- Dev target: pre-built binaries from host ---
 # FLOTILLA_BIN_DIR is relative to the build context (e.g. target/debug).
