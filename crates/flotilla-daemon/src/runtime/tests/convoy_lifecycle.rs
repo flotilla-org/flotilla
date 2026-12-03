@@ -985,6 +985,7 @@ async fn the_checkout_controller_finds_a_forgejo_change_request_landed() {
     let created = records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("change request");
     let observed_at = flotilla_resources::clock::now();
     let status = flotilla_resources::ChangeRequestStatus {
+        web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),

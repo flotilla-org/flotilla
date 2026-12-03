@@ -67,6 +67,7 @@ fn cr_1() -> String {
 fn cr_status(state: ObservedChangeRequestState, checks: ObservedChecks, at: DateTime<Utc>) -> ChangeRequestStatus {
     let seen = |value| Observation { value, observed_at: at };
     ChangeRequestStatus {
+        web_url: Default::default(),
         title: Observation { value: Some("Layer 5".into()), observed_at: at },
         author: Observation { value: Some("coder".into()), observed_at: at },
         review_decision: Observation { value: Some(ObservedReviewDecision::Required), observed_at: at },

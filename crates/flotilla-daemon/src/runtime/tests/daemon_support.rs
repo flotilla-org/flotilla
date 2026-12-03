@@ -42,6 +42,7 @@ pub(super) async fn publish_change_request(
             &record.metadata.name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
+                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

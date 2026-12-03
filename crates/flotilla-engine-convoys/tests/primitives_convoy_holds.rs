@@ -241,6 +241,7 @@ impl Fixture {
             .await
             .expect("observed");
         let status = ChangeRequestStatus {
+            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

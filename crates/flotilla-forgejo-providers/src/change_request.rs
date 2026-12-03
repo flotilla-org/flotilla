@@ -155,6 +155,7 @@ impl ForgejoChangeRequestProvider {
             })
         });
         ObservedStatus {
+            web_url: Default::default(),
             title: Observation { value: value["title"].as_str().map(str::to_string), observed_at },
             author: Observation { value: value["user"]["login"].as_str().map(str::to_string), observed_at },
             // The review endpoint supplies this separately during bound observation.

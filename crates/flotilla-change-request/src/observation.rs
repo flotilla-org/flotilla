@@ -324,6 +324,7 @@ pub fn parse_gh_observation_value_with_crew_identity(
         (!unidentified_reviewer).then_some(false)
     });
     ChangeRequestStatus {
+        web_url: Default::default(),
         title: Observation { value: value["title"].as_str().map(str::to_string), observed_at },
         author: Observation { value: value["author"]["login"].as_str().map(str::to_string), observed_at },
         review_decision: Observation { value: review_decision, observed_at },

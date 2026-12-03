@@ -748,6 +748,7 @@ impl ChangeRequestBranches for EngineObservations {
         self.observer_write(CHANGE_REQUEST, &found.name, (&found.service, &found.scope)).await?;
         let current = self.log.get::<ChangeRequestRecord>(&found.name, &self.home).map_err(|error| error.to_string())?;
         let mut record = current.map(|current| current.spec).unwrap_or_else(|| ChangeRequestRecord {
+            web_url: Default::default(),
             service: found.service.clone(),
             scope: found.scope.clone(),
             number: found.number,

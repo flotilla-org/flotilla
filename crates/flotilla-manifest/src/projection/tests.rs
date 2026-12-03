@@ -308,6 +308,7 @@ fn change_request_readiness_precedence_and_unknown_evidence() {
     ];
     for case in cases {
         let status = ChangeRequestStatus {
+            web_url: Default::default(),
             title: Observation::default(),
             author: Observation::default(),
             review_decision: Observation { value: case.review_decision, ..Observation::default() },
@@ -1880,6 +1881,7 @@ fn subject_window_and_successive_role_attempts_exclude_unlinked_records() {
     );
     let now = "2026-10-02T12:00:00Z".parse().expect("time");
     record.status = Some(ChangeRequestStatus {
+        web_url: Default::default(),
         title: Observation::known("ship it".into(), now),
         author: Observation::default(),
         state: Observation::known(ObservedChangeRequestState::Open, now),
@@ -2074,6 +2076,7 @@ fn declared_and_discovered_subjects_publish_one_multi_repo_graph() {
                 .build(),
         );
         let status = ChangeRequestStatus {
+            web_url: Default::default(),
             title: Observation::known(format!("Ship {name}"), now),
             author: Observation::known("alice".into(), now),
             state: Observation::known(ObservedChangeRequestState::Open, now),
@@ -2345,6 +2348,7 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
         );
         let at = now + std::time::Duration::from_secs(stamp as u64);
         record.status = Some(ChangeRequestStatus {
+            web_url: Default::default(),
             title: if known { Observation::known(name.clone(), at) } else { Observation::unknown(at) },
             author: Observation::default(),
             state: Observation::known(ObservedChangeRequestState::Open, at),
@@ -2479,6 +2483,7 @@ fn orphaned_request_keeps_departed_convoy_edge_until_terminal() {
         ObservedChangeRequestState::Closed,
     ] {
         record.status = Some(ChangeRequestStatus {
+            web_url: Default::default(),
             title: Observation::default(),
             author: Observation::default(),
             state: Observation::known(state, now),
