@@ -1,7 +1,7 @@
 //! flotillad's HTTP front door, the main socket the one router serves, published through the
 //! Tender instance of the account this daemon runs as, under that instance's own scope. A viewer
-//! in the Trusted Group gets a Binding to it. A caller relayed through the Binding acts as the
-//! user, as one on the socket does: the Trusted Group is the authority.
+//! in the Trusted Group gets a Binding to it. A caller relayed through the Binding is the host
+//! whose instance Tender names, never the user.
 //!
 //! A pass compares the socket with this instance's publication as Tender lists it, so a Tender
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing

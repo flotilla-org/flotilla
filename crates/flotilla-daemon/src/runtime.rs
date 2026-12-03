@@ -26,7 +26,7 @@ mod seed;
 pub(crate) mod ssh_host_vessels;
 mod state;
 mod tasks;
-mod tender_link;
+pub(crate) mod tender_link;
 mod terminal;
 mod vessel_requests_controller;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};

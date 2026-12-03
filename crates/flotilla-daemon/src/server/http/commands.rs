@@ -842,6 +842,7 @@ mod tests {
                 principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
                 process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
                 crew: None,
+                host: None,
             },
             claims: Default::default(),
             mounts: None,
@@ -928,7 +929,12 @@ mod tests {
                 Record {
                     _permit: permit,
                     command_id: None,
-                    owner: CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None },
+                    owner: CommandCaller {
+                        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
+                        process: None,
+                        crew: None,
+                        host: None,
+                    },
                     state,
                     _registration: None,
                 },
@@ -1599,7 +1605,7 @@ mod tests {
     }
 
     fn user() -> CommandCaller {
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None }
+        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None }
     }
 
     fn step(description: String) -> DaemonEvent {

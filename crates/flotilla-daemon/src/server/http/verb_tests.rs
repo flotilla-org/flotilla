@@ -195,6 +195,7 @@ fn crew_on_the_main_socket() -> (CallerAuth, Arc<PeerEvidence>) {
             principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
             process: Some(CallerProcess::builder().pid(42).uid(501).build()),
             crew: None,
+            host: None,
         },
         claims: claims.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
         mounts: None,

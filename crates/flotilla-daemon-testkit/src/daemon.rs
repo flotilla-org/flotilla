@@ -325,13 +325,14 @@ async fn compose(
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes
     // there; the sender ends it with the environment sockets.
-    let main_socket = composition.tender.as_ref().map(|_| {
+    let main_socket = composition.tender.as_ref().map(|tender| {
         let path = dir.path().join("flotilla.sock");
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
         let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
+        let runtime = Ok(tender.runtime.clone());
         tokio::spawn(async move {
             tokio::select! {
-                () = super::front_door::serve_socket(listener, serving) => {}
+                () = super::front_door::serve_socket(listener, serving, runtime) => {}
                 _ = ended.changed() => {}
             }
         });

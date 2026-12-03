@@ -103,3 +103,15 @@ async fn an_unreachable_owner_with_no_host_record_is_named_by_its_host() {
     assert!(matches!(called, Called::Unreachable(_)), "{called:?}");
     assert_eq!(here.home_named(&home).await, "there");
 }
+
+// A call arriving through a Binding of the home's front door is the calling host's, by the name the
+// home's Trusted Group gives it, never the user's: a call one host does not make of another is
+// refused naming that host.
+#[tokio::test(start_paused = true)]
+async fn a_caller_through_the_front_door_is_the_calling_host() {
+    let (here, there, _peering, _convoy) = convoy_homed_at_the_other(true).await;
+    let refused = here.call_home(&there.home(), CommandAction::QueryHostList {}).await;
+    let Called::Answered(answer) = &refused else { panic!("answered by the home: {refused:?}") };
+    let CommandValue::Error { message } = &**answer else { panic!("refused: {answer:?}") };
+    assert!(message.starts_with("host:here may not "), "{message}");
+}

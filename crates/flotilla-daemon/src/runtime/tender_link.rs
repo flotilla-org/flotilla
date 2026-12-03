@@ -16,8 +16,8 @@ use rigging_http_wire::Encoding;
 use serde::{de::DeserializeOwned, Serialize};
 use tender_types::{
     api::{
-        BindingEntry, ErrorBody, Instance, PublicationList, PublishEndpoint, TrustedMember, BINDINGS, IDENTITY, PUBLICATIONS, PUBLISH,
-        TRUSTED, WITHDRAW,
+        caller_path, BindingEntry, Caller, ErrorBody, Instance, PublicationList, PublishEndpoint, TrustedMember, BINDINGS, IDENTITY,
+        PUBLICATIONS, PUBLISH, TRUSTED, WITHDRAW,
     },
     paths::control_socket,
     Publication, PublicationId, Scope,
@@ -129,7 +129,7 @@ impl TenderWatch {
 }
 
 #[derive(Debug)]
-pub(super) enum ControlError {
+pub(crate) enum ControlError {
     Unreachable(String),
     Refused { status: StatusCode, code: String, message: String },
 }
@@ -144,10 +144,10 @@ impl fmt::Display for ControlError {
 }
 
 /// Tender's control API on its control socket.
-pub(super) struct TenderControl(ReqwestHttpClient);
+pub(crate) struct TenderControl(ReqwestHttpClient);
 
 impl TenderControl {
-    pub(super) fn open(runtime: &Path) -> Result<Self, String> {
+    pub(crate) fn open(runtime: &Path) -> Result<Self, String> {
         ReqwestHttpClient::local(&control_socket(runtime)).map(Self)
     }
 
@@ -165,8 +165,17 @@ impl TenderControl {
     }
 
     /// The members of this instance's Trusted Group, by the names it gave them.
-    pub(super) async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
+    pub(crate) async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
         self.call(Method::GET, TRUSTED, None::<&()>).await
+    }
+
+    /// Who is behind the open connection Tender made from client socket `socket` to an endpoint
+    /// this instance publishes; none when Tender made no such connection, or it has closed.
+    pub(crate) async fn caller(&self, socket: &Path) -> Result<Option<Caller>, ControlError> {
+        match self.call(Method::GET, &caller_path(socket), None::<&()>).await {
+            Err(ControlError::Refused { status: StatusCode::NOT_FOUND, .. }) => Ok(None),
+            answered => answered.map(Some),
+        }
     }
 
     pub(super) async fn publish(&self, request: &PublishEndpoint) -> Result<Publication, ControlError> {
