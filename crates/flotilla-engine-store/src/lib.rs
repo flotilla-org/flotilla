@@ -22,7 +22,7 @@ use flotilla_state_machines::{
         awaiting_reply::AwaitingReply,
         consumer::Consumer,
         convoy,
-        message::{Message, ReceiptLog},
+        message::{Expectation, Message, MessageLabel, MessageRef, MessageSpec, ReceiptLog},
         person::Person,
         vessel,
     },
@@ -468,7 +468,38 @@ impl StoreLog {
 #[derive(Clone)]
 pub struct MessageLog {
     inner: StoreLog,
+    /// How the next create decides its subject's supersession in its own transaction, if it does.
+    by_subject: Option<SubjectRule>,
+    /// What it decided.
+    decided: Option<MessageRef>,
 }
+
+/// How a create decides what it supersedes by its subject: see [`MessageLog::decide_by_subject`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubjectRule {
+    /// A delivered message from its sender about its subject revision awaiting an answer
+    /// suppresses it ([`Suppressed`]); otherwise it supersedes an undelivered one admitted here.
+    Revision,
+    /// It supersedes the newest open message from its sender about its subject, at any revision:
+    /// a notice that a later revision replaces.
+    Succession,
+}
+
+/// A create refused because a delivered message from its sender about its subject revision awaits
+/// a reply or an outcome: that message, `id` at `home`, stands for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suppressed {
+    pub id: String,
+    pub home: String,
+}
+
+impl std::fmt::Display for Suppressed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "suppressed by `{}` at {}, which awaits its answer", self.id, self.home)
+    }
+}
+
+impl std::error::Error for Suppressed {}
 
 impl std::ops::Deref for MessageLog {
     type Target = StoreLog;
@@ -479,7 +510,22 @@ impl std::ops::Deref for MessageLog {
 
 impl MessageLog {
     pub fn new(store: Arc<StoreHandle>) -> Self {
-        Self { inner: StoreLog::new(store) }
+        Self { inner: StoreLog::new(store), by_subject: None, decided: None }
+    }
+
+    /// Makes the next create, of a message about a subject that names nothing it supersedes,
+    /// decide what it supersedes under `rule` in its own transaction, keyed by its sender, inbox and
+    /// subject ([`MessageLog::decided`]).
+    pub fn decide_by_subject(&mut self, rule: SubjectRule) {
+        self.by_subject = Some(rule);
+        self.decided = None;
+    }
+
+    /// The message the last create deciding by subject superseded, if any. Disarms the rule, so a
+    /// create refused before the log took it decides nothing for the next.
+    pub fn decided(&mut self) -> Option<MessageRef> {
+        self.by_subject = None;
+        self.decided.take()
     }
 
     /// The consumer log sharing this Message log's store and home.
@@ -504,8 +550,15 @@ impl Log<Message> for MessageLog {
         let mut store = lock_store(&self.inner.store);
         let mut write = store.write().map_err(refused)?;
         self.inner.validate(&mut write, Message::NAME, CREATE, reads)?;
-        let change = write.open_change(&change).map_err(refused)?;
         let mut spec = resource.spec().clone();
+        if let Some(rule) = self.by_subject.take().filter(|_| spec.supersedes.is_none()) {
+            spec.supersedes = match rule {
+                SubjectRule::Revision => same_subject(&mut write, &spec, &self.inner.home)?,
+                SubjectRule::Succession => newest_about(&mut write, &spec)?,
+            };
+            self.decided = spec.supersedes.clone();
+        }
+        let change = write.open_change(&change).map_err(refused)?;
         spec.admitted_seq = write.last_sequence(&self.inner.home).map_err(refused)? + 1;
         let resource = resource.with_spec(spec);
         let stamp = write.insert(resource.name(), &resource, change).map_err(refused)?;
@@ -522,6 +575,74 @@ impl Log<Message> for MessageLog {
     ) -> Result<Version, LogError> {
         <StoreLog as Log<Message>>::edge(&mut self.inner, writer, previous, next, event)
     }
+}
+
+/// What `spec` meets in its inbox about its subject revision from its sender, read in the write's
+/// transaction: refused when a delivered message awaits its answer (at any home this store holds),
+/// and otherwise the newest undelivered message admitted here, which it replaces. The newest: one
+/// it replaced may not be dropped yet when the next is admitted, which then replaces its successor.
+fn same_subject(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result<Option<MessageRef>, LogError> {
+    let Some(subject) = spec.subject() else { return Ok(None) };
+    let same = |message: &MessageSpec| {
+        message.sender == spec.sender
+            && message.subject().is_some_and(|about| about.address == subject.address && about.revision == subject.revision)
+    };
+    let mut replaced = None;
+    for label in [MessageLabel::Awaiting, MessageLabel::Pending] {
+        let query = MessageSpec::by_inbox(&spec.inbox, &label);
+        let mut after = None;
+        loop {
+            let page = write.page(&query, after.as_ref(), 64).map_err(refused)?;
+            for id in page.ids {
+                let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
+                if !same(message.value.spec()) {
+                    continue;
+                }
+                match label {
+                    MessageLabel::Awaiting if !matches!(message.value.spec().expectation, Expectation::Nothing) => {
+                        return Err(LogError::new(Suppressed { id: message.name, home: message.home }));
+                    }
+                    // The index orders a home's messages by admission: the last is the newest.
+                    MessageLabel::Pending if message.home == home => replaced = Some(MessageRef::new(message.name, message.home)),
+                    _ => {}
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(replaced)
+}
+
+/// The newest open message in `spec`'s inbox from its sender about its subject at any revision,
+/// read in the write's transaction.
+fn newest_about(write: &mut Write<'_>, spec: &MessageSpec) -> Result<Option<MessageRef>, LogError> {
+    let Some(subject) = spec.subject() else { return Ok(None) };
+    let mut newest: Option<(u64, MessageRef)> = None;
+    for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
+        let query = MessageSpec::by_inbox(&spec.inbox, &label);
+        let mut after = None;
+        loop {
+            let page = write.page(&query, after.as_ref(), 64).map_err(refused)?;
+            for id in page.ids {
+                let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
+                let older = message.value.spec();
+                if older.sender == spec.sender
+                    && older.subject().is_some_and(|about| about.address == subject.address)
+                    && newest.as_ref().is_none_or(|(admitted, _)| older.admitted_seq > *admitted)
+                {
+                    newest = Some((older.admitted_seq, MessageRef::new(message.name, message.home)));
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(newest.map(|(_, older)| older))
 }
 
 #[cfg(test)]

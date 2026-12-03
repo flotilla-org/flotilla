@@ -8,9 +8,10 @@ use std::sync::Arc;
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages::MessagePrimitives;
 use flotilla_engine_messages_testkit::{designate_fleet, party};
+use flotilla_inbox::{sqlite::SubjectRule, InboxBackend};
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference};
 use flotilla_resources::MessageRelation;
-use flotilla_state_machines::machines::message::{DropReason, MessageState};
+use flotilla_state_machines::machines::message::{DropReason, MessageReference, MessageState};
 
 const NAMESPACE: &str = "flotilla";
 const RECEIVER: &str = "flotilla/convoy/work/coder";
@@ -116,4 +117,29 @@ async fn concurrent_same_subject_admissions_leave_one_pending_message() {
     let inbox = primitives.inbox_for(NAMESPACE, RECEIVER).await.expect("inbox");
     assert_eq!(primitives.inbox_messages(&inbox).expect("messages").len(), 8);
     assert_eq!(primitives.open_in(&inbox).expect("open").len(), 1);
+}
+
+// Behaviour: an admission refused inside its create leaves nothing for the next message its inbox
+// enqueues: a message about the same subject, enqueued as attentions enqueue theirs, supersedes
+// nothing it did not name.
+#[tokio::test(start_paused = true)]
+async fn a_refused_admission_decides_nothing_for_the_next_message() {
+    let home = home().await;
+    let primitives = home.messages.primitives();
+    primitives.admit("first", &spec(Some(change_request("head")), IntentExpectation::Nothing)).await.expect("admit");
+    let inbox = primitives.inbox_for(NAMESPACE, RECEIVER).await.expect("inbox");
+    let (id, _) = primitives.locate_in(&inbox, "first").expect("locate").expect("admitted");
+    let mut again = primitives.message(&id).await.expect("load").expect("held").spec().clone();
+    again.admitted_seq = 0;
+
+    // Two subjects: the machine's admission refuses it, after its rule was armed.
+    let mut conflicting = again.clone();
+    conflicting.references.push(MessageReference { revision: "other".into(), ..conflicting.references[0].clone() });
+    let refused = primitives.inbox().enqueue_by_subject(conflicting, "conflicting", SubjectRule::Revision).await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    let next = InboxBackend::enqueue(primitives.inbox(), again).await.expect("enqueued");
+    let next = primitives.message(&next).await.expect("load").expect("held");
+    assert_eq!(next.spec().supersedes, None, "it names nothing, so it supersedes nothing");
+    assert!(matches!(state(primitives, RECEIVER, "first").await, MessageState::Pending), "the first is not superseded");
 }

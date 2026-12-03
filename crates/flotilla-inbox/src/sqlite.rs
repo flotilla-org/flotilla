@@ -1,19 +1,19 @@
 //! The inbox's reads over the engine-store port (`flotilla-engine-store`).
 use std::collections::BTreeMap;
 
-pub use flotilla_engine_store::{MessageLog, StoreLog};
+pub use flotilla_engine_store::{MessageLog, StoreLog, SubjectRule, Suppressed};
 use flotilla_schema::{Address, Cause, Change as StoredChange, Decoder, Element, Kind, Layout, Row, Rows, Value};
 use flotilla_state_machines::{
     machines::{
         consumer::Receiver,
-        message::{Message, MessageLabel, MessageSpec, MessageState, Receipts},
+        message::{Message, MessageLabel, MessageRef, MessageSpec, MessageState, Receipts},
     },
-    Ref, Resource, Source,
+    Ref, Resource, Source, WriteError,
 };
 
 use crate::{
     storage::{ChangePage, ScanPage},
-    Change, ChangeKind, ConsumerLog, Cursor, Error, InboxLog, ReceiptScope,
+    Change, ChangeKind, ConsumerLog, Cursor, Error, InboxLog, MessageId, ReceiptScope,
 };
 
 fn storage(error: impl std::fmt::Display) -> Error {
@@ -144,6 +144,45 @@ impl InboxLog for MessageLog {
 }
 
 pub type SqliteInbox = crate::EngineInbox<MessageLog>;
+
+/// What admitting a message by its subject did: see [`SqliteInbox::enqueue_by_subject`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BySubject {
+    /// Admitted as `name`, superseding `supersedes` when an undelivered message about the subject
+    /// revision from its sender was admitted here.
+    Admitted { name: MessageId, supersedes: Option<MessageRef> },
+    /// Not admitted: the delivered message `id` at `home` about the subject revision awaits its
+    /// answer, and stands for it.
+    Suppressed { id: String, home: String },
+}
+
+impl SqliteInbox {
+    /// [`crate::InboxBackend::enqueue_as`] for a message about a subject that names nothing it
+    /// supersedes: what it supersedes, or is suppressed by, is decided under `rule` in its
+    /// admission's own write, keyed by its sender, inbox and subject, so two admitted at once do
+    /// not both stand.
+    pub async fn enqueue_by_subject(&self, spec: MessageSpec, id: &str, rule: SubjectRule) -> Result<BySubject, Error> {
+        let name = crate::message_address(&spec.inbox, id)?;
+        self.access(move |backend, state| {
+            if state.home.get(&name).is_some() || state.home.log_mut().exists(&name)? {
+                return Ok(BySubject::Admitted { name, supersedes: None });
+            }
+            state.home.log_mut().decide_by_subject(rule);
+            let enqueued = backend.enqueue_named(state, spec, Some(name));
+            // Taken whatever the create did: one refused before the log took it leaves the rule armed.
+            let supersedes = state.home.log_mut().decided();
+            match enqueued {
+                Ok(name) => Ok(BySubject::Admitted { name, supersedes }),
+                Err(Error::Message(WriteError::Log(error))) if error.source().downcast_ref::<Suppressed>().is_some() => {
+                    let Suppressed { id, home } = error.source().downcast_ref::<Suppressed>().cloned().expect("suppressed");
+                    Ok(BySubject::Suppressed { id, home })
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+}
 
 impl crate::WatchReader for MessageLog {
     fn sequence(&mut self) -> Result<u64, Error> {

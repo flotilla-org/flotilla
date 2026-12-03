@@ -35,7 +35,10 @@ use self::{
 };
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::StoreLog;
-use flotilla_inbox::{sqlite::SqliteInbox, ConsumerLog, ConsumerPort, InboxBackend, Observations, ReceiptScope, Supervision};
+use flotilla_inbox::{
+    sqlite::{BySubject, SqliteInbox, SubjectRule},
+    ConsumerLog, ConsumerPort, InboxBackend, Observations, ReceiptScope, Supervision,
+};
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
@@ -566,10 +569,6 @@ pub struct MessagePrimitives {
     consumers: Mutex<BTreeSet<Receiver>>,
     receipts: StoreLog,
     charter_pass: Arc<tokio::sync::Mutex<()>>,
-    charter_admission: Arc<tokio::sync::Mutex<()>>,
-    /// Held while an intent with a subject is admitted: what it supersedes or is suppressed by
-    /// is decided against the inbox as no other such admission is changing it.
-    subject_admission: tokio::sync::Mutex<()>,
     bindings: Arc<dyn ports::RoleBindings>,
     conditions: Arc<dyn ports::ConditionReads>,
     /// The observers' freshness windows the conditions judge by, once installed.
@@ -662,8 +661,6 @@ impl MessagePrimitives {
             consumers: Mutex::new(BTreeSet::new()),
             receipts,
             charter_pass: Arc::default(),
-            charter_admission: Arc::default(),
-            subject_admission: tokio::sync::Mutex::new(()),
             bindings: Arc::new(ports::RoleRouting { keyed: Arc::clone(&keyed) }),
             conditions: Arc::new(ports::RecordConditions {
                 keyed: Arc::clone(&keyed),
@@ -1237,21 +1234,30 @@ impl MessagePrimitives {
         name: &str,
         intent: &flotilla_messaging::Intent,
     ) -> Result<(String, flotilla_messaging::Admitted), ResourceError> {
+        self.admit_by(name, intent, SubjectRule::Revision).await
+    }
+
+    /// [`Self::admit`] of a notice that a later revision of its subject replaces: an intent naming
+    /// nothing it supersedes supersedes the newest open message from its sender about its subject,
+    /// as its admission's own write finds it.
+    pub async fn admit_succeeding(&self, name: &str, intent: &flotilla_messaging::Intent) -> Result<(), ResourceError> {
+        self.admit_by(name, intent, SubjectRule::Succession).await.map(drop)
+    }
+
+    /// [`Self::admit_at`], an intent about a subject that names nothing it supersedes deciding what
+    /// it supersedes under `rule`.
+    async fn admit_by(
+        &self,
+        name: &str,
+        intent: &flotilla_messaging::Intent,
+        rule: SubjectRule,
+    ) -> Result<(String, flotilla_messaging::Admitted), ResourceError> {
         intent.validate().map_err(ResourceError::invalid)?;
         // A message about a subject revision replaces an undelivered one from the same sender to the
         // same receiver about it, and is suppressed while a delivered one awaits its answer
-        // (ADR 0055); one that names what it supersedes supersedes only that.
-        let _subject_admission =
-            if intent.subject().is_some() && intent.supersedes.is_none() { Some(self.subject_admission.lock().await) } else { None };
-        let implied;
-        let intent = match self.same_subject_as(name, intent)? {
-            None => intent,
-            Some(SameSubject::Undelivered(older)) => {
-                implied = flotilla_messaging::Intent { supersedes: Some(older), ..intent.clone() };
-                &implied
-            }
-            Some(SameSubject::Answering { id, home, record }) => return Ok((id, flotilla_messaging::Admitted { record, home })),
-        };
+        // (ADR 0055), as its admission's own write decides; one that names what it supersedes
+        // supersedes only that.
+        let by_subject = intent.subject().is_some() && intent.supersedes.is_none();
         // The messages it names, read from this replica, or at their home on a miss.
         let mut referenced = BTreeMap::new();
         // A reply's original was sent to this sender; a successor's predecessor to this receiver.
@@ -1273,10 +1279,21 @@ impl MessagePrimitives {
                 world.sent.put_at(&reference, (), flotilla_state_machines::Version(read.version));
             }
         });
-        let supersedes = spec.supersedes.clone();
         let inbox_address = spec.inbox.clone();
         let in_reply_to = spec.in_reply_to.clone();
-        let id = self.inbox.enqueue_as(spec, name).await.map_err(|error| ResourceError::invalid(error.to_string()))?;
+        let refused = |error: flotilla_inbox::Error| ResourceError::invalid(error.to_string());
+        let (id, supersedes) = if by_subject {
+            match self.inbox.enqueue_by_subject(spec, name, rule).await.map_err(refused)? {
+                BySubject::Admitted { name, supersedes } => (name, supersedes),
+                BySubject::Suppressed { id, home } => {
+                    let record = record_name(&id).ok_or_else(|| ResourceError::other(format!("message `{id}` has no record name")))?;
+                    return Ok((id, flotilla_messaging::Admitted { record, home }));
+                }
+            }
+        } else {
+            let supersedes = spec.supersedes.clone();
+            (self.inbox.enqueue_as(spec, name).await.map_err(refused)?, supersedes)
+        };
         // Who acted is audit (#3938): a person sends as the role they hold, so the record names the
         // role and the admission trace names the principal as given, or that none was named.
         if let Some(principal) = intent.principal.as_deref() {
@@ -1856,59 +1873,27 @@ impl MessagePrimitives {
         Ok(Some(flotilla_messaging::AdmittedMessage { home, superseded_by }))
     }
 
-    /// What admitting `intent` as `name` meets about its subject: nothing for an intent that
-    /// names what it supersedes, has no subject, or is already admitted under `name`.
-    fn same_subject_as(&self, name: &str, intent: &flotilla_messaging::Intent) -> Result<Option<SameSubject>, ResourceError> {
-        if intent.subject().is_none() || intent.supersedes.is_some() {
-            return Ok(None);
-        }
-        if self.locate_in(&intent.inbox, name).map_err(ResourceError::other)?.is_some() {
-            return Ok(None);
-        }
-        self.same_subject(intent, true)
-    }
-
     /// The delivered message in `intent`'s inbox that suppresses `intent`, if one does: one from
     /// its sender about its subject revision, awaiting a reply or an outcome (ADR 0055).
     /// Admission suppresses `intent` by it too; a producer that must act before admitting asks
     /// first. Its record name.
     pub fn open_superseded(&self, intent: &flotilla_messaging::Intent) -> Result<Option<String>, ResourceError> {
-        Ok(match self.same_subject(intent, false)? {
-            Some(SameSubject::Answering { record, .. }) => Some(record),
-            _ => None,
-        })
+        self.answering(intent)
     }
 
-    /// The open message in `intent`'s inbox from its sender about its subject revision: delivered
-    /// and awaiting a reply or an outcome, which suppresses it, or, when `undelivered` is asked
-    /// for, undelivered at this home, which `intent` replaces.
-    fn same_subject(&self, intent: &flotilla_messaging::Intent, undelivered: bool) -> Result<Option<SameSubject>, ResourceError> {
+    /// The delivered message in `intent`'s inbox from its sender about its subject revision that
+    /// awaits a reply or an outcome, by its record name.
+    fn answering(&self, intent: &flotilla_messaging::Intent) -> Result<Option<String>, ResourceError> {
         let Some(subject) = intent.subject() else { return Ok(None) };
         let (inbox, sender) = (&intent.inbox, &intent.sender);
-        let same = |message: &Resource<Message>| {
+        for (_, message) in self.in_inbox(inbox, MessageLabel::Awaiting).map_err(ResourceError::other)? {
             let spec = message.spec();
-            let about = spec.references.iter().rev().find(|reference| reference.subject);
-            let same = spec.sender == *sender
-                && about.is_some_and(|about| about.address == subject.address && about.revision == subject.revision.as_str());
-            same.then(|| record_name(message.name())).flatten()
-        };
-        // A suppressing message is delivered, so the undelivered are read only when asked for.
-        for (home, message) in self.in_inbox(inbox, MessageLabel::Awaiting).map_err(ResourceError::other)? {
-            if matches!(message.spec().expectation, Expectation::Nothing) {
+            if matches!(spec.expectation, Expectation::Nothing) || spec.sender != *sender {
                 continue;
             }
-            if let Some(record) = same(&message) {
-                return Ok(Some(SameSubject::Answering { id: message.name().to_owned(), home, record }));
-            }
-        }
-        if !undelivered {
-            return Ok(None);
-        }
-        for (home, message) in self.in_inbox(inbox, MessageLabel::Pending).map_err(ResourceError::other)? {
-            if home == self.home {
-                if let Some(record) = same(&message) {
-                    return Ok(Some(SameSubject::Undelivered(record)));
-                }
+            let about = spec.references.iter().rev().find(|reference| reference.subject);
+            if about.is_some_and(|about| about.address == subject.address && about.revision == subject.revision.as_str()) {
+                return Ok(record_name(message.name()));
             }
         }
         Ok(None)
@@ -2205,14 +2190,6 @@ pub struct MessageRead {
 }
 
 /// An admitted intent in the old shape, waiting for its consumer.
-/// An open message about the subject revision an intent is about, from its sender to its receiver.
-enum SameSubject {
-    /// Undelivered at this home, by its old record name: the intent replaces it.
-    Undelivered(String),
-    /// Delivered and awaiting its answer: the intent is suppressed by it.
-    Answering { id: String, home: String, record: String },
-}
-
 /// Crew code's port onto this path (`flotilla_messaging::EngineMessages`).
 #[async_trait::async_trait]
 impl flotilla_messaging::EngineMessages for MessagePrimitives {
@@ -2323,9 +2300,6 @@ impl flotilla_messaging::CharterNotices for EngineCharterNotices {
     fn pass(&self) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(&self.primitives.charter_pass)
     }
-    fn admission(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.primitives.charter_admission)
-    }
     async fn sender(&self) -> Result<Option<Address>, ResourceError> {
         let Ok(roles) = self.primitives.roles_or_wait(&self.namespace).await.map_err(ResourceError::other)? else { return Ok(None) };
         let sender = roles.address(FLEET_STORE.name).ok_or_else(|| ResourceError::invalid("the fleet-store role is not declared"))?;
@@ -2335,31 +2309,8 @@ impl flotilla_messaging::CharterNotices for EngineCharterNotices {
         // The engine admits in the create: a stored message is admitted.
         Ok(self.primitives.locate_in(inbox, name).map_err(ResourceError::other)?.is_some())
     }
-    async fn open_charter_notice(&self, inbox: &Address, sender: &Address, project: &str) -> Result<Option<String>, ResourceError> {
-        // The supersession scan reads the receiver's open messages through its inbox's index.
-        let notices: Vec<_> = self
-            .primitives
-            .open_in(inbox)
-            .map_err(ResourceError::other)?
-            .into_iter()
-            .filter(|(_, message)| {
-                let spec = message.spec();
-                // The old shape's subject is the last reference marked as one.
-                let subject = spec.references.iter().rev().find(|reference| reference.subject);
-                spec.sender == *sender
-                    && subject.is_some_and(|subject| subject.address.kind() == AddressKind::Project && subject.address.name() == project)
-            })
-            .collect();
-        let created = self.primitives.created_of(&notices)?;
-        Ok(created
-            .into_iter()
-            .zip(&notices)
-            .filter_map(|(created, (_, message))| Some((created.to_datetime(), record_name(message.name())?)))
-            .max()
-            .map(|(_, name)| name))
-    }
     async fn admit(&self, name: &str, intent: &flotilla_messaging::Intent) -> Result<(), ResourceError> {
-        self.primitives.admit(name, intent).await.map(|_| ())
+        self.primitives.admit_succeeding(name, intent).await
     }
 }
 
