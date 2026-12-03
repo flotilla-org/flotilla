@@ -4967,7 +4967,7 @@ impl InProcessDaemon {
 
     pub async fn get_host_status_internal(&self, environment_id: &EnvironmentId) -> Result<HostStatusResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.host_registry.local_host_summary().await;
+        let local_summary = self.refresh_local_host_summary().await;
         let mut response = self.read_projections().get_host_status(environment_id, &self.local_host_counts().await, &local_summary).await?;
         // Blob sync is read in memory for the host answering; other hosts' is in their metrics.
         if response.is_local {
@@ -4978,7 +4978,7 @@ impl InProcessDaemon {
 
     pub async fn get_host_providers_internal(&self, environment_id: &EnvironmentId) -> Result<HostProvidersResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.host_registry.local_host_summary().await;
+        let local_summary = self.refresh_local_host_summary().await;
         self.read_projections().get_host_providers(environment_id, &self.local_host_counts().await, &local_summary).await
     }
 

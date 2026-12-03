@@ -937,9 +937,13 @@ impl ReadProjections<'_> {
     ) -> Result<HostStatusResponse, String> {
         let mut response = self.host_registry.get_host_status(environment_id, counts).await?;
         // The engine's Host record keeps only the architecture of a description, so the stored
-        // environments are always empty; the answering daemon reads its own live.
+        // environments, inventory and providers are always empty; the answering daemon reads its own live.
         if environment_id == &local_summary.environment_id {
             response.visible_environments = self.environment_manager.visible_environments().await;
+            if let Some(summary) = response.summary.as_mut() {
+                summary.inventory = local_summary.inventory.clone();
+                summary.providers = local_summary.providers.clone();
+            }
         }
         response.change_stream = if &response.node.node_id == self.node_id {
             self.fleet.serving()
@@ -957,9 +961,11 @@ impl ReadProjections<'_> {
     ) -> Result<HostProvidersResponse, String> {
         let mut response = self.host_registry.get_host_providers(environment_id, counts).await?;
         // The engine's Host record keeps only the architecture of a description, so the stored
-        // environments are always empty; the answering daemon reads its own live.
+        // environments, inventory and providers are always empty; the answering daemon reads its own live.
         if environment_id == &local_summary.environment_id {
             response.visible_environments = self.environment_manager.visible_environments().await;
+            response.summary.inventory = local_summary.inventory.clone();
+            response.summary.providers = local_summary.providers.clone();
         }
         Ok(response)
     }
