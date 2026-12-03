@@ -232,6 +232,44 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
     assert!(authority.as_str().contains("demo"), "the condition is the authority: {authority}");
 }
 
+// Behaviour (#4204): an outcome condition the sweep cannot observe is unknown, not false, so a
+// pending message whose delivery condition has the same text is not withdrawn.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_outcome_does_not_withdraw_a_message_sharing_its_condition_text() {
+    use flotilla_engine_messages::sweep::OpenMessages;
+    use flotilla_resources::ConvoySpec;
+    let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home-a", NAMESPACE);
+    flotilla_engine_messages_testkit::designate_fleet(home.reads(), NAMESPACE).await;
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".into()).build();
+    let launch = home.admit("demo", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
+    let crew = flotilla_resources::crew_role_address(NAMESPACE, &launch, "work", "coder");
+    let primitives = home.messages.primitives();
+    // No such convoy is observed, so the condition is unknown.
+    let leaf = "convoy/ghost .status.phase == Landed".parse::<flotilla_protocol::Leaf>().expect("condition");
+    let condition = flotilla_resources::address::leaf_condition(&leaf, Some("flotilla"), &[]).expect("an ADR 0066 condition");
+    assert_eq!(
+        primitives.conditions().value(NAMESPACE, &condition).await.expect("value"),
+        flotilla_resources::ThreeValue::Unknown,
+        "the condition is unobserved"
+    );
+    let send = |key: &str, edit: &dyn Fn(&mut Intent)| {
+        let mut spec = intent("system:turn-rules", &crew);
+        edit(&mut spec);
+        (flotilla_resources::message_record_name(&crew, "system:turn-rules", key), spec)
+    };
+    let (watching, watching_spec) =
+        send("watching", &|spec| spec.expectation = IntentExpectation::Outcome { condition: condition.clone() });
+    let (waiting, waiting_spec) = send("waiting", &|spec| spec.delivery_condition = Some(condition.clone()));
+    for (name, spec) in [(&watching, &watching_spec), (&waiting, &waiting_spec)] {
+        primitives.admit(name, spec).await.expect("admitted");
+    }
+    let mut open = OpenMessages::default();
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
+    assert_eq!((report.outcomes, report.withdrawn), (0, 0));
+    assert_eq!(*engine_message(primitives, &crew, &waiting).await.state(), MessageState::Pending, "unobserved is not failed");
+}
+
 // Behaviour: a message dropped undelivered, its inbox unbound past the threshold, tells the
 // operator of its sender's context with a dead letter sent as turn-rules about it: a crew's, the
 // operator role of the crew's project; a fleet role's, the fleet's operator.
