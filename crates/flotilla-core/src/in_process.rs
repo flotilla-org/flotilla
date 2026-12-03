@@ -3578,12 +3578,7 @@ impl InProcessDaemon {
         flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
             .unlink(&convoy, &subject, "operator")
-            .await?;
-        // Explicit unlink must release retention even for terminal convoys,
-        // which the live-demand watch intentionally does not list. If cleanup
-        // fails, the marker remains persisted; retrying this command is safe,
-        // and the observer also retries cleanup independently.
-        self.leaf_subscription_diagnostics.0.release_unlinked_change_request_claims(namespace).await
+            .await
     }
 
     /// Resolve the first change request whose head matches a convoy branch

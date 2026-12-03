@@ -15,9 +15,9 @@ use flotilla_resources::{
     convoy_records::ConvoyChange,
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
-    merge_change_request_history, retain_change_request, select_change_requests, ChangeRequest, ChangeRequestReviewObservation,
-    ChangeRequestSpec, ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks,
-    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    merge_change_request_history, select_change_requests, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec,
+    ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError,
+    ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::{
     kind_ports::KindListed,
@@ -36,7 +36,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-const RETAINED_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const RELAYED_REFRESH_FLOOR: Duration = Duration::from_secs(15 * 60);
 /// How often a live convoy's branch is looked up on its forge while the convoy produces no change
 /// request: the forge observer's edge probe (#3108). The webhook relay's change request hints are
 /// to replace this cadence.
@@ -460,10 +460,6 @@ impl ChangeRequestRefresher {
     /// Reads every convoy that has not retired again and what it wants, then demands what they
     /// want together.
     async fn reconcile_convoy_demands(&self, namespace: &str, demands: &mut ConvoyDemands) -> Result<(), String> {
-        let cleanup_result = self.release_unlinked_history(namespace).await;
-        if let Err(error) = &cleanup_result {
-            tracing::warn!(%error, "release unlinked change request history failed");
-        }
         let convoys =
             self.inner.reads.convoys.query(namespace, &flotilla_store::live_convoys_query()).await.map_err(|error| error.to_string())?;
         let forges = self.forges(namespace).await?;
@@ -483,9 +479,7 @@ impl ChangeRequestRefresher {
         demands.holding.retain(|convoy, _| wants.contains_key(convoy));
         demands.released.retain(|convoy| wants.contains_key(convoy));
         demands.wants = wants;
-        self.demand_wanted(namespace, demands).await?;
-        // Complete independent demand updates before retrying failed cleanup.
-        cleanup_result
+        self.demand_wanted(namespace, demands).await
     }
 
     /// Reads convoys `changed` again, by name, and what each wants now, then demands what every
@@ -498,7 +492,6 @@ impl ChangeRequestRefresher {
     ) -> Result<(), String> {
         let forges = self.forges(namespace).await?;
         let convoys = &self.inner.reads.convoys;
-        let mut cleanup_result = Ok(());
         for name in changed {
             let convoy = match convoys.get_read(namespace, name).await {
                 Ok(read) => read.object,
@@ -510,15 +503,10 @@ impl ChangeRequestRefresher {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            if let Err(error) = self.release_unlinked_by(namespace, &convoy, &forges).await {
-                tracing::warn!(convoy = %name, %error, "release unlinked change request history failed");
-                cleanup_result = Err(error);
-            }
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
             demands.wants.insert(name.clone(), wants);
         }
-        self.demand_wanted(namespace, demands).await?;
-        cleanup_result
+        self.demand_wanted(namespace, demands).await
     }
 
     /// What `convoy` wants observed. A live convoy wants its change requests and the branches it
@@ -630,142 +618,6 @@ impl ChangeRequestRefresher {
             self.inner.branch_wake.notify_one();
         }
         Ok(())
-    }
-
-    /// Release only explicit unlink assertions. Missing convoys retain history.
-    pub async fn release_unlinked_history(&self, namespace: &str) -> Result<(), String> {
-        let inventory = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
-        if inventory.iter().all(|record| record.spec.subject_of.is_empty()) {
-            return Ok(());
-        }
-        let forges = self.forges(namespace).await?;
-        // Only the convoys a history names can have unlinked it.
-        let named = inventory
-            .iter()
-            .flat_map(|record| &record.spec.subject_of)
-            .filter(|entry| entry.namespace == namespace)
-            .map(|entry| entry.convoy.as_str())
-            .collect::<BTreeSet<_>>();
-        let mut convoys = Vec::new();
-        for name in named {
-            match self.inner.reads.convoys.get_read(namespace, name).await {
-                Ok(read) => convoys.push(read.object),
-                Err(ResourceError::NotFound { .. }) => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        self.release_unlinked_records(namespace, inventory, &convoys, &forges).await
-    }
-
-    /// Releases the history `convoy` unlinked: only the records it names and has since unlinked
-    /// are read, and a convoy that unlinked no change request reads nothing.
-    async fn release_unlinked_by(&self, namespace: &str, convoy: &ResourceObject<Convoy>, forges: &[ForgeSpec]) -> Result<(), String> {
-        let unlinked = convoy
-            .status
-            .as_ref()
-            .is_some_and(|status| status.unlinked_subjects.iter().any(|unlinked| unlinked.kind == ConvoySubjectKind::ChangeRequest));
-        if !unlinked {
-            return Ok(());
-        }
-        let records = self.inner.reads.change_requests.local(namespace).await.map_err(|error| error.to_string())?;
-        let named = records
-            .into_iter()
-            .filter(|record| {
-                record
-                    .spec
-                    .subject_of
-                    .iter()
-                    .any(|entry| entry.namespace == convoy.metadata.namespace && entry.convoy == convoy.metadata.name)
-            })
-            .collect();
-        self.release_unlinked_records(namespace, named, std::slice::from_ref(convoy), forges).await
-    }
-
-    /// Drops from each of `inventory`'s histories the entries of `convoys` that unlinked its
-    /// change request, deleting a record left with no history that nothing demands.
-    async fn release_unlinked_records(
-        &self,
-        namespace: &str,
-        inventory: Vec<ResourceObject<ChangeRequest>>,
-        convoys: &[ResourceObject<Convoy>],
-        forges: &[ForgeSpec],
-    ) -> Result<(), String> {
-        let records = &self.inner.reads.change_requests;
-        let mut cleanup_error = None;
-        for record in inventory {
-            if record.spec.subject_of.is_empty() {
-                continue;
-            }
-            let subject = match record.spec.address(forges).and_then(|address| ChangeRequestKey::new(namespace, address)) {
-                Ok(subject) => subject,
-                Err(error) => {
-                    tracing::debug!(record = %record.metadata.name, %error, "change request history has no address; unlink not processed");
-                    continue;
-                }
-            };
-            let result: Result<(), String> = async {
-                let lock = self.subject_lock(&subject).await;
-                let _guard = lock.lock().await;
-                loop {
-                    let current = match records.get(namespace, &record.metadata.name).await {
-                        Ok(current) => current,
-                        Err(ResourceError::NotFound { .. }) => break,
-                        Err(error) => return Err(error.to_string()),
-                    };
-                    let mut spec = current.spec.clone();
-                    spec.subject_of.retain(|entry| {
-                        !convoys.iter().any(|convoy| {
-                            convoy.metadata.namespace == entry.namespace
-                                && convoy.metadata.name == entry.convoy
-                                && convoy.status.as_ref().is_some_and(|status| {
-                                    status.unlinked_subjects.iter().any(|unlinked| {
-                                        unlinked.kind == ConvoySubjectKind::ChangeRequest
-                                            && subject_address(unlinked, forges).is_ok_and(|address| &address == subject.address())
-                                    })
-                                })
-                        })
-                    });
-                    if spec == current.spec {
-                        break;
-                    }
-                    let demanded = self.inner.active.lock().await.get(&subject).is_some_and(|refresh| !refresh.demands.is_empty());
-                    if !demanded && spec.subject_of.is_empty() {
-                        // Delete before dropping the final history entry. A failed
-                        // deletion leaves that entry available for the next retry.
-                        let held_elsewhere = self.subject_held_elsewhere(&subject, &current.metadata.name).await?;
-                        records.delete(namespace, &current.metadata.name).await.map_err(|e| e.to_string())?;
-                        if !held_elsewhere {
-                            if let Some(refresh) = self.inner.active.lock().await.remove(&subject) {
-                                refresh.task.abort();
-                            }
-                            self.inner.observation_errors.lock().await.remove(&subject);
-                        }
-                        break;
-                    }
-                    match records.update(namespace, &InputMeta::from(&current.metadata), &current.metadata.resource_version, spec).await {
-                        Ok(_) => break,
-                        Err(ResourceError::Conflict { .. }) => continue,
-                        Err(error) => return Err(error.to_string()),
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            if let Err(error) = result {
-                tracing::warn!(record = %record.metadata.name, %error, "release unlinked history record failed");
-                cleanup_error.get_or_insert(error);
-            }
-        }
-        cleanup_error.map_or(Ok(()), Err)
-    }
-
-    // Check aliases before deletion so a read failure leaves retryable history.
-    // Unrelated history-less records are never deleted by unlink reconciliation.
-    async fn subject_held_elsewhere(&self, subject: &ChangeRequestKey, name: &str) -> Result<bool, String> {
-        let records = self.inner.reads.change_requests.local(subject.namespace()).await.map_err(|e| e.to_string())?;
-        Ok(records
-            .iter()
-            .any(|record| record.metadata.name != name && spec_names(&record.spec, subject) && !record.spec.subject_of.is_empty()))
     }
 
     async fn subject_lock(&self, subject: &ChangeRequestKey) -> Arc<Mutex<()>> {
@@ -934,9 +786,8 @@ impl ChangeRequestRefresher {
         let _guard = lock.lock().await;
         let mut active = self.inner.active.lock().await;
         if let Some(refresh) = active.get_mut(&subject) {
-            let was_retained = refresh.demands.is_empty();
             refresh.demands.insert(subscription_id, freshness);
-            if freshness.is_some() || was_retained {
+            if freshness.is_some() {
                 refresh.next_refresh_at = self.now();
                 refresh.scheduled_cadence = self.inner.cadence.freshness_demanded;
                 refresh.wake.notify_one();
@@ -985,16 +836,7 @@ impl ChangeRequestRefresher {
             }
             self.inner.observation_errors.lock().await.remove(&subject);
             let result = match self.inner.reads.change_requests.get(subject.namespace(), &subject.record_name()).await {
-                Ok(record) if retain_change_request(&record) => {
-                    self.start_retained(subject.clone()).await;
-                    continue;
-                }
-                Ok(record)
-                    if record.spec.observing_authority == self.inner.authority
-                        || record.spec.subject_of.iter().any(|entry| entry.relationship == Relationship::Produces) =>
-                {
-                    self.collect_local_subject(&subject).await
-                }
+                Ok(record) if record.spec.observing_authority == self.inner.authority => self.collect_local_subject(&subject).await,
                 Ok(_) | Err(ResourceError::NotFound { .. }) => Ok(()),
                 Err(error) => Err(error),
             };
@@ -1068,52 +910,6 @@ impl ChangeRequestRefresher {
         }
     }
 
-    /// Recover produced requests after restart; ordinary demand-only observations
-    /// are collected. Retention has no time expiry while the forge is open:
-    /// one task per subject, polling at most once every fifteen minutes.
-    pub async fn garbage_collect_orphans(&self) -> Result<(), String> {
-        if self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            return Ok(());
-        }
-        let reads = &self.inner.reads;
-        let namespace = &reads.namespace;
-        self.release_unlinked_history(namespace).await?;
-        let forges = self.forges(namespace).await?;
-        for record in reads.change_requests.local(namespace).await.map_err(|error| error.to_string())? {
-            if retain_change_request(&record) {
-                match record.spec.address(&forges).and_then(|address| ChangeRequestKey::new(namespace.clone(), address)) {
-                    Ok(subject) => self.start_retained(subject).await,
-                    Err(error) => tracing::warn!(record = %record.metadata.name, %error, "retained change request has no address"),
-                }
-            } else {
-                reads.change_requests.delete(namespace, &record.metadata.name).await.map_err(|error| error.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn collect_retained_if_terminal(&self, subject: &ChangeRequestKey) -> Result<bool, ResourceError> {
-        let lock = self.subject_lock(subject).await;
-        let _guard = lock.lock().await;
-        let retained = self.inner.active.lock().await.get(subject).is_some_and(|refresh| refresh.demands.is_empty());
-        if !retained {
-            return Ok(false);
-        }
-        let sources = self.inner.reads.change_requests.listed(subject.namespace()).await?;
-        let selected = select_change_requests(sources.iter().map(|source| &source.object));
-        let terminal = selected.values().find(|record| spec_names(&record.spec, subject)).is_some_and(|record| {
-            record.status.as_ref().is_some_and(|status| {
-                matches!(status.state.value, Some(ObservedChangeRequestState::Merged | ObservedChangeRequestState::Closed))
-            })
-        });
-        if !terminal {
-            return Ok(false);
-        }
-        self.collect_local_subject(subject).await?;
-        self.inner.active.lock().await.remove(subject);
-        Ok(true)
-    }
-
     async fn collect_local_subject(&self, subject: &ChangeRequestKey) -> Result<(), ResourceError> {
         let reads = &self.inner.reads;
         let namespace = subject.namespace();
@@ -1126,49 +922,14 @@ impl ChangeRequestRefresher {
         Ok(())
     }
 
-    async fn start_retained(&self, subject: ChangeRequestKey) {
-        let mut active = self.inner.active.lock().await;
-        if active.contains_key(&subject) || self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        let this = self.clone();
-        let task_subject = subject.clone();
-        let task = tokio::spawn(attributed(caller(REFRESHER), async move { this.refresh_loop(task_subject).await }));
-        active.insert(
-            subject,
-            ActiveRefresh {
-                demands: HashMap::new(),
-                wake: Arc::new(Notify::new()),
-                task,
-                next_refresh_at: self.now(),
-                scheduled_cadence: RETAINED_REFRESH_INTERVAL,
-            },
-        );
-    }
-
-    /// Number of currently retained observation demands.
+    /// Number of currently held observation demands.
     pub async fn active_demands(&self) -> usize {
         self.inner.active.lock().await.values().map(|refresh| refresh.demands.len()).sum()
-    }
-
-    async fn refresh_delay(&self, subject: &ChangeRequestKey, demanded_delay: Duration) -> Duration {
-        if self.inner.active.lock().await.get(subject).is_some_and(|refresh| refresh.demands.is_empty()) {
-            RETAINED_REFRESH_INTERVAL
-        } else {
-            demanded_delay
-        }
     }
 
     async fn refresh_loop(&self, subject: ChangeRequestKey) {
         let record_name = subject.record_name();
         loop {
-            match self.collect_retained_if_terminal(&subject).await {
-                Ok(true) => return,
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(change_request = %subject.address(), %error, "collect retained change request failed")
-                }
-            }
             match self.selected_merged(&subject).await {
                 Ok(true) => {
                     self.inner.observation_errors.lock().await.remove(&subject);
@@ -1185,24 +946,14 @@ impl ChangeRequestRefresher {
             }
             match self.owns_record(&subject, true, true).await {
                 Ok(false) => {
-                    if !self
-                        .wait_for_next(&subject, self.refresh_delay(&subject, self.inner.cadence.state).await, self.inner.cadence.state)
-                        .await
-                    {
+                    if !self.wait_for_next(&subject, self.inner.cadence.state, self.inner.cadence.state).await {
                         break;
                     }
                     continue;
                 }
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), ObservationError::Failed(error));
-                    if !self
-                        .wait_for_next(
-                            &subject,
-                            self.refresh_delay(&subject, self.inner.cadence.checks_pending).await,
-                            self.inner.cadence.checks_pending,
-                        )
-                        .await
-                    {
+                    if !self.wait_for_next(&subject, self.inner.cadence.checks_pending, self.inner.cadence.checks_pending).await {
                         break;
                     }
                     continue;
@@ -1234,17 +985,7 @@ impl ChangeRequestRefresher {
                         self.inner.observation_errors.lock().await.remove(&subject);
                     }
                     drop(guard);
-                    match self.collect_retained_if_terminal(&subject).await {
-                        Ok(true) => return,
-                        Ok(false) => {}
-                        Err(error) => {
-                            tracing::warn!(change_request = %subject.address(), %error, "collect retained change request failed")
-                        }
-                    }
-                    let retained = self.inner.active.lock().await.get(&subject).is_some_and(|refresh| refresh.demands.is_empty());
-                    let delay = if retained {
-                        RETAINED_REFRESH_INTERVAL
-                    } else if demanded {
+                    let delay = if demanded {
                         self.inner.cadence.freshness_demanded
                     } else if status.checks.value == Some(ObservedChecks::Pending) {
                         self.inner.cadence.checks_pending
@@ -1252,7 +993,7 @@ impl ChangeRequestRefresher {
                         self.inner.cadence.state
                     };
                     let delay = if self.inner.relay_healthy.load(std::sync::atomic::Ordering::SeqCst) {
-                        delay.max(RETAINED_REFRESH_INTERVAL)
+                        delay.max(RELAYED_REFRESH_FLOOR)
                     } else {
                         delay
                     };
@@ -1261,27 +1002,10 @@ impl ChangeRequestRefresher {
                     }
                 }
                 Err(error) => {
-                    if matches!(error, ObservationError::NotFound(_)) {
-                        let lock = self.subject_lock(&subject).await;
-                        let _guard = lock.lock().await;
-                        let retained = self.inner.active.lock().await.get(&subject).is_some_and(|refresh| refresh.demands.is_empty());
-                        if retained {
-                            match self.collect_local_subject(&subject).await {
-                                Ok(()) => {
-                                    self.inner.active.lock().await.remove(&subject);
-                                    self.inner.observation_errors.lock().await.remove(&subject);
-                                    // Returning ends this refresh task; it must not abort itself.
-                                    return;
-                                }
-                                Err(error) => tracing::warn!(%error, "collect nonexistent retained change request failed"),
-                            }
-                        }
-                    }
                     self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
                     self.inner.engine.failed(KIND, &record_name).await;
                     tracing::warn!(change_request = %subject.address(), %error, "change request observation failed");
-                    let retained = self.inner.active.lock().await.get(&subject).is_some_and(|refresh| refresh.demands.is_empty());
-                    let ordinary_delay = if retained { RETAINED_REFRESH_INTERVAL } else { self.inner.cadence.checks_pending };
+                    let ordinary_delay = self.inner.cadence.checks_pending;
                     let delay = error
                         .retry_at()
                         .and_then(|retry_at| retry_at.signed_duration_since(flotilla_resources::clock::now()).to_std().ok())
@@ -2233,51 +1957,6 @@ mod tests {
         refresher.release(demand).await;
     }
 
-    // Forge boundary fake: expose exactly which subjects a batch asks to read.
-    struct GroupSource(Mutex<Vec<Vec<u64>>>);
-    #[async_trait]
-    impl ChangeRequestObservationSource for GroupSource {
-        async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
-            Ok(parse_gh_observation(
-                r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[],"mergeable":"MERGEABLE"}"#,
-                flotilla_resources::clock::now(),
-            )
-            .expect("open"))
-        }
-        async fn observe_group(
-            &self,
-            subjects: &[ChangeRequestKey],
-            subject: &ChangeRequestKey,
-        ) -> Result<ChangeRequestStatus, ObservationError> {
-            self.0.lock().await.push(subjects.iter().map(ChangeRequestKey::number).collect());
-            self.observe(subject).await
-        }
-    }
-    // #3710: retained history has its own cadence and cannot ride a live sibling's batch.
-    #[tokio::test(start_paused = true)]
-    async fn retained_subject_does_not_ride_along_with_demanded_sibling() {
-        let home = home("node");
-        let source = Arc::new(GroupSource(Mutex::new(Vec::new())));
-        let refresher = observer(&home, source.clone());
-        let retained = test_subject(41);
-        refresher.refresh_once(&retained).await.expect("seed retained");
-        refresher.start_retained(retained).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        source.0.lock().await.clear();
-        let sibling = test_subject(42);
-        let demand = uuid::Uuid::new_v4();
-        refresher.demand(demand, sibling.clone(), None).await.expect("sibling demand");
-        // The sibling's record is the refresh loop's first write; its next refresh is the batch read.
-        refresher.get_or_create_record(&sibling, &sibling.record_name()).await.expect("sibling record");
-        refresher.refresh_once_with_creation(&sibling, false).await.expect("sibling batch");
-        let groups = source.0.lock().await.clone();
-        assert!(!groups.is_empty());
-        assert!(groups.iter().all(|group| !group.contains(&41)), "{groups:?}");
-        refresher.release(demand).await;
-    }
-
     // Wait for observable progress, with a deadline shorter than any refresh cadence.
     async fn wait_for_calls(calls: &AtomicUsize, count: usize) {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -2298,163 +1977,7 @@ mod tests {
             }
         })
         .await
-        .expect("retained observation before deadline");
-    }
-
-    // Network boundary fake: return explicit absence, throttling, authentication,
-    // or transport failure. Only explicit absence may collect a retained record.
-    struct ErrorSource(ObservationError);
-    #[async_trait::async_trait]
-    impl ChangeRequestObservationSource for ErrorSource {
-        async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
-            Err(self.0.clone())
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn retained_missing_request_is_collected_but_read_failures_are_kept() {
-        for error in [
-            ObservationError::NotFound("missing".into()),
-            ObservationError::Failed("401 unauthenticated".into()),
-            ObservationError::Failed("transport unavailable".into()),
-            ObservationError::RateLimited { budget: "forge".into(), retry_at: None, detail: "throttled".into() },
-        ] {
-            let home = home("node");
-            let refresher = observer(&home, Arc::new(ErrorSource(error.clone())));
-            let subject = ChangeRequestKey::new(
-                NS,
-                flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
-            )
-            .expect("key");
-            refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("record");
-            refresher.start_retained(subject.clone()).await;
-            for _ in 0..30 {
-                tokio::task::yield_now().await;
-            }
-            let missing = matches!(error, ObservationError::NotFound(_));
-            assert_eq!(local_records(&home).await.is_empty(), missing, "{error}");
-            assert_eq!(refresher.inner.active.lock().await.contains_key(&subject), !missing);
-            for (_, refresh) in refresher.inner.active.lock().await.drain() {
-                refresh.task.abort();
-            }
-        }
-    }
-
-    // An explicit-unlink pass must leave unrelated observations alone, regardless
-    // of their authority. Startup GC is a separate policy for history-less rows.
-    #[tokio::test(start_paused = true)]
-    async fn unlink_reconciliation_keeps_unrelated_historyless_records() {
-        let home = home("node");
-        let peer = self::home("peer");
-        let name = cr_name("github.com", "org/repo", 42);
-        for (at, authority) in [(&home, "node"), (&peer, "peer")] {
-            let spec = ChangeRequestSpec::builder()
-                .service("github.com".into())
-                .scope("org/repo".into())
-                .number(42)
-                .observing_authority(authority.into())
-                .build();
-            at.keyed::<ChangeRequest>().create(NS, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("record");
-        }
-        peer.replicate_to(&home);
-        let refresher = observer(&home, Arc::new(UnavailableSource));
-        refresher.reconcile_convoy_demands(NS, &mut ConvoyDemands::default()).await.unwrap();
-        let mut authorities: Vec<_> = home
-            .keyed::<ChangeRequest>()
-            .get_all(NS, &name)
-            .await
-            .expect("records")
-            .into_iter()
-            .map(|record| record.object.spec.observing_authority)
-            .collect();
-        authorities.sort();
-        assert_eq!(authorities, ["node", "peer"]);
-    }
-
-    // Network boundary: pause a missing-PR response so a new demand can be
-    // admitted before collection. The demand must keep its record and diagnostics.
-    struct PausedMissingSource {
-        started: Notify,
-        proceed: Notify,
-    }
-    #[async_trait::async_trait]
-    impl ChangeRequestObservationSource for PausedMissingSource {
-        async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
-            self.started.notify_one();
-            self.proceed.notified().await;
-            Err(ObservationError::NotFound("missing".into()))
-        }
-    }
-    #[tokio::test(start_paused = true)]
-    async fn demand_arriving_during_missing_collection_preserves_observation() {
-        for collection_first in [false, true] {
-            let home = home("node");
-            let source = Arc::new(PausedMissingSource { started: Notify::new(), proceed: Notify::new() });
-            let refresher = observer(&home, source.clone());
-            let subject = ChangeRequestKey::new(
-                NS,
-                flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).unwrap(),
-            )
-            .unwrap();
-            refresher.get_or_create_record(&subject, &subject.record_name()).await.unwrap();
-            refresher.start_retained(subject.clone()).await;
-            source.started.notified().await;
-            let demand = uuid::Uuid::new_v4();
-            if collection_first {
-                let lock = refresher.subject_lock(&subject).await;
-                let guard = lock.lock().await;
-                source.proceed.notify_one();
-                // The missing response queues cleanup on the subject lock.
-                for _ in 0..30 {
-                    tokio::task::yield_now().await;
-                }
-                let resumed = refresher.clone();
-                let demanded = subject.clone();
-                let admission = tokio::spawn(async move { resumed.demand(demand, demanded, None).await });
-                tokio::task::yield_now().await;
-                drop(guard);
-                admission.await.unwrap().unwrap();
-                // Cleanup ran first; admission must recreate and re-arm demand.
-                source.started.notified().await;
-            } else {
-                refresher.demand(demand, subject.clone(), None).await.unwrap();
-            }
-            source.proceed.notify_one();
-            for _ in 0..30 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(refresher.active_demands().await, 1);
-            assert!(home.keyed::<ChangeRequest>().get(NS, &subject.record_name()).await.is_ok());
-            assert!(matches!(refresher.observation_error(&subject).await, Some(ObservationError::NotFound(_))));
-            refresher.release(demand).await;
-        }
-    }
-
-    // A read surface refuses a kind's reads and writes until its port is installed, so the
-    // observer's I/O fails deterministically. Cleanup errors must not retire monitoring.
-    #[tokio::test(start_paused = true)]
-    async fn failed_collection_keeps_retained_monitoring() {
-        let unserved = flotilla_read_surface::ResourceReads::new();
-        let reads = ChangeRequestObserverReads {
-            namespace: NS.into(),
-            change_requests: unserved.listed(),
-            convoys: unserved.listed(),
-            ownership: ownership(&unserved, "node"),
-        };
-        let refresher =
-            ChangeRequestRefresher::new(reads, "node".into(), Arc::new(UnavailableSource), ChangeRequestRefreshCadence::default());
-        let subject = ChangeRequestKey::new(
-            NS,
-            flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
-        )
-        .expect("key");
-        refresher.start_retained(subject.clone()).await;
-        assert!(refresher.collect_local_subject(&subject).await.is_err());
-        assert!(refresher.collect_retained_if_terminal(&subject).await.is_err());
-        assert!(refresher.inner.active.lock().await.contains_key(&subject));
-        for (_, refresh) in refresher.inner.active.lock().await.drain() {
-            refresh.task.abort();
-        }
+        .expect("observation before deadline");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2477,24 +2000,6 @@ mod tests {
         assert_eq!(local_records(&home).await.len(), 1);
 
         refresher.release(last).await;
-        assert!(local_records(&home).await.is_empty());
-    }
-
-    // A record no convoy's history retains is collected at startup, whatever demanded it before.
-    #[tokio::test]
-    async fn startup_garbage_collection_deletes_unretained_records() {
-        let home = home("authority");
-        let refresher = observer(&home, Arc::new(UnavailableSource));
-        let subject = ChangeRequestKey::new(
-            NS,
-            flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 1366, &[]).expect("address"),
-        )
-        .expect("key");
-        refresher.get_or_create_record(&subject, &subject.record_name()).await.expect("observed record");
-        refresher.demand(uuid::Uuid::new_v4(), subject, None).await.expect("demand");
-
-        refresher.garbage_collect_orphans().await.expect("startup garbage collection");
-
         assert!(local_records(&home).await.is_empty());
     }
 
