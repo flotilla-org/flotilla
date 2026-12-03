@@ -85,6 +85,7 @@ impl LifecycleKind for TerminalSessionKind {
             state: "openable",
             reachable: &["Realised"],
             reason: "unreachable",
+            presentation: Some("terminal"),
         },
     ];
 }
