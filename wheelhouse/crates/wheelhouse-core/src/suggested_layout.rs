@@ -6,6 +6,7 @@
 //! view specs, arrangement) is a [`LayoutError`] for the whole layout. An
 //! incomplete *resolution* of a provider-facet slot is that slot's
 //! [`SlotResolution::Unavailable`], matching managed primary content.
+use crate::workspace_layout::TEMPLATE_PREFIX;
 use crate::{EntityRef, FactMap, MetadataValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,6 +29,8 @@ const KEY_DIRECT_PUBLICATION_SCOPE: &str = "action.primary.direct.publication.sc
 const KEY_DIRECT_PUBLICATION_NAME: &str = "action.primary.direct.publication.name";
 const KEY_DIRECT_PUBLICATION_LABEL: &str = "action.primary.direct.publication.label";
 const KEY_DIRECT_SESSION: &str = "action.primary.direct.session";
+/// The Facet of its own an entity's `action.primary.*` facts open.
+pub const KEY_PRIMARY_OPENS: &str = "action.primary.facet";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuggestedLayout {
@@ -41,6 +44,27 @@ pub struct SuggestedLayout {
 impl SuggestedLayout {
     pub fn slot(&self, key: &str) -> Option<&Slot> {
         self.slots.iter().find(|slot| slot.key == key)
+    }
+
+    /// The Facets `entity`'s provider publishes of it: its provider's slots,
+    /// not the primary or its template's, that show its own Facet of their
+    /// key. Its primary opens one of them, and switches among them.
+    pub fn own_facets<'a, 'e>(&'a self, entity: &'e EntityRef) -> impl Iterator<Item = &'a Slot> + use<'a, 'e> {
+        self.slots.iter().filter(move |slot| {
+            slot.key != PRIMARY_SLOT
+                && !slot.key.starts_with(TEMPLATE_PREFIX)
+                && matches!(&slot.spec.content, Content::ProviderFacet { entity: shown, facet } if shown == entity && *facet == slot.key)
+        })
+    }
+
+    /// The Facet of its own `entity`'s primary opens on, as `opens_as` says,
+    /// of those ready now.
+    pub fn default_facet<'a>(&'a self, entity: &EntityRef, opens_as: AgentOpensAs) -> Option<&'a str> {
+        let ready: Vec<&'a str> = (self.own_facets(entity))
+            .filter(|slot| matches!(slot.resolution, SlotResolution::Ready { .. }))
+            .map(|slot| slot.key.as_str())
+            .collect();
+        opens_as.choose(&ready)
     }
 }
 
@@ -416,6 +440,45 @@ pub struct Facet {
     pub ready: bool,
     /// The slot it was listed for shows it.
     pub current: bool,
+}
+
+/// The Facet that shows an agent's conversation.
+pub const CONVERSATION_FACET: &str = "conversation";
+/// The Facet that shows an agent's terminal.
+pub const TERMINAL_FACET: &str = "terminal";
+
+/// Which Facet an entity's primary opens on, a user setting: the one it
+/// names when the entity has it ready, else what `Automatic` picks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentOpensAs {
+    /// A conversation, else a terminal, else the first Facet ready.
+    #[default]
+    Automatic,
+    Conversation,
+    Terminal,
+}
+
+impl AgentOpensAs {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "automatic" => Some(Self::Automatic),
+            "conversation" => Some(Self::Conversation),
+            "terminal" => Some(Self::Terminal),
+            _ => None,
+        }
+    }
+
+    /// The Facet to open of `ready`, the names of an entity's Facets ready
+    /// now in its provider's order.
+    pub fn choose<'a>(self, ready: &[&'a str]) -> Option<&'a str> {
+        let named = match self {
+            Self::Automatic => None,
+            Self::Conversation => Some(CONVERSATION_FACET),
+            Self::Terminal => Some(TERMINAL_FACET),
+        };
+        let has = |facet: &str| ready.iter().copied().find(|name| *name == facet);
+        named.and_then(has).or_else(|| has(CONVERSATION_FACET)).or_else(|| has(TERMINAL_FACET)).or_else(|| ready.first().copied())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -924,6 +987,12 @@ impl Facts<'_> {
             Some(_) => Err(wrong(key, "a string list")),
         }
     }
+}
+
+/// Whether `id` can key a provider's slot: one [`parse`] accepts, and not
+/// the primary's.
+pub fn is_slot_key(id: &str) -> bool {
+    id != PRIMARY_SLOT && check_id(KEY_SLOTS, id).is_ok()
 }
 
 /// Slot keys and panel IDs are embedded in fact keys, so they exclude `.`;

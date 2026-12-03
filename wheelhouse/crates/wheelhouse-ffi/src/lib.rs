@@ -16,6 +16,7 @@ use wheelhouse_core::{
     presentation::{Content, PlacementNode, PresentationState},
     profile,
     sidebar::{Action, HostEffect, Workspace},
+    suggested_layout::AgentOpensAs,
     template_config::{TemplateConfigFieldClass, TemplateConfigRenderedField, TemplateControlKind},
     DisplayVariableValue, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, PaneTarget, PlacementKey, Sidebar,
     WorkspaceId,
@@ -364,6 +365,21 @@ pub unsafe extern "C" fn wheelhouse_provider_set_stale(
 pub unsafe extern "C" fn wheelhouse_set_direct_attach(h: *mut WheelhouseCore, enabled: u32, error_out: *mut *mut c_char) -> u32 {
     run(h, error_out, |h| {
         h.sidebar.set_direct_attach(enabled != 0);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Which Facet of its own an entity's primary opens on, a user setting:
+/// `automatic` (the default), `conversation` or `terminal`. One the entity
+/// hasn't ready gives way to what `automatic` picks. Open primaries rebind.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_set_agent_opens_as(h: *mut WheelhouseCore, opens_as: Text, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        let text = opens_as.read()?;
+        let opens_as =
+            AgentOpensAs::parse(&text).ok_or_else(|| format!("agent opens as {text:?}: not automatic, conversation or terminal"))?;
+        h.sidebar.set_agent_opens_as(opens_as);
         Ok(())
     })
     .is_some() as u32

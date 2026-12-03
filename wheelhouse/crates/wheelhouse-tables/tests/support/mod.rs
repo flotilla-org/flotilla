@@ -19,6 +19,7 @@ pub fn listing() -> Listing {
         {"kind": "Convoy", "root": "convoys", "tables": ["convoys", "convoy", "convoy_subjects"], "subjects": ["convoys", "convoy_subjects"], "facets": ["convoys"]},
         {"kind": "AgentSession", "tables": ["agent_session"], "subjects": ["agent_session"], "facets": ["agent_session"]},
         {"kind": "TerminalSession", "tables": ["terminal_session"], "facets": ["terminal_session"]},
+        {"kind": "Process", "tables": ["process"], "facets": ["process"]},
     ]}))
     .unwrap()
 }
@@ -72,6 +73,17 @@ pub fn description(table: &str) -> Json {
             "facets": [{"recipe": "cleat-session", "label": "Terminal", "presentation": "terminal", "endpoint": {"scope": "scope", "name": "name", "label": "label",
                 "session": "identity", "host": "resource.home", "runtime_root": "runtime_root", "daemon": "daemon"},
                 "state": "state", "reachable": ["Realised"], "reason": "ending"}],
+        }),
+        // A feeder: its conversation names no presentation yet.
+        "process" => json!({
+            "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("agent_session.home", &[]), field("agent_session", &[]),
+                field("state", &["state"]), field("thread", &[]), field("scope", &[]), field("name", &[]), field("label", &[]),
+                field("openable", &[]), field("unreachable", &[])],
+            "primaryKey": ["resource.home", "resource.name"],
+            "foreignKeys": [{"fields": ["agent_session.home", "agent_session"],
+                "reference": {"resource": "agent_session", "fields": ["resource.home", "resource.name"]}, "relation": "facet-of"}],
+            "facets": [{"recipe": "agent-session", "label": "Conversation", "endpoint": {"scope": "scope", "name": "name", "label": "label", "thread": "thread"},
+                "state": "openable", "reachable": ["Realised"], "reason": "unreachable"}],
         }),
         other => panic!("no table {other}"),
     }
@@ -199,6 +211,16 @@ pub fn host_terminal(name: &str, session: &str, state: &str) -> Json {
     json!({"resource.home": "feta", "resource.name": name, "agent_session.home": "feta", "agent_session": session,
         "identity": format!("cleat-{name}"), "scope": null, "name": null, "label": null,
         "runtime_root": "/run/cleat", "daemon": "default@3", "state": state, "ending": null, "source_adapter": "claude"})
+}
+
+/// The feeder an agent session's conversation runs in, in vessel v1: while
+/// it is `Realised` it is reachable on its thread; once it has gone, it says
+/// why not.
+pub fn feeder(name: &str, session: &str, state: &str) -> Json {
+    let unreachable = (state != "Realised").then_some("the feeder has stopped");
+    json!({"resource.home": "feta", "resource.name": name, "agent_session.home": "feta", "agent_session": session, "state": state,
+        "thread": "thread-1", "scope": "vessel/v1", "name": "vessel/v1/fearnought", "label": "agent-view", "openable": state,
+        "unreachable": unreachable})
 }
 
 /// A project with a convoy and its agent session `s1`.

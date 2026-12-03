@@ -469,6 +469,9 @@ struct UIShell_SidebarState
   // The Direct Cleat Attach setting as the core was last told it, plus one
   // (0: not yet told).
   U32 direct_attach_sent;
+  // The Agent Opens As setting as the core was last told it: its index in
+  // uishell_sidebar_agent_opens_as plus one (0: not yet told).
+  U32 agent_opens_as_sent;
   B32 initialized;
   U64 reveal_workspace_id;
   U8 error[512];
@@ -2049,6 +2052,7 @@ uishell_sidebar_store_settle(UIShell_SidebarState *state, CFG_Node *window)
 #include "uishell/uishell_sidebar_store.c"
 
 internal void uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state);
+internal void uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state);
 
 // The subject fixture's sidebar (--sidebar_subject_fixture): its template
 // (subject-fixture.kdl) with its convoys' vessels inline under them and
@@ -2108,6 +2112,7 @@ uishell_sidebar_init(RD_WindowState *ws)
       // primaries are reached.
       uishell_subscriptions_prepare_core(state->core);
       uishell_sidebar_sync_direct_attach(state);
+      uishell_sidebar_sync_agent_opens_as(state);
       String8 patches = uishell_sidebar_fixture && !uishell_sidebar_live ? str8_cstring((char *)uishell_sidebar_fixture_patches) : str8_zero();
       for(U64 start = 0; start < patches.size;)
       {
@@ -6585,6 +6590,31 @@ uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state)
   if(uishell_sidebar_result(state, ok, error)) { state->direct_attach_sent = direct+1; }
 }
 
+// The Agent Opens As values the core takes; anything else is automatic.
+read_only global String8 uishell_sidebar_agent_opens_as[] = {
+  str8_lit_comp("automatic"),
+  str8_lit_comp("conversation"),
+  str8_lit_comp("terminal"),
+};
+
+// Tell the core the Agent Opens As user setting when it changes: which of
+// an agent's Facets its primary opens on. Open primaries rebind.
+internal void
+uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state)
+{
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  String8 value = cfg_node_child_from_string(user, str8_lit("agent_opens_as"))->first->string;
+  U32 index = 0;
+  for(U32 i = 0; i < ArrayCount(uishell_sidebar_agent_opens_as); i += 1)
+  {
+    if(str8_match(value, uishell_sidebar_agent_opens_as[i], StringMatchFlag_CaseInsensitive)) { index = i; }
+  }
+  if(state->core == 0 || state->agent_opens_as_sent == index+1) { return; }
+  char *error = 0;
+  B32 ok = wheelhouse_set_agent_opens_as(state->core, uishell_sidebar_text(uishell_sidebar_agent_opens_as[index]), &error);
+  if(uishell_sidebar_result(state, ok, error)) { state->agent_opens_as_sent = index+1; }
+}
+
 internal void
 uishell_sidebar_poll_live(void)
 {
@@ -6618,6 +6648,7 @@ uishell_sidebar_poll_live(void)
   {
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
     uishell_sidebar_sync_direct_attach(state);
+    uishell_sidebar_sync_agent_opens_as(state);
     if(state->core != 0) { uishell_sidebar_records_save(state, now, 0); }
   }
 }

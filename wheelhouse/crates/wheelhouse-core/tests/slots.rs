@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use wheelhouse_core::managed::{ContentState, Resolved, SlotPlan, TerminalContent};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::slots::{flag, ArrangementDoc, Panel, PanelNode};
-use wheelhouse_core::suggested_layout::{Axis, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
+use wheelhouse_core::suggested_layout::{AgentOpensAs, Axis, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
 use wheelhouse_core::target_resolution::PortableResolution;
 use wheelhouse_core::versioned::CommitError;
 use wheelhouse_core::workspace::WorkspaceRecord;
@@ -801,6 +801,118 @@ fn a_facet_edit_is_dropped_when_the_provider_names_another_entity() {
     assert!(
         matches!(&slot.spec.content, Content::ProviderFacet { entity: e, facet } if *e == entity("agent", "b") && facet == "conversation")
     );
+}
+
+/// Facet `key` that vessel v publishes of itself: ready on `recipe`'s
+/// facts, else unavailable.
+fn own_facet(key: &str, recipe: Option<&[(&str, &str)]>) -> Vec<(String, MetadataValue)> {
+    let at = |field: &str| format!("layout.slot.{key}.{field}");
+    let mut facts = vec![(at("entity"), MetadataValue::EntityRefs(vec![subject()])), (at("facet"), text(key))];
+    match recipe {
+        Some(fields) => {
+            facts.extend([(at("state"), text("ready")), (at("target"), text(key))]);
+            facts.extend(fields.iter().map(|(field, value)| (at(field), text(value))));
+        }
+        None => facts.extend([(at("state"), text("unavailable")), (at("reason"), text("it has ended"))]),
+    }
+    facts
+}
+
+const TERMINAL: &[(&str, &str)] = &[("kind", "command"), ("command", "printf hello")];
+const CONVERSATION: &[(&str, &str)] =
+    &[("kind", "agent-session"), ("scope", "vessel/v"), ("name", "vessel/v/fearnought"), ("label", "agent-view"), ("thread", "t1")];
+
+/// Vessel v's own Facets: its terminal, which its primary facts open, and
+/// its conversation, each ready as given.
+fn own_facets(terminal: bool, conversation: bool) -> MetadataPatch {
+    let mut slots = Vec::new();
+    let mut keys = Vec::new();
+    if terminal {
+        slots.push(own_facet("terminal", Some(TERMINAL)));
+        keys.push("terminal");
+    }
+    slots.push(own_facet("conversation", conversation.then_some(CONVERSATION)));
+    keys.push("conversation");
+    let mut patch = layout("1", slots, &keys);
+    for (key, value) in [("workspace.primary.state", "ready"), ("workspace.primary.target", "v#1"), ("action.primary.facet", "terminal")] {
+        patch.set.insert(key.into(), update(text(value)));
+    }
+    patch
+}
+
+/// What the workspace's primary opens now.
+fn primary(sidebar: &mut Sidebar) -> LocalRecipe {
+    sidebar.plan_slot(worker(), "primary", "").unwrap().update.expect("the primary opens").resolution.recipe
+}
+
+fn printing() -> LocalRecipe {
+    LocalRecipe::Command { line: CommandLine::Shell("printf hello".into()), cwd: None }
+}
+
+fn conversing() -> LocalRecipe {
+    LocalRecipe::AgentBinding { scope: "vessel/v".into(), name: "vessel/v/fearnought".into(), thread: "t1".into() }
+}
+
+/// The Facets the primary lists, and the one it shows.
+fn primary_facets(sidebar: &Sidebar) -> (Vec<String>, Option<String>) {
+    let facets = sidebar.slot_facets(worker(), "primary").unwrap();
+    let shown = facets.iter().find(|f| f.current).map(|f| f.name.clone());
+    (facets.into_iter().map(|f| f.name).collect(), shown)
+}
+
+/// The Facets a subject publishes of itself are what its primary opens on
+/// and switches among, not Slots beside it; the setting picks the one it
+/// opens on, through its primary facts when they open that one.
+#[test]
+fn the_primary_opens_on_the_facet_agent_opens_as_picks() {
+    let mut sidebar = session(own_facets(true, true));
+    assert_eq!(keys(&sidebar), ["primary"]);
+    let both = vec!["terminal".to_owned(), "conversation".to_owned()];
+    assert_eq!(primary(&mut sidebar), conversing());
+    assert_eq!(primary_facets(&sidebar), (both.clone(), Some("conversation".to_owned())));
+    sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(primary(&mut sidebar), printing());
+    assert_eq!(primary_facets(&sidebar), (both.clone(), Some("terminal".to_owned())));
+    sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert_eq!(primary(&mut sidebar), conversing());
+}
+
+/// A preferred Facet the subject hasn't ready gives way to what
+/// `Automatic` picks, never an unavailable View.
+#[test]
+fn a_preferred_facet_that_isnt_ready_falls_back_to_automatic() {
+    let mut sidebar = session(own_facets(true, false));
+    sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert_eq!(primary(&mut sidebar), printing());
+    let mut sidebar = session(own_facets(false, true));
+    sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(primary(&mut sidebar), conversing());
+}
+
+/// With no primary to open on them, a subject's own Facets are its
+/// workspace's Slots, so they stay reachable.
+#[test]
+fn own_facets_are_slots_of_a_workspace_with_no_primary() {
+    let mut facets = own_facets(true, true);
+    facets.set.retain(|key, _| !key.starts_with("workspace.primary."));
+    let sidebar = session(facets);
+    assert_eq!(keys(&sidebar), ["terminal", "conversation"]);
+}
+
+/// Switching the primary is a facet edit, and choosing the Facet it opens
+/// on drops it.
+#[test]
+fn the_primary_switches_among_its_subjects_own_facets() {
+    let mut sidebar = session(own_facets(true, true));
+    sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert!(sidebar.set_slot_facet(worker(), "primary", "conversation").unwrap());
+    assert_eq!(sidebar.slots(worker()).unwrap()[0].flags, flag::FACET);
+    assert_eq!(primary(&mut sidebar), conversing());
+    assert_eq!(primary_facets(&sidebar).1.as_deref(), Some("conversation"));
+    assert!(sidebar.set_slot_facet(worker(), "primary", "terminal").unwrap());
+    assert_eq!(sidebar.slots(worker()).unwrap()[0].flags, 0);
+    assert_eq!(primary(&mut sidebar), printing());
+    assert!(sidebar.set_slot_facet(worker(), "primary", "primary").is_err());
 }
 
 // What a workspace's overlay reads beyond its content (#475): the host polls

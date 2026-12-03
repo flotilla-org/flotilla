@@ -24,7 +24,9 @@ use crate::{
     slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, USER_PREFIX},
     state::{ControllerState, ControllerTab, EntityActivation, RevisionEvaluation},
     stream::{self, SidebarDelta, SubscriptionId, UnknownSubscription},
-    suggested_layout::{Content, Facet, PrimarySlot, RebindPolicy, SlotResolution, ViewSpec},
+    suggested_layout::{
+        AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, PRIMARY_SLOT,
+    },
     target_resolution::{PortableResolution, SavedResolution},
     template_config::{parse_template_config_kdl, TemplateConfigCatalog},
     versioned::{Clock, CommitError, Versioned},
@@ -436,6 +438,15 @@ impl Sidebar {
     /// in, as when an endpoint comes or goes.
     pub fn set_direct_attach(&mut self, enabled: bool) {
         if self.state.set_direct_attach(enabled) {
+            self.refresh_all_content(true);
+        }
+    }
+
+    /// Open primaries on this Facet of their entity's own when it has it
+    /// ready, else as [`AgentOpensAs::Automatic`] picks: a user setting.
+    /// Open primaries rebind to the Facet it picks now.
+    pub fn set_agent_opens_as(&mut self, opens_as: AgentOpensAs) {
+        if self.state.set_agent_opens_as(opens_as) {
             self.refresh_all_content(true);
         }
     }
@@ -1171,16 +1182,20 @@ impl Sidebar {
                 // A workspace subject's primary slot is its provider's, unless
                 // the workspace keeps a primary of its own: one opened before
                 // its kind was a subject, whose terminal is the user's slot.
-                let baseline = record
-                    .subject()
-                    .and_then(|subject| {
-                        let primary = match record.has_user_slot("u:primary") {
-                            true => PrimarySlot::IfPublished,
-                            false => self.state.primary_slot(subject),
-                        };
-                        self.state.suggested_layout(subject, primary).ok().flatten()
-                    })
-                    .map(|layout| Baseline::from_layout(&layout));
+                // The Facets it publishes of itself are what that primary
+                // switches among, not Slots beside it.
+                let baseline = record.subject().and_then(|subject| {
+                    let primary = match record.has_user_slot("u:primary") {
+                        true => PrimarySlot::IfPublished,
+                        false => self.state.primary_slot(subject),
+                    };
+                    let mut layout = self.state.suggested_layout(subject, primary).ok().flatten()?;
+                    if layout.slot(PRIMARY_SLOT).is_some() {
+                        let own: Vec<String> = layout.own_facets(subject).map(|slot| slot.key.clone()).collect();
+                        layout.slots.retain(|slot| !own.contains(&slot.key));
+                    }
+                    Some(Baseline::from_layout(&layout))
+                });
                 let planner = planner(&self.state, record);
                 record.follow_baseline(&mut self.clock, baseline, &planner);
             }
@@ -1326,34 +1341,51 @@ impl Sidebar {
 
     /// Show another Facet of the entity a slot shows, one its layout lists
     /// (see [`WorkspaceSlots::set_facet`](crate::slots::WorkspaceSlots::set_facet)):
-    /// a baseline slot keeps following its provider.
+    /// a baseline slot keeps following its provider. The Facet a primary
+    /// opens on is its provider's: choosing it drops the edit, so the primary
+    /// follows Agent Opens As again, whichever Facet that picks later.
     pub fn set_slot_facet(&mut self, workspace: WorkspaceId, key: &str, facet: &str) -> Result<bool, String> {
         if !self.slot_facets(workspace, key)?.iter().any(|f| f.name == facet) {
             return Err(format!("slot {key:?}'s entity has no Facet {facet:?}"));
         }
+        let opens = self
+            .shown_layout(workspace, key)?
+            .and_then(|(entity, _, layout)| layout.default_facet(&entity, self.state.agent_opens_as()).map(str::to_owned));
+        let facet = if key == PRIMARY_SLOT && opens.as_deref() == Some(facet) { PRIMARY_SLOT } else { facet };
         self.with_workspace(workspace, |record, clock, _, _| record.set_slot_facet(clock, key, facet))
     }
 
     /// The Facets of the entity a slot shows, in its provider's order: the
-    /// slots of that entity's own Suggested Layout. Empty for a local slot,
-    /// or an entity that publishes no layout.
+    /// slots of that entity's own Suggested Layout, or, when it publishes
+    /// Facets of its own, those, its primary showing the one it opens on.
+    /// Empty for a local slot, or an entity that publishes no layout.
     pub fn slot_facets(&self, workspace: WorkspaceId, key: &str) -> Result<Vec<Facet>, String> {
-        let slot = self.workspace(workspace)?.slot(key)?;
-        let Content::ProviderFacet { entity, facet: shown } = &slot.spec.content else {
+        let Some((entity, shown, layout)) = self.shown_layout(workspace, key)? else {
             return Ok(Vec::new());
         };
-        let Ok(Some(layout)) = self.state.suggested_layout(entity, self.state.primary_slot(entity)) else {
-            return Ok(Vec::new());
+        let facet = |slot: &Slot, current: bool| Facet {
+            current,
+            ready: matches!(slot.resolution, SlotResolution::Ready { .. }),
+            name: slot.key.clone(),
         };
-        Ok(layout
-            .slots
-            .into_iter()
-            .map(|slot| Facet {
-                current: slot.key == *shown,
-                ready: matches!(slot.resolution, SlotResolution::Ready { .. }),
-                name: slot.key,
-            })
-            .collect())
+        if layout.own_facets(&entity).next().is_none() {
+            return Ok(layout.slots.iter().map(|slot| facet(slot, slot.key == shown)).collect());
+        }
+        let shown = match shown.as_str() {
+            PRIMARY_SLOT => layout.default_facet(&entity, self.state.agent_opens_as()),
+            shown => Some(shown),
+        };
+        Ok(layout.own_facets(&entity).map(|slot| facet(slot, Some(slot.key.as_str()) == shown)).collect())
+    }
+
+    /// The entity a slot shows a Facet of, that Facet, and the entity's
+    /// Suggested Layout, if it publishes one.
+    fn shown_layout(&self, workspace: WorkspaceId, key: &str) -> Result<Option<(EntityRef, String, SuggestedLayout)>, String> {
+        let Content::ProviderFacet { entity, facet } = self.workspace(workspace)?.slot(key)?.spec.content else {
+            return Ok(None);
+        };
+        let layout = self.state.suggested_layout(&entity, self.state.primary_slot(&entity)).ok().flatten();
+        Ok(layout.map(|layout| (entity, facet, layout)))
     }
 
     /// The name of the entity a slot shows a Facet of (its `display.label`).
@@ -1834,9 +1866,10 @@ impl Sidebar {
                             return Ok(vec![]);
                         }
                         let request_id = self.request_id();
-                        // A direct Cleat primary is no shell recipe: the host
-                        // opens the workspace with its primary waiting, and the
-                        // first plan of that slot fills it.
+                        // A primary that opens no command, such as a direct
+                        // Cleat session or a conversation, is no shell recipe:
+                        // the host opens the workspace with its primary waiting,
+                        // and the first plan of that slot fills it.
                         let recipe = request.recipe.clone().filter(|_| !self.state.primary_is_direct(&entity));
                         let primary_target = recipe
                             .as_deref()

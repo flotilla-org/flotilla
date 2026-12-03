@@ -2793,6 +2793,13 @@ uint32_t wheelhouse_provider_set_stale(WheelhouseCore *h,
 // keeps it. Open primaries rebind to the other way in.
 uint32_t wheelhouse_set_direct_attach(WheelhouseCore *h, uint32_t enabled, char **error_out);
 
+// Which Facet of its own an entity's primary opens on, a user setting:
+// `automatic` (the default), `conversation` or `terminal`. One the entity
+// hasn't ready gives way to what `automatic` picks. Open primaries rebind.
+uint32_t wheelhouse_set_agent_opens_as(WheelhouseCore *h,
+                                       WheelhouseText opens_as,
+                                       char **error_out);
+
 // Apply scalar facts to an entity, from `provider` as for
 // wheelhouse_apply_patch_json. The batch is validated before it applies.
 uint32_t wheelhouse_apply_entity(WheelhouseCore *h,

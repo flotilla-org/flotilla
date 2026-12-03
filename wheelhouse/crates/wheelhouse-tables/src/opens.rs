@@ -1,14 +1,20 @@
 //! A subject's opens: the Facets its row, and the rows that are its Facets,
-//! describe, grouped by the presentation each opens. The first presentation
-//! with a route Wheelhouse can open is the subject's primary: its command
-//! route is the primary's recipe and its `cleat-session` route the
-//! primary's direct Cleat endpoint, between which the core chooses by the
-//! Direct Cleat Attach setting. Other presentations publish nothing.
+//! describe, grouped by the presentation each opens. Each presentation with
+//! a route Wheelhouse knows is a Facet of the subject's own, a layout slot
+//! keyed by the presentation: ready on its first reachable route, an
+//! endpoint before a command, else unavailable with the Facet's reason.
+//! The first presentation with a command or Cleat route is also the
+//! primary: its command route is the primary's recipe and its
+//! `cleat-session` route the primary's direct Cleat endpoint, between which
+//! the core chooses by the Direct Cleat Attach setting.
 
-use binnacle_described::{group_by_presentation, Opening, RowFacet, Wire};
-use wheelhouse_core::suggested_layout::CLEAT_PUBLICATION_LABEL;
+use binnacle_described::{group_by_presentation, Opening, PresentationRoutes, RowFacet, Wire};
+use wheelhouse_core::suggested_layout::{
+    is_slot_key, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, CONVERSATION_FACET, KEY_PRIMARY_OPENS,
+};
+use wheelhouse_core::MetadataValue;
 
-use crate::subjects::{text, Facts};
+use crate::subjects::{text, Facts, Subject};
 
 const KEY_RECIPE: &str = "action.primary.recipe";
 const KEY_PRIMARY_LABEL: &str = "action.primary.label";
@@ -16,6 +22,19 @@ const KEY_DIRECT_SCOPE: &str = "action.primary.direct.publication.scope";
 const KEY_DIRECT_NAME: &str = "action.primary.direct.publication.name";
 const KEY_DIRECT_LABEL: &str = "action.primary.direct.publication.label";
 const KEY_DIRECT_SESSION: &str = "action.primary.direct.session";
+const KEY_LAYOUT_VERSION: &str = "layout.version";
+const KEY_LAYOUT_SLOTS: &str = "layout.slots";
+
+/// What a Facet's row gives its recipe, by field, when it is text.
+fn field(facet: &RowFacet<'_>, name: &str) -> Option<String> {
+    match &facet.opening {
+        Opening::Endpoint(fields) => match fields.get(name) {
+            Some(Wire::Text(value)) => Some(value.clone()),
+            _ => None,
+        },
+        Opening::Command(_) => None,
+    }
+}
 
 /// A route Wheelhouse can open, as the primary's facts.
 fn route(facet: &RowFacet<'_>) -> Option<Vec<(&'static str, String)>> {
@@ -29,32 +48,105 @@ fn route(facet: &RowFacet<'_>) -> Option<Vec<(&'static str, String)>> {
         // Opened through the Tender publication of the Cleat daemon serving
         // it; a session in no vessel has only its host's paths, which open
         // nothing from another machine.
-        ("cleat-session", Opening::Endpoint(fields)) => {
-            let field = |name: &str| match fields.get(name) {
-                Some(Wire::Text(value)) => Some(value.clone()),
-                _ => None,
-            };
-            if field("label").as_deref() != Some(CLEAT_PUBLICATION_LABEL) {
+        ("cleat-session", Opening::Endpoint(_)) => {
+            if field(facet, "label").as_deref() != Some(CLEAT_PUBLICATION_LABEL) {
                 return None;
             }
             Some(vec![
-                (KEY_DIRECT_SCOPE, field("scope")?),
-                (KEY_DIRECT_NAME, field("name")?),
+                (KEY_DIRECT_SCOPE, field(facet, "scope")?),
+                (KEY_DIRECT_NAME, field(facet, "name")?),
                 (KEY_DIRECT_LABEL, CLEAT_PUBLICATION_LABEL.to_owned()),
-                (KEY_DIRECT_SESSION, field("session")?),
+                (KEY_DIRECT_SESSION, field(facet, "session")?),
             ])
         }
         _ => None,
     }
 }
 
+/// A route Wheelhouse can open, as a layout slot's recipe fields.
+fn slot_route(facet: &RowFacet<'_>) -> Option<Vec<(String, String)>> {
+    if !facet.reachable {
+        return None;
+    }
+    let fields = |kind: &str, names: &[&str]| -> Option<Vec<(String, String)>> {
+        let mut fields = vec![("kind".to_owned(), kind.to_owned())];
+        for name in names {
+            fields.push((name.to_string(), field(facet, name)?));
+        }
+        Some(fields)
+    };
+    match (facet.facet.recipe.as_str(), &facet.opening) {
+        ("command", Opening::Command(argv)) if !argv.is_empty() => {
+            let argv = argv.iter().enumerate().map(|(n, word)| (format!("argv.{n}"), word.clone()));
+            Some(std::iter::once(("kind".to_owned(), "command".to_owned())).chain(argv).collect())
+        }
+        ("cleat-session", Opening::Endpoint(_)) if field(facet, "label").as_deref() == Some(CLEAT_PUBLICATION_LABEL) => {
+            fields("cleat-binding", &["scope", "name", "session"])
+        }
+        ("agent-session", Opening::Endpoint(_)) if field(facet, "label").as_deref() == Some(AGENT_VIEW_PUBLICATION_LABEL) => {
+            fields("agent-session", &["scope", "name", "label", "thread"])
+        }
+        _ => None,
+    }
+}
+
+/// Whether Wheelhouse knows `facet`'s recipe, reached or not.
+fn known(facet: &RowFacet<'_>) -> bool {
+    matches!(facet.facet.recipe.as_str(), "command" | "cleat-session" | "agent-session")
+}
+
+/// The key of the Facet `group` opens.
+fn presentation<'a>(group: &PresentationRoutes<'a>) -> Option<&'a str> {
+    // Until flotilla#4624 names the feeder's conversation Facet's presentation.
+    group.presentation.or_else(|| (group.routes[0].facet.recipe == "agent-session").then_some(CONVERSATION_FACET))
+}
+
 /// A subject's opens as its facts, from its `facets` in described order:
-/// its own, then those of the rows that are its Facets. Of each kind of
-/// route, the presentation's first is the one it opens through.
-pub(crate) fn publish_opens<'a>(facets: impl IntoIterator<Item = RowFacet<'a>>, facts: &mut Facts) {
+/// its own, then those of the rows that are its Facets.
+pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Item = RowFacet<'a>>, facts: &mut Facts) {
     let groups = group_by_presentation(facets);
-    let opened = groups.iter().find(|group| group.routes.iter().any(|facet| route(facet).is_some()));
-    for facet in opened.into_iter().flat_map(|group| &group.routes) {
+    publish_primary(&groups, facts);
+    let mut keys: Vec<String> = Vec::new();
+    for group in &groups {
+        let Some(key) = presentation(group).filter(|key| is_slot_key(key) && !keys.iter().any(|k| k == key)) else { continue };
+        if !group.routes.iter().any(known) {
+            continue;
+        }
+        let at = |field: &str| format!("layout.slot.{key}.{field}");
+        facts.insert(at("entity"), MetadataValue::EntityRefs(vec![subject.entity()]));
+        facts.insert(at("facet"), text(key));
+        let endpoint = group.routes.iter().filter(|facet| !matches!(facet.opening, Opening::Command(_))).find_map(slot_route);
+        match endpoint.or_else(|| group.routes.iter().find_map(slot_route)) {
+            Some(route) => {
+                facts.insert(at("state"), text("ready"));
+                facts.insert(at("target"), text(&subject.address));
+                for (field, value) in route {
+                    facts.insert(at(&field), text(&value));
+                }
+            }
+            None => {
+                facts.insert(at("state"), text("unavailable"));
+                if let Some(reason) = group.routes.iter().find_map(|facet| facet.reason) {
+                    facts.insert(at("reason"), text(reason));
+                }
+            }
+        }
+        keys.push(key.to_owned());
+    }
+    if !keys.is_empty() {
+        facts.insert(KEY_LAYOUT_VERSION.into(), text(&keys.join(",")));
+        facts.insert(KEY_LAYOUT_SLOTS.into(), MetadataValue::StringList(keys));
+    }
+}
+
+/// The primary: the first presentation with a command or Cleat route. Of
+/// each kind of route, the presentation's first is the one it opens through.
+fn publish_primary(groups: &[PresentationRoutes<'_>], facts: &mut Facts) {
+    let Some(opened) = groups.iter().find(|group| group.routes.iter().any(|facet| route(facet).is_some())) else { return };
+    if let Some(key) = presentation(opened) {
+        facts.insert(KEY_PRIMARY_OPENS.into(), text(key));
+    }
+    for facet in &opened.routes {
         let Some(route) = route(facet) else { continue };
         if let Some(label) = &facet.facet.label {
             facts.entry(KEY_PRIMARY_LABEL.into()).or_insert_with(|| text(label));

@@ -965,6 +965,8 @@ pub struct ControllerState {
     /// Whether a primary's direct Cleat endpoint is preferred over its
     /// command recipe (wheelhouse#104). Off, the recipe is preferred.
     direct_attach: bool,
+    /// Which of its own Facets an entity's primary opens on.
+    agent_opens_as: suggested_layout::AgentOpensAs,
     /// Moves whenever the template catalog is set, for what is derived from it.
     template_generation: u64,
     /// What evaluation keeps from one revision to the next.
@@ -996,6 +998,7 @@ impl Default for ControllerState {
             rail_config: Default::default(),
             template_catalog: Some(Default::default()),
             direct_attach: true,
+            agent_opens_as: Default::default(),
             template_generation: 0,
             kept: Default::default(),
             template_config: Default::default(),
@@ -1354,6 +1357,16 @@ impl ControllerState {
     /// Returns whether this changed anything.
     pub fn set_direct_attach(&mut self, enabled: bool) -> bool {
         std::mem::replace(&mut self.direct_attach, enabled) != enabled
+    }
+
+    /// Open entities' primaries on this Facet of theirs. Returns whether this
+    /// changed anything.
+    pub fn set_agent_opens_as(&mut self, opens_as: suggested_layout::AgentOpensAs) -> bool {
+        std::mem::replace(&mut self.agent_opens_as, opens_as) != opens_as
+    }
+
+    pub(crate) fn agent_opens_as(&self) -> suggested_layout::AgentOpensAs {
+        self.agent_opens_as
     }
 
     pub fn set_template_config_diagnostics(&mut self, diagnostics: TemplateConfigDiagnostics) {
@@ -3514,38 +3527,42 @@ impl ControllerState {
             })
     }
 
-    /// Every slot resolution producers publish now, keyed by the suggesting
-    /// entity and slot key: each entity's `primary` slot (read from the
-    /// `workspace.primary.*` facts, independently of any `layout.*` facts)
-    /// and the slots of its valid Suggested Layout. Unavailable resolutions
-    /// are absent.
-    /// What `entity`'s facts resolve its Slots to: the primary from its
-    /// `workspace.primary.*` facts, the others from its Suggested Layout.
+    /// What `entity`'s facts resolve its Slots to: the others from its
+    /// Suggested Layout, and the primary on the Facet of its own it opens on,
+    /// through its `workspace.primary.*` or `action.primary.*` facts when
+    /// they open that Facet or it has none ready. Unavailable resolutions are
+    /// absent.
     pub(crate) fn entity_slot_resolutions(&self, entity: &EntityRef) -> BTreeMap<String, DesiredContent> {
-        use crate::suggested_layout::{SlotResolution, PRIMARY_SLOT};
+        use crate::suggested_layout::{SlotResolution, KEY_PRIMARY_OPENS, PRIMARY_SLOT};
         let mut resolutions = BTreeMap::new();
         let values = self.metadata.resolved(&EntityId::Entity(entity.clone()), self.now());
-        if let Some(desired) = desired_primary(&values, self.subject_target(entity).as_deref(), self.direct_attach) {
-            resolutions.insert(PRIMARY_SLOT.to_owned(), desired);
-        }
+        let primary = desired_primary(&values, self.subject_target(entity).as_deref(), self.direct_attach);
         let facts: FactMap = values.named().map(|(key, fact)| (key.clone(), fact.entry.value.clone())).collect();
-        let template = self.workspace_template(&entity.kind, &facts);
-        if template.is_none() && !values.iter().any(|(key, _)| key.starts_with("layout.")) {
-            return resolutions;
-        }
-        let Ok(Some(layout)) = self.layout_from_facts(entity, &facts, self.primary_slot(entity)) else {
-            return resolutions;
-        };
-        for slot in layout.slots {
+        let layout =
+            match self.workspace_template(&entity.kind, &facts).is_some() || values.iter().any(|(key, _)| key.starts_with("layout.")) {
+                true => self.layout_from_facts(entity, &facts, self.primary_slot(entity)).ok().flatten(),
+                false => None,
+            };
+        for slot in layout.iter().flat_map(|layout| &layout.slots) {
             if slot.key == PRIMARY_SLOT {
                 continue;
             }
-            let desired = match slot.resolution {
-                SlotResolution::Ready { target, recipe } => DesiredContent::Ready(Resolved { target, recipe }),
+            let desired = match &slot.resolution {
+                SlotResolution::Ready { target, recipe } => {
+                    DesiredContent::Ready(Resolved { target: target.clone(), recipe: recipe.clone() })
+                }
                 SlotResolution::Held => DesiredContent::Held,
                 SlotResolution::Unavailable => continue,
             };
-            resolutions.insert(slot.key, desired);
+            resolutions.insert(slot.key.clone(), desired);
+        }
+        let opens = layout.as_ref().and_then(|layout| layout.default_facet(entity, self.agent_opens_as));
+        let primary = match opens {
+            Some(facet) if metadata_entry_text(&values, KEY_PRIMARY_OPENS) != Some(facet) => resolutions.get(facet).cloned(),
+            _ => primary,
+        };
+        if let Some(primary) = primary {
+            resolutions.insert(PRIMARY_SLOT.to_owned(), primary);
         }
         resolutions
     }
@@ -3654,12 +3671,9 @@ impl ControllerState {
         self.template_catalog.as_ref()?.workspace_template(kind, facts)
     }
 
-    fn desired_content(&self, target: &EntityId) -> Option<DesiredContent> {
-        let subject = match target {
-            EntityId::Entity(entity) => self.subject_target(entity),
-            _ => None,
-        };
-        desired_primary(&self.metadata.resolved(target, self.now()), subject.as_deref(), self.direct_attach)
+    /// What `entity`'s primary resolves to now.
+    fn desired_content(&self, entity: &EntityRef) -> Option<DesiredContent> {
+        self.entity_slot_resolutions(entity).remove(suggested_layout::PRIMARY_SLOT)
     }
 
     /// The action target a workspace subject's primary slot falls back to,
@@ -3671,7 +3685,7 @@ impl ControllerState {
     /// The managed target a materialization of `recipe` would install, if the
     /// entity is ready and that recipe is its current resolution.
     pub(crate) fn managed_primary_target(&self, entity: &EntityRef, recipe: &str, cwd: Option<&str>) -> Option<String> {
-        match self.desired_content(&EntityId::Entity(entity.clone()))? {
+        match self.desired_content(entity)? {
             DesiredContent::Ready(content) => {
                 let (target, command, content_cwd) = content.as_terminal()?;
                 (command == recipe && content_cwd == cwd).then(|| target.to_owned())
@@ -3680,13 +3694,14 @@ impl ControllerState {
         }
     }
 
-    /// Whether `entity`'s primary resolves to a direct Cleat session now: a
+    /// Whether `entity`'s primary resolves to something other than a
+    /// command now, such as a direct Cleat session or a conversation: a
     /// materialization then opens no recipe of its own, and the first plan
     /// of its primary slot fills it.
     pub(crate) fn primary_is_direct(&self, entity: &EntityRef) -> bool {
         matches!(
-            self.desired_content(&EntityId::Entity(entity.clone())),
-            Some(DesiredContent::Ready(Resolved { recipe: suggested_layout::LocalRecipe::CleatBinding { .. }, .. }))
+            self.desired_content(entity),
+            Some(DesiredContent::Ready(Resolved { recipe, .. })) if !matches!(recipe, suggested_layout::LocalRecipe::Command { .. })
         )
     }
 

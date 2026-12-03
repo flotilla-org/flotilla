@@ -408,7 +408,7 @@ impl Subjects {
                 }
             }
         }
-        publish_opens(own.into_iter().chain(of), &mut facts);
+        publish_opens(subject, own.into_iter().chain(of), &mut facts);
         Some(facts)
     }
 

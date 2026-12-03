@@ -76,6 +76,7 @@ Each fact is `layout.slot.<key>.<field>`.
 | `endpoint`, `thread` | text | `agent-session`: the producer's Local Endpoint socket, on this machine or on `host`, and the thread an Agent View watches there ([#691](https://github.com/flotilla-org/wheelhouse/issues/691)). `agent-document` reaches its thread the same way. |
 | `scope`, `name`, `label` | text | `agent-session`: instead of `endpoint`, the producer's Tender publication, as `cleat-binding` names a Cleat daemon's. `label` must be `agent-view`, and `thread` is required. The core resolves it to the publication's Binding socket on this machine, opened as a local `endpoint` is; with no Tender runtime directory to compute it under the View is unshown, saying so; with no Binding there yet its connection shows as retrying. |
 | `key` | text | `agent-document`, and a host-relative slot: the thread's state document, such as `checklist` ([#692](https://github.com/flotilla-org/wheelhouse/issues/692)). |
+| `reason` | text | Provider facet: why it can't be shown now, beside a `state` other than `ready` or `held`. |
 | `relative_to` | text | A host-relative slot: the key of the slot whose agent session it shows document `key` of ([#706](https://github.com/flotilla-org/wheelhouse/issues/706)). |
 
 A `cleat-binding`'s `scope`, `name` and `session` must each be nonempty and
@@ -114,6 +115,18 @@ an entity that publishes a layout can switch to any of them in place
 ([Slots and arrangements](slots-and-arrangements.md)); the frontend offers
 them in the View's View Dock, and names the View by the entity's
 `display.label`.
+
+An entity's **own Facets** are the provider slots of its layout that show
+its own Facet of their key (`layout.slot.conversation.entity` the entity
+itself, `.facet` `conversation`). They aren't Slots of its own workspace:
+its primary opens one of them and switches among them in place. Which one
+is the **Agent Opens As** user setting's: `conversation`, `terminal` or
+`automatic` (the default), which picks a conversation, else a terminal,
+else the first own Facet ready. A setting naming a Facet the entity hasn't
+ready opens as `automatic` would. `action.primary.facet` names the own
+Facet its `action.primary.*` facts open; when that one is picked, the
+primary opens through them, as below, and otherwise through the picked
+Facet's slot. A switch back to the picked Facet drops the facet edit.
 
 Unknown slot fields and unknown `layout.*` facts are ignored, so producers can
 add fields ahead of readers. Unknown presentation values are carried through;
