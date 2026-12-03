@@ -4967,15 +4967,10 @@ impl InProcessDaemon {
 
     pub async fn get_host_status_internal(&self, environment_id: &EnvironmentId) -> Result<HostStatusResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.host_registry.local_host_summary().await;
+        let local_summary = self.refresh_local_host_summary().await;
         let mut response = self.read_projections().get_host_status(environment_id, &self.local_host_counts().await, &local_summary).await?;
         // Blob sync is read in memory for the host answering; other hosts' is in their metrics.
         if response.is_local {
-            if let Some(summary) = response.summary.as_mut() {
-                let live = self.refresh_local_host_summary().await;
-                summary.inventory = live.inventory;
-                summary.providers = live.providers;
-            }
             response.blob_sync = self.local_host_reading().await.blob_sync;
         }
         Ok(response)
@@ -4983,17 +4978,8 @@ impl InProcessDaemon {
 
     pub async fn get_host_providers_internal(&self, environment_id: &EnvironmentId) -> Result<HostProvidersResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.host_registry.local_host_summary().await;
-        let mut response =
-            self.read_projections().get_host_providers(environment_id, &self.local_host_counts().await, &local_summary).await?;
-        // The engine's Host record keeps only the architecture of a description, so the stored
-        // inventory and providers are empty; the answering daemon reads its own live.
-        if response.is_local {
-            let live = self.refresh_local_host_summary().await;
-            response.summary.inventory = live.inventory;
-            response.summary.providers = live.providers;
-        }
-        Ok(response)
+        let local_summary = self.refresh_local_host_summary().await;
+        self.read_projections().get_host_providers(environment_id, &self.local_host_counts().await, &local_summary).await
     }
 
     pub async fn fleet_list_internal(&self) -> Result<FleetListResponse, String> {
