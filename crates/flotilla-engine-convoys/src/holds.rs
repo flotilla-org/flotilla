@@ -149,7 +149,7 @@ pub(crate) fn addresses(convoy: &Resource<Convoy>) -> Result<(Address, Vec<Addre
     Ok((convoy_address, seats))
 }
 
-fn first<Q>(read: &mut Read<'_>, query: &IndexQuery<Q>, holds: &mut BTreeSet<String>, label: &str) -> Result<(), StoreError> {
+pub(crate) fn first<Q>(read: &mut Read<'_>, query: &IndexQuery<Q>, holds: &mut BTreeSet<String>, label: &str) -> Result<(), StoreError> {
     let page = read.page(query, None, 1)?;
     if let Some(id) = page.ids.first() {
         if let Some((identity, _)) = read.identity(*id)? {
