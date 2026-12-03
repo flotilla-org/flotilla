@@ -408,3 +408,53 @@ async fn the_codex_app_server_shape_declares_its_thread_and_takes_runs() {
     .await;
     assert!(answered.is_ok(), "the agent answers the run in its thread");
 }
+
+/// The launch-progress attention of the convoy whose role starts with `role`, after the launch
+/// bound has passed in virtual time.
+async fn launch_attention_after_the_bound(daemon: &TestDaemon, role: &str) -> Option<String> {
+    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
+    let convoy = convoys.into_iter().find(|convoy| convoy.spec.role.starts_with(role)).expect("convoy");
+    convoy
+        .status
+        .and_then(|status| status.attention)
+        .filter(|attention| attention.source == "launch-progress")
+        .map(|attention| attention.reason)
+}
+
+// A crew run as a feeder runs in no terminal: once its feeder runs, its AgentSession identified
+// with the thread it declared, its launch has progressed, however long the bound has passed.
+#[tokio::test(start_paused = true)]
+async fn a_running_feeder_is_no_launch_stall() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "live", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    daemon
+        .wait_row("the coder's AgentSession identified", "agent_session", "", |row| {
+            text(row, "resource.name") == text(&running, "resource.name") && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    assert_eq!(launch_attention_after_the_bound(&daemon, "live").await, None);
+}
+
+// A feeder that is not running is a launch stall once the bound passes, which names the feeder
+// launch and how it reads.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_not_running_is_a_launch_stall_naming_it() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "down", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let launch = text(&running, "resource.name").to_owned();
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+    stop_feeder(&socket, text(&running, "identity")).await;
+    daemon
+        .wait_row("the feeder lost as it exited", "process", "", |row| text(row, "resource.name") == launch && text(row, "state") == "Gone")
+        .await;
+    let reason = launch_attention_after_the_bound(&daemon, "down").await.expect("a launch stall");
+    assert!(reason.contains(&format!("feeder {launch}")) && reason.contains("the feeder exited"), "{reason}");
+}

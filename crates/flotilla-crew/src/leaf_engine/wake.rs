@@ -13,6 +13,7 @@ use flotilla_resources::{
     address::{leaf_address, leaf_for, record_name, subject_address},
     checkout_records::{latest_launches, CheckoutChange},
     clone_records::{launched, CloneChange, CloneRecord},
+    feeder_records::FeederChange,
     instantiate_exit, instantiate_turn_delivery,
     promises::{PromiseKind, PromiseState},
     select_convoy_children, subject_relationship_conflicts, ChangeRequest, CheckoutSpec, ControllerRetry, ControllerRetryDisposition,
@@ -275,6 +276,8 @@ impl ReconcilerWake {
         let mut fleet_watch = views.fleet.subscribe();
         let mut inbox_changes = self.subscriptions.message_primitives().inbox_changes().map_err(|error| error.to_string())?;
         let mut agent_changes = self.subscriptions.inner.lifecycle_reads.agent_sessions().ok().and_then(|reads| reads.changes().ok());
+        // A seat fed to Fearnought launches as its feeder, which its launch progress reads.
+        let mut feeder_changes = self.subscriptions.inner.lifecycle_reads.feeders().ok().map(|feeders| feeders.changes());
         let clock = Arc::clone(&self.subscriptions.inner.clock);
         let mut schedule = StallSchedule::default();
         self.sync_rows(&namespace, &convoy_objects).await?;
@@ -419,6 +422,35 @@ impl ReconcilerWake {
                     Err(broadcast::error::RecvError::Lagged(_)) => schedule.changed(None),
                     Err(broadcast::error::RecvError::Closed) => return Err("change request confirmations stopped".into()),
                 },
+                change = async {
+                    match feeder_changes.as_mut() {
+                        Some(changes) => changes.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let selected = match change {
+                        Ok(FeederChange::Changed { name, .. }) => {
+                            let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
+                            let read = tokio::task::spawn_blocking(carry(move || reads.feeders()?.get(&name)))
+                                .await
+                                .map_err(|error| format!("a changed feeder: {error}"))?;
+                            // One not read here is judged with every convoy.
+                            match read {
+                                Ok(Some(feeder)) => {
+                                    let named = views.vessels.shared_named(&feeder.vessel).await.map_err(|error| error.to_string())?;
+                                    Some(vessel_convoys(named))
+                                }
+                                Ok(None) | Err(_) => None,
+                            }
+                        }
+                        Ok(FeederChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            feeder_changes = None;
+                            continue;
+                        }
+                    };
+                    schedule.changed(selected.as_ref());
+                }
                 event = vessel_watch.recv() => {
                     let selected = affected_rows(views, &views.vessels, event).await?;
                     self.rows_changed(&namespace, &convoy_objects, selected.as_ref(), &mut schedule).await?;
@@ -1463,6 +1495,11 @@ fn stalled(convoys: &HashMap<String, SharedConvoy>) -> HashSet<String> {
         .filter(|convoy| convoy.status.as_ref().is_some_and(|status| !status.stalls.is_empty()))
         .map(|convoy| convoy.metadata.name.clone())
         .collect()
+}
+
+/// The convoys vessels `named` belong to.
+fn vessel_convoys(named: Vec<Arc<flotilla_resources::ReadResourceObject<Vessel>>>) -> HashSet<String> {
+    named.iter().filter_map(|vessel| vessel.object.metadata.labels.get(flotilla_resources::CONVOY_LABEL).cloned()).collect()
 }
 
 /// The convoys sessions `named` belong to.

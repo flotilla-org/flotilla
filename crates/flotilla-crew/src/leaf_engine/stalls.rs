@@ -8,6 +8,7 @@ use flotilla_protocol::{arg::shell_quote, AgentActivity, Leaf, LeafAddress, Leaf
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::agent_activity::AgentActivityView;
 use flotilla_resources::attentions::{Attention, Fact, Sender, Subject};
+use flotilla_resources::feeder_records::FeederRecord;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name},
@@ -23,6 +24,7 @@ use super::sources::freshest_change_request_refs;
 use super::wake::{ConvoyRead, ReconcilerWake};
 use super::{CrewTurnIntent, LeafSubscriptionRow, LeafWatcher, Party, UnableEvidenceKey};
 use crate::crew_ops::convoy_message_address;
+use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 
 // Observe lifecycle movement rather than refreshes or failed retry attempts.
 const LAUNCH_PROGRESS_BOUND: chrono::Duration = chrono::Duration::minutes(15);
@@ -107,37 +109,51 @@ impl ReconcilerWake {
                 if !status.work.get(vessel).is_some_and(|work| matches!(work.phase, WorkPhase::Launching | WorkPhase::Running)) {
                     continue;
                 }
+                let requirement =
+                    status.workflow_snapshot.as_ref().and_then(|snapshot| snapshot.vessels.iter().find(|item| item.name == *vessel));
                 for (role, work) in roles.iter().filter(|(_, work)| work.phase == CrewWorkPhase::Pending) {
                     let key = format!("{role}@{vessel}");
                     let vessel_record = vessels.values().find(|item| item.spec.vessel_name == *vessel);
                     let vessel_status = vessel_record.and_then(|item| item.status.as_ref());
                     let session =
                         sessions.values().find(|item| item.spec.role == *role && item.metadata.labels.get(VESSEL_LABEL) == Some(vessel));
+                    let member = requirement.and_then(|requirement| requirement.crew.iter().find(|member| member.role == *role));
+                    // A crew fed to its vessel's Fearnought server runs in no terminal and stays
+                    // Pending as the convoy reads crew from terminals: its launch is its feeder's,
+                    // Ready only once its AgentSession is identified with the thread it declared.
+                    let fed = member.is_some_and(|member| matches!(feeder_choice(member), Ok(Some(_))));
+                    let feeder = match vessel_record.filter(|_| fed) {
+                        Some(record) => {
+                            let (reads, name) =
+                                (Arc::clone(&self.subscriptions.inner.lifecycle_reads), feeder_name(&record.metadata.name, role));
+                            tokio::task::spawn_blocking(carry(move || reads.feeders()?.get(&name)))
+                                .await
+                                .map_err(|error| format!("feeder of {key}: {error}"))??
+                        }
+                        None => None,
+                    };
+                    if feeder.as_ref().is_some_and(FeederRecord::is_running) {
+                        continue;
+                    }
                     // Latent agents await handoff, not launch. Only eager or explicitly
                     // assigned roles (or an existing launch) have launch work to diagnose.
-                    let eager = status
-                        .workflow_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.vessels.iter().find(|item| item.name == *vessel))
-                        .is_some_and(|requirement| {
-                            requirement
-                                .crew
-                                .iter()
-                                .enumerate()
-                                .any(|(index, member)| member.role == *role && requirement.starts_eagerly(index))
-                        });
-                    if session.is_none() && !eager && !work.task_assigned {
+                    let eager = requirement.is_some_and(|requirement| {
+                        requirement.crew.iter().enumerate().any(|(index, member)| member.role == *role && requirement.starts_eagerly(index))
+                    });
+                    let launched = if fed { feeder.is_some() } else { session.is_some() };
+                    if !launched && !eager && !work.task_assigned {
                         continue;
                     }
                     active.insert(key.clone());
                     let session_status = session.and_then(|item| item.status.as_ref());
                     let signature = format!(
-                        "{:?}/{:?}/{:?}/{:?}/{:?}",
+                        "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
                         vessel_status.map(|status| (status.phase, &status.environment_ref, &status.checkout_refs)),
                         vessel_status.and_then(|status| status.ready_at),
                         session.map(|item| item.metadata.creation_timestamp),
                         session_status.map(|status| status.phase),
-                        session_status.and_then(|status| status.started_at)
+                        session_status.and_then(|status| status.started_at),
+                        feeder.as_ref().map(|feeder| (&feeder.name, feeder.reading.label()))
                     );
                     let began = work.started_at.or(status.started_at).unwrap_or(convoy.metadata.creation_timestamp);
                     let anchor = [
@@ -155,10 +171,21 @@ impl ReconcilerWake {
                     }
                     tick.due(stage.since + LAUNCH_PROGRESS_BOUND);
                     if now.signed_duration_since(stage.since) >= LAUNCH_PROGRESS_BOUND {
+                        let (launch, evidence) = if fed {
+                            let launch = match &feeder {
+                                Some(feeder) => format!("feeder {} {}", feeder.name, feeder.reading.label()),
+                                None => "no feeder launch".to_owned(),
+                            };
+                            (launch, feeder.as_ref().and_then(|feeder| feeder.reading.reason()))
+                        } else {
+                            (
+                                format!("session {:?}", session_status.map(|status| status.phase)),
+                                session_status.and_then(|status| status.message.clone()),
+                            )
+                        };
                         diagnostics.push(format!(
-                            "launch progress stalled for {key}: Pending since {began}; no lifecycle progress since {}; vessel {:?}, session {:?}; retry evidence {:?}; inspect the launcher and retry or resume the crew after repair",
-                            stage.since, vessel_status.map(|status| status.phase), session_status.map(|status| status.phase),
-                            session_status.and_then(|status| status.message.as_deref())
+                            "launch progress stalled for {key}: Pending since {began}; no lifecycle progress since {}; vessel {:?}, {launch}; retry evidence {:?}; inspect the launcher and retry or resume the crew after repair",
+                            stage.since, vessel_status.map(|status| status.phase), evidence
                         ));
                     }
                 }
