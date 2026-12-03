@@ -95,6 +95,28 @@ async fn a_convoys_branch_change_request_is_linked_as_what_it_produces() {
         .await;
 }
 
+// Behaviour (#4602): the forge observer names its record of a convoy's change request by the address
+// the convoy links it by, so the change request table, filtered by that address, reads the record.
+#[tokio::test(start_paused = true)]
+async fn a_linked_change_requests_record_is_read_by_the_links_address() {
+    let fleet = TestDaemon::builder().start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let text = |row: &flotilla_protocol::table::Row, field: &str| row.get(field).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let link = fleet
+        .wait_row("the convoy's change request linked", "convoy_subjects", "", |row| {
+            text(row, "resource.name").as_deref() == Some(name.as_str())
+                && text(row, "subject").is_some_and(|subject| subject.contains("/cr:"))
+        })
+        .await;
+    let subject = text(&link, "subject").expect("the link's subject");
+    let record = fleet
+        .wait_row("its observed record", "change_request", &format!("address == {subject:?}"), |row| {
+            text(row, "address").as_deref() == Some(subject.as_str())
+        })
+        .await;
+    assert_eq!(text(&record, "resource.name"), Some(subject));
+}
+
 // A convoy dispatched into the Fleet project has its project, so explain scores its dispatch, and
 // both it and one created from a template that authors its vessels record that their operator
 // named them.
