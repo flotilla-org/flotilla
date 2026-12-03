@@ -31,6 +31,6 @@ mod stream;
 pub use flotilla_agent_connector::StreamKey;
 pub use follow::{Follow, Followed, Listed, ListedKind, VesselFiles};
 pub use read::{read, Generation, ReadError};
-pub use shipper::{spawn, Settings, Shipping};
+pub use shipper::{spawn, Progress, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};
 pub use stream::{ShipError, Stream};

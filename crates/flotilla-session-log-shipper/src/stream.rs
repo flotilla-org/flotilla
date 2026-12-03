@@ -102,6 +102,12 @@ impl Stream {
         &self.key
     }
 
+    /// The store's newest chunk of this stream as this writer last saw it: its generation and
+    /// sequence, where in the transcript it ends, and whether it is a close marker.
+    pub fn last_chunk(&self) -> Option<(u64, u64, u64, bool)> {
+        self.tail.as_ref().map(|tail| (tail.generation, tail.next_seq - 1, tail.header.end, tail.header.close))
+    }
+
     /// The bytes of `file` not yet shipped: past the stream's end where `file` is the file it
     /// shipped from, whichever launch shipped it, and all of it where not.
     pub fn pending(&self, file: &SourceFile) -> u64 {

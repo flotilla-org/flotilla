@@ -615,6 +615,9 @@ vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
 have that agent. A host-direct vessel has none, and its crews' logs are not
 shipped.
 
+`flotilla table session_logs` shows each stream the host is shipping: how far
+the store holds the transcript, when it last flushed, and why a stream failed.
+
 ## OpenTelemetry traces
 
 Span export is off until `[tracing]` is present in `daemon.toml`. Restart the
