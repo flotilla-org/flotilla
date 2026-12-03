@@ -1,6 +1,6 @@
 //! The HTTP front door is published through a real Tender daemon.
 
-use flotilla_protocol::result_set::{FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
+use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL};
 use flotilla_test_support::TestSocketDir;
 use tender_types::{paths::binding_path, Availability, PublicationId};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::UnixListener, net::UnixStream};
@@ -44,8 +44,9 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
     let socket = dir.path().join("flotilla.sock");
     let serving = tokio::spawn(crate::stopped_store::serve_resource_socket(UnixListener::bind(&socket).expect("main socket"), daemon));
     let health = RuntimeHealth::default();
-    let publisher = FrontDoorPublisher::new(TenderLink::new(Ok(tender.paths.runtime.clone()), health), socket.clone());
-    let id = PublicationId { scope: tender.scope().await, name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
+    let publisher =
+        FrontDoorPublisher::new(TenderLink::new(Ok(tender.paths.runtime.clone()), health), socket.clone(), "kiwi-node".to_owned());
+    let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("kiwi-node") };
     let binding = binding_path(&tender.paths.runtime, &id);
     let following = publisher.follow();
     let script = async {

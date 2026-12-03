@@ -1,29 +1,11 @@
 //! Work about a record runs at its owner: the owner is found from the replicated records, and
 //! another host's front door is reached through Tender.
 
+use flotilla_core::owner_calls::Called;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, result_set::FRONT_DOOR_PUBLICATION_NAME, CommandAction};
+use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_resources::{Convoy, Host, ResourceObject};
-
-// A host's front door, once published through its Tender instance, is recorded on its Host as that
-// instance's scope, where another host finds its Binding.
-#[tokio::test(start_paused = true)]
-async fn a_host_records_the_tender_instance_its_front_door_is_published_through() {
-    let daemon = TestDaemon::builder().tender(true).start().await;
-    let scope = loop {
-        let published = daemon.publications().await;
-        if let Some(entry) = published.iter().find(|entry| entry.publication.id.name == FRONT_DOOR_PUBLICATION_NAME) {
-            break entry.publication.id.scope.0.clone();
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    };
-    daemon
-        .wait::<Host>("its Tender instance recorded", |record| {
-            record.status.as_ref().and_then(|status| status.tender_instance.as_deref()) == Some(scope.as_str())
-        })
-        .await;
-}
 
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
 /// second's convoy, and its name.
@@ -38,11 +20,6 @@ async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, fl
     let peering = TestDaemon::peer(&here, &there).await;
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     here.wait("the other host's convoy replicated", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
-    // Its front door is published, and its Host says where.
-    here.wait("the other host's front door recorded", |host: &ResourceObject<Host>| {
-        host.spec.display_name == "there" && host.status.as_ref().is_some_and(|status| status.tender_instance.is_some())
-    })
-    .await;
     (here, there, peering, convoy)
 }
 
@@ -86,4 +63,24 @@ async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
     let CommandValue::Unreached { record, host, reason } = &refused else { panic!("refused as unreachable: {refused:?}") };
     assert_eq!((record.as_str(), host.as_str()), (format!("Convoy {convoy}").as_str(), "there"));
     assert!(reason.starts_with("there's front door") && !reason.contains(&home), "{reason}");
+}
+
+// The owner's front door is found from Tender alone: no Host record of the owner has been
+// replicated, because nothing replicates between the two.
+#[tokio::test(start_paused = true)]
+async fn a_call_reaches_its_owner_before_any_record_of_it_is_replicated() {
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    assert!(here.list::<Host>().await.iter().all(|host| host.spec.display_name != "there"), "no Host of there is held here");
+    assert!(here.get::<Convoy>(&convoy).await.is_none(), "the convoy is not replicated here");
+
+    let called = here.call_home(&there.home(), reconcile_now(&convoy)).await;
+    assert!(
+        matches!(&called, Called::Answered(answer) if matches!(**answer, CommandValue::ResourceReconciled { ref name, .. } if *name == convoy)),
+        "{called:?}"
+    );
 }

@@ -9,7 +9,7 @@ use flotilla_protocol::provider::{CheckoutStrategy, EnvironmentClass, MaterialMo
 use flotilla_resources::{
     ConditionValue, FulfilmentFacts, HostCondition, HostConnection, HostSpec, ImageBuildCapacity, ImageBuildReservation,
 };
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{KindCode, KindRegistry, RegistryError, Stored, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -283,9 +283,6 @@ pub struct HostObservation {
     /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
     /// column to nullable.
     pub codex_central_login: Option<bool>,
-    /// The scope of the Tender instance the host's front door is published through; none while
-    /// Tender is unreachable.
-    pub tender_instance: Option<String>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<String, Condition>,
@@ -312,6 +309,9 @@ pub struct HostObservation {
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<HostRecord>()?;
     registry.register::<HostObservation>()?;
+    // #4584 retired `tender_instance`. A store the previous generation wrote still holds the column;
+    // opening rebuilds the table without it. Remove this one fleet roll after no host holds it.
+    registry.retire_columns(KindCode::new("ob"), "host_observation", &["tender_instance"]);
     Ok(())
 }
 

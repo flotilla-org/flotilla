@@ -1,7 +1,7 @@
 //! Another home's flotillad front door, reached through the Binding this account's Tender holds of
 //! its publication: the way a message is admitted at, and an operator command run at, the home
-//! that owns it. The owner's Host names the Tender instance its front door is published through;
-//! this host's Tender says whether its Binding reaches it. A caller arriving there acts as the
+//! that owns it. This host's Tender says whether its Binding
+//! reaches it. A caller arriving there acts as the
 //! user, as one on its socket does: the Trusted Group is the authority.
 
 use std::{
@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, OwnerCalls};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{result_set::FRONT_DOOR_PUBLICATION_NAME, Command, CommandAction, CommandValue};
-use tender_types::{api::BindingEntry, BindingState, PublicationId, Scope, UnavailableReason};
+use flotilla_protocol::{result_set::front_door_home, Command, CommandAction, CommandValue};
+use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 
 use super::tender_link::TenderControl;
 
@@ -71,18 +71,16 @@ impl TenderDoors {
 
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
     async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
-        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
-        let host = daemon.home_host(home).await?;
-        let instance = host
-            .and_then(|host| host.status.and_then(|status| status.tender_instance))
-            .ok_or_else(|| format!("{named} publishes no front door through Tender"))?;
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
             .await
             .map_err(|error| format!("this host's Tender instance did not list its Bindings: {error}"))?;
-        let id = PublicationId { scope: Scope(instance), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
-        let binding = bindings.into_iter().find(|binding: &BindingEntry| binding.publication == id);
+        // The Binding whose publication names `home`; of several, an available one first.
+        let binding = bindings
+            .into_iter()
+            .filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home))
+            .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
             Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(
