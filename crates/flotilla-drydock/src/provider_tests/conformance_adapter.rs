@@ -108,8 +108,7 @@ impl HttpClient for AdapterHttp {
                         cloud.size = flotilla_resources::CloudSandboxSize {
                             cpus: body.size.cpus as u32,
                             memory_bytes: body.size.memory_bytes,
-                            // Flotilla's cloud sandbox always asks for disk.
-                            disk_bytes: body.size.disk_bytes.ok_or("a prepare without disk")?,
+                            disk_bytes: body.size.disk_bytes,
                         };
                         let prepared = fixture_prepared_spec(&self.provider, input).await;
                         let wire = self.api.last_prepared();

@@ -2066,7 +2066,7 @@ mod tests {
         assert_eq!(cloud.size, flotilla_resources::realisation_settings::CLOUD_SANDBOX_SIZE, "no policy size falls back to the default");
         assert!(cloud.env.is_empty());
 
-        let policy_size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: 10 << 30 };
+        let policy_size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) };
         let mut sized_kind = placement.kind;
         sized_kind.spec.realisation =
             FulfilmentRealisation::CloudSandboxPerVessel { image: Some("image@sha256:digest".into()), size: Some(policy_size.clone()) };

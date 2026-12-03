@@ -167,7 +167,7 @@ fn providers() -> Vec<(Arc<dyn EnvironmentProvider>, flotilla_resources::Environ
                 cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
                     image: DIGEST.into(),
                     image_build_ref: None,
-                    size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: 1 << 30 },
+                    size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) },
                     lifetime_cap_seconds: None,
                     probe_needs: Default::default(),
                     env: Default::default(),
