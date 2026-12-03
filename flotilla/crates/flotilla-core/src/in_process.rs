@@ -1549,8 +1549,14 @@ impl InProcessDaemon {
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
         drop(hosts.follow()?);
-        // This home retires its ended convoys as their holds release.
+        // This home retires its ended convoys as their holds release,
         drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
+        // and its ended sessions as theirs release.
+        drop(flotilla_engine_convoys::session_retire::follow(
+            Arc::clone(messages.sessions()),
+            Arc::clone(&engine.service),
+            Arc::clone(&clock),
+        )?);
         let daemon = Arc::new_cyclic(|self_weak| Self {
             dispatch_board_cache,
             repos: Arc::clone(&repos),

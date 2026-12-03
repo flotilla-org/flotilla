@@ -134,7 +134,7 @@ CREATE TABLE "agent_session" (
   "convoy" INTEGER REFERENCES "resource_identity" ("id"),
   "vessel" INTEGER REFERENCES "resource_identity" ("id"),
   "role" INTEGER REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('en', 'li')),
+  "state" TEXT NOT NULL CHECK ("state" IN ('en', 'li', 're')),
   "state_since" INTEGER NOT NULL,
   "channel" TEXT CHECK ("channel" IN ('at', 'de')),
   "activity" TEXT CHECK ("activity" IN ('id', 'in', 'ni', 'wo')),
@@ -150,6 +150,10 @@ CREATE TABLE "agent_session" (
   CHECK (CASE WHEN "state" = 'en'
       THEN "reason" IS NOT NULL
       AND "channel" IS NULL
+      END),
+  CHECK (CASE WHEN "state" = 're'
+      THEN "reason" IS NOT NULL
+      AND "channel" IS NULL
       END)
 ) STRICT;
 CREATE INDEX "agent_session_by_convoy" ON "agent_session" ("convoy") WHERE "convoy" IS NOT NULL;
@@ -157,6 +161,7 @@ CREATE INDEX "agent_session_by_vessel" ON "agent_session" ("vessel") WHERE "vess
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('as', 'state', 'en', 'Ended'),
   ('as', 'state', 'li', 'Live'),
+  ('as', 'state', 're', 'Retired'),
   ('as', 'channel', 'at', 'Attached'),
   ('as', 'channel', 'de', 'Detached'),
   ('as', 'activity', 'id', 'Idle'),
@@ -170,9 +175,11 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('as', 'log:edge', 'en', 'End'),
   ('as', 'log:edge', 'id', 'Identify'),
   ('as', 'log:edge', 'ob', 'Observe'),
+  ('as', 'log:edge', 're', 'Retire'),
   ('as', 'log:edge', 'rv', 'Receive'),
   ('as', 'log:label', 'en', 'Ended'),
-  ('as', 'log:label', 'li', 'Live');
+  ('as', 'log:label', 'li', 'Live'),
+  ('as', 'log:label', 're', 'Retired');
 CREATE VIEW "agent_session_view" AS SELECT
   "agent_session"."id",
   "agent_session"."version",

@@ -51,7 +51,7 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
         consumer::{ConsumerKind, Receiver},
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
@@ -132,9 +132,12 @@ pub use flotilla_resources::agent_activity::SCREEN_CAUSE;
 pub const HOOK_STANDS_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The minimal AgentSession records at this home (#3317): one per crew
-/// launch, named by the launch (`<session>#<n>`), holding the receipts.
+/// launch, named by the launch (`<session>#<n>`), holding the receipts. A
+/// retired record leaves memory and is read from the store by name.
 pub struct Sessions {
     home: Mutex<Home<AgentSession, StoreLog>>,
+    home_name: String,
+    service: Arc<Service>,
     /// The names of the Live records at this home, kept by its one writer: taken from the store
     /// when the home opens, then by each create and end. Who ends sessions reads this, not the
     /// whole kind.
@@ -149,12 +152,16 @@ struct LiveSessions {
 }
 
 impl Sessions {
-    fn over(home: Home<AgentSession, StoreLog>) -> Self {
-        Self { home: Mutex::new(home), live: Mutex::default() }
+    fn over(home: Home<AgentSession, StoreLog>, service: Arc<Service>) -> Self {
+        Self { home_name: home.writer().to_owned(), home: Mutex::new(home), service, live: Mutex::default() }
     }
 
-    /// Takes a stored record into the home, and into the Live names while it is Live.
+    /// Takes a stored record into the home, and into the Live names while it is Live; a retired
+    /// record stays in the store only.
     fn restore(&self, session: Resource<AgentSession>) -> Result<(), String> {
+        if session.label() == AgentSessionLabel::Retired {
+            return Ok(());
+        }
         let mut home = self.home.lock().expect("session home");
         let restored = home.restore(session).map_err(|error| format!("{error:?}"))?;
         if restored.state().end_reason().is_none() {
@@ -178,7 +185,7 @@ impl Sessions {
     /// Creates the session's record from `request`, Live and detached, unless it exists.
     pub fn ensure(&self, name: &str, request: AgentSessionRequest, now: Timestamp) -> Result<bool, String> {
         let mut home = self.home.lock().expect("session home");
-        if home.get(name).is_some() {
+        if home.get(name).is_some() || self.stored(name)?.is_some() {
             return Ok(false);
         }
         home.create(name, request, &MemoryAgentSessionWorld::default(), now)
@@ -255,6 +262,7 @@ impl Sessions {
         match home.apply(name, Observe { activity, cause }, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => Ok(true),
             Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
+            Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }
@@ -271,6 +279,7 @@ impl Sessions {
         match home.apply(name, edge, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => Ok(true),
             Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
+            Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }
@@ -308,8 +317,70 @@ impl Sessions {
     /// This existing read API fails fast; hook observers instead use the fallible
     /// `needs_observation` and `observe` methods so attention handling can continue.
     pub fn get(&self, name: &str) -> Option<Resource<AgentSession>> {
-        self.home.lock().expect("session home").get(name).cloned()
+        let resident = self.home.lock().expect("session home").get(name).cloned();
+        resident.or_else(|| self.stored(name).ok().flatten())
     }
+
+    /// A record homed here as the store holds it: one keyed read.
+    fn stored(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
+        self.service
+            .with_store(|store| {
+                let mut read = store.read()?;
+                let Some(id) = read.resolve(<Resource<AgentSession> as StoredKind>::CODE, name, &self.home_name)? else { return Ok(None) };
+                Ok(read.load::<Resource<AgentSession>>(id)?.map(|loaded| loaded.value))
+            })
+            .map_err(|error| format!("AgentSession `{name}`: {error}"))
+    }
+
+    /// The Ended records at this home: the ones retirement waits on.
+    pub fn ended(&self) -> Vec<Resource<AgentSession>> {
+        let home = self.home.lock().expect("session home");
+        home.resources().filter(|session| session.label() == AgentSessionLabel::Ended).cloned().collect()
+    }
+
+    /// The Ended record `name`, if this home holds one.
+    pub fn ended_one(&self, name: &str) -> Option<Resource<AgentSession>> {
+        let home = self.home.lock().expect("session home");
+        home.get(name).filter(|session| session.label() == AgentSessionLabel::Ended).cloned()
+    }
+
+    /// Retires ended session `name` with the holds its home read, under the writer lock, and
+    /// takes it out of memory: the log records why it retired, and the store keeps it.
+    pub fn retire(&self, name: &str, holds: BTreeSet<String>, now: Timestamp) -> Result<SessionRetirement, String> {
+        use flotilla_state_machines::{
+            machines::agent_session::{AgentSessionRefusal, Holds, Retire},
+            WriteError,
+        };
+        let mut home = self.home.lock().expect("session home");
+        match home.get(name).map(|session| session.label()) {
+            Some(AgentSessionLabel::Ended) => {}
+            Some(AgentSessionLabel::Live) => return Ok(SessionRetirement::NotEnded),
+            // Not held here: retiring a session evicts it, and restoring skips a retired one.
+            _ => return Ok(SessionRetirement::Retired),
+        }
+        let reference = format!("{name}/holds");
+        let mut world = MemoryAgentSessionWorld::default();
+        world.holds.put(&flotilla_state_machines::Ref::<Holds>::new(reference.as_str()), holds);
+        match home.apply(name, Retire { holds: flotilla_state_machines::Ref::new(reference) }, &world, now) {
+            Ok(_) => {
+                home.evict(name);
+                Ok(SessionRetirement::Retired)
+            }
+            Err(WriteError::Refused(AgentSessionRefusal::Held(held))) => Ok(SessionRetirement::Held(held)),
+            Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
+        }
+    }
+}
+
+/// What [`Sessions::retire`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRetirement {
+    /// It is Live.
+    NotEnded,
+    /// It ended, and these dependents still hold it.
+    Held(BTreeSet<String>),
+    /// It is retired.
+    Retired,
 }
 
 /// What the session of crew `role` aboard vessel launch `vessel` is created with: it works for the
@@ -620,8 +691,10 @@ impl MessagePrimitives {
         let dead_letters = Arc::new(DeadLetters::default());
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
-        let sessions =
-            Arc::new(Sessions::over(Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?));
+        let sessions = Arc::new(Sessions::over(
+            Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?,
+            Arc::clone(&service),
+        ));
         let people = Arc::new(People {
             home: Mutex::new(Home::with_log(home, receipts.clone()).map_err(|error| format!("Person home: {error:?}"))?),
         });

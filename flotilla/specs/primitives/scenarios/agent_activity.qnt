@@ -16,7 +16,7 @@ module agent_activity {
         | Unobserved => true
         | Observed(o) => A::step(s, A::Observe({ activity: o.activity, at: 2, cause: "other" })) == A::Refused(A::UnchangedActivity)
       }
-    | Ended(_) => A::terminalRefuses(s)
+    | _ => A::terminalRefuses(s)
   }
   val safety = A::sessions.keys().map(i => A::sessions.get(i)).forall(slot => match slot { | Present(s) => refusesDuplicate(s) | Absent => true })
   val view = A::sessions

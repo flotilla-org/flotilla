@@ -5,7 +5,8 @@ use flotilla_schema::{Code, CodeEnum, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionEdgeKind, AgentSessionLabel, AgentSessionRefusal, AgentSessionState,
-        Attach, Channel, ChannelPresence, Detach, End, EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, SessionEnd,
+        Attach, Channel, ChannelPresence, Detach, End, EndReason, Holds, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire,
+        SessionEnd,
     },
     Coded, Diagram, Home, InputRead, Machine, Ref, Transport, Version, WriteError,
 };
@@ -70,20 +71,21 @@ fn the_declaration_validates() {
 #[test]
 fn codes_and_names_are_pinned() {
     let labels: Vec<_> = AgentSessionLabel::ALL.iter().map(|s| (s.name(), s.code())).collect();
-    assert_eq!(labels, [("Live", Code::new("li")), ("Ended", Code::new("en"))]);
+    assert_eq!(labels, [("Live", Code::new("li")), ("Ended", Code::new("en")), ("Retired", Code::new("re"))]);
     let edges: Vec<_> = AgentSessionEdgeKind::ALL.iter().map(|k| (k.name(), k.code())).collect();
-    let codes = [("attach", "at"), ("detach", "de"), ("end", "en"), ("receive", "rv"), ("observe", "ob"), ("identify", "id")];
+    let codes =
+        [("attach", "at"), ("detach", "de"), ("end", "en"), ("receive", "rv"), ("observe", "ob"), ("identify", "id"), ("retire", "re")];
     assert_eq!(edges, codes.map(|(name, code)| (name, Code::new(code))));
 }
 
 // The diagram shows the ADR's table: the channel moving within Live, a
-// receipt keeping Live, and Live → Ended with its reason; the labels view
-// keeps only the end.
+// receipt keeping Live, Live → Ended with its reason, and Ended → Retired;
+// the labels view keeps only the lifecycle.
 #[test]
 fn mermaid_is_pinned() {
     let head = "---\ntitle: AgentSession\n---\nstateDiagram-v2\n  direction LR\n  [*] --> Live\n";
     let channel = "  Live --> Live: attach [channel]\n  Live --> Live: detach [channel]\n  Live --> Live: receive\n  Live --> Live: observe [activity, activity_since, activity_cause]\n  Live --> Live: identify [harness, thread_id]\n";
-    let rest = "  Live --> Ended: end [reason]\n  Ended --> [*]\n  note right of Ended: the session has ended\n";
+    let rest = "  Live --> Ended: end [reason]\n  Ended --> Retired: retire\n  Retired --> [*]\n  note right of Retired: the session ended and nothing holds it\n";
     let definition = AgentSession::definition();
     assert_eq!(definition.mermaid(Diagram::Full), format!("{head}{channel}{rest}"));
     assert_eq!(definition.mermaid(Diagram::Labels), format!("{head}{rest}"));
@@ -170,6 +172,37 @@ fn an_ended_session_refuses_everything_with_already_ended() {
     assert_eq!(h.apply("s", end(EndReason::Lost), &ended_with(Some(EndReason::Lost)), at(3)).err(), already);
     assert_eq!(h.apply("s", receipt, &channel(None), at(3)).err(), already);
     assert_eq!(*state(&h), AgentSessionState::ended(EndReason::Lost));
+}
+
+// Retire takes an ended session whose holds were read and are empty, and only one: a Live session
+// refuses NotEnded, unread holds HoldsUnread, and a dependent Held. Retired keeps the reason and
+// identity it ended with, and refuses every edge, Retire too.
+#[test]
+fn retire_needs_an_ended_session_that_nothing_holds() {
+    let retire = || Retire { holds: Ref::new("s") };
+    let holds = |held: &[&str]| {
+        let mut world = MemoryAgentSessionWorld::default();
+        world.holds.put(&Ref::<Holds>::new("s"), held.iter().map(|hold| hold.to_string()).collect());
+        world
+    };
+    let mut h = home();
+    assert_eq!(h.apply("s", retire(), &holds(&[]), at(1)).err(), refused(AgentSessionRefusal::NotEnded));
+    h.apply("s", Identify { harness: "claude-code".into(), thread_id: "t1".into() }, &channel(None), at(1)).expect("identified");
+    h.apply("s", end(EndReason::Completed), &ended_with(Some(EndReason::Completed)), at(2)).expect("ended");
+    assert_eq!(h.apply("s", retire(), &MemoryAgentSessionWorld::default(), at(3)).err(), refused(AgentSessionRefusal::HoldsUnread));
+    assert_eq!(
+        h.apply("s", retire(), &holds(&["message:m"]), at(3)).err(),
+        refused(AgentSessionRefusal::Held(["message:m".to_string()].into()))
+    );
+    let event = h.apply("s", retire(), &holds(&[]), at(4)).expect("retired");
+    assert_eq!((event.from, event.to), (AgentSessionLabel::Ended, AgentSessionLabel::Retired));
+    assert_eq!(event.arguments.reads, [InputRead { kind: "session-holds".into(), name: "s".into(), version: Some(Version(1)) }]);
+    assert_eq!(state(&h).end_reason(), Some(EndReason::Completed));
+    assert_eq!(state(&h).identity(), Some(("claude-code", "t1")));
+    let already = refused(AgentSessionRefusal::AlreadyEnded);
+    assert_eq!(h.apply("s", retire(), &holds(&[]), at(5)).err(), already);
+    assert_eq!(h.apply("s", attach(), &channel(Some(true)), at(5)).err(), already);
+    assert_eq!(h.apply("s", Receive { message: "m".into(), transport: Transport::Turn }, &channel(None), at(5)).err(), already);
 }
 
 // The harness and its thread are set once, kept through later edges and the end, and refused

@@ -7,16 +7,29 @@ module agent_session {
   type Identity = Unidentified | Identified({ harness: str, thread: str })
   type State = Live({ channel: Channel, observation: Observation, identity: Identity })
     | Ended({ reason: EndReason, observation: Observation, identity: Identity })
+    // Ended, and nothing holds it any more: it keeps what it ended with.
+    | Retired({ reason: EndReason, observation: Observation, identity: Identity })
   type EndReason = Completed | Lost
+  // What still holds an ended session, as its home read it; Unread is not "nothing holds it".
+  type Holds = Unread | Read(Set[str])
   type Event = Attach({ channelPresent: bool }) | Detach({ channelAbsent: bool })
     | Observe({ activity: Activity, at: int, cause: str })
     | End({ reason: EndReason, observed: bool }) | Receive({ message: int, transport: str })
-    | Identify({ harness: str, thread: str })
+    | Identify({ harness: str, thread: str }) | Retire(Holds)
   type Refusal = AlreadyEnded | WrongChannel | MissingEvidence | UnchangedActivity | AlreadyIdentified
+    | NotEnded | Held(Set[str]) | HoldsUnread
   type Next = Moved(State) | Refused(Refusal)
   pure def step(s: State, e: Event): Next = match s {
-    | Ended(_) => Refused(AlreadyEnded)
+    | Retired(_) => Refused(AlreadyEnded)
+    | Ended(a) => match e {
+      | Retire(h) => match h {
+          | Unread => Refused(HoldsUnread)
+          | Read(held) => if (held.size() > 0) Refused(Held(held)) else Moved(Retired(a))
+        }
+      | _ => Refused(AlreadyEnded)
+    }
     | Live(a) => match e {
+      | Retire(_) => Refused(NotEnded)
       | Attach(o) => if (a.channel != Detached) Refused(WrongChannel)
           else if (o.channelPresent) Moved(Live({ ...a, channel: Attached })) else Refused(MissingEvidence)
       | Detach(o) => if (a.channel != Attached) Refused(WrongChannel)
@@ -37,11 +50,13 @@ module agent_session {
   pure def initial(channel: Channel): State = Live({ channel: channel, observation: Unobserved, identity: Unidentified })
   pure def live(s: Slot): bool = match s { | Present(a) => match a { | Live(_) => true | _ => false } | _ => false }
 
+  // Every edge but Retire, with its evidence present: an ended session refuses each.
+  pure val afterEnd = Set(Attach({ channelPresent: true }), Detach({ channelAbsent: true }),
+    Receive({ message: 1, transport: "local" }), Observe({ activity: Working, at: 1, cause: "prompt" }),
+    Identify({ harness: "claude-code", thread: "t1" }), End({ reason: Completed, observed: true }), End({ reason: Lost, observed: true }))
   pure def terminalRefuses(s: State): bool = match s {
-    | Ended(_) => Set(Attach({ channelPresent: true }), Detach({ channelAbsent: true }),
-        Receive({ message: 1, transport: "local" }), Observe({ activity: Working, at: 1, cause: "prompt" }),
-        Identify({ harness: "claude-code", thread: "t1" }), End({ reason: Completed, observed: true }), End({ reason: Lost, observed: true }))
-        .forall(e => not(moved(step(s, e))))
+    | Ended(_) => afterEnd.forall(e => not(moved(step(s, e))))
+    | Retired(_) => afterEnd.union(Set(Retire(Read(Set())))).forall(e => not(moved(step(s, e))))
     | _ => true
   }
   // Resource-kind store. Refused rules disable actions and append nothing.
@@ -68,5 +83,6 @@ module agent_session {
   action observe(id: int, activity: Activity, at: int, cause: str): bool = fire(id, Observe({ activity: activity, at: at, cause: cause }))
   action end(id: int, reason: EndReason, observed: bool): bool = fire(id, End({ reason: reason, observed: observed }))
   action identify(id: int, harness: str, thread: str): bool = fire(id, Identify({ harness: harness, thread: thread }))
+  action retire(id: int, holds: Holds): bool = fire(id, Retire(holds))
 
 }
