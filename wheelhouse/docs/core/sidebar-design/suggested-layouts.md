@@ -74,6 +74,7 @@ Each fact is `layout.slot.<key>.<field>`.
 | `host` | text | `agent-session`: the ssh destination; absent when local. |
 | `scope`, `name`, `session` | text | `cleat-binding`: the scope and name of the Tender publication of the daemon serving the session, and the session. A frontend shows it as a direct Cleat packet view through the publication's Binding on its own machine ([#789](https://github.com/flotilla-org/wheelhouse/issues/789)). |
 | `endpoint`, `thread` | text | `agent-session`: the producer's Local Endpoint socket, on this machine or on `host`, and the thread an Agent View watches there ([#691](https://github.com/flotilla-org/wheelhouse/issues/691)). `agent-document` reaches its thread the same way. |
+| `scope`, `name`, `label` | text | `agent-session`: instead of `endpoint`, the producer's Tender publication, as `cleat-binding` names a Cleat daemon's. `label` must be `agent-view`, and `thread` is required. The core resolves it to the publication's Binding socket on this machine, opened as a local `endpoint` is; with no Tender runtime directory to compute it under the View is unshown, saying so; with no Binding there yet its connection shows as retrying. |
 | `key` | text | `agent-document`, and a host-relative slot: the thread's state document, such as `checklist` ([#692](https://github.com/flotilla-org/wheelhouse/issues/692)). |
 | `relative_to` | text | A host-relative slot: the key of the slot whose agent session it shows document `key` of ([#706](https://github.com/flotilla-org/wheelhouse/issues/706)). |
 

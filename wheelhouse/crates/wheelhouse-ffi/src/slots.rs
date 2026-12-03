@@ -24,7 +24,9 @@ pub const WHEELHOUSE_SLOT_FACET: u32 = 4;
 /// is the Binding's socket on this machine, output only).
 pub const WHEELHOUSE_SLOT_CLEAT_BINDING: u32 = 5;
 /// An agent thread watched over the Agent View protocol (endpoint, a Local
-/// Endpoint's socket, agent_thread, and agent_transport and agent_host).
+/// Endpoint's socket, agent_thread, and agent_transport and agent_host). A
+/// thread published through Tender plans as a local endpoint at the
+/// publication's Binding socket, empty when this machine has none to compute.
 pub const WHEELHOUSE_SLOT_AGENT_SESSION: u32 = 6;
 /// State document document_key of the agent session the host slot
 /// relative_to shows now (#706): it follows the host, and is HELD while the
@@ -280,6 +282,21 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
             out.agent_host = Text::borrowed(host);
             out.endpoint = Text::borrowed(endpoint);
             out.agent_thread = Text::borrowed(thread);
+        }
+        LocalRecipe::AgentBinding { scope, name, thread } => {
+            out.content = WHEELHOUSE_SLOT_AGENT_SESSION;
+            storage.socket = binding_socket(scope, name).unwrap_or_default();
+            out.endpoint = Text::borrowed(&storage.socket);
+            out.agent_transport = Text::borrowed(CleatTransport::Local.as_str());
+            out.agent_thread = Text::borrowed(thread);
+        }
+        LocalRecipe::AgentBindingDocument { scope, name, thread, key } => {
+            out.content = WHEELHOUSE_SLOT_AGENT_DOCUMENT;
+            storage.socket = binding_socket(scope, name).unwrap_or_default();
+            out.endpoint = Text::borrowed(&storage.socket);
+            out.agent_transport = Text::borrowed(CleatTransport::Local.as_str());
+            out.agent_thread = Text::borrowed(thread);
+            out.document_key = Text::borrowed(key);
         }
         LocalRecipe::AgentDocument { transport, host, endpoint, thread, key } => {
             out.content = WHEELHOUSE_SLOT_AGENT_DOCUMENT;

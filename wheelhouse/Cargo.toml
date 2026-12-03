@@ -44,6 +44,7 @@ rigging-http-wire = { git = "https://github.com/flotilla-org/rigging", branch = 
 tender-types = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 # Fearnought holds the Agent View protocol crates.
 conversation-events = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
+fearnought = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
 fearnought-client = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }
 ansi_term = "0.12"
 crossterm = "0.28.1"

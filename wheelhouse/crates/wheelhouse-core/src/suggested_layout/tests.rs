@@ -566,6 +566,45 @@ fn agent_content(facts: &FactMap) -> Result<LocalRecipe, LayoutError> {
     })
 }
 
+fn published_agent_slot() -> FactMap {
+    let base = agent_slot(&[]);
+    let base = without(base, &["layout.slot.chat.endpoint"]);
+    with(
+        base,
+        [
+            ("layout.slot.chat.scope", text("vessel/v1")),
+            ("layout.slot.chat.name", text("agent/p1")),
+            ("layout.slot.chat.label", text("agent-view")),
+        ],
+    )
+}
+
+#[test]
+fn a_published_agent_session_parses_and_needs_every_field() {
+    let published = LocalRecipe::AgentBinding { scope: "vessel/v1".into(), name: "agent/p1".into(), thread: "t1".into() };
+    assert_eq!(agent_content(&published_agent_slot()), Ok(published));
+    let empty_scope = agent_content(&with(published_agent_slot(), [("layout.slot.chat.scope", text(""))]));
+    assert_eq!(empty_scope, Err(LayoutError::MissingFact { key: "layout.slot.chat.scope".into() }));
+    for field in ["name", "label", "thread"] {
+        let key = format!("layout.slot.chat.{field}");
+        let missing = Err(LayoutError::MissingFact { key: key.clone() });
+        assert_eq!(agent_content(&without(published_agent_slot(), &[key.as_str()])), missing, "{field}");
+        assert_eq!(agent_content(&with(published_agent_slot(), [(key.as_str(), text(""))])), missing, "{field}");
+    }
+}
+
+#[test]
+fn a_published_agent_session_refuses_a_foreign_label_or_a_direct_endpoint() {
+    for (key, value) in [("label", "cleat"), ("endpoint", "/run/producer.sock"), ("host", "feta")] {
+        let key = format!("layout.slot.chat.{key}");
+        assert_eq!(
+            agent_content(&with(published_agent_slot(), [(key.as_str(), text(value))])),
+            Err(LayoutError::InvalidValue { key: key.clone(), value: value.into() }),
+            "{key}"
+        );
+    }
+}
+
 // A slot with only today's two fields, or a layout saved before #737
 // without `transport` and `host`, is a local session (#737).
 #[test]

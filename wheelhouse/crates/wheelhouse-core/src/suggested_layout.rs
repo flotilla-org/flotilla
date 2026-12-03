@@ -135,6 +135,15 @@ pub enum LocalRecipe {
         endpoint: String,
         thread: String,
     },
+    /// An agent thread watched through the Tender publication `name` in
+    /// `scope` of its producer, whose label is `agent-view`. The viewer binds
+    /// it through its own Tender instance, so it is a socket on this machine
+    /// whichever host carries the producer (`wheelhouse-ffi` computes the path).
+    AgentBinding {
+        scope: String,
+        name: String,
+        thread: String,
+    },
     /// State document `key` of an agent thread, reached as
     /// [`LocalRecipe::AgentSession`] is: a subagent's, or a pinned View's.
     AgentDocument {
@@ -143,6 +152,14 @@ pub enum LocalRecipe {
         #[serde(default)]
         host: String,
         endpoint: String,
+        thread: String,
+        key: String,
+    },
+    /// State document `key` of an agent thread reached as
+    /// [`LocalRecipe::AgentBinding`] is.
+    AgentBindingDocument {
+        scope: String,
+        name: String,
         thread: String,
         key: String,
     },
@@ -156,6 +173,12 @@ impl LocalRecipe {
                 transport: *transport,
                 host: host.clone(),
                 endpoint: endpoint.clone(),
+                thread: thread.clone(),
+                key: key.to_owned(),
+            }),
+            LocalRecipe::AgentBinding { scope, name, thread } => Some(LocalRecipe::AgentBindingDocument {
+                scope: scope.clone(),
+                name: name.clone(),
                 thread: thread.clone(),
                 key: key.to_owned(),
             }),
@@ -208,12 +231,23 @@ enum LocalRecipeRepr {
         endpoint: String,
         thread: String,
     },
+    AgentBinding {
+        scope: String,
+        name: String,
+        thread: String,
+    },
     AgentDocument {
         #[serde(default)]
         transport: CleatTransport,
         #[serde(default)]
         host: String,
         endpoint: String,
+        thread: String,
+        key: String,
+    },
+    AgentBindingDocument {
+        scope: String,
+        name: String,
         thread: String,
         key: String,
     },
@@ -235,6 +269,8 @@ impl From<LocalRecipeRepr> for LocalRecipe {
                 legacy_cleat_command(transport, &host, &runtime_root, &daemon, &session)
             }
             LocalRecipeRepr::AgentSession { transport, host, endpoint, thread } => Self::AgentSession { transport, host, endpoint, thread },
+            LocalRecipeRepr::AgentBinding { scope, name, thread } => Self::AgentBinding { scope, name, thread },
+            LocalRecipeRepr::AgentBindingDocument { scope, name, thread, key } => Self::AgentBindingDocument { scope, name, thread, key },
             LocalRecipeRepr::AgentDocument { transport, host, endpoint, thread, key } => {
                 Self::AgentDocument { transport, host, endpoint, thread, key }
             }
@@ -324,6 +360,20 @@ pub fn invalid_cleat_field(scope: &str, name: &str, session: &str) -> Option<&'s
         .into_iter()
         .find(|(_, text, option_safe)| !word(text, *option_safe))
         .map(|(field, ..)| field)
+}
+
+/// The label of an agent producer's publication: Tender doesn't interpret
+/// labels, so the application checks them.
+pub const AGENT_VIEW_PUBLICATION_LABEL: &str = "agent-view";
+
+/// The first agent publication field a host could not use, if any: each is
+/// nonempty without control characters. Scope and name are Tender identity
+/// text and reach a socket path only through Tender's own encoding.
+pub fn invalid_agent_binding_field(scope: &str, name: &str, thread: &str) -> Option<&'static str> {
+    [("scope", scope), ("name", name), ("thread", thread)]
+        .into_iter()
+        .find(|(_, text)| text.is_empty() || text.chars().any(char::is_control))
+        .map(|(field, _)| field)
 }
 
 /// The first agent session field a host could not use, if any. Each is
@@ -716,6 +766,26 @@ fn recipe(f: &Facts, key: &str) -> Result<LocalRecipe, LayoutError> {
                 return Err(invalid(&at(field), &required(field)?));
             }
             LocalRecipe::CleatBinding { scope, name, session }
+        }
+        kind @ ("agent-session" | "agent-document") if f.text(&at("scope"))?.is_some() => {
+            for direct in ["transport", "host", "endpoint"] {
+                if let Some(value) = f.text(&at(direct))? {
+                    return Err(invalid(&at(direct), value));
+                }
+            }
+            let label = required("label")?;
+            if label != AGENT_VIEW_PUBLICATION_LABEL {
+                return Err(invalid(&at("label"), &label));
+            }
+            let (scope, name, thread) = (required("scope")?, required("name")?, required("thread")?);
+            if let Some(field) = invalid_agent_binding_field(&scope, &name, &thread) {
+                return Err(invalid(&at(field), &required(field)?));
+            }
+            let session = LocalRecipe::AgentBinding { scope, name, thread };
+            match kind {
+                "agent-document" => session.document(&required("key")?).expect("a session"),
+                _ => session,
+            }
         }
         kind @ ("agent-session" | "agent-document") => {
             let transport = match f.text(&at("transport"))? {

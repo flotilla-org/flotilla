@@ -90,6 +90,19 @@ impl Resolved {
                     field(host);
                 }
             }
+            LocalRecipe::AgentBinding { scope, name, thread } => {
+                field("agent-binding");
+                field(scope);
+                field(name);
+                field(thread);
+            }
+            LocalRecipe::AgentBindingDocument { scope, name, thread, key } => {
+                field("agent-binding-document");
+                field(scope);
+                field(name);
+                field(thread);
+                field(key);
+            }
             LocalRecipe::AgentDocument { transport, host, endpoint, thread, key } => {
                 field("agent-document");
                 field(transport.as_str());
@@ -237,11 +250,14 @@ impl ManagedContent {
     /// to one, since sources attach to the agent View, not a Facet (#734).
     pub fn agent_session(&self, source: &SlotSource) -> Option<LocalRecipe> {
         let session = |desired: Option<&DesiredContent>| match desired {
-            Some(DesiredContent::Ready(Resolved { recipe: recipe @ LocalRecipe::AgentSession { .. }, .. })) => Some(recipe.clone()),
+            Some(DesiredContent::Ready(Resolved {
+                recipe: recipe @ (LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. }),
+                ..
+            })) => Some(recipe.clone()),
             _ => None,
         };
         match source {
-            SlotSource::Local(recipe @ LocalRecipe::AgentSession { .. }) => Some(recipe.clone()),
+            SlotSource::Local(recipe @ (LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. })) => Some(recipe.clone()),
             SlotSource::Provider { entity, slot } => {
                 let facets = self.desired.get(entity)?;
                 session(facets.get(slot)).or_else(|| facets.values().find_map(|desired| session(Some(desired))))

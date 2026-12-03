@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::slots::{ArrangementDoc, Panel, PanelNode};
 use crate::suggested_layout::{
-    invalid_agent_field, invalid_cleat_field, Axis, CleatTransport, CommandLine, Content, LocalRecipe, RebindPolicy, Slot, SlotResolution,
-    ViewSpec,
+    invalid_agent_binding_field, invalid_agent_field, invalid_cleat_field, Axis, CleatTransport, CommandLine, Content, LocalRecipe,
+    RebindPolicy, Slot, SlotResolution, ViewSpec, AGENT_VIEW_PUBLICATION_LABEL,
 };
 use crate::template_config::{TemplateConfigError, VisibilityPredicate, WorkspaceDefinition};
 use crate::tool_strip::StripDefinition;
@@ -80,6 +80,13 @@ pub enum RecipeTemplate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
         endpoint: String,
+        thread: String,
+    },
+    /// The Tender publication of an agent producer (label `agent-view`), and a
+    /// thread on it.
+    AgentBinding {
+        scope: String,
+        name: String,
         thread: String,
     },
 }
@@ -499,6 +506,13 @@ impl RecipeTemplate {
                 }
                 LocalRecipe::CleatBinding { scope, name, session }
             }
+            RecipeTemplate::AgentBinding { scope, name, thread } => {
+                let (scope, name, thread) = (text(scope)?, text(name)?, text(thread)?);
+                if invalid_agent_binding_field(&scope, &name, &thread).is_some() {
+                    return None;
+                }
+                LocalRecipe::AgentBinding { scope, name, thread }
+            }
             RecipeTemplate::AgentSession { transport, host, endpoint, thread } => {
                 let transport = match transport {
                     Some(transport) => CleatTransport::parse(&text(transport)?)?,
@@ -558,6 +572,7 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
             "scope",
             "name",
             "session",
+            "label",
             "thread",
         ],
         &format!("template slot {name}"),
@@ -586,6 +601,17 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
         "jackstay" => RecipeTemplate::Jackstay { launcher: required("launcher")?, endpoint: required("endpoint")? },
         "cleat-binding" => {
             RecipeTemplate::CleatBinding { scope: required("scope")?, name: required("name")?, session: required("session")? }
+        }
+        "agent-session" if text("scope")?.is_some() => {
+            for direct in ["transport", "host", "endpoint"] {
+                if text(direct)?.is_some() {
+                    return Err(invalid(format!("template slot {name} names a publication and a {direct}")));
+                }
+            }
+            if text("label")?.as_deref() != Some(AGENT_VIEW_PUBLICATION_LABEL) {
+                return Err(invalid(format!("template slot {name} needs label \"{AGENT_VIEW_PUBLICATION_LABEL}\"")));
+            }
+            RecipeTemplate::AgentBinding { scope: required("scope")?, name: required("name")?, thread: required("thread")? }
         }
         "agent-session" => RecipeTemplate::AgentSession {
             transport: text("transport")?,
@@ -735,6 +761,7 @@ pub(crate) fn validate(kind: &str, slots: &[TemplateSlot], layouts: &[LayoutDefi
             RecipeTemplate::Url { url } => vec![url],
             RecipeTemplate::Jackstay { launcher, endpoint } => vec![launcher, endpoint],
             RecipeTemplate::CleatBinding { scope, name, session } => vec![scope, name, session],
+            RecipeTemplate::AgentBinding { scope, name, thread } => vec![scope, name, thread],
             RecipeTemplate::AgentSession { transport, host, endpoint, thread } => {
                 if let Some(transport) = transport.as_ref().filter(|t| !t.contains('{') && CleatTransport::parse(t).is_none()) {
                     return Err(invalid(format!("workspace {kind} template slot {} has unknown transport {transport:?}", slot.name)));
@@ -942,6 +969,30 @@ mod tests {
         assert_eq!(build(1, &[("t", "ssh"), ("h", "feta"), ("e", "/run/p.sock")]), Some(session(CleatTransport::Ssh, "feta")));
         assert_eq!(build(1, &[("t", "ssh"), ("h", "-oProxyCommand=x"), ("e", "/run/p.sock")]), None);
         assert_eq!(build(1, &[("t", "mosh"), ("h", "feta"), ("e", "/run/p.sock")]), None);
+    }
+
+    #[test]
+    fn a_published_agent_session_template_builds_from_facts() {
+        let agents = workspace(
+            r#"workspace kind="vessel" {
+              slot "chat" kind="agent-session" scope="{p}" name="agent/p" label="agent-view" thread="{t}"
+            }"#,
+        )
+        .expect("parses");
+        let build = |pairs: &[(&str, &str)]| agents.slots[0].recipe.build(&facts(pairs));
+        assert_eq!(
+            build(&[("p", "vessel/7"), ("t", "t1")]),
+            Some(LocalRecipe::AgentBinding { scope: "vessel/7".into(), name: "agent/p".into(), thread: "t1".into() })
+        );
+        assert_eq!(build(&[("t", "t1")]), None);
+        assert_eq!(build(&[("p", ""), ("t", "t1")]), None);
+        for body in [
+            r#"slot "a" kind="agent-session" scope="s" name="n" label="cleat" thread="t""#,
+            r#"slot "a" kind="agent-session" scope="s" name="n" thread="t""#,
+            r#"slot "a" kind="agent-session" scope="s" name="n" label="agent-view" endpoint="e" thread="t""#,
+        ] {
+            assert!(workspace(&format!("workspace kind=\"vessel\" {{ {body} }}")).is_err(), "{body}");
+        }
     }
 
     #[test]

@@ -807,7 +807,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_SLOT_CLEAT_BINDING 5
 
 // An agent thread watched over the Agent View protocol (endpoint, a Local
-// Endpoint's socket, agent_thread, and agent_transport and agent_host).
+// Endpoint's socket, agent_thread, and agent_transport and agent_host). A
+// thread published through Tender plans as a local endpoint at the
+// publication's Binding socket, empty when this machine has none to compute.
 #define WHEELHOUSE_SLOT_AGENT_SESSION 6
 
 // State document document_key of the agent session the host slot
