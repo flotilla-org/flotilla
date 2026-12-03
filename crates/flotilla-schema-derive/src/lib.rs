@@ -358,6 +358,25 @@ mod tests {
             .contains("belongs on a kind or a part struct"));
     }
 
+    // Behaviour: a kind declares that its records are named by address, and its table set then
+    // carries the declaration; anything else that declares it is refused, naming where it belongs.
+    #[test]
+    fn only_a_plain_kind_is_named_by_address() {
+        let named = quote! { #[store(kind = "Pull", code = "pu", named_by_address = ChangeRequest)] struct Pull { a: String } };
+        let expanded = expand(&syn::parse2(named).expect("parse")).expect("a kind").to_string();
+        assert!(expanded.contains("layout . named_by_address (:: flotilla_schema :: AddressKind :: ChangeRequest)"), "{expanded}");
+        for (case, belongs) in [
+            (quote! { #[store(named_by_address = ChangeRequest)] struct A { a: String } }, "belongs on a kind"),
+            (quote! { #[store(named_by_address = ChangeRequest)] struct A(String); }, "belongs on a kind"),
+            (quote! { #[store(named_by_address = ChangeRequest)] enum A { #[store(code = "c1")] B } }, "belongs on a kind"),
+            (quote! { #[store(kind = "A", code = "aa", state = S, named_by_address = Issue)] struct A { a: String } }, "not a spec"),
+            (quote! { struct A { #[store(named_by_address = Issue)] a: String } }, "type attribute"),
+        ] {
+            let message = error(case.clone());
+            assert!(message.contains(belongs), "{case}: {message}");
+        }
+    }
+
     // Glue: an index adds its descriptor entry to `table_set` with codes read through `CodeEnum`,
     // and a constructor whose arguments are the `eq` fields' types, inside `Option` when optional;
     // a state field's argument is its label enum, and `<state>_since` is its time column.

@@ -807,7 +807,7 @@ fn connector_projects_replicated_observations_and_removes_deleted_records() {
 }
 
 /// The record name of `github.com/org/flotilla` change request 42, named for its subject.
-const CR_42: &str = "cr-6769746875622e636f6d-6f72672f666c6f74696c6c61-42";
+const CR_42: &str = "forge:github/repo:org%2Fflotilla/cr:42";
 
 fn subject_envelope() -> flotilla_protocol::ResourceReadEnvelope {
     use flotilla_protocol::{ResourceCursor, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType};

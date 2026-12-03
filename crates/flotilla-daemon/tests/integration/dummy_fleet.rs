@@ -95,6 +95,28 @@ async fn a_convoys_branch_change_request_is_linked_as_what_it_produces() {
         .await;
 }
 
+// Behaviour (#4602): the forge observer names its record of a convoy's change request by the address
+// the convoy links it by, so the change request table, filtered by that address, reads the record.
+#[tokio::test(start_paused = true)]
+async fn a_linked_change_requests_record_is_read_by_the_links_address() {
+    let fleet = TestDaemon::builder().start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let text = |row: &flotilla_protocol::table::Row, field: &str| row.get(field).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let link = fleet
+        .wait_row("the convoy's change request linked", "convoy_subjects", "", |row| {
+            text(row, "resource.name").as_deref() == Some(name.as_str())
+                && text(row, "subject").is_some_and(|subject| subject.contains("/cr:"))
+        })
+        .await;
+    let subject = text(&link, "subject").expect("the link's subject");
+    let record = fleet
+        .wait_row("its observed record", "change_request", &format!("address == {subject:?}"), |row| {
+            text(row, "address").as_deref() == Some(subject.as_str())
+        })
+        .await;
+    assert_eq!(text(&record, "resource.name"), Some(subject));
+}
+
 // A convoy dispatched into the Fleet project has its project, so explain scores its dispatch, and
 // both it and one created from a template that authors its vessels record that their operator
 // named them.
@@ -1558,13 +1580,17 @@ async fn apply_transport_fixtures(fleet: &TestDaemon, host: &str) {
     };
     fleet.apply::<AccessDelivery>(&access, delivery).await;
     let observed = |number: u64| serde_json::json!({"service": "https://github.com", "scope": format!("{host}/app"), "number": number, "observing_authority": local});
-    // A change request is written under its subject's record name, the one readers get it by.
+    // A change request or issue is written under its address, the name readers get it by.
     let change_request = flotilla_resources::address::stored_change_request_address("https://github.com", &format!("{host}/app"), 1, &[])
         .ok()
         .and_then(|address| flotilla_resources::address::record_name(&address))
         .expect("change request record name");
     apply_json::<ChangeRequest>(fleet, &change_request, observed(1)).await;
-    apply_json::<Issue>(fleet, &format!("{host}-issue"), observed(2)).await;
+    let issue = flotilla_resources::address::stored_issue_address("https://github.com", &format!("{host}/app"), 2, &[])
+        .ok()
+        .and_then(|address| flotilla_resources::address::record_name(&address))
+        .expect("issue record name");
+    apply_json::<Issue>(fleet, &issue, observed(2)).await;
     let ensure = serde_json::json!({"project_ref": "fleet", "role": format!("{host}-standing"), "workflow_ref": CrewMix::Coder.workflow_name(), "repositories": []});
     apply_json::<ConvoyEnsure>(fleet, &format!("{host}-ensure"), ensure).await;
 }

@@ -7,7 +7,7 @@ use syn::{parenthesized, spanned::Spanned, Attribute, LitStr};
 /// The closed attribute list, named by every refusal. `flotilla-schema` repeats this text in its
 /// trait diagnostics and a test there keeps the two equal.
 pub(crate) const SUPPORTED: &str = "the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-                                    flatten, state, alias and code (fields and variants) and kind, code, state, index, labels and edges (types)";
+                                    flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)";
 
 /// A refusal: names what was refused and the closed list.
 pub(crate) fn refuse(tokens: impl ToTokens, what: impl std::fmt::Display) -> syn::Error {
@@ -37,6 +37,9 @@ pub(crate) struct TypeAttrs {
     /// `intern = "vc"` on a newtype of `String`: the type is interned text in that domain wherever
     /// it is stored, a map key or set value included, as an `Address` is in `ad`.
     pub intern: Option<LitStr>,
+    /// `named_by_address = ChangeRequest` on a kind: each record's name is the canonical address
+    /// of a subject of that `flotilla_address::Kind`.
+    pub named_by_address: Option<syn::Ident>,
 }
 
 /// A field's storage attributes: at most one shape attribute, and an optional `alias = "old"`
@@ -140,7 +143,16 @@ fn path_name(path: &syn::Path) -> String {
 }
 
 pub(crate) fn type_attrs(attrs: &[Attribute]) -> syn::Result<TypeAttrs> {
-    let mut parsed = TypeAttrs { kind: None, code: None, indexes: Vec::new(), labels: None, state: None, edges: None, intern: None };
+    let mut parsed = TypeAttrs {
+        kind: None,
+        code: None,
+        indexes: Vec::new(),
+        labels: None,
+        state: None,
+        edges: None,
+        intern: None,
+        named_by_address: None,
+    };
     for attr in store_attrs(attrs) {
         attr.parse_nested_meta(|meta| {
             let name = path_name(&meta.path);
@@ -179,6 +191,12 @@ pub(crate) fn type_attrs(attrs: &[Attribute]) -> syn::Result<TypeAttrs> {
                     let value: syn::Path = meta.value()?.parse()?;
                     if parsed.edges.replace(value).is_some() {
                         return Err(meta.error("`edges` is given twice"));
+                    }
+                }
+                "named_by_address" => {
+                    let value: syn::Ident = meta.value()?.parse()?;
+                    if parsed.named_by_address.replace(value).is_some() {
+                        return Err(meta.error("`named_by_address` is given twice"));
                     }
                 }
                 "intern" if meta.input.peek(syn::Token![=]) => {
@@ -236,7 +254,9 @@ pub(crate) fn described_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAtt
             }
             let Some(parsed) = FieldAttr::parse(&name) else {
                 let what = match name.as_str() {
-                    "kind" | "index" | "labels" | "edges" => format!("`{name}` is a type attribute, not a field attribute"),
+                    "kind" | "index" | "labels" | "edges" | "named_by_address" => {
+                        format!("`{name}` is a type attribute, not a field attribute")
+                    }
                     "code" => "`code` belongs on enum variants and kinds, not fields".to_owned(),
                     _ => format!("unknown storage attribute `{name}`"),
                 };

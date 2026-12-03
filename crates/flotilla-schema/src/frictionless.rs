@@ -47,12 +47,19 @@ impl Table {
         table.columns = expand(&self.columns);
         table
     }
-    /// The table with the text fields its [`Described::Joined`] and [`Described::Computed`] marks
-    /// add to a read, after its own columns; none of them is stored in it.
+    /// The table with the fields its [`Described::NamedByAddress`], [`Described::Joined`] and
+    /// [`Described::Computed`] marks add to a read, after its own columns; none of them is stored
+    /// in it.
     pub fn with_read_fields(&self) -> Table {
         let mut table = self.clone();
         for mark in &self.described {
             let names = match *mark {
+                Described::NamedByAddress { column } => {
+                    let mut address = crate::ColumnDef::new(column, ColumnType::Text, false);
+                    address.address = true;
+                    table.columns.push(address);
+                    continue;
+                }
                 Described::Joined { columns, .. } => columns.iter().map(|(field, _)| *field).collect(),
                 Described::Computed { column, .. } => vec![column],
                 _ => continue,
