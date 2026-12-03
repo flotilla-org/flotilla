@@ -6,6 +6,7 @@ license.workspace = true
 description = "Message on the engine: admission, the inbox, consumer records, attentions and the old-shape views (#3317)"
 
 [dependencies]
+uuid = { workspace = true, features = ["v4"] }
 flotilla-address = { path = "../flotilla-address" }
 flotilla-engine-store = { path = "../flotilla-engine-store" }
 flotilla-inbox = { path = "../flotilla-inbox" }

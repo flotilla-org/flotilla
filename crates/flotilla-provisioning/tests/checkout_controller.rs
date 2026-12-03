@@ -23,8 +23,8 @@ use flotilla_provisioning::{
     },
     stored::decided_registry,
 };
-use flotilla_provisioning_testkit::replicate_home;
 use flotilla_provisioning_testkit::{checkouts::CheckoutFixture, environments::EnvironmentFixture, CloneFixture};
+use flotilla_provisioning_testkit::{replicate_home, replicate_home_tail, OtherHome};
 use flotilla_resources::{
     checkout_records::{CheckoutHolder, CheckoutRecords, Inspection},
     environment_records::LaunchFacts,
@@ -215,7 +215,7 @@ struct ScriptedValidation {
 
 #[async_trait]
 impl BranchValidation for ScriptedValidation {
-    async fn validate_new_branch(&self, _: &str, branch: &str, _: bool) -> Result<Option<String>, BranchLookupError> {
+    async fn validate_new_branch(&self, _: &str, branch: &str, _: bool, _: &str) -> Result<Option<String>, BranchLookupError> {
         self.asked.lock().expect("asked").push(branch.into());
         let mut answers = self.answers.lock().expect("answers");
         if answers.is_empty() {
@@ -236,6 +236,7 @@ struct World {
     holds: Arc<RecordingHolds>,
     checkouts: CheckoutFixture,
     clones: CloneFixture,
+    service: Arc<Service>,
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
     /// What a host probe sends when it sees a checkout's backing change.
@@ -262,15 +263,25 @@ impl World {
 
     /// As [`World::start`], each new branch validated by `validation`.
     fn validated(provider: RecordingProvider, validation: ScriptedValidation) -> Self {
-        Self::composed(provider, validation, Arc::new(NamedHolderInputs))
+        Self::composed(provider, validation, Arc::new(NamedHolderInputs), Arc::new(PausedClock::start()))
+    }
+
+    /// As [`World::validated`], its controller reading `clock`.
+    fn validated_on(provider: RecordingProvider, validation: ScriptedValidation, clock: Arc<dyn flotilla_resources::Clock>) -> Self {
+        Self::composed(provider, validation, Arc::new(NamedHolderInputs), clock)
     }
 
     /// As [`World::start`], the holders' inputs read from `inputs`.
     fn with_inputs(provider: RecordingProvider, inputs: Arc<dyn HolderInputs>) -> Self {
-        Self::composed(provider, ScriptedValidation::default(), inputs)
+        Self::composed(provider, ScriptedValidation::default(), inputs, Arc::new(PausedClock::start()))
     }
 
-    fn composed(provider: RecordingProvider, validation: ScriptedValidation, inputs: Arc<dyn HolderInputs>) -> Self {
+    fn composed(
+        provider: RecordingProvider,
+        validation: ScriptedValidation,
+        inputs: Arc<dyn HolderInputs>,
+        clock: Arc<dyn flotilla_resources::Clock>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("directory");
         let service =
             Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, decided_registry().expect("registry")).expect("store"));
@@ -300,13 +311,8 @@ impl World {
             .with_branch_validation(Arc::clone(&validation) as Arc<dyn BranchValidation>)
             .with_holds(Arc::clone(&holds) as Arc<dyn CheckoutHolds>),
         );
-        let controller = Controller::start(
-            Arc::clone(&checkouts.lifecycles),
-            Arc::clone(&actuator),
-            Arc::new(PausedClock::start()),
-            Arc::clone(&service),
-        )
-        .expect("controller");
+        let controller =
+            Controller::start(Arc::clone(&checkouts.lifecycles), Arc::clone(&actuator), clock, Arc::clone(&service)).expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(1);
         let (rechecks, recheck_receiver) = tokio::sync::mpsc::channel(8);
         // The sender is kept by the controller's task: a checkout's backing is never pushed.
@@ -314,7 +320,19 @@ impl World {
             let _backing = backing;
             controller.run_with(receiver, recheck_receiver).await.expect("the controller runs");
         });
-        Self { _directory: directory, provider, validation, actuator, holds, checkouts, clones, commits, _listener: listener, rechecks }
+        Self {
+            _directory: directory,
+            provider,
+            validation,
+            actuator,
+            holds,
+            checkouts,
+            clones,
+            service,
+            commits,
+            _listener: listener,
+            rechecks,
+        }
     }
 
     /// Requests the repository's clone in this host's environment, realised or not.
@@ -757,12 +775,9 @@ fn world_worktree(clone: &str, branch: &str) -> CheckoutWorktreeSpec {
 
 // Behaviour: a new branch the forge already has a change request from is refused as the forge
 // says. A lookup that fails refuses nothing: it is tried again on the kind's backoff, with no event
-// to wake it, and one that keeps failing gives up at the failure limit with its reason. A lookup
-// dropped before it was answered says nothing of the branch: it is not counted, however often it
-// happens, and the branch is made once a lookup is answered.
+// to wake it, and one that keeps failing gives up at the failure limit with its reason.
 #[tokio::test(start_paused = true)]
 async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
-    let dropped = || Err(BranchLookupError::Undelivered("the request was dropped: Undeliverable".into()));
     let limited = || Err(BranchLookupError::Failed("rate limited".into()));
     let validation = ScriptedValidation {
         answers: Mutex::new(vec![
@@ -782,11 +797,54 @@ async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
     world.until("given up", |world| gave_up_with(world, &unknown, "rate limited")).await;
     assert_eq!(world.validation.asked.lock().expect("asked").len(), 4, "the lookup is tried until the limit");
     assert!(world.provider.asked().worktrees.is_empty(), "neither was made");
+}
 
-    *world.validation.answers.lock().expect("answers") = vec![dropped(), dropped(), dropped(), dropped()];
-    let undelivered = world.checkouts.request("undelivered", &world.worktree(&clone, "undelivered"), Some(&world.checkouts.holder("c1")));
-    world.until("made", |world| world.ready(&undelivered)).await;
-    assert_eq!(world.validation.asked.lock().expect("asked").len(), 9, "four dropped lookups, then one answered");
+// Behaviour: a lookup that never reached the home observing the repository's change requests says
+// nothing of the branch. It is not counted and not tried again on time; it is asked again each time
+// that home is heard, recording nothing new while the cause is the same, and the branch is made
+// when a lookup is answered.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_that_never_reached_its_owner_is_asked_again_once_the_owner_is_heard() {
+    let unreached = BranchLookupError::Unreached {
+        home: "feta".into(),
+        host: "feta".into(),
+        repository: "forge.example o/widgets".into(),
+        reason: "feta's front door: its publisher is unavailable".into(),
+    };
+    let validation =
+        ScriptedValidation { answers: Mutex::new(vec![Err(unreached.clone()), Err(unreached)]), ..ScriptedValidation::default() };
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(flotilla_resources::clock::now()));
+    let world = World::validated_on(RecordingProvider::default(), validation, Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>);
+    let feta = OtherHome::open("feta");
+    replicate_home(feta.service(), "feta", &world.service);
+    world.checkouts.open_convoy("c1");
+    let clone = world.clone(true);
+    let waiting = world.checkouts.request("waiting", &world.worktree(&clone, "waiting"), Some(&world.checkouts.holder("c1")));
+    world.until("asked", |world| world.validation.asked.lock().expect("asked").len() == 1).await;
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(world.validation.asked.lock().expect("asked").len(), 1, "not asked again on time");
+    let LifecycleState::Requested { failures: 0, last_failure: Some(waiting_for) } =
+        world.checkouts.lifecycles.get(&waiting).expect("held").state().clone()
+    else {
+        panic!("not counted, its cause recorded")
+    };
+    assert_eq!(
+        waiting_for.cause.detail,
+        "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta is heard"
+    );
+
+    let recorded = world.checkouts.lifecycles.get(&waiting).expect("held").version();
+
+    // Heard while still unreachable, later: asked again, and the same cause writes nothing.
+    clock.advance(chrono::Duration::seconds(30));
+    replicate_home_tail(feta.service(), "feta", &world.service);
+    world.until("asked again", |world| world.validation.asked.lock().expect("asked").len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(world.checkouts.lifecycles.get(&waiting).expect("held").version(), recorded, "the same cause is no news");
+
+    replicate_home_tail(feta.service(), "feta", &world.service);
+    world.until("made", |world| world.ready(&waiting)).await;
+    assert_eq!(world.validation.asked.lock().expect("asked").len(), 3, "asked again each time feta was heard");
 }
 
 // Behaviour: a host probe's recheck observes a realised worktree again: one still there has its

@@ -396,6 +396,25 @@ impl ConditionReads for RecordConditions {
     }
 }
 
+/// The delivery port: admits a Message at its receiver's home, where alone it is written, and
+/// says what came of the sending. What the message then comes to reaches the sender by
+/// replication.
+#[async_trait]
+pub trait Delivery: Send + Sync {
+    /// Admits the Message `document` at `home`, the home of its inbox: the record admitted, or
+    /// the one that suppressed it, and the home holding it.
+    async fn admit(&self, home: &str, namespace: &str, document: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered>;
+}
+
+/// Why a message was not admitted at its home.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undelivered {
+    /// The home could not be reached, for this reason: nothing was admitted.
+    Unreachable(String),
+    /// The home refused it, for this reason.
+    Refused(String),
+}
+
 /// A routed point read at another home (#3463): when this home's replica
 /// misses a message, the read goes to the home that holds it and comes back
 /// marked remote, with its age.

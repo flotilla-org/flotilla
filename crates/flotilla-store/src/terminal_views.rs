@@ -35,6 +35,16 @@ use flotilla_resources::{
 
 use crate::held_listing::{drained, ticks, Joins, ViewIndex};
 
+use flotilla_resources::ownership::{OwnerRule, Ownership};
+
+/// A terminal session is written only by the engine's terminal sessions at its home.
+const OWNERSHIP: Ownership = Ownership::written_by(
+    "TerminalSession",
+    OwnerRule::Home,
+    "the engine's terminal sessions",
+    "a holder requests one, and it ends when its holder does",
+);
+
 /// Read views of the terminal sessions in one namespace.
 ///
 /// Its listing is kept from pass to pass: each pass reads from the log what changed since the
@@ -992,8 +1002,8 @@ impl KindRecords<TerminalSession> for TerminalViews {
         Some(self.reads.terminals().map_or(0, |terminals| terminals.observations().changed()))
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -1096,7 +1106,7 @@ impl KindRecords<TerminalSession> for TerminalViews {
         _annotations: &BTreeMap<String, String>,
         _spec: &TerminalSessionSpec,
     ) -> Result<Record<TerminalSession>, WriteError> {
-        Err(format!("terminal session {name} is requested through the engine's terminal sessions, not written").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(
@@ -1105,11 +1115,11 @@ impl KindRecords<TerminalSession> for TerminalViews {
         _version: u64,
         _status: &TerminalSessionStatus,
     ) -> Result<Record<TerminalSession>, flotilla_resources::engine_records::WriteError> {
-        Err(format!("terminal session {name}'s status is the engine's; it is not written").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(format!("terminal session {name} ends when its holder does; it is not deleted"))
+        Err(OWNERSHIP.refusal(name, &[]))
     }
 
     /// A tick at each launch change at any home, at each change of what this home observes, and at

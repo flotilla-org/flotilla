@@ -15,8 +15,10 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
-    normalize_issue_source, resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, Host, HostStatus, IssueSourceResolution,
-    Project, ProjectSpec, Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    normalize_issue_source,
+    ownership::{placed_home, OwnerRule, Owners, Ownership, Subject},
+    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, Host, HostStatus, IssueSourceResolution, Project, ProjectSpec,
+    Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use serde::{de::DeserializeOwned, Serialize};
@@ -238,26 +240,40 @@ pub(crate) async fn owns_source(ownership: &SourceOwnership, namespace: &str, so
     }
 }
 
-/// This daemon's forge sources as its observers judge them ([`source_owner`]), for the engine's
-/// observation records to refuse a write from any other home (#3108).
+/// The daemon's resolver of owners: a forge source's records are its elected observer's
+/// ([`source_owner`]), and a subject placed under a host is that host's.
 #[derive(Debug)]
-pub struct DaemonSourceObservers {
+pub struct DaemonOwners {
     ownership: SourceOwnership,
     namespace: Arc<std::sync::RwLock<String>>,
 }
 
-impl DaemonSourceObservers {
-    /// Judges sources in the daemon's current `namespace`.
+impl DaemonOwners {
+    /// Resolves owners in the daemon's current `namespace`.
     pub fn new(ownership: SourceOwnership, namespace: Arc<std::sync::RwLock<String>>) -> Self {
         Self { ownership, namespace }
     }
 }
 
 #[async_trait]
-impl flotilla_resources::engine_records::SourceObservers for DaemonSourceObservers {
-    async fn observes(&self, service: &str, scope: &str) -> Result<bool, String> {
-        let namespace = self.namespace.read().map_err(|_| "the daemon namespace lock is poisoned".to_owned())?.clone();
-        owns_source(&self.ownership, &namespace, &IssueSource { service: service.to_owned(), scope: scope.to_owned() }).await
+impl Owners for DaemonOwners {
+    async fn owner(&self, ownership: &Ownership, subject: Subject<'_>) -> Result<Option<String>, String> {
+        match (ownership.rule, subject) {
+            (OwnerRule::SourceObserver, subject) => {
+                let (service, scope) = match subject {
+                    Subject::Source { service, scope } => (service.to_owned(), scope.to_owned()),
+                    Subject::Address(address) => flotilla_resources::address::stored_service_scope(address)
+                        .ok_or_else(|| format!("{address} names no forge source of {} records", ownership.kind))?,
+                };
+                let namespace = self.namespace.read().map_err(|_| "the daemon namespace lock is poisoned".to_owned())?.clone();
+                let owner = source_owner(&self.ownership, &namespace, &IssueSource { service, scope }).await?;
+                Ok(owner.map(|owner| owner.as_str().to_owned()))
+            }
+            (OwnerRule::Home, Subject::Address(address)) => Ok(placed_home(address).map(str::to_owned)),
+            (OwnerRule::Home, Subject::Source { service, scope }) => {
+                Err(format!("{} records are held at their homes, not observed from {service} {scope}", ownership.kind))
+            }
+        }
     }
 }
 

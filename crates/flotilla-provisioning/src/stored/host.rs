@@ -283,6 +283,9 @@ pub struct HostObservation {
     /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
     /// column to nullable.
     pub codex_central_login: Option<bool>,
+    /// The scope of the Tender instance the host's front door is published through; none while
+    /// Tender is unreachable.
+    pub tender_instance: Option<String>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<String, Condition>,

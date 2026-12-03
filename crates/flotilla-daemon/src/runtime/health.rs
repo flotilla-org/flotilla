@@ -50,6 +50,8 @@ pub(super) struct RuntimeHealth {
     pub(super) heartbeat: Arc<tokio::sync::Mutex<HeartbeatMemory>>,
     /// Where the heartbeat publishes; the store's, unless a test counts the calls.
     pub(super) heartbeat_publish: HeartbeatPublish,
+    /// The scope of the Tender instance the front door is published through, while it is.
+    pub(super) tender_instance: Arc<StdMutex<Option<String>>>,
 }
 
 /// Latest periodic observations of the local Host that the heartbeat and the fulfilment probe
@@ -387,6 +389,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         agent_adapter_baseline: adapter_assessment.baseline,
         ready: !conditions.iter().any(HostCondition::blocks_readiness),
         daemon_generation: health.generation.clone(),
+        tender_instance: runtime_health.tender_instance.lock().expect("runtime health lock poisoned").clone(),
         below_free_space_floor,
         conditions,
     };
@@ -477,6 +480,7 @@ pub(super) struct HeartbeatReport {
     agent_adapter_baseline: BTreeSet<String>,
     ready: bool,
     daemon_generation: Option<String>,
+    tender_instance: Option<String>,
     below_free_space_floor: Option<bool>,
     conditions: Vec<HostCondition>,
 }
@@ -492,6 +496,7 @@ impl HeartbeatReport {
             agent_adapter_baseline,
             ready,
             daemon_generation,
+            tender_instance,
             below_free_space_floor,
             conditions,
         } = self;
@@ -502,6 +507,7 @@ impl HeartbeatReport {
             && *agent_adapter_baseline == other.agent_adapter_baseline
             && *ready == other.ready
             && *daemon_generation == other.daemon_generation
+            && *tender_instance == other.tender_instance
             && *below_free_space_floor == other.below_free_space_floor
             && conditions.len() == other.conditions.len()
             && conditions.iter().zip(&other.conditions).all(|(left, right)| left.same_observation(right))
@@ -524,6 +530,7 @@ impl HeartbeatReport {
             ready: self.ready,
             daemon_generation: self.daemon_generation.clone(),
             protocol_fingerprint: Some(flotilla_protocol::PROTOCOL_FINGERPRINT.to_string()),
+            tender_instance: self.tender_instance.clone(),
             below_free_space_floor: self.below_free_space_floor,
             conditions: self.conditions.clone(),
         }

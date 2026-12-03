@@ -32,17 +32,20 @@ impl FrontDoorPublisher {
     pub(super) async fn pass(&self) {
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
-            Err(reason) => return self.tender.unreachable(reason),
+            Err(reason) => {
+                self.tender.front_door_at(None);
+                return self.tender.unreachable(reason);
+            }
         };
         self.tender.reachable();
-        let id = PublicationId { scope: instance, name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
+        let id = PublicationId { scope: instance.clone(), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
         let held = listing
             .publications
             .into_iter()
             .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn)
             .and_then(|entry| entry.endpoint);
         match held {
-            Some(published) if published == self.socket => return,
+            Some(published) if published == self.socket => return self.tender.front_door_at(Some(&instance)),
             // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
             Some(_) => {
                 if let Err(error) = control.withdraw(&id).await {
@@ -60,9 +63,13 @@ impl FrontDoorPublisher {
         };
         match control.publish(&request).await {
             Ok(publication) => {
-                info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door")
+                info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door");
+                self.tender.front_door_at(Some(&instance));
             }
-            Err(error) => warn!(publication = %id, %error, "publishing the HTTP front door failed; retrying when Tender changes"),
+            Err(error) => {
+                self.tender.front_door_at(None);
+                warn!(publication = %id, %error, "publishing the HTTP front door failed; retrying when Tender changes")
+            }
         }
     }
 

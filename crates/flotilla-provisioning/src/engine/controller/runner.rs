@@ -10,6 +10,7 @@
 //! - its flights, at most one per resource, whose finishing hands the policy what they found;
 //! - each resource's next try on the injected clock: one deadline for the kind, never an
 //!   interval;
+//! - the resources waiting to hear from a home, touched when the store hears from it;
 //! - the wakes its policy is given from outside the log, such as a provider's pushed facts.
 //!
 //! The policy decides what to do for the resources a wake touches, and records what its flights
@@ -30,9 +31,12 @@ use async_trait::async_trait;
 use flotilla_engine_store::follow::Followed;
 use flotilla_resources::Clock;
 use flotilla_schema::{reads::inherit, Identity, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError};
+use flotilla_schema_sqlite::{
+    stream::{CommitListener, Committed, HeardListener, Service},
+    StoreError,
+};
 use futures::{Stream, StreamExt};
-use tokio::task::JoinSet;
+use tokio::{sync::mpsc, task::JoinSet};
 use tracing::warn;
 
 use super::{super::watch::EngineWatch, ControllerError};
@@ -46,6 +50,8 @@ pub enum Trigger {
     Own,
     /// A record it depends on changed: a failed attempt may run again.
     Dependency,
+    /// A home it waited to hear from was heard: a try that never reached it may run again.
+    Heard,
     /// The time set for another try came.
     Retry,
     /// The controller started, or its home's log was rescanned.
@@ -107,6 +113,68 @@ pub struct Runner<D, N = String> {
     in_flight: BTreeSet<N>,
     /// When each resource is tried again.
     retries: BTreeMap<N, Timestamp>,
+    hearing: Hearing<N>,
+}
+
+/// The homes resources wait to hear from, and the homes the store says it heard.
+struct Hearing<N> {
+    waiting: BTreeMap<String, BTreeSet<N>>,
+    /// The homes waited on, as the store's listeners read them: they must not wait on the runner.
+    awaited: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    heard: mpsc::UnboundedReceiver<String>,
+    // The store holds the listeners weakly: they lapse with the runner.
+    _listeners: (Arc<HeardListener>, Arc<CommitListener>),
+}
+
+impl<N: Ord> Hearing<N> {
+    fn start(service: &Service) -> Self {
+        let awaited = Arc::new(std::sync::Mutex::new(BTreeSet::<String>::new()));
+        let (tell, heard) = mpsc::unbounded_channel();
+        let told = {
+            let awaited = Arc::clone(&awaited);
+            move |home: &str| {
+                if awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(home) {
+                    let _ = tell.send(home.to_owned());
+                }
+            }
+        };
+        let told = Arc::new(told);
+        let on_heard: Arc<HeardListener> = told.clone();
+        let on_commit: Arc<CommitListener> = Arc::new(move |committed: &Committed<'_>| {
+            for home in committed.heard {
+                told(home);
+            }
+        });
+        service.on_heard(Arc::downgrade(&on_heard));
+        service.on_commit(Arc::downgrade(&on_commit));
+        Self { waiting: BTreeMap::new(), awaited, heard, _listeners: (on_heard, on_commit) }
+    }
+
+    fn wait<Q: ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, home: &str) {
+        self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(home.to_owned());
+        self.waiting.entry(home.to_owned()).or_default().insert(name.to_owned());
+    }
+
+    /// The resources waiting to hear from `home`, which no longer wait.
+    fn heard(&mut self, home: &str) -> BTreeSet<N> {
+        self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(home);
+        self.waiting.remove(home).unwrap_or_default()
+    }
+
+    fn forget<Q: Ord + ?Sized>(&mut self, name: &Q)
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        let mut awaited = self.awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.waiting.retain(|home, names| {
+            names.remove(name);
+            let waits = !names.is_empty();
+            if !waits {
+                awaited.remove(home);
+            }
+            waits
+        });
+    }
 }
 
 impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D, N> {
@@ -118,6 +186,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
     ) -> Result<Self, StoreError> {
+        let hearing = Hearing::start(&service);
         let watch = EngineWatch::start(service, std::iter::once(code).chain(followed))?;
         Ok(Self {
             watch,
@@ -129,6 +198,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             flights: JoinSet::new(),
             in_flight: BTreeSet::new(),
             retries: BTreeMap::new(),
+            hearing,
         })
     }
 
@@ -174,6 +244,19 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         self.retries.remove(name)
     }
 
+    /// Tries `name` again once `home` is heard from, and not on time.
+    pub fn when_heard<Q: ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, home: &str) {
+        self.hearing.wait(name, home);
+    }
+
+    /// Whether `name` waits to hear from a home.
+    pub fn waits_to_hear<Q: Ord + ?Sized>(&self, name: &Q) -> bool
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        self.hearing.waiting.values().any(|names| names.contains(name))
+    }
+
     /// Records the records `name` depends on now, whose commits touch it.
     pub fn link<Q: Ord + ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, depends: Vec<Identity>)
     where
@@ -189,12 +272,13 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         self.depends.insert(name.to_owned(), depends);
     }
 
-    /// Forgets `name`: what it depends on and its next try.
+    /// Forgets `name`: what it depends on, its next try and the home it waits to hear from.
     pub fn forget<Q: Ord + ?Sized>(&mut self, name: &Q)
     where
         N: std::borrow::Borrow<Q>,
     {
         self.retries.remove(name);
+        self.hearing.forget(name);
         self.unlink(name);
     }
 
@@ -246,6 +330,13 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                         // Tried again at the next commit.
                         Err(error) => warn!(kind, %error, "controller log pass failed"),
                     }
+                }
+                Some(home) = self.hearing.heard.recv() => {
+                    let heard = self.hearing.heard(&home);
+                    if heard.is_empty() {
+                        continue;
+                    }
+                    policy.evaluate(&mut self, heard.into_iter().map(|name| (name, Trigger::Heard)).collect()).await;
                 }
                 Some(joined) = self.flights.join_next(), if !self.flights.is_empty() => match joined {
                     Ok((name, done)) => {

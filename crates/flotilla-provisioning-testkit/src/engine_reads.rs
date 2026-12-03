@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use flotilla_observation::forge_observation::{DaemonSourceObservers, SourceOwnership};
+use flotilla_observation::forge_observation::{DaemonOwners, SourceOwnership};
 use flotilla_provisioning::engine::{
     decided::{open_ports, DecidedPorts},
     repositories::EngineRepositories,
@@ -63,8 +63,8 @@ impl EngineReads {
             repositories: surface.keyed(),
             hosts: surface.listed(),
         };
-        let judged = DaemonSourceObservers::new(ownership, Arc::new(std::sync::RwLock::new(namespace.to_owned())));
-        ports.source_observers.install(Arc::new(judged)).expect("source observers installed once");
+        let judged = DaemonOwners::new(ownership, Arc::new(std::sync::RwLock::new(namespace.to_owned())));
+        ports.owners.install(Arc::new(judged)).expect("owners installed once");
         let engine = EngineFixture::over_service(&service);
         let lifecycle = engine.reads();
         serve(&surface, Arc::new(LifecycleViews::new(Arc::clone(&lifecycle))));

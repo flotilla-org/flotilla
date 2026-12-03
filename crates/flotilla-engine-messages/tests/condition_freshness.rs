@@ -7,7 +7,8 @@ use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages_testkit::EngineMessagesHome;
 use flotilla_provisioning::engine::observations::EngineObservations;
 use flotilla_resources::{
-    engine_records::{KindRecords, SourceObservers},
+    engine_records::KindRecords,
+    ownership::{Owners, Ownership, Subject},
     Issue, IssueSpec, IssueStatus, Observation, ObservedIssueState, ThreeValue,
 };
 
@@ -25,12 +26,12 @@ impl flotilla_resources::Clock for Stopped {
 
 /// This home observes every source.
 #[derive(Debug)]
-struct ObservesAll;
+struct ObservedHere;
 
 #[async_trait::async_trait]
-impl SourceObservers for ObservesAll {
-    async fn observes(&self, _: &str, _: &str) -> Result<bool, String> {
-        Ok(true)
+impl Owners for ObservedHere {
+    async fn owner(&self, _: &Ownership, _: Subject<'_>) -> Result<Option<String>, String> {
+        Ok(Some("home".to_owned()))
     }
 }
 
@@ -47,7 +48,7 @@ async fn an_observation_older_than_the_installed_window_is_unknown() {
     // records take it.
     let observed = now - chrono::Duration::minutes(2);
     let issues = EngineObservations::open(Arc::clone(default.service()), Arc::new(Stopped(observed))).expect("observation records");
-    let issues = issues.observed_by(Arc::new(ObservesAll));
+    let issues = issues.owned_by(Arc::new(ObservedHere));
     let spec =
         IssueSpec::builder().service("github.com".into()).scope("team/repo".into()).number(1).observing_authority("home".into()).build();
     let issue = KindRecords::<Issue>::apply(&issues, &name, None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("issue");

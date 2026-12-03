@@ -245,7 +245,9 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     let requester_records = requester.resource_reads().keyed::<ChangeRequest>();
     let refused = requester_records.create("flotilla", &InputMeta::builder().name(name.clone()).build(), record.spec.clone()).await;
     assert!(
-        refused.as_ref().is_err_and(|error| error.to_string().contains("written only by the observer of github.com org/shared")),
+        refused.as_ref().is_err_and(|error| error
+            .to_string()
+            .contains(&format!("is written only by its forge source's observer at `{}`", owner.node_id()))),
         "a requester's create is refused: {refused:?}"
     );
     // The requester holds no record of its own to write a status to.

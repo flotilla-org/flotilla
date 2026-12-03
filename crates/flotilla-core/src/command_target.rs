@@ -114,6 +114,7 @@ impl InProcessDaemon {
             | A::PersonAnswer { .. }
             | A::ResourceStatusPatch { .. }
             | A::ResourceDelete { .. }
+            | A::ProjectRefresh { .. }
             | A::RepositoryRemoteRemove { .. } => (TargetReason::RecordHome, RemoteDelivery::Command),
             A::QueryCrewCapabilities { .. } => (TargetReason::CrewSessionHome, RemoteDelivery::Command),
             A::ArchiveSession { .. } => (TargetReason::CrewSessionHome, RemoteDelivery::Steps),
@@ -160,7 +161,6 @@ impl InProcessDaemon {
             | A::ProjectAdd { .. }
             | A::ProjectApply { .. }
             | A::ProjectRegister { .. }
-            | A::ProjectRefresh { .. }
             | A::TrackRepoPath { .. }
             | A::UntrackRepo { .. }
             | A::Refresh { .. } => (TargetReason::LocalMutation, RemoteDelivery::Steps),

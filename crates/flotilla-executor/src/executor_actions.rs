@@ -299,6 +299,7 @@ impl ExecutorActions<'_> {
                 repo_identity,
                 repo: None,
                 result,
+                ran_at: None,
             });
             return Ok(id);
         }
@@ -331,6 +332,7 @@ impl ExecutorActions<'_> {
                 repo_identity: self.port.tracked_repo_identity_for_path(path).await.unwrap_or(repo_identity),
                 repo: Some(repo_path),
                 result,
+                ran_at: None,
             });
             return Ok(id);
         }
@@ -363,6 +365,7 @@ impl ExecutorActions<'_> {
                 repo_identity,
                 repo: Some(repo_path),
                 result,
+                ran_at: None,
             });
             return Ok(id);
         }
@@ -396,6 +399,7 @@ impl ExecutorActions<'_> {
                 repo_identity,
                 repo: repo_path,
                 result,
+                ran_at: None,
             });
             return Ok(id);
         }
@@ -472,6 +476,7 @@ impl ExecutorActions<'_> {
                         repo_identity: repo_identity.clone(),
                         repo: Some(repo_path),
                         result,
+                        ran_at: None,
                     });
                 }
                 Ok(step_plan) => {
@@ -508,6 +513,7 @@ impl ExecutorActions<'_> {
                         repo_identity,
                         repo: Some(repo_path),
                         result,
+                        ran_at: None,
                     });
                 }
             }
@@ -568,7 +574,14 @@ impl ExecutorActions<'_> {
                 _ = cancel.cancelled() => CommandValue::Cancelled,
             };
             active_commands.lock().await.remove(&command_id);
-            event_sink.emit(DaemonEvent::CommandFinished { command_id, node_id, repo_identity: identity, repo: None, result });
+            event_sink.emit(DaemonEvent::CommandFinished {
+                command_id,
+                node_id,
+                repo_identity: identity,
+                repo: None,
+                result,
+                ran_at: None,
+            });
         });
         Ok(command_id)
     }

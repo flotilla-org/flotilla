@@ -27,13 +27,21 @@ use flotilla_resources::{
     Convoy, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject, ResourceProvenance, Vessel, VesselSpec, VesselStatus,
 };
 
+use flotilla_resources::ownership::{OwnerRule, Ownership};
+
 use crate::{
     held_listing::{ticks, watched, Unwatched, Watched},
     kind_ports::KindListed,
 };
 
-/// Where a vessel is seen, for a refused write.
-const EXPLAIN: &str = "see it with `flotilla convoy explain`";
+/// A vessel is written only by its convoy's home, which launches it and releases it when the
+/// convoy no longer needs it.
+const OWNERSHIP: Ownership = Ownership::written_by(
+    "Vessel",
+    OwnerRule::Home,
+    "its convoy's home",
+    "it launches the vessel and releases it when the convoy no longer needs it; see it with `flotilla convoy explain`",
+);
 
 /// Read views of the vessels in one namespace.
 ///
@@ -633,8 +641,8 @@ impl KindRecords<Vessel> for VesselViews {
         Some(self.reads.convoys().map_or(0, |convoys| convoys.memory().changed()))
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -709,7 +717,7 @@ impl KindRecords<Vessel> for VesselViews {
         _annotations: &BTreeMap<String, String>,
         _spec: &VesselSpec,
     ) -> Result<Record<Vessel>, WriteError> {
-        Err(format!("vessel {name} is launched by its convoy's home, not written; {EXPLAIN}").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(
@@ -718,11 +726,11 @@ impl KindRecords<Vessel> for VesselViews {
         _version: u64,
         _status: &VesselStatus,
     ) -> Result<Record<Vessel>, flotilla_resources::engine_records::WriteError> {
-        Err(format!("vessel {name}'s status is its launch's, not written; {EXPLAIN}").into())
+        Err(OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(format!("vessel {name} is released by its home when its convoy no longer needs it, not deleted; {EXPLAIN}"))
+        Err(OWNERSHIP.refusal(name, &[]))
     }
 
     /// A tick at each change of a launch, or of the convoys, environments, terminal sessions and

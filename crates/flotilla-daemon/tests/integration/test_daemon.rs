@@ -309,10 +309,12 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
 // replicate. The watch opens before the convoy exists, so its row arrives as a change.
 #[tokio::test(start_paused = true)]
 async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_watch() {
+    // Fleet hosts trust each other's Tender: either may observe a forge source the other asks about.
     let (a, b) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"tables-a\"\n").start(),
-        TestDaemon::builder().settings("host_name = \"tables-b\"\n").start()
+        TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start()
     );
+    TestDaemon::trust(&a, &b).await;
     // Read before the peering, while a holds only its own Host.
     let a_home = home(&a).await;
     let _peering = TestDaemon::peer(&a, &b).await;

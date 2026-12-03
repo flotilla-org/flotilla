@@ -27,6 +27,7 @@ use flotilla_resources::account_access::{
     ACCOUNT_CREDENTIAL_LABEL,
 };
 use flotilla_resources::engine_records::{CommitMark, KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
+use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
 use flotilla_schema::{Identity, Kind, KindCode, NewChange, Ref, State, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
@@ -176,7 +177,7 @@ impl EngineAccounts {
 
     fn apply(&self, binding: &BindingRecord, edge: impl Into<BindingEdge>, now: Timestamp) -> Result<(), String> {
         if binding.home != self.home {
-            return Err(format!("account binding `{}` is homed at `{}`; only its home writes it", binding.name, binding.home));
+            return Err(BINDING_OWNERSHIP.refusal(&binding.name, &[&binding.home]));
         }
         let mut home = locked(&self.bindings);
         match home.get(&binding.name) {
@@ -759,8 +760,8 @@ impl KindRecords<BindingResource> for EngineAccounts {
         Some(super::commit_mark(&self.service, KindRecords::<BindingResource>::codes(self)))
     }
 
-    fn writes(&self) -> bool {
-        false
+    fn ownership(&self) -> Ownership {
+        BINDING_OWNERSHIP
     }
 
     fn home(&self) -> String {
@@ -809,15 +810,15 @@ impl KindRecords<BindingResource> for EngineAccounts {
         _annotations: &BTreeMap<String, String>,
         _spec: &AccountBindingSpec,
     ) -> Result<Record<BindingResource>, RecordWriteError> {
-        Err(binding_refusal(name).into())
+        Err(BINDING_OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn set_status(&self, name: &str, _version: u64, _status: &()) -> Result<Record<BindingResource>, RecordWriteError> {
-        Err(format!("{BINDING_KIND} {name} keeps no status").into())
+        Err(BINDING_OWNERSHIP.refusal(name, &[]).into())
     }
 
     async fn delete(&self, name: &str) -> Result<(), String> {
-        Err(binding_refusal(name))
+        Err(BINDING_OWNERSHIP.refusal(name, &[]))
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
@@ -941,6 +942,10 @@ impl KindRecords<ProvisionResource> for EngineAccounts {
     }
 }
 
-fn binding_refusal(name: &str) -> String {
-    format!("{BINDING_KIND} {name} is written only by the account controllers; change a requester's binding with `flotilla convoy rebind`")
-}
+/// A binding is written only by the account controllers at its home.
+const BINDING_OWNERSHIP: Ownership = Ownership::written_by(
+    BINDING_KIND,
+    OwnerRule::Home,
+    "the account controllers",
+    "change a requester's binding with `flotilla convoy rebind`",
+);

@@ -274,7 +274,9 @@ impl SocketDaemon {
     /// Execute `command`, keyed by `request_key` when given: a retry with the same key, as the
     /// same caller, follows the first execution's outcome instead of running the command again.
     pub async fn execute_keyed(&self, command: Command, request_key: Option<String>) -> Result<u64, String> {
-        match into_success_response(self.request(Request::Execute { command, request_key }).await?)? {
+        match into_success_response(
+            self.request(Request::Execute { command, request_key, trace_context: flotilla_tracing::inject() }).await?,
+        )? {
             Response::Execute { command_id } => Ok(command_id),
             other => Err(format!("unexpected response for execute: {other:?}")),
         }
@@ -1279,7 +1281,9 @@ impl DaemonHandle for SocketDaemon {
     /// side. The parameter exists on the `DaemonHandle` trait for
     /// `InProcessDaemon`'s use, where there is no Hello handshake.
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<flotilla_protocol::commands::CommandValue, String> {
-        match into_success_response(self.request(Request::Execute { command, request_key: None }).await?)? {
+        match into_success_response(
+            self.request(Request::Execute { command, request_key: None, trace_context: flotilla_tracing::inject() }).await?,
+        )? {
             Response::QueryResult { value, .. } => Ok(value),
             Response::Execute { command_id } => Err(format!("expected QueryResult, got Execute response for command {command_id}")),
             other => Err(format!("unexpected response for query: {other:?}")),
