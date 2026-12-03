@@ -2076,7 +2076,12 @@ fn declared_and_discovered_subjects_publish_one_multi_repo_graph() {
                 .build(),
         );
         let status = ChangeRequestStatus {
-            web_url: Default::default(),
+            // Only the first change request has had a URL reported by its forge.
+            web_url: if name == "first" {
+                Observation::known("https://github.com/org/flotilla/pull/42".into(), now)
+            } else {
+                Default::default()
+            },
             title: Observation::known(format!("Ship {name}"), now),
             author: Observation::known("alice".into(), now),
             state: Observation::known(ObservedChangeRequestState::Open, now),
@@ -2145,6 +2150,9 @@ fn declared_and_discovered_subjects_publish_one_multi_repo_graph() {
     assert_eq!(text(first, SEGMENT_PROJECT), "project:platform");
     assert_eq!(text(first, KEY_DISPLAY_LABEL), "flotilla/c!42");
     assert_eq!(text(first, "flotilla.change_request.title"), "Ship first");
+    assert_eq!(text(first, "flotilla.change_request.web_url"), "https://github.com/org/flotilla/pull/42");
+    let second = find_entity(&patches, &cr_entity("lab", "team/cleat", "281"));
+    assert!(!second.set.contains_key("flotilla.change_request.web_url"), "no observed URL, no fact");
     assert_eq!(text(first, "flotilla.change_request.readiness"), "ready_to_merge");
     assert_eq!(text(first, "flotilla.change_request.checks"), "pass");
     assert_eq!(text(first, "flotilla.change_request.author.observed_at"), "2026-10-02T12:00:00+00:00");
