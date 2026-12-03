@@ -130,8 +130,11 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
     let built = tc.draw(gs::booleans());
     let reference = ["", "  ", "registry/flotilla@sha256:00"][pick(&tc, 3)];
     let bounds = [0, 1, u64::MAX];
-    let size =
-        CloudSandboxSize { cpus: [0, 1, u32::MAX][pick(&tc, 3)], memory_bytes: bounds[pick(&tc, 3)], disk_bytes: bounds[pick(&tc, 3)] };
+    let size = CloudSandboxSize {
+        cpus: [0, 1, u32::MAX][pick(&tc, 3)],
+        memory_bytes: bounds[pick(&tc, 3)],
+        disk_bytes: [None, Some(0), Some(1), Some(u64::MAX)][pick(&tc, 4)],
+    };
     let lifetime_cap_seconds = [None, Some(0), Some(u64::MAX)][pick(&tc, 3)];
     let launch_derived = tc.draw(gs::booleans());
     let mut env: BTreeMap<String, String> = [("A".to_owned(), "1".to_owned())].into();
