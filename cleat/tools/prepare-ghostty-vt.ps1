@@ -49,6 +49,17 @@ if ($buildStep.Trim().Length -gt 0) {
     $buildArgs = $buildStep -split '\s+'
 }
 
+# Zig's default Windows ABI is msvc, which compiles the vendored C++ (simdutf)
+# against the runner's MSVC STL; its Clang rejects newer STLs (STL1000) and
+# mis-handles the headers. The gnu ABI uses Zig's bundled libc++ and still
+# yields a plain C-ABI ghostty-vt.dll with an import library MSVC can link.
+$arch = switch ($env:PROCESSOR_ARCHITECTURE) {
+    'AMD64' { 'x86_64' }
+    'ARM64' { 'aarch64' }
+    default { throw "Unsupported architecture $env:PROCESSOR_ARCHITECTURE" }
+}
+$buildArgs += "-Dtarget=$arch-windows-gnu"
+
 New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot '.tools') | Out-Null
 
 if (!(Test-Path (Join-Path $SourceDir '.git'))) {
