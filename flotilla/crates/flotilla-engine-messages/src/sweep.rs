@@ -470,7 +470,19 @@ impl MessagePrimitives {
             if let Expectation::Outcome { condition } = &spec.expectation {
                 if let Ok(value) = timed!(times.conditions, self.conditions().value(namespace, condition).await) {
                     let holds = value == flotilla_resources::ThreeValue::True;
-                    self.world().update(|world| world.condition.put(&Ref::new(condition.to_string()), holds));
+                    // Unknown is not false: the gate has no entry for an unobserved condition, so a
+                    // reader sharing this text does not see it as failed.
+                    self.world().update(|world| {
+                        let gate = Ref::new(condition.to_string());
+                        match value {
+                            flotilla_resources::ThreeValue::Unknown => {
+                                world.condition.remove(&gate);
+                            }
+                            _ => {
+                                world.condition.put(&gate, holds);
+                            }
+                        }
+                    });
                     if holds {
                         if settle(inbox, &name, Settlement::OutcomeObserved).await {
                             report.outcomes += 1;

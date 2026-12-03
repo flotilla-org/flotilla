@@ -2338,3 +2338,43 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
     running.abort();
     rechecking.abort();
 }
+
+/// The plan at `home` for the launch of `work` of convoy `convoy`, which is homed at `convoy_home`.
+async fn plan_launch(home: &EngineHome, convoy: &str, convoy_home: &str, work: &str) -> VesselPlan {
+    use flotilla_resources::vessel_records::VesselLaunchRequest;
+    let launch = engine(home).vessels.request_for(&VesselLaunchRequest {
+        convoy: convoy.to_owned(),
+        convoy_home: convoy_home.to_owned(),
+        work: work.to_owned(),
+        host: HOST_REF.to_owned(),
+    });
+    test_vessel_reconciler(home).planning.plan(&launch).await.expect("a plan")
+}
+
+fn waiting_for(plan: &VesselPlan) -> Option<&str> {
+    match plan {
+        VesselPlan::Waiting { reason, .. } => Some(reason),
+        _ => None,
+    }
+}
+
+// Behaviour (#4058): a vessel placed here whose convoy has not replicated yet waits for it, and
+// plans on once the convoy arrives with its snapshot. It does not fail.
+#[tokio::test(start_paused = true)]
+async fn a_placed_vessel_waits_for_a_convoy_that_has_not_replicated() {
+    let home = &open_home();
+    let elsewhere = EngineHome::open_in("kiwi", NAMESPACE);
+    let convoy = admit_single_task(&elsewhere, "convoy-lagging", "implement", "policy-lagging").await;
+    create_host_direct_kind(&elsewhere, NAMESPACE, "policy-lagging", HOST_REF, "cleat").await;
+    let repository = RepositorySpec::remote(canonicalize_repo_url(REPO_URL).expect("canonical")).expect("repository");
+    ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), &repository).await.expect("repository");
+    create_ready_host_direct_environment(&engine(home).environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
+
+    let before = plan_launch(home, &convoy, "kiwi", "implement").await;
+    assert_eq!(waiting_for(&before), Some("its convoy"), "{before:?}");
+
+    elsewhere.replicate_to(home);
+    let after = plan_launch(home, &convoy, "kiwi", "implement").await;
+    assert!(!matches!(after, VesselPlan::Failed { .. }), "{after:?}");
+    assert_ne!(waiting_for(&after), Some("its convoy"), "{after:?}");
+}
