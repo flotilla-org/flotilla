@@ -503,7 +503,11 @@ impl VesselPrepared {
     }
 
     fn waiting() -> Self {
-        Self { patch: PlannedPatch::Waiting { reason: "its convoy's workflow snapshot".into() }, held: Vec::new() }
+        Self::waiting_for("its convoy's workflow snapshot")
+    }
+
+    fn waiting_for(reason: &str) -> Self {
+        Self { patch: PlannedPatch::Waiting { reason: reason.into() }, held: Vec::new() }
     }
 
     /// It cannot be realised: what it needs has failed for good, or was never there to use.
@@ -555,8 +559,13 @@ pub(crate) use seats::{feeder_choice, feeder_name};
 impl VesselPlanning {
     async fn prepare_plan(&self, obj: &ResourceObject<Vessel>) -> Result<VesselPrepared, ResourceError> {
         let federated = self.local_host_ref.is_some();
+        // A placed vessel is realised away from its convoy's home, and reads a replica of it.
+        let placed = obj.metadata.annotations.contains_key(ACTUATOR_SOURCE_ROOT_ANNOTATION);
         let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.spec.convoy_ref).await {
             Ok(convoy) => convoy,
+            // A placed vessel's convoy replicates apart from the vessel, so it may not be here yet;
+            // the convoy's changes wake the vessel. On the convoy's own host it is a failed try.
+            Err(ResourceError::NotFound { .. }) if placed => return Ok(VesselPrepared::waiting_for("its convoy")),
             Err(ResourceError::NotFound { .. }) => {
                 return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.spec.convoy_ref)))
             }
