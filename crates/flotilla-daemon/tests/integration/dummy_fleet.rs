@@ -938,6 +938,93 @@ async fn retired(fleet: &TestDaemon, name: &str) {
         .await;
 }
 
+// A crew session whose change request is open stays Ended once its convoy is abandoned and its
+// terminal gone, and retires when the change request closes.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_change_request_is_open_retires_once_it_closes() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000\nclose_rate = 1.0").start().await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let ended = session_reached(&fleet, &name, "coder", "Ended").await;
+    let session = ended.get("resource.name").and_then(serde_json::Value::as_str).expect("its name").to_owned();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(session_state(&fleet, &session).await.as_deref(), Some("Ended"), "the open change request holds it");
+    session_reached(&fleet, &name, "coder", "Retired").await;
+}
+
+// A stalled coder whose session is lost while its governor has not answered the stall, an
+// unresolved message about it, stays Ended until the governor rules, then retires.
+#[tokio::test(start_paused = true)]
+async fn a_session_with_an_unresolved_message_retires_once_it_is_resolved() {
+    use flotilla_environment::environment::dummy::dummy_draw;
+    use flotilla_resources::SupervisionTarget;
+
+    let role = (0..128)
+        .map(|n| format!("retiring-{n}"))
+        .find(|role| {
+            dummy_draw(0, "crew-stall", &format!("{role}/coder/coder")) < 0.5
+                && dummy_draw(0, "crew-stall", &format!("{role}/governor/governor")) >= 0.5
+        })
+        .expect("seeded case");
+    let fleet = TestDaemon::builder().agent("stall_rate = 0.5\n").start().await;
+    let mut workflow = CrewMix::CoderSupervisor.workflow(LONG_RUNNER_TURNS);
+    workflow.supervision =
+        Some(vec![SupervisionTarget::ConvoyCrew { vessel: "governor".into(), role: "governor".into() }, SupervisionTarget::Operator]);
+    fleet.apply::<WorkflowTemplate>("retiring-supervised", workflow).await;
+    let name = create_through_admission(&fleet, &role, "retiring-supervised").await;
+    let supervised = |status: &ConvoyStatus| status.stalled.as_ref().is_some_and(|stall| stall.supervisor.is_some());
+    fleet.wait("crew-supervised stall", convoy(&name, supervised)).await;
+    let open = |row: &flotilla_protocol::table::Row| field(row, "state").as_deref() == Some("Open");
+    let awaited =
+        field(&fleet.wait_row("the stall awaits its governor", "awaiting_reply", "", open).await, "resource.name").expect("its name");
+    assert!(fleet.lose_crew(&name, "coder"), "the coder's session vanishes from its pool");
+    let session = field(&session_reached(&fleet, &name, "coder", "Ended").await, "resource.name").expect("its name");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(session_state(&fleet, &session).await.as_deref(), Some("Ended"), "the unanswered stall holds it");
+
+    let supervisor =
+        fleet.wait("the governor's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "governor").await;
+    let mut ruling = supervise(&name, CrewSupervisionAction::Resume);
+    if let CommandAction::CrewSupervise { actor_crew_id, .. } = &mut ruling {
+        *actor_crew_id = Some(supervisor.status.expect("status").crew.expect("crew identity").id);
+    }
+    assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the governor rules");
+    session_reached(&fleet, &name, "coder", "Retired").await;
+    let answered = log_sequence(&fleet, "awaiting_reply.log", &awaited, |state| state != "Open").await;
+    let retired = log_sequence(&fleet, "agent_session.log", &session, |state| state == "Retired").await;
+    assert!(answered < retired, "it retired only once the stall was answered ({answered} < {retired})");
+}
+
+/// The sequence of the first `table` log entry of record `name` into a state `to` accepts.
+async fn log_sequence(fleet: &TestDaemon, table: &str, name: &str, to: impl Fn(&str) -> bool) -> u64 {
+    let rows = fleet.rows(table, "").await;
+    let entry =
+        rows.into_iter().find(|entry| field(entry, "name").as_deref() == Some(name) && field(entry, "to").is_some_and(|state| to(&state)));
+    entry
+        .and_then(|entry| entry.get("sequence").and_then(serde_json::Value::as_u64))
+        .unwrap_or_else(|| panic!("{table}: no entry for {name}"))
+}
+
+fn field(row: &flotilla_protocol::table::Row, name: &str) -> Option<String> {
+    row.get(name).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// Waits until the session of `role` in convoy `convoy` has reached `state`.
+async fn session_reached(fleet: &TestDaemon, convoy: &str, role: &str, state: &str) -> flotilla_protocol::table::Row {
+    let text = |row: &flotilla_protocol::table::Row, field: &str| row.get(field).and_then(serde_json::Value::as_str).map(str::to_owned);
+    fleet
+        .wait_reached(state, "agent_session", state, |row| {
+            text(row, "convoy").as_deref() == Some(convoy) && text(row, "role").as_deref() == Some(role)
+        })
+        .await
+}
+
+/// The state of session `session`, read by name.
+async fn session_state(fleet: &TestDaemon, session: &str) -> Option<String> {
+    let rows = fleet.rows("agent_session", "").await;
+    let row = rows.into_iter().find(|row| row.get("resource.name").and_then(serde_json::Value::as_str) == Some(session))?;
+    row.get("state").and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
 // A change request that closes while no daemon runs releases its ended convoy, abandoned or
 // failed, once the daemon starts again.
 #[tokio::test(start_paused = true)]

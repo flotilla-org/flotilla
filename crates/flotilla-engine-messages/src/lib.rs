@@ -51,7 +51,7 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
         consumer::{ConsumerKind, Receiver},
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
@@ -310,6 +310,52 @@ impl Sessions {
     pub fn get(&self, name: &str) -> Option<Resource<AgentSession>> {
         self.home.lock().expect("session home").get(name).cloned()
     }
+
+    /// The Ended records at this home: the ones retirement waits on.
+    pub fn ended(&self) -> Vec<Resource<AgentSession>> {
+        let home = self.home.lock().expect("session home");
+        home.resources().filter(|session| session.label() == AgentSessionLabel::Ended).cloned().collect()
+    }
+
+    /// The Ended record `name`, if this home holds one.
+    pub fn ended_one(&self, name: &str) -> Option<Resource<AgentSession>> {
+        let home = self.home.lock().expect("session home");
+        home.get(name).filter(|session| session.label() == AgentSessionLabel::Ended).cloned()
+    }
+
+    /// Retires ended session `name` with the holds its home read, under the writer lock: the log
+    /// records why it retired.
+    pub fn retire(&self, name: &str, holds: BTreeSet<String>, now: Timestamp) -> Result<SessionRetirement, String> {
+        use flotilla_state_machines::{
+            machines::agent_session::{AgentSessionRefusal, Holds, Retire},
+            WriteError,
+        };
+        let mut home = self.home.lock().expect("session home");
+        match home.get(name).map(|session| session.label()) {
+            None | Some(AgentSessionLabel::Retired) => return Ok(SessionRetirement::Retired),
+            Some(AgentSessionLabel::Live) => return Ok(SessionRetirement::NotEnded),
+            Some(AgentSessionLabel::Ended) => {}
+        }
+        let reference = format!("{name}/holds");
+        let mut world = MemoryAgentSessionWorld::default();
+        world.holds.put(&flotilla_state_machines::Ref::<Holds>::new(reference.as_str()), holds);
+        match home.apply(name, Retire { holds: flotilla_state_machines::Ref::new(reference) }, &world, now) {
+            Ok(_) => Ok(SessionRetirement::Retired),
+            Err(WriteError::Refused(AgentSessionRefusal::Held(held))) => Ok(SessionRetirement::Held(held)),
+            Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
+        }
+    }
+}
+
+/// What [`Sessions::retire`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRetirement {
+    /// It is Live.
+    NotEnded,
+    /// It ended, and these dependents still hold it.
+    Held(BTreeSet<String>),
+    /// It is retired.
+    Retired,
 }
 
 /// What the session of crew `role` aboard vessel launch `vessel` is created with: it works for the
