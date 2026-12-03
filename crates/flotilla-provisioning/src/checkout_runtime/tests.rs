@@ -1291,7 +1291,11 @@ async fn pruned_worktree_registration_preserves_checkout_without_retry_error() {
     let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None };
     let error =
         failing.remove_checkout(&CheckoutRemoval::OrphanedWorktree { target_path: path.into() }).await.expect_err("both probes fail");
-    assert!(error.contains("resolve shared Git directory"), "original Release failure is retained: {error}");
+    // Git words a dangling gitdir pointer differently across versions; its failure leads.
+    assert!(
+        error.split_once("; orphaned worktree probe failed: ").is_some_and(|(git, _)| git.contains("fatal:")),
+        "original Release failure is retained: {error}"
+    );
     assert!(error.contains("orphan probe unavailable"), "probe failure is retained: {error}");
     assert!(target.exists(), "probe failure cannot allow removal");
     let removals = [
@@ -1457,10 +1461,6 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
     assert_eq!(runtime.remove_checkout(&removal).await.expect("idempotent teardown"), CheckoutRemovalOutcome::Removed);
 }
 
-// Checkout integration must use the freshest observed PR copy even when the
-// convoy home has an empty placeholder or an older local observation.
-#[hegel::test]
-fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
 // #4567: the host runs no Git in a clone a vessel can write. A local clone whose
 // `core.fsmonitor` and `core.sshCommand` name a marker program is inspected and torn
 // down through the daemon's vessel-owned runtime: inspection is unknown, teardown
@@ -1537,6 +1537,10 @@ async fn vessel_writable_local_clone_is_never_inspected_with_host_git() {
     assert!(marker.exists(), "the fixture's configuration must name a program host Git runs");
 }
 
+// Checkout integration must use the freshest observed PR copy even when the
+// convoy home has an empty placeholder or an older local observation.
+#[hegel::test]
+fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
     use flotilla_resources::{
         ChangeRequestReviewObservation, ChangeRequestSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
         ObservedMergeability,
