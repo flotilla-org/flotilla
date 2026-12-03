@@ -51,6 +51,37 @@ async fn heartbeat_publishes_ambient_claude_expiry_metadata_without_material() {
     assert!(!encoded.contains("sk-ant"), "credential material leaked into host status: {encoded}");
 }
 
+// The engine Host keeps only the architecture of a description, so once a heartbeat has stored it
+// the stored inventory is empty. A daemon answers for its own host from its live inventory (#4563).
+#[tokio::test(start_paused = true)]
+async fn a_daemon_reports_its_own_inventory_after_its_heartbeat_is_stored() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"own-inventory-test\"\n").expect("daemon config");
+    let (daemon, _pool) = crew_daemon(Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    apply_host_heartbeat_with_credentials(
+        &daemon,
+        NAMESPACE,
+        &manual_profile(&host_id, false),
+        None,
+        &test_health_identity(),
+        &RuntimeHealth::default(),
+    )
+    .await
+    .expect("publish heartbeat");
+    let environment_id = daemon.local_host_summary().await.environment_id;
+
+    let providers = daemon.get_host_providers_internal(&environment_id).await.expect("host providers");
+    let names =
+        |inventory: &flotilla_protocol::ToolInventory| inventory.binaries.iter().map(|binary| binary.name.clone()).collect::<Vec<_>>();
+    assert!(providers.is_local);
+    assert!(names(&providers.summary.inventory).contains(&"codex".to_string()), "{:?}", providers.summary.inventory);
+
+    let status = daemon.get_host_status_internal(&environment_id).await.expect("host status");
+    let summary = status.summary.expect("local host summary");
+    assert!(names(&summary.inventory).contains(&"codex".to_string()), "{:?}", summary.inventory);
+}
+
 #[tokio::test(start_paused = true)]
 async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let temp = TempDir::new().expect("tempdir");
