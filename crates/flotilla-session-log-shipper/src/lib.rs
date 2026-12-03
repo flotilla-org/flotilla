@@ -7,16 +7,15 @@
 //! is cut only at a line end, so an unfinished last line is held back until it is finished.
 //!
 //! - **Generations.** A launch (one AgentSession) writes its part of the thread in a generation
-//!   of its own. It starts where the last generation ended when the file still holds what was
-//!   shipped, or at 0 when the file was replaced, rewritten or truncated. A generation that
-//!   stops early ends with a close marker.
+//!   of its own. It starts where the last generation ended when the file is the one shipped
+//!   from and at least as long, or at 0 when the file was replaced or truncated. A generation
+//!   that stops early ends with a close marker.
 //! - **Hash chain.** Each header carries `chain = sha256(previous chain ‖ body)` within its
 //!   generation, so a reader can tell a generation that was rewritten from one that only grew.
 //!   A generation's `start` says where in the file it takes over from the one before.
 //! - **Progress** is what the store holds. A [`Stream`] opens from one listing of the stream and
 //!   the last chunk's header, and advances only once the store has confirmed a write; after a
-//!   restart it carries on without a duplicate or a gap. A racing writer's chunk is kept when
-//!   its bytes are the file's.
+//!   restart it carries on without a duplicate or a gap. A racing writer's chunk is kept.
 //!
 //! The bytes come through a [`ByteSource`], so where the file lives is the source's business, not
 //! the shipper's. [`Follow`] reads a home in a vessel through the vessel's agent.
