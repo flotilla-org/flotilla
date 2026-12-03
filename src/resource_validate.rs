@@ -26,7 +26,7 @@ use flotilla_core::repository_inspection::GitRepositoryInspector;
 #[cfg(unix)]
 use flotilla_daemon::stopped_store::StoppedStore;
 #[cfg(unix)]
-use flotilla_environment::environment::{command_provider, EnvironmentInput};
+use flotilla_environment::environment::command_image_cache;
 #[cfg(unix)]
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 #[cfg(unix)]
@@ -479,7 +479,7 @@ async fn semantic_gates(
             }
         }
     }
-    let image_provider = command_provider(EnvironmentInput::Docker, Arc::new(ProcessCommandRunner));
+    let image_cache = command_image_cache(Arc::new(ProcessCommandRunner));
     let mut frozen_report = frozen::check(
         frozen_inventory,
         &retired,
@@ -487,7 +487,7 @@ async fn semantic_gates(
             options: probes,
             inventory: frozen_inventory,
             runner: Arc::new(ProcessCommandRunner),
-            provider: image_provider.as_ref(),
+            images: image_cache.as_ref(),
         },
     )
     .await?;

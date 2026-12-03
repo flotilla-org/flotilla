@@ -6112,22 +6112,17 @@ interactions:
     // configuration, and runtime diagnostics cannot expose admitted material.
     #[tokio::test]
     async fn cancelled_host_image_operation_removes_private_config() {
-        use flotilla_environment::environment::{docker::DockerEnvironmentProvider, EnvironmentProvider};
+        use flotilla_environment::environment::command_image_cache;
         for pause in [false, true] {
             let runner = Arc::new(RegistryOperationRunner { pause, ..Default::default() });
-            let provider = DockerEnvironmentProvider::new(runner.clone());
+            let cache = command_image_cache(runner.clone());
             let auth = RegistryAuth::new(
                 "registry.example/images".into(),
                 flotilla_resources::HostImageAction::ImagePull,
                 Arc::new(RegistryMaterial { registry: "registry.example".into(), username: "user".into(), password: "test-secret".into() }),
             );
-            let task = tokio::spawn(async move {
-                provider
-                    .local_image_cache()
-                    .expect("cache")
-                    .pull(&format!("registry.example/images@sha256:{}", "3".repeat(64)), Some(&auth))
-                    .await
-            });
+            let task =
+                tokio::spawn(async move { cache.pull(&format!("registry.example/images@sha256:{}", "3".repeat(64)), Some(&auth)).await });
             runner.entered.notified().await;
             let path = runner.path.lock().expect("path").clone().expect("operation path");
             if pause {

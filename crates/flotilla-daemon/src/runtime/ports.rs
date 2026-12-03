@@ -711,13 +711,13 @@ mod chained_default_branch_tests {
 }
 
 #[derive(bon::Builder)]
-pub(super) struct ProviderImageIo {
-    pub provider: Arc<dyn flotilla_environment::environment::EnvironmentProvider>,
+pub(super) struct HostImageIo {
+    pub cache: Arc<dyn flotilla_environment::environment::LocalImageCache>,
 }
 
 #[async_trait]
-impl flotilla_provisioning::image_inventory::ImageInventoryIo for ProviderImageIo {
+impl flotilla_provisioning::image_inventory::ImageInventoryIo for HostImageIo {
     async fn inventory(&self) -> Result<BTreeSet<String>, String> {
-        self.provider.local_image_cache().ok_or("provider has no local image cache")?.inventory().await
+        self.cache.inventory().await
     }
 }

@@ -433,10 +433,6 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         (self.class == DummyEnvironmentClass::Container).then_some(EnvironmentInput::Docker)
     }
 
-    fn local_image_cache(&self) -> Option<&dyn LocalImageCache> {
-        (self.class == DummyEnvironmentClass::Container).then_some(self as &dyn LocalImageCache)
-    }
-
     fn detection(&self) -> Option<&dyn super::EnvironmentDetection> {
         Some(self)
     }
@@ -515,15 +511,18 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     }
 }
 
-/// Every image is present: a dummy environment never pulls or builds.
+/// The dummy fleet's stand-in image store. Every image is present: a dummy
+/// environment never pulls or builds.
+pub struct DummyImageCache;
+
 #[async_trait]
-impl LocalImageCache for DummyEnvironmentProvider {
+impl LocalImageCache for DummyImageCache {
     async fn inspect(&self, digest: &str) -> Result<Option<PlacedImageIdentity>, String> {
         Ok(Some(PlacedImageIdentity { local_image_id: dummy_image_id(digest), registry_digest: None }))
     }
 
     async fn inspect_reference(&self, reference: &str) -> Result<Option<PlacedImageIdentity>, String> {
-        LocalImageCache::inspect(self, reference).await
+        self.inspect(reference).await
     }
 
     async fn registry_available(&self, _reference: &str) -> Result<(), String> {
@@ -540,6 +539,14 @@ impl LocalImageCache for DummyEnvironmentProvider {
 
     async fn remove(&self, _digest: &str) -> Result<(), String> {
         Ok(())
+    }
+}
+
+impl super::docker_image::HostImages {
+    /// The dummy fleet's stand-in host image component: it has a cache that
+    /// holds every image and no builder.
+    pub fn dummy() -> Self {
+        Self { instance: DUMMY_ENVIRONMENT_INSTANCE.into(), cache: Arc::new(DummyImageCache), builder: None }
     }
 }
 
@@ -1144,7 +1151,6 @@ mod tests {
         assert_eq!(descriptor.kind.class, super::super::EnvironmentClass::CloudSandbox);
         assert_eq!(provider.kind().class, super::super::EnvironmentClass::CloudSandbox);
         assert!(provider.legacy_input().is_none());
-        assert!(provider.local_image_cache().is_none());
     }
 
     #[test]

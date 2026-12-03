@@ -284,12 +284,23 @@ impl DaemonRuntime {
         runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
 
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
-        let registered_image_caches = local_registry
-            .environment_providers
-            .iter()
-            .filter(|(_, provider)| provider.local_image_cache().is_some())
-            .filter_map(|(_, provider)| local_registry.environment_providers.instance_name(provider).map(String::from))
-            .collect::<BTreeSet<_>>();
+        // The dummy fleet brings its own stand-in; any other host discovers
+        // the Docker CLI (and Buildx) through the local runner.
+        let host_images = if daemon_config.dummy_fleet.is_some() {
+            Some(flotilla_environment::environment::docker_image::HostImages::dummy())
+        } else {
+            match daemon.local_command_runner() {
+                Some(runner) => {
+                    flotilla_environment::environment::docker_image::HostImages::discover(
+                        runner,
+                        owned_builder_settings(config.state_dir().as_path()),
+                    )
+                    .await
+                }
+                None => None,
+            }
+        };
+        let registered_image_caches = host_images.iter().map(|images| images.instance.clone()).collect::<BTreeSet<_>>();
         result_phase("prune_unregistered_image_caches", async {
             flotilla_provisioning::image_inventory::prune_unregistered_caches(
                 &*daemon.resource_reads().keyed(),
@@ -351,6 +362,7 @@ impl DaemonRuntime {
                 options.namespace.clone(),
                 profile.clone(),
                 Arc::clone(&local_registry),
+                host_images.as_ref().map(|images| Arc::clone(&images.cache)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
                 options.fulfilment_probe_interval,
@@ -508,40 +520,25 @@ impl DaemonRuntime {
             .await;
         if options.start_controllers {
             // ADR 0062: composed images are built by this host's build
-            // service (the Docker provider's owned BuildKit builder) when a
+            // service (the host's owned BuildKit builder) when a
             // home demands a build of it; the ImageBuild controller enforces
             // Host.spec.image_build_capacity, including single-host local
             // mode's undeclared default. This host also publishes its
             // cache inventory for placement cost.
-            let image_build_service = local_registry
-                .environment_providers
-                .for_legacy_input(flotilla_environment::environment::EnvironmentInput::Docker)
-                .and_then(|(_, provider)| provider.image_build_service(owned_builder_settings(config.state_dir().as_path())));
-            let image_inventory = match local_registry
-                .environment_providers
-                .for_legacy_input(flotilla_environment::environment::EnvironmentInput::Docker)
-                .filter(|(_, provider)| provider.local_image_cache().is_some())
-            {
-                Some((_, provider)) => Some(Arc::new(
+            let image_build_service = host_images.as_ref().and_then(|images| images.builder.clone());
+            // Host-direct has no local image cache, nor does a host without Docker.
+            let image_inventory = host_images.as_ref().map(|images| {
+                Arc::new(
                     flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
-                        .io(Arc::new(ports::ProviderImageIo::builder().provider(Arc::clone(provider)).build()))
+                        .io(Arc::new(ports::HostImageIo::builder().cache(Arc::clone(&images.cache)).build()))
                         .hosts(daemon.resource_reads().keyed())
                         .namespace(options.namespace.clone())
                         .host(profile.host_id.clone())
-                        .provider_instance(
-                            local_registry
-                                .environment_providers
-                                .instance_name(provider)
-                                .ok_or("image cache provider instance is not registered")?
-                                .to_string(),
-                        )
+                        .provider_instance(images.instance.clone())
                         .registered_instances(registered_image_caches.clone())
                         .build(),
-                )),
-                // Host-direct has no local image cache. An ambiguous provider
-                // registry also cannot attest which instance owns an observation.
-                None => None,
-            };
+                )
+            });
             let state = Arc::new(
                 ControllerRuntimeState::new(
                     Arc::clone(&daemon),
