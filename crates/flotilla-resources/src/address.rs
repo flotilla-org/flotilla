@@ -529,7 +529,7 @@ mod tests {
         );
         let declared = ["lab", "forgejo.lab.example", "https%3a%2f%2fforgejo.lab.example"]
             .map(|service| leaf_record_name(&change_request(service, "Team/Repo"), &forges));
-        assert!(declared.iter().all(|name| name.as_ref().is_ok_and(|name| name.starts_with("cr-6c6162-"))), "{declared:?}");
+        assert!(declared.iter().all(|name| name.as_deref() == Ok("forge:lab/repo:team%2Frepo/cr:42")), "{declared:?}");
         assert!(declared.iter().all(|name| name == &declared[0]), "{declared:?}");
     }
 
