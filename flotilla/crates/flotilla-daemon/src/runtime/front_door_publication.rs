@@ -9,7 +9,9 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL};
+use flotilla_protocol::result_set::{
+    front_door_home, front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME,
+};
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{api::PublishEndpoint, Availability, Label, PublicationId};
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -40,6 +42,19 @@ impl FrontDoorPublisher {
         };
         self.tender.reachable();
         let id = PublicationId { scope: instance.clone(), name: front_door_publication_name(&self.home) };
+        // A front door of this instance under any other name is an old shape: a bare
+        // `flotilla/http` from before the name carried the home, or another home's. Withdraw it, so
+        // no host keeps a Binding of a door that is no longer the one.
+        for stale in listing.publications.iter().filter(|entry| {
+            entry.publication.id.scope == instance
+                && entry.publication.id != id
+                && entry.publication.availability != Availability::Withdrawn
+                && is_front_door_name(&entry.publication.id.name)
+        }) {
+            if let Err(error) = control.withdraw(&stale.publication.id).await {
+                warn!(publication = %stale.publication.id, %error, "withdrawing a stale front door failed; retrying next pass");
+            }
+        }
         let held = listing
             .publications
             .into_iter()
@@ -85,6 +100,12 @@ impl FrontDoorPublisher {
             while woken.try_recv().is_ok() {}
         }
     }
+}
+
+/// Whether `name` is a front door's: the bare `flotilla/http` of the old shape, or one that ends
+/// with a home.
+fn is_front_door_name(name: &str) -> bool {
+    name == FRONT_DOOR_PUBLICATION_NAME || front_door_home(name).is_some()
 }
 
 pub(super) fn spawn_front_door_publisher(publisher: Arc<FrontDoorPublisher>) -> JoinHandle<()> {

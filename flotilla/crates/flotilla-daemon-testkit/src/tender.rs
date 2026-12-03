@@ -47,11 +47,11 @@ impl TestTender {
         self.control(reqwest::Method::GET, IDENTITY, None).await
     }
 
-    /// Trusts `other`, reached at its peer socket on this machine.
-    pub async fn trust(&self, other: &Instance) {
+    /// Trusts `other` as `name`, reached at its peer socket on this machine.
+    pub async fn trust(&self, other: &Instance, name: &str) {
         let member = TrustedInstance {
             key: other.key.clone(),
-            name: other.fingerprint.0.clone(),
+            name: name.to_owned(),
             route: Some(PeerRoute { ssh: None, socket: other.peer_socket.clone() }),
         };
         let _: serde_json::Value = self.control(reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;

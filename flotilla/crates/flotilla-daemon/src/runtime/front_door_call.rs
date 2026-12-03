@@ -24,6 +24,11 @@ use super::tender_link::TenderControl;
 pub trait FrontDoors: Send + Sync {
     /// A client of `home`'s front door, or why it is known unreachable.
     async fn open(&self, home: &str) -> Result<Arc<dyn DaemonHandle>, String>;
+
+    /// The name of the host behind `home`'s front door, if this host's way there knows one.
+    async fn name_of(&self, _home: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Calls other homes' front doors, as `doors` opens them.
@@ -54,6 +59,10 @@ impl OwnerCalls for FrontDoorCalls {
             Err(_) => Called::Unanswered,
         }
     }
+
+    async fn name_of(&self, home: &str) -> Option<String> {
+        self.doors.name_of(home).await
+    }
 }
 
 /// Other homes' front doors through the Bindings this account's Tender instance holds of their
@@ -67,6 +76,18 @@ pub struct TenderDoors {
 impl TenderDoors {
     pub fn new(daemon: &Arc<InProcessDaemon>, tender: Result<PathBuf, String>) -> Self {
         Self { daemon: Arc::downgrade(daemon), tender }
+    }
+
+    /// The name Tender's trusted group gives the member that publishes `home`'s front door.
+    async fn member_name(&self, home: &str) -> Option<String> {
+        let control = TenderControl::open(self.tender.as_ref().ok()?).ok()?;
+        let bindings = control.bindings().await.ok()?;
+        let owner = bindings
+            .iter()
+            .find(|binding| front_door_home(&binding.publication.name) == Some(home))
+            .and_then(|binding| binding.publication.scope.owner())?;
+        let members = control.trusted().await.ok()?;
+        members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name)
     }
 
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
@@ -99,6 +120,10 @@ impl TenderDoors {
 
 #[async_trait]
 impl FrontDoors for TenderDoors {
+    async fn name_of(&self, home: &str) -> Option<String> {
+        self.member_name(home).await
+    }
+
     async fn open(&self, home: &str) -> Result<Arc<dyn DaemonHandle>, String> {
         let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
         let named = daemon.home_named(home).await;

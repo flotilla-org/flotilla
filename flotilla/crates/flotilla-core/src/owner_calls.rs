@@ -27,6 +27,11 @@ pub enum Called {
 pub trait OwnerCalls: Send + Sync {
     /// Runs `action` at `home`, waiting `deadline` for its answer.
     async fn call(&self, home: &str, action: CommandAction, deadline: Duration) -> Called;
+
+    /// The name this host's way there gives `home`, for when no Host record of it is held.
+    async fn name_of(&self, _home: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Delivery of a message to its inbox's home, as a Message apply at that home.

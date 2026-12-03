@@ -5210,13 +5210,20 @@ impl InProcessDaemon {
             .map(|host| host.object))
     }
 
-    /// How `home` is named to a person: its daemon's host, or the home itself while no Host of it
-    /// is held here.
+    /// How `home` is named to a person: its daemon's host. With no Host of it held here, the name
+    /// the way to it gives (Tender's trusted-member name), and the home itself when neither is known.
     pub async fn home_named(&self, home: &str) -> String {
-        match self.home_host(home).await {
-            Ok(Some(host)) if !host.spec.display_name.is_empty() => host.spec.display_name,
-            _ => home.to_owned(),
+        if let Ok(Some(host)) = self.home_host(home).await {
+            if !host.spec.display_name.is_empty() {
+                return host.spec.display_name;
+            }
         }
+        if let Ok(calls) = self.owner_calls() {
+            if let Some(name) = calls.name_of(home).await.filter(|name| !name.is_empty()) {
+                return name;
+            }
+        }
+        home.to_owned()
     }
 
     /// Installs the way to other homes: operator commands about their records run there, and
