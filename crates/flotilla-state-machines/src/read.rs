@@ -226,6 +226,10 @@ impl<K: Kind> Source<K> for Table<K> {
 /// One recorded read: what was read and the version seen, or `None` when the
 /// read found nothing. A gate relying on an absence relied on an input too.
 /// `kind` is a [`Kind::NAME`] when recorded and owned text when decoded from an edge event's document.
+/// A read whose `kind` is a stored kind's name is a read of that record at the reading home, at
+/// the version that last wrote it: the home's log refuses the write the read decided once the
+/// record has moved ([`crate::ReadMoved`]). A record homed elsewhere is read under another name,
+/// as evidence that cannot be undone.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct InputRead {
     pub kind: Cow<'static, str>,

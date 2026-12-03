@@ -26,7 +26,7 @@ use flotilla_state_machines::{
         person::Person,
         vessel,
     },
-    EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, Resource, StoredState, StoredWrite, Version,
+    EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, ReadMoved, Resource, StoredState, StoredWrite, Version,
 };
 
 /// The kinds the engine's first layers moved: Message, and the minimal
@@ -93,6 +93,9 @@ pub fn crew_diagrams() -> std::collections::BTreeMap<String, String> {
     [(Resource::<vessel::Vessel>::KIND.to_owned(), vessel::Vessel::definition().mermaid(flotilla_state_machines::Diagram::Full))].into()
 }
 
+/// The edge a create's refusal is tagged with.
+const CREATE: &str = "create";
+
 fn refused(error: impl std::error::Error + Send + Sync + 'static) -> LogError {
     LogError::new(error)
 }
@@ -118,14 +121,19 @@ fn lock_store(store: &StoreHandle) -> StoreGuard<'_> {
 pub struct StoreLog {
     store: Arc<StoreHandle>,
     home: String,
+    /// The store's kinds by name: a step's read of one is a read of a record at this home.
+    records: Arc<std::collections::BTreeMap<String, flotilla_schema::KindCode>>,
     receipts: ReceiptLog,
 }
 
 impl StoreLog {
     /// A log homed at the store's own home, accepting AgentSession, Person and Service receipts.
     pub fn new(store: Arc<StoreHandle>) -> Self {
-        let home = lock_store(&store).home().to_owned();
-        Self { store, home, receipts: ReceiptLog::new() }
+        let (home, records) = {
+            let store = lock_store(&store);
+            (store.home().to_owned(), store.kinds().iter().map(|set| (set.kind.clone(), set.code)).collect())
+        };
+        Self { store, home, records: Arc::new(records), receipts: ReceiptLog::new() }
     }
 
     /// Accept `Receive` receipts from consumer kind `M` too.
@@ -249,17 +257,44 @@ impl From<StoreError> for ReadError {
 }
 
 impl StoreLog {
-    /// The change a home's write opens (#4024): its writer and time, and as its items the records
-    /// its reads named. Which reads name records is the open question on #4024; until it is ruled,
-    /// none is an item.
+    /// The change a home's write opens: its writer and time, and as its items the records at this
+    /// home its step read, each at the version read.
     fn change(&self, writer: &str, at: Timestamp, reads: &[InputRead]) -> NewChange {
-        let items: Vec<ChangeItem> = reads.iter().filter_map(|_| None).collect();
+        let items: Vec<ChangeItem> = reads
+            .iter()
+            .filter_map(|read| {
+                let kind = *self.records.get(read.kind.as_ref())?;
+                let version = read.version?;
+                Some(ChangeItem::new(Identity { kind, name: read.name.clone(), home: self.home.clone() }, Some(version.0.to_string())))
+            })
+            .collect();
         NewChange::new(writer, at).with_items(items)
     }
 
-    /// Creates `resource` under a change whose items are `items`: the records its requester read
-    /// to make it, each at the version read (#4024 ruling 1), such as a Checkout's holder Convoy.
-    /// A launch is numbered by the home sequence its create takes, in this transaction
+    /// Refuses the write `write` holds when a record at this home its step read has moved since:
+    /// one written, created or deleted after the read. Read inside the write's transaction, so no
+    /// other write can move it before this one commits. Each refusal is an event on the current
+    /// span, tagged with the writing kind and its edge.
+    fn validate(&self, write: &mut Write<'_>, kind: &str, edge: &str, reads: &[InputRead]) -> Result<(), LogError> {
+        for read in reads {
+            let Some(&code) = self.records.get(read.kind.as_ref()) else { continue };
+            let now = match write.resolve(code, &read.name, &self.home).map_err(refused)? {
+                Some(id) => write.version(code, id).map_err(refused)?.map(Version),
+                None => None,
+            };
+            if now != read.version {
+                let moved = ReadMoved { kind: read.kind.to_string(), name: read.name.clone(), read: read.version, now };
+                tracing::info!(kind, edge, record.kind = %moved.kind, record.name = %moved.name, "write refused: a record its step read moved");
+                return Err(LogError::new(moved));
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates `resource` under a change whose items are `items`, the records its requester read
+    /// to make it, each at the version read, such as a Checkout's holder Convoy, beside the records
+    /// at this home its admission read (`reads`), which are checked as any write's are. A launch is
+    /// numbered by the home sequence its create takes, in this transaction
     /// ([`Resource::numbered`]); the resource as committed is returned.
     pub fn create_with_items<M>(
         &self,
@@ -267,6 +302,7 @@ impl StoreLog {
         at: Timestamp,
         resource: Resource<M>,
         items: Vec<ChangeItem>,
+        reads: &[InputRead],
     ) -> Result<Resource<M>, LogError>
     where
         M: Machine,
@@ -276,10 +312,12 @@ impl StoreLog {
         EdgePayload<M::Edge>: Cbor,
         M::Edge: Cbor,
     {
-        self.insert_created(&NewChange::new(writer, at).with_items(items), resource)
+        let mut change = self.change(writer, at, reads);
+        change.items.extend(items);
+        self.insert_created(&change, resource, reads)
     }
 
-    fn insert_created<M>(&self, change: &NewChange, resource: Resource<M>) -> Result<Resource<M>, LogError>
+    fn insert_created<M>(&self, change: &NewChange, resource: Resource<M>, reads: &[InputRead]) -> Result<Resource<M>, LogError>
     where
         M: Machine,
         M::Spec: KindSpec<State = M::State>,
@@ -290,6 +328,7 @@ impl StoreLog {
     {
         let mut store = lock_store(&self.store);
         let mut write = store.write().map_err(refused)?;
+        self.validate(&mut write, M::NAME, CREATE, reads)?;
         let change = write.open_change(change).map_err(refused)?;
         // The insert below takes the next home sequence: the launch's number and its version.
         let next = write.last_sequence(&self.home).map_err(refused)? + 1;
@@ -317,7 +356,7 @@ where
             return Err(LogError::new("a launch is created through Log::create_resource, which numbers it"));
         }
         let change = self.change(writer, at, reads);
-        Ok(self.insert_created(&change, resource.clone())?.version())
+        Ok(self.insert_created(&change, resource.clone(), reads)?.version())
     }
 
     fn create_resource(
@@ -328,7 +367,7 @@ where
         reads: &[InputRead],
     ) -> Result<Resource<M>, LogError> {
         let change = self.change(writer, at, reads);
-        self.insert_created(&change, resource)
+        self.insert_created(&change, resource, reads)
     }
 
     /// An empty change: it takes the next home sequence, and replicas receive it as a change
@@ -360,6 +399,7 @@ where
         if !reserved {
             return Err(LogError::new(format!("launch number {n} is not a reservation at {}", self.home)));
         }
+        self.validate(&mut write, M::NAME, CREATE, reads)?;
         let change = write.open_change(&change).map_err(refused)?;
         let resource = resource.numbered(n);
         let stamp = write.insert(resource.name(), &resource, change).map_err(refused)?;
@@ -414,6 +454,7 @@ impl StoreLog {
         let mut write = store.write().map_err(refused)?;
         let id =
             write.resolve(Resource::<M>::CODE, next.name(), &self.home).map_err(refused)?.ok_or_else(|| LogError::new("not stored"))?;
+        self.validate(&mut write, M::NAME, &format!("{:?}", event.edge), &event.arguments.reads)?;
         let change = write.open_change(&self.change(writer, event.at, &event.arguments.reads)).map_err(refused)?;
         let stamp = write.apply_edge(Stamp { id, version: next.version().0 }, edge, change).map_err(refused)?;
         also(&mut write, change).map_err(refused)?;
@@ -462,6 +503,7 @@ impl Log<Message> for MessageLog {
         let change = self.inner.change(writer, at, reads);
         let mut store = lock_store(&self.inner.store);
         let mut write = store.write().map_err(refused)?;
+        self.inner.validate(&mut write, Message::NAME, CREATE, reads)?;
         let change = write.open_change(&change).map_err(refused)?;
         let mut spec = resource.spec().clone();
         spec.admitted_seq = write.last_sequence(&self.inner.home).map_err(refused)? + 1;

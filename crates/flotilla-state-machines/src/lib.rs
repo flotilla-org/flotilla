@@ -68,7 +68,7 @@ mod stored;
 pub use attempt::{AttemptPolicy, Cause, CauseCategory, Failure, Outcome, Retry, Schedule};
 pub use code::{changed, Coded, Datum, Edge, EdgeArg, StateValue};
 pub use home::{Created, Home, Resource, WriteError};
-pub use log::{edge_event, EntryError, Log, LogError, LoggedEdgeOf, MemoryLog};
+pub use log::{edge_event, EntryError, Log, LogError, LoggedEdgeOf, MemoryLog, ReadMoved};
 pub use machine::{
     launch_name, Check, DeclaredEdge, DefError, Diagram, EdgeDef, EdgeKind, EndDef, Ended, Fault, Label, Machine, MachineDef, NoRecords,
     RecordWrite, StepError, WrongState,

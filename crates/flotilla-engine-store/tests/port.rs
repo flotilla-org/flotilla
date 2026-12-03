@@ -5,7 +5,7 @@ use flotilla_quint_testkit::agent_session::agent_session_request;
 use std::sync::Arc;
 
 use flotilla_engine_store::{registry, MessageLog, StoreLog};
-use flotilla_schema::{Address, Kind, Timestamp};
+use flotilla_schema::{Address, ChangeItem, Identity, Kind, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     machines::{
@@ -16,7 +16,7 @@ use flotilla_state_machines::{
             MessageState, Receipts, Relation, Settle, Settlement,
         },
     },
-    Home, Ref, Resource, Source, Transport,
+    Home, InputRead, Log, ReadMoved, Ref, Resource, Source, Transport, Version,
 };
 use rusqlite::Connection;
 
@@ -126,6 +126,58 @@ fn port_round_trips_every_message_edge_at_the_home_sequence() {
     assert_eq!(resource.version().0, last_sequence(&store));
     assert!(matches!(resource.state(), MessageState::Dropped { reason: DropReason::Undeliverable, .. }));
     assert_eq!(&stored(&store, &dropped), resource);
+}
+
+// Behaviour: a write whose step read a record at this home commits only while that record is at
+// the version read, and its change names what it read; once the record has moved, or an absence
+// read is now a record, the log refuses the write, naming the record, and writes nothing.
+#[test]
+fn a_write_commits_only_while_the_records_its_step_read_are_as_read() {
+    let store = store();
+    let log = MessageLog::new(store.clone());
+    let mut messages = Home::<Message, MessageLog>::with_log(HOME, log.clone()).expect("message home");
+    let world = MemoryMessageWorld::default();
+    let read = name("read");
+    messages.create(&read, spec(Expectation::Nothing), &world, Timestamp(1)).expect("create");
+    let version = messages.get(&read).expect("created").version();
+    let reading = |version: Option<Version>| InputRead { kind: Resource::<Message>::KIND.into(), name: read.clone(), version };
+    let session = |id: &str| {
+        let mut made = Home::<AgentSession>::new(HOME).expect("scratch home");
+        made.create(id, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session").resource.clone()
+    };
+    let mut sessions = log.consumers();
+
+    let created = Log::<AgentSession>::create_resource(&mut sessions, HOME, Timestamp(2), session("as-read"), &[reading(Some(version))])
+        .expect("the read is as it was");
+    let change = {
+        let mut locked = store.lock().expect("store");
+        let mut read = locked.read().expect("read");
+        let id = read.resolve(Resource::<AgentSession>::CODE, created.name(), HOME).expect("resolve").expect("stored");
+        read.last_change(id).expect("change").expect("its create's change")
+    };
+    assert_eq!(
+        change.items,
+        [ChangeItem::new(Identity { kind: Resource::<Message>::CODE, name: read.clone(), home: HOME.into() }, Some(version.0.to_string()))],
+        "the change names the record its step read, at the version read"
+    );
+
+    let mut unbound = MemoryMessageWorld::default();
+    unbound.binding.put(&Ref::new(inbox().as_str()), InboxBinding::Unbound { since: Timestamp(0) });
+    messages.apply(&read, DropMessage { reason: DropReason::Undeliverable }, &unbound, Timestamp(50)).expect("drop");
+    let moved_to = messages.get(&read).expect("message").version();
+    let before = last_sequence(&store);
+    for (stale, at) in [(Some(version), Some(version)), (None, None)] {
+        let refused = Log::<AgentSession>::create_resource(&mut sessions, HOME, Timestamp(51), session("stale"), &[reading(stale)])
+            .expect_err("moved");
+        assert_eq!(
+            refused.moved(),
+            Some(&ReadMoved { kind: Resource::<Message>::KIND.into(), name: read.clone(), read: at, now: Some(moved_to) })
+        );
+    }
+    assert_eq!(last_sequence(&store), before, "a refused write writes nothing");
+    let unseen = InputRead { kind: Resource::<Message>::KIND.into(), name: name("never"), version: None };
+    Log::<AgentSession>::create_resource(&mut sessions, HOME, Timestamp(52), session("absent"), &[unseen])
+        .expect("a record still absent is as read");
 }
 
 // Behaviour (#3755): a panic in one writer rolls back its rows and cached IDs;

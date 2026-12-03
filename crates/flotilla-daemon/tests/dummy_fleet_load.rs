@@ -20,7 +20,8 @@
 //! logs semantic changes and retains them in JSON; `FLOTILLA_LOAD_DUMP_UNFINISHED`
 //! (true) prints the post-drain tail. Both Markdown and JSON retain tail ages.
 //!
-//! `FLOTILLA_LOAD_TRACE=1` records controller errors/restarts and slow Message
+//! `FLOTILLA_LOAD_TRACE=1` records each write the store refused because a record its step read
+//! moved, controller errors/restarts and slow Message
 //! receipt timestamps, including the durable submission instant, to stderr.
 //!
 //! Each home seeds the designated fleet project its roles live under. Turn
@@ -782,7 +783,7 @@ async fn load_driver_smoke() {
 async fn load_baseline() {
     if std::env::var_os("FLOTILLA_LOAD_TRACE").is_some() {
         tracing_subscriber::fmt()
-            .with_env_filter("flotilla_daemon::runtime::message=warn,flotilla_daemon::runtime::terminal=warn,flotilla_daemon::supervisor=warn,dummy_fleet_load=info")
+            .with_env_filter("flotilla_daemon::runtime::message=warn,flotilla_daemon::runtime::terminal=warn,flotilla_daemon::supervisor=warn,flotilla_engine_store=info,dummy_fleet_load=info")
             .with_ansi(false)
             .with_writer(std::io::stderr)
             .try_init()

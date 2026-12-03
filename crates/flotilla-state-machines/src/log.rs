@@ -119,7 +119,35 @@ impl LogError {
     pub fn source(&self) -> &(dyn Error + Send + Sync + 'static) {
         &*self.0
     }
+
+    /// The record that moved since the write's step read it, when that is why the log refused.
+    pub fn moved(&self) -> Option<&ReadMoved> {
+        self.0.downcast_ref()
+    }
 }
+
+/// A write refused because a record its step read at this home has been written since: the step
+/// decided on what it no longer is. Nothing is written; the write that moved the record wakes
+/// whoever follows it, and the step is taken again against what it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadMoved {
+    /// The record's kind and name, as the step's read recorded them.
+    pub kind: String,
+    pub name: String,
+    /// The version the step read, or none when it found no record.
+    pub read: Option<Version>,
+    /// The version it is at now, or none when there is no record.
+    pub now: Option<Version>,
+}
+
+impl fmt::Display for ReadMoved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = |version: Option<Version>| version.map_or_else(|| "absent".to_owned(), |version| format!("version {}", version.0));
+        write!(f, "{} `{}` moved since it was read: read {}, now {}", self.kind, self.name, at(self.read), at(self.now))
+    }
+}
+
+impl Error for ReadMoved {}
 
 impl fmt::Debug for LogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

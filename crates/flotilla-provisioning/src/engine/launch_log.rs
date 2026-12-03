@@ -107,7 +107,7 @@ where
         reads: &[InputRead],
     ) -> Result<Resource<Lifecycle<K>>, LogError> {
         match self.inputs.take(resource.name()) {
-            Some(items) => self.inner.create_with_items(writer, at, resource, items),
+            Some(items) => self.inner.create_with_items(writer, at, resource, items, reads),
             None => self.inner.create_resource(writer, at, resource, reads),
         }
     }
