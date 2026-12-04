@@ -226,8 +226,6 @@ pub struct TerminalSessionStatus {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<CrewSessionStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_command: Option<String>,
     /// A fresh observation of what the terminal's harness appears to be doing.
     /// This deliberately does not participate in the session lifecycle phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
