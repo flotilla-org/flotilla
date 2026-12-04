@@ -65,12 +65,22 @@ fn codes(column: &ColumnDef) -> Option<BTreeMap<String, Param>> {
         .then(|| column.categories.iter().map(|(code, name)| (name.clone(), Param::Text(code.clone()))).collect())
 }
 
+/// Whether a read serves the rows of retired records ([`Described::Retired`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retired {
+    /// A listing: a retired record's rows are left out.
+    Skip,
+    /// A read of records by name, which still finds a retired one.
+    Read,
+}
+
 /// The statement that reads table `name` of every home this store holds, with `filter` applied, its
 /// arguments, and the table it describes.
 pub(crate) fn statement(
     kinds: &KindRegistry,
     name: &str,
     filter: Option<&Checked<Condition>>,
+    retired: Retired,
 ) -> Result<(String, Vec<SqlValue>, Table), StoreError> {
     let (set, source) = kinds
         .iter()
@@ -162,6 +172,24 @@ pub(crate) fn statement(
             return Err(StoreError::Stream(format!("withdrawn rows' boolean column {column}")));
         }
         clause = format!("NOT t.{} AND ({clause})", quote_ident(column));
+    }
+    // A record's rows in every table of its kind are owned by its root row, `i`.
+    let root = &set.tables[0];
+    for mark in root.described.iter().filter(|_| retired == Retired::Skip) {
+        let Described::Retired { column, state } = *mark else { continue };
+        let code = root
+            .columns
+            .iter()
+            .find(|stored| stored.name == column)
+            .and_then(|stored| stored.categories.iter().find(|(_, name)| name == state))
+            .map(|(code, _)| code)
+            .ok_or_else(|| StoreError::Stream(format!("retired records' state {state} of column {column}")))?;
+        clause = format!(
+            "(SELECT r.{} FROM {} r WHERE r.id=i.id)<>{} AND ({clause})",
+            quote_ident(column),
+            quote_ident(&root.name),
+            text_literal(code)
+        );
     }
     let sql = format!(
         "SELECT {} FROM {} t JOIN resource_identity i ON i.id=t.{} WHERE {clause}",
@@ -269,8 +297,9 @@ pub(crate) fn read(
     kinds: &KindRegistry,
     name: &str,
     filter: Option<&Checked<Condition>>,
+    retired: Retired,
 ) -> Result<TableRead, StoreError> {
-    let (sql, arguments, table) = statement(kinds, name, filter)?;
+    let (sql, arguments, table) = statement(kinds, name, filter, retired)?;
     let columns: Vec<_> = table.key.iter().chain(&table.columns).collect();
     let tx = conn.unchecked_transaction()?;
     let sequence = tx.query_row(SEQUENCE, [], |row| row.get(0))?;

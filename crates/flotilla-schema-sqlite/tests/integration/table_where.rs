@@ -58,7 +58,7 @@ fn store() -> Store {
 }
 
 fn described(store: &Store) -> Table {
-    store.table_read("mailbox", None, 1).expect("read").descriptor
+    store.table_read("mailbox", None, flotilla_schema_sqlite::Retired::Skip, 1).expect("read").descriptor
 }
 
 fn check(table: &Table, text: &str) -> Checked<Condition> {
@@ -66,7 +66,7 @@ fn check(table: &Table, text: &str) -> Checked<Condition> {
 }
 
 fn names(store: &Store, filter: &Checked<Condition>) -> BTreeSet<String> {
-    let read = store.table_read("mailbox", Some(filter), 1).expect("filtered read");
+    let read = store.table_read("mailbox", Some(filter), flotilla_schema_sqlite::Retired::Skip, 1).expect("filtered read");
     read.rows
         .iter()
         .map(|row| match &row["resource.name"] {
@@ -191,7 +191,7 @@ fn a_kind_named_by_address_filters_its_address_by_the_name_index() {
         write.insert(pull.as_str(), &Pull { title: None }, &origin()).expect("insert");
     }
     write.commit().expect("commit");
-    let table = store.table_read("pull", None, 1).expect("read").descriptor;
+    let table = store.table_read("pull", None, flotilla_schema_sqlite::Retired::Skip, 1).expect("read").descriptor;
     let subject = table.subject.as_ref().expect("a subject");
     assert_eq!((subject.kind, subject.field.as_str()), (Some(Kind::ChangeRequest), "address"));
     let repository = Address::repository(&Forge::github(), "org/repo").expect("repository");
@@ -203,7 +203,7 @@ fn a_kind_named_by_address_filters_its_address_by_the_name_index() {
     ];
     for (text, kept) in &cases {
         let filter = check(&table, text);
-        let read = store.table_read("pull", Some(&filter), 100).expect("filtered read");
+        let read = store.table_read("pull", Some(&filter), flotilla_schema_sqlite::Retired::Skip, 100).expect("filtered read");
         let addresses: BTreeSet<String> = read
             .rows
             .iter()

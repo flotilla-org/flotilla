@@ -168,6 +168,10 @@ pub enum Described {
     /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
     /// never serves it.
     Withdrawn { column: &'static str },
+    /// On a kind's root table: a record whose `column` holds the state named `state` is retired.
+    /// The kind keeps it, readable by name, but a listing serves neither its row nor the rows of
+    /// the kind's other tables that belong to it.
+    Retired { column: &'static str, state: &'static str },
 }
 
 /// One part of a [`Described::Computed`] field, in order.

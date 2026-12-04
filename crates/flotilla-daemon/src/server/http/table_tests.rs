@@ -509,7 +509,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     service
         .with_store(|store| {
-            let bounded = store.table_read("table_sample.log", None, 1)?;
+            let bounded = store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 1)?;
             assert_eq!(bounded.rows.len(), 1, "SQL must apply the log limit before materializing rows");
             let fields = bounded.descriptor.filterable();
             let check =
@@ -518,9 +518,9 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
                 assert!(check(text).is_err(), "{text}");
             }
             let null_edge = check("!has(edge)").unwrap();
-            assert_eq!(store.table_read("table_sample.log", Some(&null_edge), 1)?.rows.len(), 1);
-            assert!(store.table_read("table_sample.log", None, 0).is_err());
-            assert!(store.table_read("table_sample.log", None, 10_002).is_err());
+            assert_eq!(store.table_read("table_sample.log", Some(&null_edge), flotilla_schema_sqlite::Retired::Skip, 1)?.rows.len(), 1);
+            assert!(store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 0).is_err());
+            assert!(store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 10_002).is_err());
             Ok(())
         })
         .unwrap();
@@ -1457,6 +1457,59 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let launches = described(&router, "terminal_session").await;
     let cleat = launches.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "cleat-session").expect("cleat facet");
     assert_eq!(cleat.presentation, attach.presentation);
+}
+
+// Behaviour (#4603): a retired session leaves the `agent_session` listing, while its subject
+// address still reads it by name, as it ended.
+#[tokio::test(start_paused = true)]
+async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
+    use crate::server::{
+        tables::{Catalog, SubjectTables},
+        verbs::{catalog::Subjects, subjects::StoredSubjects},
+    };
+    use flotilla_state_machines::machines::agent_session::{End, EndReason, Holds, Retire, SessionEnd};
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let reads = ResourceReads::new();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
+    let launched = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
+        .await;
+    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    for name in ["live", "retired"] {
+        let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
+        sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+    }
+    let mut world = MemoryAgentSessionWorld::default();
+    world.ends.put(&flotilla_state_machines::Ref::<SessionEnd>::new("retired"), EndReason::Completed);
+    world.holds.put(&flotilla_state_machines::Ref::<Holds>::new("retired"), BTreeSet::new());
+    let end = End { reason: EndReason::Completed, observed: flotilla_state_machines::Ref::new("retired") };
+    sessions.apply("retired", end, &world, Timestamp(2)).unwrap();
+    sessions.apply("retired", Retire { holds: flotilla_state_machines::Ref::new("retired") }, &world, Timestamp(3)).unwrap();
+    let router = HttpRouter::builder()
+        .reads(reads.clone())
+        .table_store(Arc::clone(&service))
+        .logins(Arc::new(LoginStore::new(paused_clock())))
+        .build()
+        .into_router();
+
+    let listed = described(&router, "agent_session").await;
+    let key = |name: &str| listed.row_key(&[Wire::Text("home".into()), Wire::Text(name.into())]);
+    assert!(key("live").is_some(), "a live session is listed");
+    assert!(key("retired").is_none(), "a retired session is not");
+
+    let subjects = StoredSubjects::new(Catalog::stores(reads, Some(service), SubjectTables::registered(), "default".into()));
+    let address = flotilla_engine_messages::session_address("home", &launched, "coder", "retired").expect("an address");
+    let read = subjects.row("default", &address).await.unwrap().expect("a retired session reads by its address");
+    assert_eq!((read["state"].as_str(), read["reason"].as_str()), (Some("Retired"), Some("Completed")));
 }
 
 /// The rows a watch with no namespace sends before it is synced, as JSON text.

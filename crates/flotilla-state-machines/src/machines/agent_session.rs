@@ -362,6 +362,7 @@ impl Machine for AgentSession {
         Described::Role { column: "activity", role: "badge" },
         // One route to the session's terminal; `terminal_session`'s `cleat-session` facet is the other.
         Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"], presentation: Some("terminal") },
+        Described::Retired { column: "state", state: "Retired" },
     ];
     type Request = AgentSessionRequest;
     type Spec = AgentSessionSpec;
