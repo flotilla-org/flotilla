@@ -2457,69 +2457,6 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
     );
 }
 
-// Behaviour (ADR 0051): an open produced request outlives its deleted convoy,
-// preserves reverse links, and vanishes when merged/closed. Unknown is retained
-// conservatively by storage but is not presented as an observed open orphan.
-#[test]
-fn orphaned_request_keeps_departed_convoy_edge_until_terminal() {
-    use flotilla_protocol::Relationship;
-    use flotilla_resources::{ChangeRequest, ChangeRequestSpec, ChangeRequestSubjectHistory, InputMeta};
-    let now = "2026-10-02T12:00:00Z".parse().expect("time");
-    let mut record = object::<ChangeRequest>(
-        "dev",
-        &InputMeta::builder().name("noncanonical".into()).build(),
-        &ChangeRequestSpec::builder()
-            .service("github".into())
-            .scope("org/repo".into())
-            .number(42)
-            .observing_authority("node".into())
-            .subject_of(vec![ChangeRequestSubjectHistory::builder()
-                .namespace("dev".into())
-                .convoy("departed".into())
-                .origin("kiwi".into())
-                .relationship(Relationship::Produces)
-                .role("coder".into())
-                .last_seen(now)
-                .build()])
-            .build(),
-    );
-    let cr = cr_entity("github", "org/repo", "42");
-    for state in [
-        ObservedChangeRequestState::Open,
-        ObservedChangeRequestState::Draft,
-        ObservedChangeRequestState::Merged,
-        ObservedChangeRequestState::Closed,
-    ] {
-        record.status = Some(ChangeRequestStatus {
-            web_url: Default::default(),
-            title: Observation::default(),
-            author: Observation::default(),
-            state: Observation::known(state, now),
-            checks: Observation::default(),
-            mergeable: Observation::default(),
-            head_sha: Observation::default(),
-            review: ChangeRequestReviewObservation { actionable_at_head: Observation::default() },
-            review_decision: Observation::default(),
-            review_requested_from_owner: Observation::default(),
-        });
-        let observations = SubjectCatalogInput { change_requests: vec![record.clone()], now: Some(now), ..Default::default() };
-        let mut input = catalog_input(&[]);
-        input.subjects = Some(&observations);
-        let catalog = project_catalog(&input, &mint());
-        let patches = catalog.reassert_patches();
-        if matches!(state, ObservedChangeRequestState::Open | ObservedChangeRequestState::Draft) {
-            let patch = find_entity(&patches, &cr);
-            assert_eq!(patch.set["flotilla.orphaned"].value, MetadataValue::Bool(true));
-            assert_eq!(
-                patch.set["flotilla.subject_of.produces"].value,
-                MetadataValue::EntityRefs(vec![entity::convoy("kiwi", "departed").expect("valid address")])
-            );
-        } else {
-            assert!(!patches.iter().any(|patch| patch.target == MetadataTarget::Entity(cr.clone())));
-        }
-    }
-}
-
 // Behaviour (#2508, ADR 0051): both subject kinds resolve github.com to a
 // presentation-only default, while every declared covering Forge wins.
 #[hegel::test]

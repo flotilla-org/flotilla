@@ -346,7 +346,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
             .unwrap();
         let wake = supervision_wake(&home);
         let refresher = &wake.subscriptions.inner.change_requests;
-        refresher.garbage_collect_orphans().await.unwrap();
+        refresher.sweep_undemanded().await.unwrap();
         for _ in 0..reconciliations {
             let mut snapshot = convoys.local("flotilla").await.unwrap().into_iter().map(|c| (c.metadata.name.clone(), c)).collect::<HashMap<_, _>>();
             // Exercise the old decoded refusal: the current writer omits it.

@@ -146,13 +146,6 @@ pub fn merge_change_request_history(history: &mut Vec<ChangeRequestSubjectHistor
     *history = merged.into_values().cloned().collect();
 }
 
-pub fn retain_change_request(record: &ResourceObject<ChangeRequest>) -> bool {
-    record.spec.subject_of.iter().any(|entry| entry.relationship == Relationship::Produces)
-        && !record.status.as_ref().is_some_and(|status| {
-            matches!(status.state.value, Some(ObservedChangeRequestState::Merged | ObservedChangeRequestState::Closed))
-        })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation<T> {
     /// `None` is the structural Unknown value.

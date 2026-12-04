@@ -26,8 +26,8 @@ use crate::keys::{
     KEY_ISSUE_TITLE_OBSERVED_AT, KEY_ISSUE_UPDATED_AT, KEY_ISSUE_UPDATED_AT_OBSERVED_AT, KEY_ROLE_ATTEMPTS, KEY_ROLE_CREW_SESSIONS,
     KEY_ROLE_CURRENT_ATTEMPT, KEY_ROLE_DESIRED_STATE, KEY_ROLE_NEXT_ATTEMPT, KEY_ROLE_RESTART_COUNT, KEY_ROLE_STATE, KEY_SUBJECT_ADOPTS,
     KEY_SUBJECT_KIND, KEY_SUBJECT_NUMBER, KEY_SUBJECT_OF, KEY_SUBJECT_OF_ADOPTS, KEY_SUBJECT_OF_PRODUCES, KEY_SUBJECT_OF_REFERENCES,
-    KEY_SUBJECT_OF_SUPERSEDES, KEY_SUBJECT_OF_WORKS_ON, KEY_SUBJECT_ORPHANED, KEY_SUBJECT_PRODUCES, KEY_SUBJECT_REFERENCES,
-    KEY_SUBJECT_REPOSITORY_ALIAS, KEY_SUBJECT_SCOPE, KEY_SUBJECT_SERVICE, KEY_SUBJECT_SUPERSEDES, KEY_SUBJECT_WORKS_ON, SEGMENT_PROJECT,
+    KEY_SUBJECT_OF_SUPERSEDES, KEY_SUBJECT_OF_WORKS_ON, KEY_SUBJECT_PRODUCES, KEY_SUBJECT_REFERENCES, KEY_SUBJECT_REPOSITORY_ALIAS,
+    KEY_SUBJECT_SCOPE, KEY_SUBJECT_SERVICE, KEY_SUBJECT_SUPERSEDES, KEY_SUBJECT_WORKS_ON, SEGMENT_PROJECT,
 };
 
 /// The entity a convoy subject names, through the one stored-spelling →
@@ -251,34 +251,6 @@ pub(super) fn project_subjects(catalog: &mut Catalog, input: &CatalogInput<'_>, 
     }
 
     let selected = flotilla_resources::select_change_requests(&observations.change_requests);
-    let present_convoys: BTreeSet<_> = input.convoys.iter().filter_map(super::convoy_entity).collect();
-    let mut orphaned = BTreeSet::new();
-    for (subject, record) in &selected {
-        if !flotilla_resources::retain_change_request(record)
-            || !record.status.as_ref().is_some_and(|status| {
-                matches!(status.state.value, Some(ObservedChangeRequestState::Open | ObservedChangeRequestState::Draft))
-            })
-        {
-            continue;
-        }
-        let history_convoy = |history: &flotilla_resources::ChangeRequestSubjectHistory| {
-            super::refused(entity::convoy(&history.origin, &history.convoy), &history.convoy)
-        };
-        let departed_producer = record.spec.subject_of.iter().any(|history| {
-            history.relationship == Relationship::Produces
-                && history_convoy(history).is_some_and(|convoy| !present_convoys.contains(&convoy))
-        });
-        if departed_producer {
-            orphaned.insert(subject.clone());
-        }
-        if orphaned.contains(subject) {
-            for history in &record.spec.subject_of {
-                let Some(convoy) = history_convoy(history) else { continue };
-                links.entry(subject.clone()).or_default().entry(history.relationship).or_default().insert(convoy);
-            }
-        }
-    }
-
     // Index once per rebuild rather than scanning context/forges for each entity.
     let mut aliases = BTreeMap::new();
     for repo in &observations.references.repositories {
@@ -353,9 +325,6 @@ pub(super) fn project_subjects(catalog: &mut Catalog, input: &CatalogInput<'_>, 
         let Some(target) = subject_entity(&forge_specs, subject) else { continue };
         let mut facts = identity_facts(subject);
         facts.extend(change_request_facts(status, landed.contains(subject)));
-        if orphaned.contains(subject) {
-            facts.push((KEY_SUBJECT_ORPHANED, MetadataValue::Bool(true)));
-        }
         assert_subject(catalog, target, facts);
     }
     for record in &observations.issues {
