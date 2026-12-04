@@ -176,13 +176,12 @@ async fn landing_evidence_is_as_old_as_its_confirmation() {
     crew.teardown("flotilla", &held.launch, false).await.expect("fresh evidence");
     assert_eq!(inspections(), 0, "fresh evidence is read as it is");
 
-    let mut inspected_long_ago = checkouts.clone();
-    for integration in inspected_long_ago.iter_mut().filter_map(|checkout| checkout.integration.as_mut()) {
-        integration.inspected_at -= chrono::Duration::hours(1);
-    }
+    let inspected = checkouts[0].integration.as_ref().expect("inspected").inspected_at;
+    tokio::time::advance(std::time::Duration::from_secs(60 * 60)).await;
+    let inspected_long_ago = crew.held_checkouts(&convoy).await.expect("held");
+    assert_eq!(inspected_long_ago[0].integration.as_ref().expect("inspected").inspected_at, inspected, "unchanged since");
     crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &inspected_long_ago, false).await.expect("evidence confirmed since");
 
-    held.clock.advance(31);
     let error = crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &checkouts, false).await.expect_err("stale evidence");
     assert!(error.contains("checkout: Landed evidence is missing or stale"), "{error}");
     assert_eq!(inspections(), 0, "the gate asks for no inspection");

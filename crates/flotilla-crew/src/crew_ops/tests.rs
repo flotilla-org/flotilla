@@ -121,29 +121,8 @@ struct Held {
     session: String,
     /// The launches and crew ids of the convoys admitted before it.
     prelude: Vec<(String, String)>,
-    /// The crew service's clock, which a test may run ahead of the engine's.
-    clock: Arc<AheadClock>,
     /// What admits the crew's messages; the crew service refers to it weakly.
     publisher: Arc<dyn crate::leaf_engine::ResourceIntentPublisher>,
-}
-
-/// The system clock, `ahead` seconds on: what the crew service reads as now when time has passed
-/// since the engine recorded something.
-#[derive(Default)]
-struct AheadClock {
-    ahead: std::sync::atomic::AtomicI64,
-}
-
-impl AheadClock {
-    fn advance(&self, seconds: i64) {
-        self.ahead.fetch_add(seconds, Ordering::SeqCst);
-    }
-}
-
-impl flotilla_resources::Clock for AheadClock {
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        flotilla_resources::clock::now() + chrono::Duration::seconds(self.ahead.load(Ordering::SeqCst))
-    }
 }
 
 impl Held {
@@ -334,7 +313,6 @@ async fn build_fixture(
         calls: AtomicUsize::new(0),
     });
     let reconciler: Arc<dyn WorkCredentialReconciler> = probe.clone();
-    let clock = Arc::new(AheadClock::default());
     let crew = Arc::new(
         CrewService::builder()
             .reads(engine.crew_reads())
@@ -344,7 +322,7 @@ async fn build_fixture(
             .lifecycle_reads(Arc::clone(engine.convoys().reads()))
             .vessel_seats(Arc::new(flotilla_store::EngineVesselSeats::new(engine.reads())))
             .work_credential_reconciler(RwLock::new(Some(reconciler)))
-            .clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>)
+            .clock(Arc::new(flotilla_resources::SystemClock))
             .provisioning_namespace(namespace)
             .config(config)
             .host_name(HostName::new("host"))
@@ -413,7 +391,7 @@ async fn build_fixture(
     }
     let publisher: Arc<dyn crate::leaf_engine::ResourceIntentPublisher> = Arc::new(HomePublisher(published_on));
     crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
-    let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, clock, publisher };
+    let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, publisher };
     assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["coder"].phase, phase);
     (crew, reads, probe, held)
 }
