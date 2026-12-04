@@ -23,8 +23,11 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, info, warn};
 
-/// Rounds failing one after another before a follower gives the home up until its door changes.
-const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+/// The wait before asking a door again after its first failed round in a row; each further one
+/// doubles it, up to [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+/// The longest a follower waits before asking a home's door again, whatever the home asked for.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How long a request waits for the door to answer.
 const IO_DEADLINE: Duration = Duration::from_secs(15);
 // The producer holds a quiet round for ten seconds and waits fifteen for each frame to be taken.
@@ -51,9 +54,28 @@ pub(super) async fn query_record(service: Arc<Service>, kind: &str, name: &str, 
     tokio::task::spawn_blocking(move || service.query(kind, &name, now)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
+/// Why a request at a front door failed, and how long the home asked to be left before the next.
+#[derive(Debug)]
+pub(super) struct Unanswered {
+    pub(super) message: String,
+    pub(super) retry_after: Option<Duration>,
+}
+
+impl From<String> for Unanswered {
+    fn from(message: String) -> Self {
+        Self { message, retry_after: None }
+    }
+}
+
+impl From<&str> for Unanswered {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// A GET of `target` at the front door whose local endpoint is `door`, once its head is answered
-/// with success; a refusal is the door's message.
-async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+/// with success; a refusal is the door's message, with the wait it asks for.
+async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::Incoming>, Unanswered> {
     let request = async {
         let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| format!("its front door: {error}"))?;
         let (mut sender, connection) =
@@ -70,6 +92,12 @@ async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::I
         return Ok(response);
     }
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(hyper::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .map(Duration::from_secs);
     let body = tokio::time::timeout(IO_DEADLINE, response.into_body().collect()).await;
     let message = body
         .ok()
@@ -77,7 +105,7 @@ async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::I
         .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body.to_bytes()).ok())
         .and_then(|body| body.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
         .unwrap_or_default();
-    Err(format!("its front door answered {status}: {message}"))
+    Err(Unanswered { message: format!("its front door answered {status}: {message}"), retry_after })
 }
 
 /// The next chunk of a response body, or why there is none.
@@ -127,7 +155,7 @@ pub async fn read_record(
     );
     // The home may answer through another process (Tender): its answer is the runtime's own work.
     let _busy = rigging_process::busy::busy();
-    let mut body = get(door, &target).await?.into_body();
+    let mut body = get(door, &target).await.map_err(|unanswered| unanswered.message)?.into_body();
     let mut bytes = Vec::new();
     while let Some(chunk) = chunk(&mut body).await? {
         if bytes.len().saturating_add(chunk.len()) > HEADER_LEN + FRAMING.limits.max_message {
@@ -155,7 +183,8 @@ type Followed = BTreeMap<String, Following>;
 
 struct Following {
     door: PathBuf,
-    task: AbortOnDropHandle<()>,
+    // Dropping it stops following.
+    _task: AbortOnDropHandle<()>,
 }
 
 /// Followed homes are searched until one holds the record. A failed read makes absence unknown,
@@ -211,19 +240,19 @@ impl Replication {
     }
 
     /// Follows `home` through the front door whose local endpoint is `door`, unless it is followed
-    /// there already. A follower that gave the home up follows it again.
+    /// there already.
     pub fn follow(&self, home: &str, door: PathBuf) {
         if home == self.daemon.node_id().as_str() {
             return;
         }
         let mut followed = self.followed.lock().expect("followed homes");
-        if followed.get(home).is_some_and(|following| following.door == door && !following.task.is_finished()) {
+        if followed.get(home).is_some_and(|following| following.door == door) {
             return;
         }
         info!(%home, door = %door.display(), "following a home through its front door");
         let task =
             tokio::spawn(follow(Arc::clone(&self.daemon), home.to_owned(), door.clone(), self.holds.clone(), Arc::clone(&self.metrics)));
-        followed.insert(home.to_owned(), Following { door, task: AbortOnDropHandle::new(task) });
+        followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
     }
 
     /// Stops following `home`: its front door is withdrawn or unreachable.
@@ -246,7 +275,7 @@ pub(super) struct Round {
 }
 
 /// Counts a round into the replication load metrics: a failure, or what it installed.
-fn count(metrics: &ReplicationLoadMetrics, result: &Result<Round, String>) {
+fn count(metrics: &ReplicationLoadMetrics, result: &Result<Round, Unanswered>) {
     match result {
         Ok(round) => {
             if round.received.snapshot {
@@ -299,20 +328,32 @@ impl StreamHolds {
     }
 }
 
-/// Records a round of `home`'s log in the host's fleet health.
-fn report(daemon: &InProcessDaemon, service: &Service, home: &str, result: &Result<Round, String>) {
+/// Records a round of `home`'s log in the host's fleet health: a failed one says why, and when its
+/// door is asked again.
+fn report(daemon: &InProcessDaemon, service: &Service, home: &str, result: &Result<Round, Unanswered>, wait: Duration) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let watermark = service.watermark(home).expect("cached watermark").home_seq;
     let update = match result {
         Ok(_) => ChangeStreamUpdate::Healthy { watermark, at: daemon.clock().now() },
-        Err(error) => ChangeStreamUpdate::Failure { watermark: Some(watermark), message: error.clone() },
+        Err(error) => ChangeStreamUpdate::Failure {
+            watermark: Some(watermark),
+            message: format!("{}; asking its front door again in {}s", error.message, wait.as_secs()),
+        },
     };
     daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), update);
 }
 
-/// Follows `home` through `door` until the task is dropped or every round fails in a row. Each
-/// round starts at once from the last committed prefix: the home holds a round open until its log
-/// advances.
+/// The wait before asking a door again after `failures` failed rounds in a row, or as long as the
+/// home asked, within [`MAX_BACKOFF`] either way.
+fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
+    retry_after.unwrap_or_else(|| FIRST_BACKOFF.saturating_mul(1_u32 << failures.saturating_sub(1).min(5))).min(MAX_BACKOFF)
+}
+
+/// Follows `home` through `door` until the task is dropped, which happens once Tender holds no
+/// available Binding of the door. After a round succeeds the next starts at once from the last
+/// committed prefix, since the home holds a round open until its log advances. After a failure,
+/// the door is asked again after a backoff, because a door that stays published may have an
+/// unhealthy home behind it.
 async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let service = daemon.decided_store();
@@ -323,23 +364,29 @@ async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds
         holds.released(&home).await;
         let result = round(Arc::clone(&service), &home, &door, &holds).await;
         count(&metrics, &result);
-        report(&daemon, &service, &home, &result);
+        let wait = match &result {
+            Ok(_) => Duration::ZERO,
+            Err(error) => backoff(failures.saturating_add(1), error.retry_after),
+        };
+        report(&daemon, &service, &home, &result, wait);
         match result {
-            Ok(_) => failures = 0,
-            Err(error) => {
-                failures += 1;
-                if failures >= MAX_CONSECUTIVE_FAILURES {
-                    warn!(%home, %error, failures, "change stream keeps failing; following again when its front door changes");
-                    return;
+            Ok(_) => {
+                if failures > 0 {
+                    info!(%home, failures, "change stream resumed");
                 }
-                debug!(%home, %error, "change stream round failed; resuming");
+                failures = 0;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                warn!(%home, error = %error.message, failures, wait_secs = wait.as_secs(), "change stream round failed; asking its front door again");
+                tokio::time::sleep(wait).await;
             }
         }
     }
 }
 
 /// One round of `home`'s log through its front door at `door`, staged on disk and installed.
-pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds: &StreamHolds) -> Result<Round, String> {
+pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds: &StreamHolds) -> Result<Round, Unanswered> {
     let after =
         service.has_watermark(home).then(|| service.watermark(home)).transpose().map_err(|e| e.to_string())?.map(|mark| mark.home_seq);
     let target = match after {
@@ -365,7 +412,7 @@ pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds:
         let mut remaining = chunk.as_ref();
         while !remaining.is_empty() {
             if complete {
-                return Err("frames after round keepalive".to_owned());
+                return Err("frames after round keepalive".into());
             }
             let take = (expected - pending.len()).min(remaining.len());
             pending.extend_from_slice(&remaining[..take]);
@@ -374,13 +421,13 @@ pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds:
                 let header: &[u8; HEADER_LEN] = pending.as_slice().try_into().map_err(|_| "invalid header length".to_owned())?;
                 expected = HEADER_LEN + FRAMING.body_len(header).map_err(|e| e.to_string())?;
                 if expected == HEADER_LEN {
-                    return Err("empty CBOR frame".to_owned());
+                    return Err("empty CBOR frame".into());
                 }
             }
             if pending.len() == expected {
                 let frame = Frame::decode(&pending).map_err(|e| e.to_string())?;
                 if let Frame::Failure { message } = frame {
-                    return Err(message);
+                    return Err(message.into());
                 }
                 complete = matches!(frame, Frame::Keepalive { .. });
                 spool.write_all(&pending).await.map_err(|e| e.to_string())?;
@@ -391,10 +438,10 @@ pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds:
     }
     drop(busy);
     if !pending.is_empty() || !complete {
-        return Err("truncated home stream".to_owned());
+        return Err("truncated home stream".into());
     }
     spool.flush().await.map_err(|e| e.to_string())?;
-    install_spool(service, home, spool.into_std().await, holds).await
+    install_spool(service, home, spool.into_std().await, holds).await.map_err(Unanswered::from)
 }
 
 /// Installs a staged round. A held home's round is dropped: the spool was complete before the

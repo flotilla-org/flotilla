@@ -60,10 +60,19 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
 }
 
 /// Serves `daemon`'s main socket on `listener`, one session per connection, each caller named as
-/// flotillad's server names it with the account's Tender runtime directory `tender`.
-pub async fn serve_socket(listener: tokio::net::UnixListener, daemon: Arc<InProcessDaemon>, tender: Result<PathBuf, String>) {
+/// flotillad's server names it with the account's Tender runtime directory `tender`. While
+/// `unanswering` is set, each connection is closed unanswered.
+pub async fn serve_socket(
+    listener: tokio::net::UnixListener,
+    daemon: Arc<InProcessDaemon>,
+    tender: Result<PathBuf, String>,
+    unanswering: watch::Receiver<bool>,
+) {
     let tender = Arc::new(tender);
     while let Ok((stream, _)) = listener.accept().await {
+        if *unanswering.borrow() {
+            continue;
+        }
         let (daemon, tender) = (Arc::clone(&daemon), Arc::clone(&tender));
         tokio::spawn(async move {
             let host = match main_socket_caller(&stream, &tender).await {

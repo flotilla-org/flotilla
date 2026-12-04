@@ -24,8 +24,9 @@ impl Default for Rounds {
 /// How long the producer waits for its request to take a frame before it ends the round.
 const DEADLINE: Duration = Duration::from_secs(15);
 /// How long a tail round waits for an entry before it ends with a keepalive: within the
-/// follower's frame deadline, so a quiet home still proves its link.
-const HOLD: Duration = Duration::from_secs(10);
+/// follower's frame deadline, so a quiet home still proves its link. A busy home has a worker
+/// free again within it.
+pub const HOLD: Duration = Duration::from_secs(10);
 
 /// The home's time when a round takes its read cut, after any hold.
 pub(super) type Now = Arc<dyn Fn() -> Timestamp + Send + Sync>;

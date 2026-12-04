@@ -51,6 +51,7 @@ use flotilla_executor::executor_actions;
 use flotilla_projections::projections_actions;
 
 mod change_stream;
+pub use change_stream::HOLD as CHANGE_STREAM_HOLD;
 mod generation_turnover;
 use flotilla_crew::crew_actions;
 use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewRoutingContext, CrewService, CrewTurnDeliveryActuator, MessageAttribution};

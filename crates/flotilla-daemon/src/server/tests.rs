@@ -6339,6 +6339,8 @@ async fn a_home_is_followed_through_its_front_door() {
     let serving = tokio::spawn(async move {
         for response in [
             b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"message\":\"no\"}".as_slice(),
+            b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"message\":\"busy\"}"
+                .as_slice(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnot".as_slice(),
         ] {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -6354,9 +6356,13 @@ async fn a_home_is_followed_through_its_front_door() {
         }
     });
     let refused = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
-    assert_eq!(refused, "its front door answered 403 Forbidden: no");
+    assert_eq!(refused.message, "its front door answered 403 Forbidden: no");
+    assert_eq!(refused.retry_after, None);
+    let busy = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    assert_eq!(busy.message, "its front door answered 503 Service Unavailable: busy");
+    assert_eq!(busy.retry_after, Some(Duration::from_secs(7)), "the wait the home asked for");
     let truncated = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
-    assert_eq!(truncated, "truncated home stream");
+    assert_eq!(truncated.message, "truncated home stream");
     serving.await.unwrap();
     assert_eq!(target.watermark("home").unwrap().home_seq, 40);
 

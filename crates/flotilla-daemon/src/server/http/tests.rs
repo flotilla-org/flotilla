@@ -886,6 +886,7 @@ async fn the_change_stream_route_serves_another_host_a_bounded_round() {
     let busy = Reply::from(router.clone().oneshot(request(&format!("{PATH}?after=40"), host())).await.expect("refusal")).await;
     assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(busy.json()["message"], "change-stream workers busy");
+    assert_eq!(busy.headers[axum::http::header::RETRY_AFTER], "10", "a worker is free again within one round's hold");
     let read = tokio::task::spawn_blocking(move || service.with_store(|store| store.read()?.last_sequence("home")));
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(2), read)

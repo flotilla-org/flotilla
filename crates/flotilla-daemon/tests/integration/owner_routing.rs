@@ -8,7 +8,7 @@ use flotilla_core::owner_calls::Called;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, result_set::front_door_publication_name, CommandAction};
-use flotilla_resources::{Convoy, Host, ResourceObject};
+use flotilla_resources::{Convoy, Host, ResourceObject, WorkflowTemplate};
 use tender_types::{api::PublicationEntry, Availability};
 
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
@@ -97,6 +97,44 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
     here.wait("the restarted host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == after).await;
     let followed = format!("following a home through its front door home={home}");
     assert!(logs.lines().iter().filter(|line| line.contains(&followed)).count() >= 2, "{}", logs.text());
+}
+
+// A home that stops answering while its front door stays published is asked again at a paced
+// backoff, never in a burst, and followed again soon after it answers, with what it wrote meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_it_answers() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let home = there.home();
+    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    here.wait("the other host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
+
+    there.stop_answering();
+    let retried = format!("change stream round failed; asking its front door again home={home}");
+    logged(&logs, &retried).await;
+    let stopped = tokio::time::Instant::now();
+    // A template, unlike a convoy, is still there however long the outage lasts.
+    there.apply::<WorkflowTemplate>("written-while-unanswered", CrewMix::Coder.workflow(0)).await;
+    tokio::time::sleep_until(stopped + Duration::from_secs(100)).await;
+    let rounds = logs.lines().iter().filter(|line| line.contains(&retried)).count();
+    // A second's backoff, doubling to half a minute: about eight refused rounds in 100 s.
+    assert!((5..=9).contains(&rounds), "{rounds} failed rounds in 100 s: {}", logs.text());
+
+    there.answer_again();
+    let resumed = tokio::time::Instant::now();
+    here.wait("the template written meanwhile followed", |record: &ResourceObject<WorkflowTemplate>| {
+        record.metadata.name == "written-while-unanswered"
+    })
+    .await;
+    assert!(resumed.elapsed() <= Duration::from_secs(60), "followed again {:?} after the home answered", resumed.elapsed());
+    logged(&logs, &format!("change stream resumed home={home}")).await;
+    let unfollowed = format!("stopped following a home: its front door is gone home={home}");
+    assert!(!logs.text().contains(&unfollowed), "the door stayed published: {}", logs.text());
 }
 
 /// Waits, in virtual time, until `logs` holds a line containing `line`.

@@ -383,7 +383,14 @@ async fn resource_api(
             };
         return match daemon.open_change_stream(after) {
             Ok(round) => streaming(super::change_stream::CONTENT_TYPE, Body::from_stream(super::change_stream::body(round))),
-            Err(error) => auth::refusal(StatusCode::SERVICE_UNAVAILABLE, &error),
+            Err(error) => {
+                let mut busy = auth::refusal(StatusCode::SERVICE_UNAVAILABLE, &error);
+                busy.headers_mut().insert(
+                    axum::http::header::RETRY_AFTER,
+                    axum::http::HeaderValue::from(flotilla_core::in_process::CHANGE_STREAM_HOLD.as_secs()),
+                );
+                busy
+            }
         };
     }
     let target = request.uri().path_and_query().map_or_else(|| request.uri().path().to_owned(), |target| target.as_str().to_owned());
