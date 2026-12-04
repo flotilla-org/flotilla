@@ -371,11 +371,7 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
     fleet.wait("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
     fleet.wait_gone::<AccessDelivery>("to-the-crew").await;
     fleet.wait_gone::<AccessDelivery>("into-the-environment").await;
-    fleet
-        .wait_reached("Retired", "convoy", "Retired", |row| {
-            row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name.as_str())
-        })
-        .await;
+    retired(&fleet, &name).await;
 }
 
 // A dummy crew reaches the daemon as a real crew in its vessel does: its commands over the
@@ -933,24 +929,21 @@ async fn change_request_submitted(fleet: &TestDaemon, name: &str) {
 
 /// Waits until convoy `name` has retired.
 async fn retired(fleet: &TestDaemon, name: &str) {
-    fleet
-        .wait_reached("Retired", "convoy", "Retired", |row| row.get("resource.name").and_then(serde_json::Value::as_str) == Some(name))
-        .await;
+    fleet.wait_logged("convoy", name, "Retired").await;
 }
 
-// An ended crew session that nothing holds retires once its convoy has landed. It is still read by
-// its name, also once the daemon restarts.
+// An ended crew session that nothing holds retires once its convoy has landed, and stays retired
+// once the daemon restarts.
 #[tokio::test(start_paused = true)]
-async fn an_ended_session_that_nothing_holds_retires_and_reads_by_name() {
+async fn an_ended_session_that_nothing_holds_retires() {
     let fleet = TestDaemon::builder().start().await;
-    let (landed, _) = deliver(&fleet, CrewMix::Coder).await;
-    let name = landed.metadata.name;
-    let session = field(&session_reached(&fleet, &name, "coder", "Retired").await, "resource.name").expect("its name");
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let session = field(&session_of(&fleet, &name, "coder").await, "resource.name").expect("its name");
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_logged("agent_session", &session, "Retired").await;
     let fleet = fleet.restart().await;
-    let read = fleet.rows("agent_session", "").await.into_iter().find(|row| field(row, "resource.name").as_deref() == Some(&session));
-    let read = read.expect("a retired session reads by name");
-    assert_eq!(field(&read, "state").as_deref(), Some("Retired"));
-    assert_eq!(field(&read, "reason").as_deref(), Some("Completed"), "it keeps how it ended");
+    fleet.wait_logged("agent_session", &session, "Retired").await;
+    assert_eq!(session_state(&fleet, &session).await, None, "a retired session is not listed");
 }
 
 // A crew session whose change request is open stays Ended once its convoy is abandoned and its
@@ -963,7 +956,77 @@ async fn a_session_whose_change_request_is_open_retires_once_it_closes() {
     let session = ended.get("resource.name").and_then(serde_json::Value::as_str).expect("its name").to_owned();
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(session_state(&fleet, &session).await.as_deref(), Some("Ended"), "the open change request holds it");
-    session_reached(&fleet, &name, "coder", "Retired").await;
+    fleet.wait_logged("agent_session", &session, "Retired").await;
+}
+
+// A convoy whose open change request holds it once it is abandoned stays in the `convoy` and
+// `convoy_subjects` tables, as a binnacle-described client watching them reads them. When the change
+// request closes the convoy retires: its rows leave both tables and the client's watches, and it
+// still reads by name.
+#[tokio::test(start_paused = true)]
+async fn a_retired_convoy_leaves_the_described_tables_and_their_watches() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000\nclose_rate = 1.0").start().await;
+    let name = abandoned_with_its_change_request_open(&fleet).await;
+    let mut convoys = Described::watch(&fleet, "convoy").await;
+    let mut subjects = Described::watch(&fleet, "convoy_subjects").await;
+    assert_eq!(convoys.rows_of(&name), 1, "the held convoy is listed");
+    assert!(subjects.rows_of(&name) > 0, "its change request is listed");
+
+    retired(&fleet, &name).await;
+    convoys.until_none_of(&name).await;
+    subjects.until_none_of(&name).await;
+    let listed = |rows: Vec<flotilla_protocol::table::Row>| rows.iter().any(|row| field(row, "resource.name").as_deref() == Some(&name));
+    assert!(!listed(fleet.rows("convoy", "").await), "a retired convoy is not listed");
+    assert!(!listed(fleet.rows("convoy_subjects", "").await), "nor are its subjects");
+    let read = fleet.get::<Convoy>(&name).await.expect("a retired convoy reads by name");
+    assert_eq!(read.status.expect("status").phase, ConvoyPhase::Abandoned);
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };
+    assert!(matches!(fleet.execute(explain).await, CommandValue::ConvoyExplanation(_)), "and explains");
+}
+
+/// A binnacle-described client of one table, fed by an operator's watch of it.
+struct Described {
+    source: binnacle_described::DescribedSource,
+    watch: flotilla_daemon_testkit::daemon::TableWatch,
+}
+
+impl Described {
+    /// The client once the watch has sent the table's rows.
+    async fn watch(fleet: &TestDaemon, table: &str) -> Self {
+        let mut source = binnacle_described::DescribedSource::new(table, binnacle_described::Scope::new(NAMESPACE));
+        source.poll_request();
+        let mut described = Self { source, watch: fleet.watch_table(table).await };
+        while !matches!(described.next().await, flotilla_protocol::table::Message::Synced { .. }) {}
+        described
+    }
+
+    /// The next message, as the client receives it.
+    async fn next(&mut self) -> flotilla_protocol::table::Message {
+        let message = self.watch.next().await;
+        let line = serde_json::to_vec(&message).expect("a table message encodes");
+        self.source.receive(binnacle_described::decode_json_line(&line).expect("a described message"));
+        while self.source.poll_request().is_some() {}
+        message
+    }
+
+    /// How many of the client's rows are record `name`'s.
+    fn rows_of(&self, name: &str) -> usize {
+        let schema = self.source.schema().expect("a schema");
+        let field = schema.fields.iter().find(|field| field.name == "resource.name").expect("a record name field");
+        let column = self.source.column_key(&field.name).expect("its column");
+        let named = binnacle_described::typed(field, &binnacle_described::Wire::Text(name.into()));
+        self.source.row_keys().iter().filter(|row| self.source.cell(**row, column) == Some(&named)).count()
+    }
+
+    /// Reads the watch until the client holds none of record `name`'s rows.
+    async fn until_none_of(&mut self, name: &str) {
+        let removed = async {
+            while self.rows_of(name) > 0 {
+                self.next().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(600), removed).await.expect("the watch removes the record's rows");
+    }
 }
 
 // A stalled coder whose session is lost while its governor has not answered the stall, an
@@ -1003,7 +1066,7 @@ async fn a_session_with_an_unresolved_message_retires_once_it_is_resolved() {
         *actor_crew_id = Some(supervisor.status.expect("status").crew.expect("crew identity").id);
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the governor rules");
-    session_reached(&fleet, &name, "coder", "Retired").await;
+    fleet.wait_logged("agent_session", &session, "Retired").await;
     let answered = log_sequence(&fleet, "awaiting_reply.log", &awaited, |state| state != "Open").await;
     let retired = log_sequence(&fleet, "agent_session.log", &session, |state| state == "Retired").await;
     assert!(answered < retired, "it retired only once the stall was answered ({answered} < {retired})");
@@ -1033,11 +1096,19 @@ async fn session_reached(fleet: &TestDaemon, convoy: &str, role: &str, state: &s
         .await
 }
 
-/// The state of session `session`, read by name.
+/// The session of `role` in convoy `convoy`, once it is listed.
+async fn session_of(fleet: &TestDaemon, convoy: &str, role: &str) -> flotilla_protocol::table::Row {
+    fleet
+        .wait_row("listed", "agent_session", "", |row| {
+            field(row, "convoy").as_deref() == Some(convoy) && field(row, "role").as_deref() == Some(role)
+        })
+        .await
+}
+
+/// The state of session `session`, as its listing reads it.
 async fn session_state(fleet: &TestDaemon, session: &str) -> Option<String> {
     let rows = fleet.rows("agent_session", "").await;
-    let row = rows.into_iter().find(|row| row.get("resource.name").and_then(serde_json::Value::as_str) == Some(session))?;
-    row.get("state").and_then(serde_json::Value::as_str).map(str::to_owned)
+    field(&rows.into_iter().find(|row| field(row, "resource.name").as_deref() == Some(session))?, "state")
 }
 
 // A change request that closes while no daemon runs releases its ended convoy, abandoned or

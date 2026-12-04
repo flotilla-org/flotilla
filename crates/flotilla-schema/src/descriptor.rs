@@ -152,15 +152,16 @@ pub enum Described {
     },
     /// A command facet: `argv` templates filled from the row's fields and `{address}`.
     ///
-    /// `presentation` names what the command shows, as a facet's does.
-    Command { label: &'static str, argv: &'static [&'static str], presentation: Option<&'static str> },
+    /// `presentation` names what the command shows, as a facet's does. It is reachable as `reach`
+    /// says, and always without one.
+    Command { label: &'static str, argv: &'static [&'static str], presentation: Option<&'static str>, reach: Option<Reach> },
     /// Columns a read takes from one `table` record, each as `(field, column)`: a text column as
     /// it is, a reference as the name of the record it references. With `on` absent, the record
     /// named and homed as the row: a fact the kind keeps in a record of its own. With `on`, the
     /// record named by the row's earlier field `on`, at whichever home holds it, and absent
     /// unless exactly one does: a fact of a record the row names.
     Joined { table: &'static str, on: Option<&'static str>, columns: &'static [(&'static str, &'static str)] },
-    /// A text field a read derives from the row's fields, absent when any part's field is.
+    /// A text field a read derives from the row's fields, absent when any part is.
     Computed { column: &'static str, parts: &'static [Part] },
     /// Each record's name is the canonical address of the subject it is about: a read gives the
     /// name as the address field `column`, and a filter on that field reads the name's index.
@@ -168,6 +169,19 @@ pub enum Described {
     /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
     /// never serves it.
     Withdrawn { column: &'static str },
+    /// On a kind's root table: a record whose `column` holds the state named `state` is retired.
+    /// The kind keeps it, readable by name, but a listing serves neither its row nor the rows of
+    /// the kind's other tables that belong to it.
+    Retired { column: &'static str, state: &'static str },
+}
+
+/// When a [`Described::Command`] can be reached: while the column `state` holds one of
+/// `reachable`; otherwise the column `reason` says why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reach {
+    pub state: &'static str,
+    pub reachable: &'static [&'static str],
+    pub reason: &'static str,
 }
 
 /// One part of a [`Described::Computed`] field, in order.
@@ -183,10 +197,12 @@ pub enum Part {
     },
     /// Nothing, but absent while `field` is.
     Present(&'static str),
-    /// `field`'s text, else `text` while `field` is absent.
+    /// Nothing, but absent while `field` is present.
+    Absent(&'static str),
+    /// `field`'s text, else, while `field` is absent, the text `parts` make, absent as theirs is.
     Otherwise {
         field: &'static str,
-        text: &'static str,
+        parts: &'static [Part],
     },
     /// The forge reference the address in `field` names, as a forge writes it: `owner/repo!N` for
     /// a change request (`forge:<id>/repo:<owner>%2F<repo>/cr:N`), `owner/repo#N` for an issue

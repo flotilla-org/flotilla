@@ -65,12 +65,22 @@ fn codes(column: &ColumnDef) -> Option<BTreeMap<String, Param>> {
         .then(|| column.categories.iter().map(|(code, name)| (name.clone(), Param::Text(code.clone()))).collect())
 }
 
+/// Whether a read serves the rows of retired records ([`Described::Retired`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retired {
+    /// A listing: a retired record's rows are left out.
+    Skip,
+    /// A read of records by name, which still finds a retired one.
+    Read,
+}
+
 /// The statement that reads table `name` of every home this store holds, with `filter` applied, its
 /// arguments, and the table it describes.
 pub(crate) fn statement(
     kinds: &KindRegistry,
     name: &str,
     filter: Option<&Checked<Condition>>,
+    retired: Retired,
 ) -> Result<(String, Vec<SqlValue>, Table), StoreError> {
     let (set, source) = kinds
         .iter()
@@ -163,6 +173,24 @@ pub(crate) fn statement(
         }
         clause = format!("NOT t.{} AND ({clause})", quote_ident(column));
     }
+    // A record's rows in every table of its kind are owned by its root row, `i`.
+    let root = &set.tables[0];
+    for mark in root.described.iter().filter(|_| retired == Retired::Skip) {
+        let Described::Retired { column, state } = *mark else { continue };
+        let code = root
+            .columns
+            .iter()
+            .find(|stored| stored.name == column)
+            .and_then(|stored| stored.categories.iter().find(|(_, name)| name == state))
+            .map(|(code, _)| code)
+            .ok_or_else(|| StoreError::Stream(format!("retired records' state {state} of column {column}")))?;
+        clause = format!(
+            "(SELECT r.{} FROM {} r WHERE r.id=i.id)<>{} AND ({clause})",
+            quote_ident(column),
+            quote_ident(&root.name),
+            text_literal(code)
+        );
+    }
     let sql = format!(
         "SELECT {} FROM {} t JOIN resource_identity i ON i.id=t.{} WHERE {clause}",
         expressions.join(","),
@@ -208,41 +236,42 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
                 }));
             }
             Described::NamedByAddress { column } if column == name => return Ok(Some("(SELECT s FROM strings WHERE id=i.name)".into())),
-            Described::Computed { column, parts } if column == name => {
-                let mut pieces = Vec::new();
-                for part in parts {
-                    let field = |field: &str| read.get(field).cloned().ok_or_else(|| unknown("earlier field"));
-                    pieces.push(match *part {
-                        Part::Text(text) => text_literal(text),
-                        Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
-                        Part::Otherwise { field: from, text } => format!("coalesce({},{})", field(from)?, text_literal(text)),
-                        Part::Reference(from) => reference(&field(from)?),
-                        Part::Field { field: from, after, until } => {
-                            let value = field(from)?;
-                            let mut text = match after.chars().count() {
-                                0 => value,
-                                length => format!(
-                                    "CASE WHEN substr({value},1,{length})={} THEN substr({value},{}) END",
-                                    text_literal(after),
-                                    length + 1
-                                ),
-                            };
-                            if let Some(until) = until {
-                                let until = text_literal(&until.to_string());
-                                text = format!(
-                                    "CASE WHEN instr({text},{until})>0 THEN substr({text},1,instr({text},{until})-1) ELSE {text} END"
-                                );
-                            }
-                            text
-                        }
-                    });
-                }
-                return Ok(Some(format!("({})", pieces.join("||"))));
-            }
+            Described::Computed { column, parts } if column == name => return computed(parts, read).map(Some),
             _ => {}
         }
     }
     Ok(None)
+}
+
+/// The text `parts` make, from the expressions of the fields before them in `read`: absent when
+/// any part is.
+fn computed(parts: &[Part], read: &BTreeMap<&str, String>) -> Result<String, StoreError> {
+    let field = |field: &str| read.get(field).cloned().ok_or_else(|| StoreError::Stream(format!("earlier field {field} of a read field")));
+    let mut pieces = Vec::new();
+    for part in parts {
+        pieces.push(match *part {
+            Part::Text(text) => text_literal(text),
+            Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
+            Part::Absent(absent) => format!("CASE WHEN {} IS NULL THEN '' END", field(absent)?),
+            Part::Otherwise { field: from, parts } => format!("coalesce({},{})", field(from)?, computed(parts, read)?),
+            Part::Reference(from) => reference(&field(from)?),
+            Part::Field { field: from, after, until } => {
+                let value = field(from)?;
+                let mut text = match after.chars().count() {
+                    0 => value,
+                    length => {
+                        format!("CASE WHEN substr({value},1,{length})={} THEN substr({value},{}) END", text_literal(after), length + 1)
+                    }
+                };
+                if let Some(until) = until {
+                    let until = text_literal(&until.to_string());
+                    text = format!("CASE WHEN instr({text},{until})>0 THEN substr({text},1,instr({text},{until})-1) ELSE {text} END");
+                }
+                text
+            }
+        });
+    }
+    Ok(format!("({})", pieces.join("||")))
 }
 
 /// The [`Part::Reference`] of the address `value`: its forge reference when it names a change
@@ -269,8 +298,9 @@ pub(crate) fn read(
     kinds: &KindRegistry,
     name: &str,
     filter: Option<&Checked<Condition>>,
+    retired: Retired,
 ) -> Result<TableRead, StoreError> {
-    let (sql, arguments, table) = statement(kinds, name, filter)?;
+    let (sql, arguments, table) = statement(kinds, name, filter, retired)?;
     let columns: Vec<_> = table.key.iter().chain(&table.columns).collect();
     let tx = conn.unchecked_transaction()?;
     let sequence = tx.query_row(SEQUENCE, [], |row| row.get(0))?;

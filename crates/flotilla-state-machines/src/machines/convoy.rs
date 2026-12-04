@@ -1049,7 +1049,8 @@ pub struct Convoy;
 
 impl Machine for Convoy {
     const NAME: &'static str = "Convoy";
-    const DESCRIBED: &'static [Described] = &[Described::Role { column: "launch_of", role: "caption" }];
+    const DESCRIBED: &'static [Described] =
+        &[Described::Role { column: "launch_of", role: "caption" }, Described::Retired { column: "state", state: "Retired" }];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
     // link is history, not a subject.
     const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[(
