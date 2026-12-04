@@ -1749,6 +1749,7 @@ mod tests {
         assert!(content.contains("ready for review unless the human instruction says draft"));
         assert!(content.contains("a draft stays a draft until every condition it was given is met"));
         assert!(!content.contains("never a draft"));
+        assert!(content.contains("with a bracketed pattern (`[c]argo`) so the calling shell is not matched. Commit before running a mutation check."));
         assert!(content.contains("Put review fixes in new commits; rewrite history only when asked."));
         assert!(content.contains("If the target branch itself does not compile, look for an open fix first"));
         assert!(content.contains("If CI fails on a test this PR does not touch, rerun the failed job once and note the rerun in the PR"));
