@@ -815,9 +815,12 @@ async fn a_new_branch_is_validated_with_the_forge_before_it_is_made() {
 // Behaviour: a lookup that never reached the home observing the repository's change requests says
 // nothing of the branch. It is not counted, and asked again neither on time nor when that home is
 // heard, but each time that home's front door changes, recording nothing new while the cause is the
-// same; the branch is made when a lookup is answered.
+// same, and saying which home's door woke which request; the branch is made when a lookup is
+// answered.
 #[tokio::test(start_paused = true)]
 async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_door_changes() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
     let unreached = BranchLookupError::Unreached {
         home: "feta".into(),
         host: "feta".into(),
@@ -858,6 +861,11 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
     // Its door changes while it is still unreachable: asked again, and the same cause writes nothing.
     world.doors.changed("feta");
     world.until("asked again", |world| world.validation.asked.lock().expect("asked").len() == 2).await;
+    let woke = logs.lines().into_iter().filter(|line| line.contains("its owner's front door changed; asking it again")).collect::<Vec<_>>();
+    assert!(
+        matches!(woke.as_slice(), [line] if line.contains("home=feta") && line.contains(&format!("request={waiting:?}"))),
+        "the wake names feta's door and the request it asks again: {woke:?}"
+    );
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(world.checkouts.lifecycles.get(&waiting).expect("held").version(), recorded, "the same cause is no news");
 

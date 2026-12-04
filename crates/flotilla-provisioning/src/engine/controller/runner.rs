@@ -35,7 +35,7 @@ use flotilla_schema::{reads::inherit, Identity, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use futures::{Stream, StreamExt};
 use tokio::{sync::mpsc, task::JoinSet};
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{super::watch::EngineWatch, ControllerError};
 
@@ -385,6 +385,9 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                     let waited = self.doors.changed(&home);
                     if waited.is_empty() {
                         continue;
+                    }
+                    for name in &waited {
+                        info!(kind, %home, request = ?name, "its owner's front door changed; asking it again");
                     }
                     policy.evaluate(&mut self, waited.into_iter().map(|name| (name, Trigger::DoorChanged)).collect()).await;
                 }
