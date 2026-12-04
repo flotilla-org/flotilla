@@ -34,7 +34,7 @@ async fn write_message(writer: &mut tokio::net::unix::OwnedWriteHalf, message: M
 fn ssh_bridge(directory: &Path, socket: &Path) -> std::path::PathBuf {
     let path = directory.join("ssh");
     let command = format!(
-        "#!/bin/sh\nprintf 'attempt\\n' >> {}\nprintf '%s' $$ > {}\nexec env -u FLOTILLA_DAEMON -u FLOTILLA_DAEMON_SOCKET {} --socket {} daemon-bridge\n",
+        "#!/bin/sh\nprintf 'attempt\\n' >> {}\nprintf '%s' $$ > {}\nexec env -i PATH=\"$PATH\" HOME=\"$HOME\" {} --socket {} daemon-bridge\n",
         flotilla_protocol::arg::shell_quote(&directory.join("attempts").display().to_string()),
         flotilla_protocol::arg::shell_quote(&directory.join("pid").display().to_string()),
         flotilla_protocol::arg::shell_quote(env!("CARGO_BIN_EXE_flotilla")),
@@ -43,6 +43,14 @@ fn ssh_bridge(directory: &Path, socket: &Path) -> std::path::PathBuf {
     fs::write(&path, command).expect("write SSH process substitute");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make SSH substitute executable");
     path
+}
+
+/// The CLI under test, with none of the environment of the session running the tests: a crew's
+/// `FLOTILLA_*` variables would send it to that crew's daemon, as that crew.
+fn flotilla_cli() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_flotilla"));
+    command.env_clear().envs(std::env::vars_os().filter(|(name, _)| name == "PATH" || name == "HOME"));
+    command
 }
 
 fn daemon_hello(fingerprint: &str) -> Message {
@@ -138,13 +146,7 @@ async fn incompatible_remote_daemon_is_one_failed_cli_attempt() {
         std::iter::once(directory.path().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))),
     )
     .expect("prepend SSH substitute");
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_flotilla"))
-        .args(["--daemon", "ssh://contract", "status"])
-        .env("PATH", path)
-        .env_remove("FLOTILLA_REEXEC_BUILD")
-        .output()
-        .await
-        .expect("run remote CLI");
+    let output = flotilla_cli().args(["--daemon", "ssh://contract", "status"]).env("PATH", path).output().await.expect("run remote CLI");
     server.abort();
     assert!(!output.status.success(), "remote incompatibility must return failure");
     assert!(String::from_utf8_lossy(&output.stderr).contains("wire generation mismatch"));
@@ -204,7 +206,7 @@ async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
                 write_message(&mut writer, daemon_hello("incompatible-protocol-sources")).await;
             }
         });
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_flotilla"));
+        let mut command = flotilla_cli();
         command
             .arg("--config-dir")
             .arg(&config)
@@ -213,10 +215,6 @@ async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
             .arg("--socket")
             .arg(&socket)
             .args(["fleet", subcommand])
-            .env_remove("FLOTILLA_REEXEC_BUILD")
-            .env_remove("FLOTILLA_DAEMON_SOCKET")
-            .env_remove("FLOTILLA_DAEMON")
-            .env_remove(flotilla_environment::environment::CONTAINED_DAEMON_REQUIRED_ENV)
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.expect("CLI finishes").expect("CLI output");
         server.abort();
