@@ -801,32 +801,30 @@ pub(super) fn register_host_adoption(registry: &mut ProviderRegistry) {
     );
 }
 
-pub(super) fn passthrough_registry() -> Arc<ProviderRegistry> {
+pub(super) fn pooled_registry() -> Arc<ProviderRegistry> {
     use flotilla_discovery::registry::ProviderRegistry;
-    use flotilla_terminal::passthrough::PassthroughTerminalPool;
 
     let mut registry = ProviderRegistry::new();
     register_host_adoption(&mut registry);
     registry.terminal_pools.insert(
-        "passthrough",
-        ProviderDescriptor::named(ProviderCategory::TerminalPool, "passthrough"),
-        Arc::new(PassthroughTerminalPool),
+        "fake-terminals",
+        ProviderDescriptor::named(ProviderCategory::TerminalPool, "fake-terminals"),
+        Arc::new(flotilla_discovery_testkit::FakeTerminalPool::always_running()),
     );
     Arc::new(registry)
 }
 
-pub(super) fn passthrough_registry_with_environment(
+pub(super) fn pooled_registry_with_environment(
     make: impl FnOnce(EnvironmentId) -> EnvironmentHandle + Send + 'static,
 ) -> Arc<ProviderRegistry> {
     use flotilla_discovery::registry::ProviderRegistry;
-    use flotilla_terminal::passthrough::PassthroughTerminalPool;
 
     let mut registry = ProviderRegistry::new();
     register_host_adoption(&mut registry);
     registry.terminal_pools.insert(
-        "passthrough",
-        ProviderDescriptor::named(ProviderCategory::TerminalPool, "passthrough"),
-        Arc::new(PassthroughTerminalPool),
+        "fake-terminals",
+        ProviderDescriptor::named(ProviderCategory::TerminalPool, "fake-terminals"),
+        Arc::new(flotilla_discovery_testkit::FakeTerminalPool::always_running()),
     );
     registry.environment_providers.insert(
         "docker",

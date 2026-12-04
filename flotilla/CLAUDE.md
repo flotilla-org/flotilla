@@ -123,7 +123,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | Crate | Role |
 |-------|------|
 | `flotilla-build-features` | No runtime interface; shared native dependency features and host proc-macro features for stable build/test reuse |
-| `flotilla-terminal` | Terminal pool traits, Cleat and passthrough adapters, factories and shared session scans |
+| `flotilla-terminal` | Terminal pool traits, the Cleat adapter, factories and shared session scans |
 | `flotilla-discovery-api` | Environment facts, narrow provider config view, detector traits and factory contracts; wraps Rigging version/binary probes into Flotilla environment assertions |
 | `flotilla-provider-runtime` | Flotilla process policy (scratch namespace), helper scripts, SSH runner and neutral observation errors; re-exports Rigging process, probe and HTTP interfaces |
 | `flotilla-forge-github` | GitHub client, invocation macros, rate-limit classification, polling, telemetry, host budget accounting and discovery-time repository resolution |
@@ -271,7 +271,7 @@ Provider traits live in their type crates:
 - **IssueProvider** (`crates/flotilla-issue-tracker/src/lib.rs`, `crates/flotilla-github-providers/src/issue_tracker.rs`, `crates/flotilla-forgejo-providers/src/issue_tracker.rs`)
 - **CloudAgentService** (`crates/flotilla-cloud-agent/src/claude.rs`, `crates/flotilla-cloud-agent/src/codex.rs`, `crates/flotilla-cloud-agent/src/cursor.rs`)
 - **AiUtility** (`crates/flotilla-ai-utility/src/claude_api.rs`, `crates/flotilla-ai-utility/src/claude_cli.rs`)
-- **TerminalPool** (`crates/flotilla-terminal/src/cleat.rs`, `crates/flotilla-terminal/src/passthrough.rs`)
+- **TerminalPool** (`crates/flotilla-terminal/src/cleat.rs`)
 
 Provider labels and implementation names live in the `ProviderDescriptor` registered alongside each implementation: `section_label`, `item_noun`, `abbreviation`, and `display_name`.
 

@@ -135,7 +135,7 @@ async fn cloud_vessel() -> CloudVessel {
             None,
         )
         .expect("register vessel environment");
-    let state = ControllerRuntimeState::new(daemon, config, passthrough_registry(), None, "local".into(), "local-env".into())
+    let state = ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "local-env".into())
         .with_credential_store(credential_store);
     CloudVessel { temp, runner, runtime: RoutingCheckoutRuntime { state: Arc::new(state), change_requests: None } }
 }

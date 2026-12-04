@@ -14,8 +14,7 @@ use flotilla_schema::Stored;
 /// edge and nothing updates it; the next launch is a new TerminalSession record and gets its
 /// own. It archives and expunges with its launch.
 ///
-/// Each column has a reader at another daemon. Not here: the launch command (only the session's
-/// own daemon reads it, to attach a passthrough session), the pid (no reader), the launch and
+/// Each column has a reader at another daemon. Not here: the pid (no reader), the launch and
 /// stop times (the Realise and ending edges' times), the session id (the realised identity), the
 /// process's exit (the ending edge's cause), the CPU limits (never set for a terminal launch),
 /// and the crew id: a launch's AgentSession is named as the launch, so `FLOTILLA_CREW_ID` is the

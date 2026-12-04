@@ -206,7 +206,7 @@ async fn lab_forge() -> LabForge {
     }
     let host_id = daemon.local_host_id().expect("local host ID").to_string();
     let host_direct = flotilla_resources::host_direct_environment_name(&host_id);
-    let state = ControllerRuntimeState::new(Arc::clone(&daemon), config, passthrough_registry(), None, host_id, host_direct);
+    let state = ControllerRuntimeState::new(Arc::clone(&daemon), config, pooled_registry(), None, host_id, host_direct);
     let forge = LabForge {
         temp,
         running,

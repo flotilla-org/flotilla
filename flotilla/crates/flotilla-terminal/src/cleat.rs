@@ -425,13 +425,7 @@ impl TerminalPool for CleatTerminalPool {
         self.ensure_session_at_size(session_name, SessionProgram::Declared(script), cwd, env_vars, tags, initial_size).await
     }
 
-    fn attach_args(
-        &self,
-        session_name: &str,
-        _command: Option<&str>,
-        _cwd: &ExecutionEnvironmentPath,
-        _env_vars: &TerminalEnvVars,
-    ) -> Result<Vec<Arg>, String> {
+    fn attach_args(&self, session_name: &str, _cwd: &ExecutionEnvironmentPath, _env_vars: &TerminalEnvVars) -> Result<Vec<Arg>, String> {
         Ok(self.build_attach_args(session_name, AttachMode::Shared))
     }
 
@@ -443,7 +437,6 @@ impl TerminalPool for CleatTerminalPool {
     fn attach_args_for_mode(
         &self,
         session_name: &str,
-        _command: Option<&str>,
         _cwd: &ExecutionEnvironmentPath,
         _env_vars: &TerminalEnvVars,
         mode: AttachMode,
@@ -994,8 +987,7 @@ mod tests {
     async fn attach_wraps_command() {
         let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
 
-        let cmd =
-            pool.attach_command("my-session", "bash", &ExecutionEnvironmentPath::new("/repo"), &vec![]).await.expect("attach command");
+        let cmd = pool.attach_command("my-session", &ExecutionEnvironmentPath::new("/repo"), &vec![]).await.expect("attach command");
 
         assert_eq!(cmd, "cleat attach --no-create 'my-session'");
         assert!(!cmd.contains("--cmd"), "should NOT have --cmd");
@@ -1275,9 +1267,9 @@ mod tests {
     // ── attach_args tests ──────────────────────────────────────────
 
     #[test]
-    fn attach_args_with_command_no_env() {
+    fn attach_args_attach_to_the_named_session() {
         let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let args = pool.attach_args("my-session", Some("bash"), &ExecutionEnvironmentPath::new("/repo"), &vec![]).expect("attach_args");
+        let args = pool.attach_args("my-session", &ExecutionEnvironmentPath::new("/repo"), &vec![]).expect("attach_args");
 
         assert_eq!(
             args,
@@ -1288,57 +1280,14 @@ mod tests {
                 Arg::Quoted("my-session".into()),
             ]
         );
+        assert_eq!(flotilla_protocol::arg::flatten(&args, 0), "cleat attach --no-create 'my-session'");
     }
 
     #[test]
-    fn attach_args_flatten_with_command_no_env() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let args = pool.attach_args("my-session", Some("bash"), &ExecutionEnvironmentPath::new("/repo"), &vec![]).expect("attach_args");
-        let flat = flotilla_protocol::arg::flatten(&args, 0);
-
-        assert_eq!(flat, "cleat attach --no-create 'my-session'");
-    }
-
-    #[test]
-    fn attach_args_empty_command_no_env() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let args = pool.attach_args("sess-1", Some(""), &ExecutionEnvironmentPath::new("/home/dev"), &vec![]).expect("attach_args");
-
-        // Same structure regardless of command
-        assert_eq!(
-            args,
-            vec![
-                Arg::Literal("cleat".into()),
-                Arg::Literal("attach".into()),
-                Arg::Literal("--no-create".into()),
-                Arg::Quoted("sess-1".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn attach_args_with_env_vars() {
+    fn attach_args_leave_env_vars_to_launch_time() {
         let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
         let env = vec![("FOO".to_string(), "bar".to_string()), ("BAZ".to_string(), "qu'x".to_string())];
-        let args = pool.attach_args("sess", Some("cmd"), &ExecutionEnvironmentPath::new("/wd"), &env).expect("attach_args");
-
-        // Env vars are baked in at ensure_session/launch time — not in attach_args
-        assert_eq!(
-            args,
-            vec![
-                Arg::Literal("cleat".into()),
-                Arg::Literal("attach".into()),
-                Arg::Literal("--no-create".into()),
-                Arg::Quoted("sess".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn attach_args_with_env_vars_empty_command() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let env = vec![("KEY".to_string(), "val".to_string())];
-        let args = pool.attach_args("sess", Some(""), &ExecutionEnvironmentPath::new("/wd"), &env).expect("attach_args");
+        let args = pool.attach_args("sess", &ExecutionEnvironmentPath::new("/wd"), &env).expect("attach_args");
 
         assert_eq!(
             args,
@@ -1349,17 +1298,6 @@ mod tests {
                 Arg::Quoted("sess".into()),
             ]
         );
-    }
-
-    #[test]
-    fn attach_args_flatten_roundtrip_env_vars() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let env = vec![("FOO".to_string(), "bar".to_string())];
-        let args = pool.attach_args("sess", Some("bash"), &ExecutionEnvironmentPath::new("/wd"), &env).expect("attach_args");
-        let flat = flotilla_protocol::arg::flatten(&args, 0);
-
-        // No --cmd, no NestedCommand
-        assert_eq!(flat, "cleat attach --no-create 'sess'");
     }
 
     #[tokio::test]

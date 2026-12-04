@@ -545,7 +545,7 @@ async fn remote_placement_uses_replicated_host_capabilities() {
             &test_meta("feta-docker"),
             FulfilmentKindSpec::builder()
                 .host_ref("feta-host".to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .realisation(FulfilmentRealisation::DockerPerVessel {
                     image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),
                 })

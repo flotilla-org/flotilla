@@ -99,7 +99,7 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
             &empty_meta(kind_name),
             FulfilmentKindSpec::builder()
                 .host_ref(host_id.clone())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
                 .build(),
         )
@@ -183,7 +183,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
             &empty_meta("host-direct-async-facts-test"),
             FulfilmentKindSpec::builder()
                 .host_ref(host_id.clone())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
                 .build(),
         )
@@ -694,7 +694,7 @@ async fn headless_host_is_not_granted_a_gui_session() {
             &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
-            &["passthrough".to_string()],
+            &["fake-terminals".to_string()],
             &BTreeMap::new(),
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
@@ -736,7 +736,7 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
             &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
-            &["passthrough".to_string()],
+            &["fake-terminals".to_string()],
             &BTreeMap::new(),
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
@@ -881,7 +881,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
         &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
-        &["passthrough".to_string()],
+        &["fake-terminals".to_string()],
         &BTreeMap::new(),
         FulfilmentProbeContext {
             providers: &flotilla_discovery::registry::ProviderRegistry::new(),
@@ -1176,7 +1176,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
 fn host_direct_kind_spec(host_id: &str, platform: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder()
         .host_ref(host_id.to_string())
-        .pool("passthrough".to_string())
+        .pool("fake-terminals".to_string())
         .grants(BTreeSet::from([
             FulfilmentGrant::platform(platform.to_string()),
             FulfilmentGrant::host_account_reach(),

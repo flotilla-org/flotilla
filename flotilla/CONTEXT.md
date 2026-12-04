@@ -685,8 +685,7 @@ decision log (too close to ADR), changelog.
 
 **Terminal Pool**:
 The provider of persistent terminals that survive viewer disconnection. Cleat
-provides persistence; passthrough runs commands directly when persistence is
-unavailable.
+is the only pool; a host without it has no terminal pool.
 
 **Independent**:
 A terminal session with no **Convoy** association — sailing alone, per the

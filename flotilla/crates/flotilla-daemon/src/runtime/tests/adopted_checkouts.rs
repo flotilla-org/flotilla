@@ -24,7 +24,7 @@ async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_
     let state = Arc::new(ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
-        passthrough_registry(),
+        pooled_registry(),
         None,
         profile.host_id.clone(),
         profile.host_direct_environment_name(),

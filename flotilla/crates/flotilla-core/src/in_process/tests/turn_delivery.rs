@@ -125,7 +125,7 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
             environment: "credential-env".to_string(),
             vessel: Some(vessel),
             role: "coder".to_string(),
-            pool: "passthrough".to_string(),
+            pool: "fake-terminals".to_string(),
             cwd: "/repo".to_string(),
             env: Default::default(),
             source: TerminalLaunchSource::Agent {

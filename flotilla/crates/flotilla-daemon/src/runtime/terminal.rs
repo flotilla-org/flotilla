@@ -643,7 +643,7 @@ impl TerminalControllerRuntime {
                 None
             }
         };
-        Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs }, launch_command: command })
+        Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs } })
     }
 
     pub(super) async fn session_liveness(&self, session_id: &str, spec: TerminalSessionTarget<'_>) -> Result<TerminalLiveness, String> {

@@ -150,7 +150,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
         environment: "feta-environment".to_string(),
         vessel: Some(vessel),
         role: "coder".to_string(),
-        pool: "passthrough".to_string(),
+        pool: "fake-terminals".to_string(),
         cwd: "/tmp".to_string(),
         env: Default::default(),
         source: TerminalLaunchSource::Tool { command: "true".to_string() },
@@ -529,7 +529,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
             .role("shell".to_string())
             .source(TerminalSessionSource::Tool { command: "sh".into() })
             .cwd("/srv/widgets".to_string())
-            .pool("passthrough".to_string())
+            .pool("fake-terminals".to_string())
             .build(),
         &Default::default(),
     );
@@ -686,7 +686,7 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
         environment: "feta-environment".to_string(),
         vessel: Some(vessel),
         role: "coder".to_string(),
-        pool: "passthrough".to_string(),
+        pool: "fake-terminals".to_string(),
         cwd: "/tmp".to_string(),
         env: Default::default(),
         source: TerminalLaunchSource::Tool { command: "true".to_string() },

@@ -59,7 +59,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
                 destroyed: Arc::new(AtomicBool::new(false)),
             }),
             EnvironmentBag::new(),
-            Some(passthrough_registry()),
+            Some(pooled_registry()),
         )
         .expect("register test environment");
     let convoys = surface.listed::<Convoy>();
@@ -90,7 +90,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
         ControllerRuntimeState::new(
             Arc::clone(&daemon),
             config,
-            passthrough_registry(),
+            pooled_registry(),
             None,
             "test-host".to_string(),
             "host-direct-test".to_string(),
@@ -302,7 +302,7 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
                 destroyed: Arc::new(AtomicBool::new(false)),
             }),
             EnvironmentBag::new(),
-            Some(passthrough_registry()),
+            Some(pooled_registry()),
         )
         .expect("register test environment");
     let launch = admit_convoy(
@@ -332,7 +332,7 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
         ControllerRuntimeState::new(
             Arc::clone(&daemon),
             config,
-            passthrough_registry(),
+            pooled_registry(),
             None,
             "test-host".to_string(),
             "host-direct-test".to_string(),
@@ -472,7 +472,7 @@ impl KeyedDelivery {
                 ControllerRuntimeState::new(
                     Arc::clone(&daemon),
                     config,
-                    passthrough_registry(),
+                    pooled_registry(),
                     None,
                     "test-host".to_string(),
                     "host-direct-test".to_string(),
@@ -501,7 +501,7 @@ impl KeyedDelivery {
                     destroyed: Arc::new(AtomicBool::new(false)),
                 }),
                 EnvironmentBag::new(),
-                Some(passthrough_registry()),
+                Some(pooled_registry()),
             )
             .expect("register test environment");
     }

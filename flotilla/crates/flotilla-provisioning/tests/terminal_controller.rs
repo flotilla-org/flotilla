@@ -92,7 +92,6 @@ impl TerminalProvider for RecordingProvider {
         Ok(TerminalLaunched {
             session_id: format!("pool-{}", launch.name),
             facts: TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "cleatd".into())), ..TerminalLaunchFacts::default() },
-            launch_command: format!("run {}", launch.name),
         })
     }
 
@@ -302,8 +301,6 @@ async fn a_session_waits_for_its_environment_then_starts_once() {
     let expected = format!("pool-{launch}");
     assert_eq!(record.session_id(), Some(expected.as_str()));
     assert_eq!(record.facts.and_then(|facts| facts.endpoint), Some(("/run/cleat".into(), "cleatd".into())));
-    let observation = world.terminals.terminals.observations().get(&launch).expect("observed");
-    assert_eq!(observation.launch_command, Some(format!("run {launch}")));
 }
 
 // Behaviour: a brief artifact put on another host waits, untried, until its writer records the

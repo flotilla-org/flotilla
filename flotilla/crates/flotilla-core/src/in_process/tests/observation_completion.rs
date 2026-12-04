@@ -427,7 +427,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         environment: "env".to_string(),
         vessel: Some(vessel.clone()),
         role: "coder".to_string(),
-        pool: "passthrough".to_string(),
+        pool: "fake-terminals".to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
         source: flotilla_resources::terminal_records::TerminalLaunchSource::Agent {

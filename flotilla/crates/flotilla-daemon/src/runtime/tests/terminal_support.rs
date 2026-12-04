@@ -74,7 +74,6 @@ impl TerminalPool for DeliveryProbePool {
     fn attach_args(
         &self,
         _session_name: &str,
-        _command: Option<&str>,
         _cwd: &ExecutionEnvironmentPath,
         _env_vars: &TerminalEnvVars,
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
@@ -154,13 +153,7 @@ impl TerminalPool for HooklessComposerPool {
         unreachable!("scenario starts with a running crew")
     }
 
-    fn attach_args(
-        &self,
-        _: &str,
-        _: Option<&str>,
-        _: &ExecutionEnvironmentPath,
-        _: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
+    fn attach_args(&self, _: &str, _: &ExecutionEnvironmentPath, _: &TerminalEnvVars) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
         Ok(Vec::new())
     }
 
@@ -207,13 +200,7 @@ impl TerminalPool for KeyedPool {
         unreachable!("scenario starts with a running crew")
     }
 
-    fn attach_args(
-        &self,
-        _: &str,
-        _: Option<&str>,
-        _: &ExecutionEnvironmentPath,
-        _: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
+    fn attach_args(&self, _: &str, _: &ExecutionEnvironmentPath, _: &TerminalEnvVars) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
         Ok(Vec::new())
     }
 
@@ -268,11 +255,10 @@ impl TerminalPool for AttachableToolPool {
     fn attach_args(
         &self,
         name: &str,
-        command: Option<&str>,
         cwd: &ExecutionEnvironmentPath,
         env: &TerminalEnvVars,
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.0.attach_args(name, command, cwd, env)
+        self.0.attach_args(name, cwd, env)
     }
     // Cleat takes every attach role.
     async fn preflight_attach(&self, mode: flotilla_protocol::commands::AttachMode) -> Result<(), String> {

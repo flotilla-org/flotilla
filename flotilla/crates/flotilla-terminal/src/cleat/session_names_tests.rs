@@ -125,7 +125,7 @@ async fn a_launch_named_session_goes_through_every_operation_under_its_own_name(
     assert_eq!(pool.capture_screen(LAUNCH_SESSION).await.expect("capture").as_deref(), Some("screen"));
 
     let attach = pool
-        .attach_args_for_mode(LAUNCH_SESSION, Some("claude"), &ExecutionEnvironmentPath::new("/repo"), &Vec::new(), AttachMode::Take)
+        .attach_args_for_mode(LAUNCH_SESSION, &ExecutionEnvironmentPath::new("/repo"), &Vec::new(), AttachMode::Take)
         .expect("attach args");
     let flat = flotilla_protocol::arg::flatten(&attach, 0);
     // The shell must see the whole name: unquoted, `#` would start a comment.

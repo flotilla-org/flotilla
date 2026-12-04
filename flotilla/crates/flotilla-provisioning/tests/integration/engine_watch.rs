@@ -41,7 +41,7 @@ async fn a_watch_wakes_only_for_writes_of_its_kinds() {
     // A fulfilment kind is: its commit wakes the watch, and the pass names it.
     let host_direct = FulfilmentKindSpec::builder()
         .host_ref("kiwi".into())
-        .pool("passthrough".into())
+        .pool("fake-terminals".into())
         .realisation(FulfilmentRealisation::HostDirect)
         .build();
     reads
