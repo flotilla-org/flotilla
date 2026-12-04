@@ -1,8 +1,10 @@
 target/
 !target/release/flotilla
 !target/release/flotillad
+!target/release/tender
 !target/debug/flotilla
 !target/debug/flotillad
+!target/debug/tender
 .git/
 docs/
 tests/
