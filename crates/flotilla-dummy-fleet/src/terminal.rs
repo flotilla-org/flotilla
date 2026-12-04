@@ -409,13 +409,7 @@ impl TerminalPool for DummyTerminalPool {
         self.launch(session_name, command, cwd, env_vars)
     }
 
-    fn attach_args(
-        &self,
-        session_name: &str,
-        _command: Option<&str>,
-        _cwd: &ExecutionEnvironmentPath,
-        _env: &TerminalEnvVars,
-    ) -> Result<Vec<Arg>, String> {
+    fn attach_args(&self, session_name: &str, _cwd: &ExecutionEnvironmentPath, _env: &TerminalEnvVars) -> Result<Vec<Arg>, String> {
         Err(format!("dummy session {session_name} runs in the daemon and cannot be attached"))
     }
 

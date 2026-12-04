@@ -165,13 +165,7 @@ pub trait TerminalPool: Send + Sync {
 
     /// Returns a structured `Arg` tree representing the attach command.
     /// Callers that need a flat string can use `flatten(&args, 0)`.
-    fn attach_args(
-        &self,
-        session_name: &str,
-        command: Option<&str>,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-    ) -> Result<Vec<Arg>, String>;
+    fn attach_args(&self, session_name: &str, cwd: &ExecutionEnvironmentPath, env_vars: &TerminalEnvVars) -> Result<Vec<Arg>, String>;
 
     /// Verify that the resolved pool supports the requested seat semantics.
     async fn preflight_attach(&self, mode: AttachMode) -> Result<(), String> {
@@ -187,13 +181,12 @@ pub trait TerminalPool: Send + Sync {
     fn attach_args_for_mode(
         &self,
         session_name: &str,
-        command: Option<&str>,
         cwd: &ExecutionEnvironmentPath,
         env_vars: &TerminalEnvVars,
         mode: AttachMode,
     ) -> Result<Vec<Arg>, String> {
         match mode {
-            AttachMode::Shared => self.attach_args(session_name, command, cwd, env_vars),
+            AttachMode::Shared => self.attach_args(session_name, cwd, env_vars),
             AttachMode::Watch | AttachMode::Strict | AttachMode::Take => {
                 Err("terminal pool supports only a plain attach: no watch or controller-seat options".to_string())
             }
@@ -205,11 +198,10 @@ pub trait TerminalPool: Send + Sync {
     async fn attach_command(
         &self,
         session_name: &str,
-        command: &str,
         cwd: &ExecutionEnvironmentPath,
         env_vars: &TerminalEnvVars,
     ) -> Result<String, String> {
-        let args = self.attach_args(session_name, Some(command), cwd, env_vars)?;
+        let args = self.attach_args(session_name, cwd, env_vars)?;
         Ok(flotilla_protocol::arg::flatten(&args, 0))
     }
 
