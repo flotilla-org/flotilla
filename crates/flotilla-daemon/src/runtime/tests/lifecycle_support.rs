@@ -178,7 +178,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
     let state = Arc::new(ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
-        passthrough_registry(),
+        pooled_registry(),
         None,
         profile.host_id.clone(),
         profile.host_direct_environment_name(),

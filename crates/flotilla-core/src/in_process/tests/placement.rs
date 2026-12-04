@@ -171,7 +171,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
         "docker-udder-id",
         &FulfilmentKindSpec::builder()
             .host_ref("udder-id".to_string())
-            .pool("passthrough".to_string())
+            .pool("fake-terminals".to_string())
             .realisation(FulfilmentRealisation::DockerPerVessel {
                 image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),
             })
@@ -579,7 +579,7 @@ async fn fleet_list_scopes_rows_to_the_live_convoy_project() {
                 environment: env.clone(),
                 vessel: Some(vessel),
                 role: "coder".to_string(),
-                pool: "passthrough".to_string(),
+                pool: "fake-terminals".to_string(),
                 cwd: "/repo".to_string(),
                 env: Default::default(),
                 source: TerminalLaunchSource::Agent {

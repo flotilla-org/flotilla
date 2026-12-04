@@ -2,7 +2,6 @@ pub mod cleat;
 pub mod drafts;
 pub mod environment;
 pub mod generation;
-pub mod passthrough;
 
 use async_trait::async_trait;
 use flotilla_protocol::{arg::Arg, commands::AttachMode, result_set::CleatEndpoint, TerminalStatus};

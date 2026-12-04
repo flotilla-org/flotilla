@@ -31,7 +31,7 @@ fn meta(name: &str) -> InputMeta {
 }
 
 fn host_direct(host: &str) -> FulfilmentKindSpec {
-    FulfilmentKindSpec::builder().host_ref(host.into()).pool("passthrough".into()).realisation(FulfilmentRealisation::HostDirect).build()
+    FulfilmentKindSpec::builder().host_ref(host.into()).pool("fake-terminals".into()).realisation(FulfilmentRealisation::HostDirect).build()
 }
 
 #[tokio::test(start_paused = true)]

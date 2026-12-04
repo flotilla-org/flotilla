@@ -390,7 +390,7 @@ fn snapshot_kind(pool: &str) -> FulfilmentKindSpec {
 async fn prepared_placement_snapshot_reuses_an_identical_replica() {
     let home = EngineReads::open("snapshot-home");
     let driver = EngineReads::open("snapshot-driver");
-    let spec = snapshot_kind("passthrough");
+    let spec = snapshot_kind("fake-terminals");
     let name = prepared_snapshot_name("placement", &serde_json::to_value(&spec).expect("serialize placement")).expect("snapshot name");
 
     ensure_prepared_placement_snapshot(&*home.keyed::<FulfilmentKind>(), "flotilla", &name, "convoy", &spec)
@@ -410,7 +410,7 @@ async fn prepared_placement_snapshot_rejects_a_different_replica_spec() {
     let home = EngineReads::open("snapshot-home");
     let driver = EngineReads::open("snapshot-driver");
     let name = "placement-snapshot-collision";
-    let authored = snapshot_kind("passthrough");
+    let authored = snapshot_kind("fake-terminals");
     let requested = snapshot_kind("cleat");
     home.keyed::<FulfilmentKind>().create("flotilla", &test_meta(name), authored).await.expect("author snapshot on home");
     replicate_home(&home.service, home.home(), &driver.service);

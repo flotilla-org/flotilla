@@ -256,7 +256,7 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
         });
         engine_environments(&first).put_ready(env_id.as_str(), &spec, None, "test-interior", Default::default());
         first
-            .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), EnvironmentBag::new(), Some(passthrough_registry()))
+            .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), EnvironmentBag::new(), Some(pooled_registry()))
             .expect("initial provision registration");
         drop(first);
 

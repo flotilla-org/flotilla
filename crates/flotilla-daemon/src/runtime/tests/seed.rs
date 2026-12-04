@@ -128,7 +128,7 @@ async fn startup_registration_is_idempotent_and_discovers_existing_clone() {
 fn host_direct_kind_spec(profile: &LocalProvisioningProfile, platform: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec {
         host_ref: profile.host_id.clone(),
-        pool: profile.host_direct_pool.clone(),
+        pool: profile.host_direct_pool.clone().expect("profile has a pool"),
         cost_class: Default::default(),
         grants: BTreeSet::from([
             FulfilmentGrant::platform(platform.to_string()),
@@ -206,7 +206,7 @@ async fn kind_seeding_keeps_operator_grants_and_corrects_owned_drift() {
 
     let reconciled = kinds.get(NAMESPACE, &profile.host_direct_policy_name()).await.expect("reconciled host-direct kind");
     assert_eq!(reconciled.spec.host_ref, profile.host_id, "seeding asserts its host");
-    assert_eq!(reconciled.spec.pool, profile.host_direct_pool, "seeding asserts the discovered terminal pool");
+    assert_eq!(Some(reconciled.spec.pool), profile.host_direct_pool, "seeding asserts the discovered terminal pool");
     assert_eq!(reconciled.spec.realisation, FulfilmentRealisation::HostDirect, "seeding asserts the realisation");
     assert_eq!(reconciled.spec.cost_class, flotilla_resources::FulfilmentCostClass::Metered, "the operator's cost class survives");
     assert_eq!(

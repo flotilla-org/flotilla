@@ -55,7 +55,8 @@ pub(super) struct LocalProvisioningProfile {
     pub(super) host_id: String,
     pub(super) display_name: String,
     pub(super) repo_default_dir: String,
-    pub(super) host_direct_pool: String,
+    /// Absent when the host has no terminal pool: it then seeds no host-direct kind.
+    pub(super) host_direct_pool: Option<String>,
     pub(super) host_direct_provider: String,
     pub(super) docker_pool: String,
     pub(super) available_pools: Vec<String>,
@@ -151,7 +152,7 @@ pub(super) async fn discover_ssh_host_profile(
         host_id,
         display_name: direct.display_name.unwrap_or_else(|| environment_id.to_string()),
         repo_default_dir: format!("{home}/{DEFAULT_REPO_DIR_SUFFIX}"),
-        host_direct_pool: pool,
+        host_direct_pool: Some(pool),
         docker_pool: "cleat".to_string(),
         available_pools,
         available_agent_adapters: registry.agent_adapters.ids().map(ToString::to_string).collect(),
@@ -489,7 +490,7 @@ pub(super) async fn build_local_profile(
     available_pools.sort();
     available_pools.dedup();
 
-    let host_direct_pool = local_registry.terminal_pools.preferred_name().unwrap_or("passthrough").to_string();
+    let host_direct_pool = local_registry.terminal_pools.preferred_name().map(str::to_string);
     let docker_pool = "cleat".to_string();
     // General provisioning availability follows per_vessel capability data:
     // dummy brings its own crew runtime, while other instances need host cleat.

@@ -468,7 +468,11 @@ fn minimal_discovery_runtime(runner: std::sync::Arc<dyn CommandRunner>) -> floti
             flotilla_discovery_api::detectors::parse_first_dotted_version,
         ))]))
         .repo_detectors(flotilla_discovery::detectors::default_repo_detectors())
-        .factories(flotilla_discovery::FactoryRegistry::with_http_client(http))
+        .factories({
+            let mut factories = flotilla_discovery::FactoryRegistry::with_http_client(http);
+            factories.terminal_pools.push(Box::new(FakeTerminalPoolFactory(Arc::new(FakeTerminalPool::always_running()))));
+            factories
+        })
         .build()
 }
 // ---------------------------------------------------------------------------
@@ -913,6 +917,13 @@ impl Default for FakeTerminalPool {
 }
 
 impl FakeTerminalPool {
+    /// A pool that reports every session running, as one does for sessions a test records without launching.
+    pub fn always_running() -> Self {
+        let pool = Self::new();
+        *pool.liveness_override.try_lock().expect("a new pool is unshared") = Some(Ok(TerminalSessionLiveness::Running));
+        pool
+    }
+
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(TokioMutex::new(Vec::new())),

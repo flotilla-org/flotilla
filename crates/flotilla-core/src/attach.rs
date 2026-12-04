@@ -1923,7 +1923,7 @@ mod tests {
             environment: "pre-agent".into(),
             vessel: Some(vessel),
             role: "coder".into(),
-            pool: "passthrough".into(),
+            pool: "fake-terminals".into(),
             cwd: "/repo".into(),
             env: Default::default(),
             source: flotilla_resources::terminal_records::TerminalLaunchSource::Tool { command: "bash".into() },
@@ -1975,7 +1975,7 @@ mod tests {
             let pool = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(handle.runner(), "cleat", &bag));
             let mut registry = ProviderRegistry::new();
             registry.terminal_pools.insert(
-                "passthrough",
+                "fake-terminals",
                 flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::TerminalPool, "cleat"),
                 pool,
             );
@@ -2067,7 +2067,7 @@ mod tests {
                 let access = Arc::new(Access { inner: handle.clone(), resident: Arc::new(resident), permission });
                 let mut registry = ProviderRegistry::new();
                 registry.terminal_pools.insert(
-                    "passthrough",
+                    "fake-terminals",
                     flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::TerminalPool, "cleat"),
                     Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(handle.runner(), "cleat", &bag)),
                 );
@@ -2132,15 +2132,6 @@ mod tests {
             assert!(target.resolve(&resolver, &AttachReadContext::default(), &row.path, false, AttachMode::Shared).await.is_err());
             for mode in [AttachMode::Shared, AttachMode::Watch, AttachMode::Strict, AttachMode::Take] {
                 let result = target.resolve(&resolver, &AttachReadContext::default(), &row.path, true, mode).await;
-                // The fixture's local passthrough pool supports a plain attach
-                // only; remote routing defers seat checks to the owner.
-                if host == daemon.host_name && mode != AttachMode::Shared {
-                    assert_eq!(
-                        result.expect_err("unsupported local seat"),
-                        "terminal pool supports only a plain attach: no watch or controller-seat options"
-                    );
-                    continue;
-                }
                 let resolved = result.expect("transient checkout");
                 let binding = resolved.binding.expect("checkout host binding");
                 assert_eq!(binding.host, host);
@@ -2172,7 +2163,7 @@ mod tests {
                 .role("coder".to_string())
                 .source(flotilla_resources::TerminalSessionSource::Tool { command: "sh".into() })
                 .cwd("/work".to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .build(),
             status: None,
         };

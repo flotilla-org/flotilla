@@ -70,7 +70,7 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
             &test_meta("a-collision"),
             FulfilmentKindSpec::builder()
                 .host_ref("collision".to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .grants(BTreeSet::from([FulfilmentGrant::gui_session()]))
                 .realisation(FulfilmentRealisation::HostDirect)
                 .build(),
@@ -84,7 +84,7 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
             &test_meta("udder-kind"),
             FulfilmentKindSpec::builder()
                 .host_ref("udder".to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .grants(BTreeSet::from([FulfilmentGrant::gui_session()]))
                 .realisation(FulfilmentRealisation::HostDirect)
                 .build(),

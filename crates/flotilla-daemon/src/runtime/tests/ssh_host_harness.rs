@@ -377,7 +377,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
     let registry = Arc::new(registry);
     daemon.set_direct_environment_registry(&environment_id, Arc::clone(&registry)).expect("register SSH host providers");
     let profile = SshHostProfile {
-        provisioning: LocalProvisioningProfile { host_direct_pool: "cleat".to_string(), ..manual_profile("b3", false) },
+        provisioning: LocalProvisioningProfile { host_direct_pool: Some("cleat".to_string()), ..manual_profile("b3", false) },
         environment_id: environment_id.clone(),
         destination: "crew@b3.example".to_string(),
         env_bag: bag.clone(),
@@ -416,7 +416,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         ControllerRuntimeState::new(
             Arc::clone(&daemon),
             config,
-            passthrough_registry(),
+            pooled_registry(),
             None,
             local_host_id.clone(),
             format!("host-direct-{local_host_id}"),

@@ -1987,7 +1987,7 @@ mod tests {
         )
         .expect("author kinds");
         let snapshot = BTreeMap::from([(PREPARED_SNAPSHOT_LABEL.to_string(), PLACEMENT_SNAPSHOT_KIND.to_string())]);
-        KindRecords::<FulfilmentKind>::apply(&kinds, kind_snapshot, None, &snapshot, &BTreeMap::new(), &kind("passthrough"))
+        KindRecords::<FulfilmentKind>::apply(&kinds, kind_snapshot, None, &snapshot, &BTreeMap::new(), &kind("fake-terminals"))
             .await
             .expect("author kind snapshot");
         author.kind("ordinary-kind", &kind("cleat")).await;
@@ -2014,7 +2014,7 @@ mod tests {
                 async move { reconciler.placement_dependency(vessel, name, decision.as_ref()).await }
             };
             let placement = resolve(kind_snapshot, Some(decision(Some("decided")))).await.expect("kind snapshot");
-            assert_eq!((placement.kind.spec.pool.as_str(), placement.instance.as_deref()), ("passthrough", Some("decided")));
+            assert_eq!((placement.kind.spec.pool.as_str(), placement.instance.as_deref()), ("fake-terminals", Some("decided")));
             assert!(matches!(resolve("ordinary-kind", None).await, Err(ResourceError::NotFound { .. })));
         }
     }

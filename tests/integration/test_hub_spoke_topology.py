@@ -1,8 +1,8 @@
 """Three-node hub-spoke topology coverage for the compose harness.
 
 The workstation peers directly with two heterogeneous followers:
-homelab-1 has codex, while homelab-2 has gemini and uses the
-passthrough terminal pool. Commands run through the real CLI/daemon/SSH
+homelab-1 has codex, while homelab-2 has gemini and no
+terminal pool. Commands run through the real CLI/daemon/SSH
 boundary and assertions use the current JSON protocol.
 """
 
@@ -279,7 +279,7 @@ def test_provider_heterogeneity(hub_spoke_topology):
 
 @pytest.mark.parametrize("host", ["homelab-1", "homelab-2"])
 def test_remote_personal_terminal_preparation_is_retired(hub_spoke_topology, host):
-    """Retired prepare-terminal is rejected for both persistent and passthrough hosts (#2915)."""
+    """Retired prepare-terminal is rejected for hosts with and without a terminal pool (#2915)."""
     result = hub_exec(
         "workstation",
         f"flotilla --json host {host} repo retired-surface-repo prepare-terminal /unused",
