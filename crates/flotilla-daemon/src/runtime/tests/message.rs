@@ -113,7 +113,7 @@ async fn redelivery_refreshes_live_codex_crews_and_ignores_externally_managed_ho
                     },
                 }),
                 EnvironmentBag::new(),
-                Some(passthrough_registry()),
+                Some(pooled_registry()),
             )
             .unwrap();
 

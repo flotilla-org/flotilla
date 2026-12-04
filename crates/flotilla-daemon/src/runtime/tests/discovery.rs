@@ -158,7 +158,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         provisioning: LocalProvisioningProfile {
             repo_default_dir: temp.path().join("ssh-repos").display().to_string(),
             display_name: "beaufort".to_string(),
-            host_direct_pool: "cleat".to_string(),
+            host_direct_pool: Some("cleat".to_string()),
             available_pools: vec!["cleat".to_string()],
             max_vessels: Some(2),
             ..manual_profile(host_id, false)
@@ -237,7 +237,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         ControllerRuntimeState::new(
             Arc::clone(&daemon),
             config,
-            passthrough_registry(),
+            pooled_registry(),
             None,
             local_host_id.clone(),
             format!("host-direct-{local_host_id}"),

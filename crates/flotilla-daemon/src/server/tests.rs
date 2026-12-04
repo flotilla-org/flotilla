@@ -4899,7 +4899,7 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
         role: "coder".into(),
         cwd: "/workspace".into(),
         env: Default::default(),
-        pool: "passthrough".into(),
+        pool: "fake-terminals".into(),
         source: TerminalSessionSource::Agent {
             selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
             brief: TerminalBrief {

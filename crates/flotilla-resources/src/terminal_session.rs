@@ -74,9 +74,6 @@ impl TerminalSessionIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalSessionAttachTarget<'a> {
     pub session_id: &'a str,
-    /// The command the session was launched with, when this daemon recorded it. Agent launches
-    /// are recorded only in memory, so a restart loses it; a pool that attaches by name needs none.
-    pub launch_command: Option<&'a str>,
 }
 
 pub fn terminal_session_attach_target(session: &ResourceObject<TerminalSession>) -> Result<TerminalSessionAttachTarget<'_>, String> {
@@ -93,11 +90,7 @@ pub fn terminal_session_attach_target_with_stale_status(
 ) -> Result<TerminalSessionAttachTarget<'_>, String> {
     let status = session.status.as_ref().ok_or_else(|| format!("terminal session {} has no recorded endpoint", session.metadata.name))?;
     let session_id = status.session_id.as_deref().ok_or_else(|| format!("terminal session {} has no session id", session.metadata.name))?;
-    let launch_command = status.launch_command.as_deref().or(match &session.spec.source {
-        TerminalSessionSource::Tool { command } => Some(command.as_str()),
-        TerminalSessionSource::Agent { .. } => None,
-    });
-    Ok(TerminalSessionAttachTarget { session_id, launch_command })
+    Ok(TerminalSessionAttachTarget { session_id })
 }
 
 /// Borrowed runtime input, retaining the vessel identity from session metadata.
@@ -233,8 +226,6 @@ pub struct TerminalSessionStatus {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<CrewSessionStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_command: Option<String>,
     /// A fresh observation of what the terminal's harness appears to be doing.
     /// This deliberately does not participate in the session lifecycle phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]

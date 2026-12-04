@@ -293,7 +293,7 @@ fn host(runner: Arc<dyn CommandRunner>) -> Host {
             host_id: "b1".into(),
             display_name: "b1".into(),
             repo_default_dir: home.path().join("repos").display().to_string(),
-            host_direct_pool: "cleat".into(),
+            host_direct_pool: Some("cleat".into()),
             host_direct_provider: "host-direct".into(),
             docker_pool: "cleat".into(),
             available_pools: vec!["cleat".into()],

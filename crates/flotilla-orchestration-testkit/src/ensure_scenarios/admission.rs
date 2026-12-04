@@ -351,7 +351,7 @@ pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(f
     // The kind is declared at another root and arrives through its log.
     let mut spec = FulfilmentKindSpec::builder()
         .host_ref("other-host".to_string())
-        .pool("passthrough".to_string())
+        .pool("fake-terminals".to_string())
         .realisation(FulfilmentRealisation::HostDirect)
         .build();
     other_home(&daemon, "other-root").kind("remote-policy", &spec).await;

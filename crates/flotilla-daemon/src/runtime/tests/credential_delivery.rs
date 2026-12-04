@@ -1039,11 +1039,11 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
                 destroyed: Arc::new(AtomicBool::new(false)),
             }),
             EnvironmentBag::new(),
-            Some(passthrough_registry()),
+            Some(pooled_registry()),
         )
         .expect("adopt test environment");
     let state = Arc::new(
-        ControllerRuntimeState::new(daemon.clone(), config, passthrough_registry(), None, "test-host".into(), "host-direct-test".into())
+        ControllerRuntimeState::new(daemon.clone(), config, pooled_registry(), None, "test-host".into(), "host-direct-test".into())
             .with_credential_store(store.clone()),
     );
     let mut delivery = CredentialDelivery::new(state).expect("a credential store");
@@ -1297,7 +1297,7 @@ impl RunningCards {
             ControllerRuntimeState::new(
                 Arc::clone(&daemon),
                 config,
-                passthrough_registry(),
+                pooled_registry(),
                 None,
                 "test-host".to_string(),
                 "host-direct-test".to_string(),

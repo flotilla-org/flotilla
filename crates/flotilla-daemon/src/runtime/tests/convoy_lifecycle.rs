@@ -251,7 +251,7 @@ async fn checkout_removals_queue_across_environments_and_release_capacity() {
                 )
                 .expect("register environment");
         }
-        let state = ControllerRuntimeState::new(daemon, config, passthrough_registry(), None, "local".into(), "local-env".into());
+        let state = ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "local-env".into());
         let state = Arc::new(if concurrency == 2 {
             state
         } else {
@@ -292,7 +292,7 @@ async fn checkout_archive_catalog_keeps_custom_roots_after_checkout_resources_ar
     let state = ControllerRuntimeState::new(
         daemon,
         Arc::clone(&config),
-        passthrough_registry(),
+        pooled_registry(),
         None,
         "test-host".to_string(),
         "host-direct-test-host".to_string(),
@@ -1000,7 +1000,7 @@ async fn the_checkout_controller_finds_a_forgejo_change_request_landed() {
     };
     records.set_status(NAMESPACE, &name, &created.metadata.resource_version, &status).await.expect("merged");
 
-    let state = Arc::new(ControllerRuntimeState::new(daemon, config, passthrough_registry(), None, "local".into(), "local-env".into()));
+    let state = Arc::new(ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "local-env".into()));
     let path = git_repo.path().display().to_string();
     let checkout = CheckoutSpec::Observed(ResourceObservedCheckoutSpec {
         r#ref: "main".to_string(),

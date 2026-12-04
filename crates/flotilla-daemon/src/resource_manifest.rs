@@ -2600,7 +2600,7 @@ mod registered_charter_tests {
         let host_ref = host.local_host_summary().await.environment_id.host_id().expect("host ID").to_string();
         let spec = flotilla_resources::FulfilmentKindSpec::builder()
             .host_ref(host_ref)
-            .pool("passthrough".into())
+            .pool("fake-terminals".into())
             .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
             .build();
         host_reads

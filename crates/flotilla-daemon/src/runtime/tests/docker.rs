@@ -25,9 +25,9 @@ async fn local_profile_does_not_advertise_docker_without_interior_cleat() {
         Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) }),
     );
     registry.terminal_pools.insert(
-        "passthrough",
-        ProviderDescriptor::named(ProviderCategory::TerminalPool, "passthrough"),
-        Arc::new(flotilla_terminal::passthrough::PassthroughTerminalPool),
+        "fake-terminals",
+        ProviderDescriptor::named(ProviderCategory::TerminalPool, "fake-terminals"),
+        Arc::new(flotilla_discovery_testkit::FakeTerminalPool::always_running()),
     );
 
     let profile = build_local_profile(&daemon, &registry).await.expect("local profile");
@@ -822,7 +822,7 @@ async fn provisioned_environment_discovers_and_registers_interior_agent_adapters
     let state = ControllerRuntimeState::new(
         Arc::clone(&daemon),
         config,
-        passthrough_registry(),
+        pooled_registry(),
         None,
         "host-test".to_string(),
         "host-direct-host-test".to_string(),

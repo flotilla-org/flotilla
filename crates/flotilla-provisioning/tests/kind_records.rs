@@ -54,7 +54,10 @@ async fn contract(reads: &ResourceReads) {
         .create(NS, &labelled("placement-snapshot-012345abcdef", &[(snapshot, &kind_value), (convoy, &convoy_value)]), frozen.clone())
         .await
         .expect("snapshot");
-    kinds.create(NS, &labelled("host-direct-kiwi", &[]), kind("passthrough", FulfilmentRealisation::HostDirect)).await.expect("operator's");
+    kinds
+        .create(NS, &labelled("host-direct-kiwi", &[]), kind("fake-terminals", FulfilmentRealisation::HostDirect))
+        .await
+        .expect("operator's");
 
     let size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) };
     // A literal, the composed image a policy leaves to admission, and the build admission froze.
@@ -125,7 +128,7 @@ async fn on_the_engine_each_writer_is_its_change() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, reads) = engine(&directory);
     let kinds = reads.keyed::<FulfilmentKind>();
-    let host_direct = kind("passthrough", FulfilmentRealisation::HostDirect);
+    let host_direct = kind("fake-terminals", FulfilmentRealisation::HostDirect);
     kinds.create(NS, &labelled("host-direct-kiwi", &[(MANAGED_BY_LABEL, SEEDING_MANAGER)]), host_direct.clone()).await.expect("seed");
     let [(snapshot, kind_value), (convoy, convoy_value)] = snapshot_labels("convoy-0001");
     kinds

@@ -4940,7 +4940,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
             &InputMeta::builder().name(format!("host-direct-{host}")).build(),
             FulfilmentKindSpec::builder()
                 .host_ref(host.into())
-                .pool("passthrough".into())
+                .pool("fake-terminals".into())
                 .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
                 .build(),
         )
@@ -5306,7 +5306,7 @@ mod tests {
                     &InputMeta::builder().name("remote-policy".into()).build(),
                     FulfilmentKindSpec::builder()
                         .host_ref("remote".into())
-                        .pool("passthrough".into())
+                        .pool("fake-terminals".into())
                         .realisation(FulfilmentRealisation::HostDirect)
                         .build(),
                 )
@@ -5351,7 +5351,7 @@ mod tests {
         kinds.update("flotilla", &InputMeta::from(&live.metadata), &live.metadata.resource_version, live.spec.clone()).await.unwrap();
         let minimal = FulfilmentKindSpec::builder()
             .host_ref("host".into())
-            .pool("passthrough".into())
+            .pool("fake-terminals".into())
             .realisation(FulfilmentRealisation::HostDirect)
             .build();
         let labelled = BTreeMap::from([(flotilla_resources::PREPARED_SNAPSHOT_LABEL.to_string(), "placement".to_string())]);
@@ -6032,7 +6032,7 @@ mod tests {
                         &InputMeta::builder().name(platform.into()).build(),
                         FulfilmentKindSpec::builder()
                             .host_ref(platform.into())
-                            .pool("passthrough".into())
+                            .pool("fake-terminals".into())
                             .grants(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform(platform.to_string())]))
                             .realisation(FulfilmentRealisation::HostDirect)
                             .build(),

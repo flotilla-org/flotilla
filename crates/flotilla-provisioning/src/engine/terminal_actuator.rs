@@ -84,8 +84,6 @@ pub struct TerminalLaunched {
     /// The pool session it runs as: the launch's identity.
     pub session_id: String,
     pub facts: FactsView,
-    /// The command it ran, which a passthrough attach runs again.
-    pub launch_command: String,
 }
 
 /// Why a launch did not start.
@@ -311,7 +309,6 @@ where
             Ok(launched) => {
                 self.briefs.arrived(name);
                 self.staged.stage(name, stored_facts(&launched.facts));
-                self.records.observations().update(name, |observation| observation.launch_command = Some(launched.launch_command));
                 Ok(launched.session_id)
             }
             Err(LaunchFailure { message, retryable: true }) => Err(ProviderFailure::new(transient(message), true)),

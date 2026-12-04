@@ -92,14 +92,14 @@ async fn contained_terminal_session_never_falls_back_from_the_requested_interior
         destroyed: Arc::new(AtomicBool::new(false)),
     });
     daemon
-        .register_provisioned_environment(env_id.clone(), handle, EnvironmentBag::new(), Some(passthrough_registry()))
+        .register_provisioned_environment(env_id.clone(), handle, EnvironmentBag::new(), Some(pooled_registry()))
         .expect("register contained environment");
     engine_environments(&daemon);
     let runtime = TerminalControllerRuntime {
         state: Arc::new(ControllerRuntimeState::new(
             daemon,
             config,
-            passthrough_registry(),
+            pooled_registry(),
             None,
             "host-test".to_string(),
             "host-direct-host-test".to_string(),

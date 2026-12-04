@@ -582,7 +582,7 @@ async fn placement_kind(daemon: &InProcessDaemon, name: &str, host_ref: &str) ->
             &test_meta(name),
             FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .realisation(FulfilmentRealisation::HostDirect)
                 .build(),
         )
@@ -651,7 +651,7 @@ async fn create_docker_placement(
             &test_meta(kind_name),
             FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .grants(BTreeSet::from([
                     flotilla_resources::FulfilmentGrant::platform("linux".to_string()),
                     flotilla_resources::FulfilmentGrant::network("scoped".to_string()),

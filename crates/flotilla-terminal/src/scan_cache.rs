@@ -83,11 +83,10 @@ impl TerminalPool for SharedTerminalPool {
     fn attach_args(
         &self,
         session_name: &str,
-        command: Option<&str>,
         cwd: &ExecutionEnvironmentPath,
         env_vars: &TerminalEnvVars,
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.inner.attach_args(session_name, command, cwd, env_vars)
+        self.inner.attach_args(session_name, cwd, env_vars)
     }
 
     async fn preflight_attach(&self, mode: AttachMode) -> Result<(), String> {
@@ -97,22 +96,20 @@ impl TerminalPool for SharedTerminalPool {
     fn attach_args_for_mode(
         &self,
         session_name: &str,
-        command: Option<&str>,
         cwd: &ExecutionEnvironmentPath,
         env_vars: &TerminalEnvVars,
         mode: AttachMode,
     ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.inner.attach_args_for_mode(session_name, command, cwd, env_vars, mode)
+        self.inner.attach_args_for_mode(session_name, cwd, env_vars, mode)
     }
 
     async fn attach_command(
         &self,
         session_name: &str,
-        command: &str,
         cwd: &ExecutionEnvironmentPath,
         env_vars: &TerminalEnvVars,
     ) -> Result<String, String> {
-        self.inner.attach_command(session_name, command, cwd, env_vars).await
+        self.inner.attach_command(session_name, cwd, env_vars).await
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {

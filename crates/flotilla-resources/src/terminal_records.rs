@@ -301,7 +301,6 @@ impl TerminalRecord {
                     model: agent.model.clone(),
                     stance: agent.stance.clone(),
                 }),
-                launch_command: observation.launch_command,
                 attention: observation.attention,
                 screen_obstruction: observation.screen_obstruction,
                 occupancy: observation.occupancy,
@@ -428,8 +427,6 @@ pub struct TerminalObservation {
     pub occupancy: TerminalOccupancy,
     /// Why its crew cannot reach this daemon, when it cannot (#3618).
     pub daemon_unreachable: Option<String>,
-    /// The command it was launched with: a passthrough attach runs it.
-    pub launch_command: Option<String>,
     /// Whether its Codex harness reports native lifecycle hooks.
     pub codex_native_hooks: bool,
     /// When the turn this home typed and holds unconfirmed was submitted (#3108).
@@ -632,8 +629,8 @@ mod tests {
     fn an_unchanged_observation_wakes_nobody() {
         let observations = TerminalObservations::default();
         let mut changes = observations.subscribe();
-        assert!(observations.update("t#1", |observation| observation.launch_command = Some("sh".into())));
-        assert!(!observations.update("t#1", |observation| observation.launch_command = Some("sh".into())));
+        assert!(observations.update("t#1", |observation| observation.daemon_unreachable = Some("down".into())));
+        assert!(!observations.update("t#1", |observation| observation.daemon_unreachable = Some("down".into())));
         assert_eq!(changes.try_recv().ok().as_deref(), Some("t#1"));
         assert!(changes.try_recv().is_err());
     }

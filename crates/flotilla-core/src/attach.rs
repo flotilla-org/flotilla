@@ -675,7 +675,7 @@ impl<'a> AttachResolver<'a> {
         let command = "${SHELL:-/bin/sh}";
         pool.preflight_attach(seat).await?;
         pool.ensure_session(&session_name, command, &cwd, &Vec::new(), &[]).await?;
-        let args = pool.attach_args_for_mode(&session_name, Some(command), &cwd, &Vec::new(), seat)?;
+        let args = pool.attach_args_for_mode(&session_name, &cwd, &Vec::new(), seat)?;
         Ok(ResolvedAttachPlan(vec![ResolvedAttachAction::Command(args)]))
     }
 
@@ -884,7 +884,7 @@ impl<'a> AttachResolver<'a> {
             Err(error) => return Err(format!("{} unreachable: {error}", self.host_name)),
         }
         pool.preflight_attach(seat).await?;
-        pool.attach_args_for_mode(attach_target.session_id, attach_target.launch_command, cwd, &Vec::new(), seat)
+        pool.attach_args_for_mode(attach_target.session_id, cwd, &Vec::new(), seat)
     }
 
     #[cfg(test)]
@@ -1400,13 +1400,7 @@ async fn checked_cleat_endpoint(
         state => return Err(format!("selected terminal is not live: {state:?}")),
     }
     pool.preflight_attach(seat).await?;
-    pool.attach_args_for_mode(
-        target.session_id,
-        target.launch_command,
-        &ExecutionEnvironmentPath::new(&session.spec.cwd),
-        &Vec::new(),
-        seat,
-    )?;
+    pool.attach_args_for_mode(target.session_id, &ExecutionEnvironmentPath::new(&session.spec.cwd), &Vec::new(), seat)?;
     let current = pool.cleat_endpoint(target.session_id).await?.ok_or("selected terminal has no unique live Cleat endpoint")?;
     // The pool found `current` by the session id, so it names the session as cleat holds it (an
     // older crew's encoded id, until it relaunches). The physical daemon must be the recorded one.
@@ -1923,7 +1917,7 @@ mod tests {
             environment: "pre-agent".into(),
             vessel: Some(vessel),
             role: "coder".into(),
-            pool: "passthrough".into(),
+            pool: "fake-terminals".into(),
             cwd: "/repo".into(),
             env: Default::default(),
             source: flotilla_resources::terminal_records::TerminalLaunchSource::Tool { command: "bash".into() },
@@ -1975,7 +1969,7 @@ mod tests {
             let pool = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(handle.runner(), "cleat", &bag));
             let mut registry = ProviderRegistry::new();
             registry.terminal_pools.insert(
-                "passthrough",
+                "fake-terminals",
                 flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::TerminalPool, "cleat"),
                 pool,
             );
@@ -2067,7 +2061,7 @@ mod tests {
                 let access = Arc::new(Access { inner: handle.clone(), resident: Arc::new(resident), permission });
                 let mut registry = ProviderRegistry::new();
                 registry.terminal_pools.insert(
-                    "passthrough",
+                    "fake-terminals",
                     flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::TerminalPool, "cleat"),
                     Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(handle.runner(), "cleat", &bag)),
                 );
@@ -2132,15 +2126,6 @@ mod tests {
             assert!(target.resolve(&resolver, &AttachReadContext::default(), &row.path, false, AttachMode::Shared).await.is_err());
             for mode in [AttachMode::Shared, AttachMode::Watch, AttachMode::Strict, AttachMode::Take] {
                 let result = target.resolve(&resolver, &AttachReadContext::default(), &row.path, true, mode).await;
-                // The fixture's local passthrough pool supports a plain attach
-                // only; remote routing defers seat checks to the owner.
-                if host == daemon.host_name && mode != AttachMode::Shared {
-                    assert_eq!(
-                        result.expect_err("unsupported local seat"),
-                        "terminal pool supports only a plain attach: no watch or controller-seat options"
-                    );
-                    continue;
-                }
                 let resolved = result.expect("transient checkout");
                 let binding = resolved.binding.expect("checkout host binding");
                 assert_eq!(binding.host, host);
@@ -2172,7 +2157,7 @@ mod tests {
                 .role("coder".to_string())
                 .source(flotilla_resources::TerminalSessionSource::Tool { command: "sh".into() })
                 .cwd("/work".to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .build(),
             status: None,
         };
@@ -2336,31 +2321,6 @@ mod tests {
         assert_eq!(wrong_host, "no attach target matching 'governor@andamento' on host 'udder'");
     }
 
-    // An agent launch's command is recorded only in the daemon's memory, so a restarted daemon
-    // has none for the sessions already running. A pool that attaches to a named session needs
-    // none, so those sessions stay attachable (r995 refused every one of them).
-    #[tokio::test]
-    async fn a_running_agent_session_with_no_recorded_launch_command_attaches() {
-        // A pool that attaches to a named session, as cleat does; core tests have no cleat binary.
-        let pool = Arc::new(flotilla_discovery_testkit::FakeTerminalPool::new());
-        pool.add_sessions(vec![flotilla_terminal::TerminalSession {
-            session_name: "session-coder-session".to_string(),
-            status: flotilla_protocol::TerminalStatus::Running,
-            command: None,
-            working_directory: None,
-            screen_activity: None,
-        }])
-        .await;
-        let (daemon, _messages, _temp) = local_agent_session(pool).await;
-
-        let resolved = daemon
-            .attach_resolver()
-            .resolve_attach("coder-session", None, false, AttachMode::Shared, None)
-            .await
-            .expect("a running agent session attaches without a recorded launch command");
-        assert_eq!(resolved.binding.and_then(|binding| binding.session), Some("coder-session".to_string()));
-    }
-
     // #4468: on the host-local cleat pool, --watch is `cleat watch`, a plain
     // attach shares the driving, and only --take is exclusive.
     #[tokio::test]
@@ -2400,7 +2360,7 @@ mod tests {
         }
     }
 
-    /// A running agent session `coder-session` on this host's `pool`, ready with no recorded launch command.
+    /// A running agent session `coder-session` on this host's `pool`.
     async fn local_agent_session(
         pool: Arc<dyn flotilla_terminal::TerminalPool>,
     ) -> (Arc<InProcessDaemon>, Arc<flotilla_engine_messages::MessagePrimitives>, tempfile::TempDir) {

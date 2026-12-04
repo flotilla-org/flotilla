@@ -45,6 +45,7 @@ RUN useradd -m -s /bin/bash flotilla \
     && chmod 700 /home/flotilla/.ssh \
     && chown flotilla:flotilla /home/flotilla/.ssh
 
+COPY tests/integration/docker/cleat-stub /usr/local/bin/cleat
 COPY tests/integration/docker/entrypoint.sh /entrypoint.sh
 COPY tests/integration/docker/refresh-authorized-keys.sh /refresh-authorized-keys.sh
 RUN chmod +x /entrypoint.sh

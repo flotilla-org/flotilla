@@ -155,7 +155,7 @@ pub(super) async fn resume_staging_fixture_shaped(
         environment: "resume-env".to_string(),
         vessel: Some(vessel),
         role: "coder".to_string(),
-        pool: "passthrough".to_string(),
+        pool: "fake-terminals".to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
         source: TerminalLaunchSource::Agent {
@@ -388,7 +388,7 @@ const PLACEMENT_FREE_SPACE_FLOOR_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 pub(super) fn host_direct_kind_spec(host_ref: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder()
         .host_ref(host_ref.to_string())
-        .pool("passthrough".to_string())
+        .pool("fake-terminals".to_string())
         .grants(BTreeSet::from([
             FulfilmentGrant::platform("linux".to_string()),
             FulfilmentGrant::host_account_reach(),
@@ -635,7 +635,7 @@ pub(in crate::in_process) async fn create_running_session(
         environment: env_ref.to_string(),
         vessel: Some(vessel_ref),
         role: role.to_string(),
-        pool: "passthrough".to_string(),
+        pool: "fake-terminals".to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
         source: TerminalLaunchSource::Tool { command: "bash".to_string() },
@@ -695,7 +695,7 @@ pub(super) async fn create_docker_placement<'a>(
             &test_meta(kind_name),
             FulfilmentKindSpec::builder()
                 .host_ref(host_ref.to_string())
-                .pool("passthrough".to_string())
+                .pool("fake-terminals".to_string())
                 .grants(BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::network("scoped".to_string())]))
                 .realisation(FulfilmentRealisation::DockerPerVessel {
                     image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),

@@ -394,7 +394,7 @@ async fn build_fixture(
         environment: "resume-env".into(),
         vessel: Some(vessel.clone()),
         role: "coder".into(),
-        pool: "passthrough".into(),
+        pool: "fake-terminals".into(),
         cwd: "/repo".into(),
         env: Default::default(),
         source: TerminalLaunchSource::Agent {

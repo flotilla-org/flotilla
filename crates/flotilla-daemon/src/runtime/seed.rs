@@ -182,7 +182,7 @@ pub(super) async fn discover_local_clones(
     Ok(())
 }
 
-/// Seed this host's kinds: host-direct always, and Docker when it is available. Seeding owns
+/// Seed this host's kinds: host-direct when it has a terminal pool, and Docker when it is available. Seeding owns
 /// their topology; grants others refine are kept, and the platform, and whether host-direct
 /// vessels have `fearnought`, are the host's.
 pub(super) async fn ensure_default_kinds(
@@ -191,21 +191,23 @@ pub(super) async fn ensure_default_kinds(
     profile: &LocalProvisioningProfile,
     platform: &str,
 ) -> Result<(), String> {
-    let host_direct = FulfilmentKindSpec {
-        host_ref: profile.host_id.clone(),
-        pool: profile.host_direct_pool.clone(),
-        cost_class: Default::default(),
-        grants: BTreeSet::from([
-            FulfilmentGrant::platform(platform.to_owned()),
-            FulfilmentGrant::host_account_reach(),
-            FulfilmentGrant::network("host".to_owned()),
-        ])
-        .into_iter()
-        .chain(profile.fearnought.then(|| FulfilmentGrant(FEARNOUGHT_NEED.to_owned())))
-        .collect(),
-        realisation: FulfilmentRealisation::HostDirect,
-    };
-    seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await?;
+    if let Some(pool) = &profile.host_direct_pool {
+        let host_direct = FulfilmentKindSpec {
+            host_ref: profile.host_id.clone(),
+            pool: pool.clone(),
+            cost_class: Default::default(),
+            grants: BTreeSet::from([
+                FulfilmentGrant::platform(platform.to_owned()),
+                FulfilmentGrant::host_account_reach(),
+                FulfilmentGrant::network("host".to_owned()),
+            ])
+            .into_iter()
+            .chain(profile.fearnought.then(|| FulfilmentGrant(FEARNOUGHT_NEED.to_owned())))
+            .collect(),
+            realisation: FulfilmentRealisation::HostDirect,
+        };
+        seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await?;
+    }
     if profile.docker_available {
         let docker = FulfilmentKindSpec {
             host_ref: profile.host_id.clone(),

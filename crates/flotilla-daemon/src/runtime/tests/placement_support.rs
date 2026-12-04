@@ -85,14 +85,14 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
     let kiwi_state = Arc::new(ControllerRuntimeState::new(
         Arc::clone(&kiwi),
         Arc::clone(&kiwi_config),
-        passthrough_registry(),
+        pooled_registry(),
         None,
         kiwi_host_ref.clone(),
         kiwi_profile.host_direct_environment_name(),
     ));
     let feta_registry = if docker {
         let home = temp.path().join("container-home").display().to_string();
-        passthrough_registry_with_environment(move |id| {
+        pooled_registry_with_environment(move |id| {
             Arc::new(TestInteriorEnvironment {
                 id,
                 image: ImageId::new("test-image"),
@@ -102,7 +102,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
             }) as EnvironmentHandle
         })
     } else {
-        passthrough_registry()
+        pooled_registry()
     };
     let feta_state = Arc::new(
         ControllerRuntimeState::new(
@@ -181,7 +181,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
     let policy_name = if docker { "remote-docker-feta" } else { "remote-host-direct-feta" };
     let kind = FulfilmentKindSpec::builder()
         .host_ref(feta_host_ref.clone())
-        .pool("passthrough".to_string())
+        .pool("fake-terminals".to_string())
         .realisation(if docker {
             FulfilmentRealisation::DockerPerVessel { image: Some(flotilla_resources::PlacementImageSource::Literal("test-image".into())) }
         } else {
