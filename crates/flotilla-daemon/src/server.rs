@@ -1054,30 +1054,30 @@ async fn handle_client_session(
     .await;
 }
 
-/// Serve one HTTP connection on `stream` as the main socket serves the operator's own process
-/// (`curl --unix-socket`): the same router, the caller trusted as the user. For harnesses that
-/// read the daemon's tables as an operator does.
-pub async fn serve_local_http(mut stream: tokio::net::UnixStream, daemon: Arc<InProcessDaemon>) -> std::io::Result<()> {
+/// Serve one HTTP connection on `stream` as the main socket serves it: the same router, the caller
+/// `host`'s flotillad when Tender names one behind the connection, else this machine's user, as
+/// the operator's own process (`curl --unix-socket`) is. For harnesses that serve the main socket.
+pub async fn serve_local_http(
+    mut stream: tokio::net::UnixStream,
+    daemon: Arc<InProcessDaemon>,
+    host: Option<flotilla_protocol::CallerHost>,
+) -> std::io::Result<()> {
     let Some(first_byte) = read_preface(&mut stream).await else { return Ok(()) };
-    let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
-    let router = http::HttpRouter::for_daemon(daemon, logins, http::ListenerOrigin::default()).into_router();
-    http::serve_sniffed(stream, first_byte, router, |peer| http::CallerAuth::Socket(Some(peer)), std::future::pending()).await
+    serve_main_http(stream, first_byte, daemon, host).await
 }
 
 /// A connection to the main socket's first byte, which chooses HTTP or the framed protocol; none
-/// when the caller sends nothing.
+/// when the caller sends nothing. For harnesses that serve both on one socket.
 pub async fn connection_preface(stream: &mut tokio::net::UnixStream) -> Option<u8> {
     read_preface(stream).await
 }
 
-/// Whether a connection opening with `first_byte` speaks HTTP.
+/// Whether a connection opening with `first_byte` speaks HTTP rather than the framed protocol.
 pub fn speaks_http(first_byte: u8) -> bool {
     http::is_http_preface(first_byte)
 }
 
-/// Serve one HTTP connection to the main socket, opened by `first_byte`, as flotillad serves it:
-/// the caller is `host`'s flotillad when Tender names one behind it, else this machine's user. For
-/// harnesses that serve the main socket themselves.
+/// [`serve_local_http`] for a connection whose first byte, `first_byte`, has been read.
 pub async fn serve_main_http(
     stream: tokio::net::UnixStream,
     first_byte: u8,

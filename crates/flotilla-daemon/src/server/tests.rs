@@ -6283,12 +6283,8 @@ async fn serve_front_door(runtime: &tokio::runtime::Runtime, home: Arc<InProcess
     runtime.spawn(async move {
         let listener = tokio::net::UnixListener::bind(&door).unwrap();
         bound.send(()).unwrap();
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let (home, caller) = (Arc::clone(&home), caller.clone());
-            tokio::spawn(async move {
-                let Some(first_byte) = super::connection_preface(&mut stream).await else { return };
-                let _ = super::serve_main_http(stream, first_byte, home, Some(caller)).await;
-            });
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(super::serve_local_http(stream, Arc::clone(&home), Some(caller.clone())));
         }
     });
     ready.await.unwrap();

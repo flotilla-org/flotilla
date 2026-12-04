@@ -16,8 +16,8 @@ use flotilla_daemon::{
     peer::PeerManager,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
-        build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, serve_main_http, speaks_http,
-        MainSocketCaller, PeerConnectionEvent,
+        build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, serve_local_http, serve_main_http,
+        speaks_http, MainSocketCaller, PeerConnectionEvent,
     },
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
@@ -91,12 +91,8 @@ async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProc
 /// Serves `home`'s HTTP front door on `listener` to `caller`'s flotillad, as a Tender Binding of
 /// it on `caller`'s machine relays each connection.
 pub async fn serve_http_door(listener: tokio::net::UnixListener, home: Arc<InProcessDaemon>, caller: flotilla_protocol::CallerHost) {
-    while let Ok((mut stream, _)) = listener.accept().await {
-        let (home, caller) = (Arc::clone(&home), caller.clone());
-        tokio::spawn(async move {
-            let Some(first_byte) = connection_preface(&mut stream).await else { return };
-            let _ = serve_main_http(stream, first_byte, home, Some(caller)).await;
-        });
+    while let Ok((stream, _)) = listener.accept().await {
+        tokio::spawn(serve_local_http(stream, Arc::clone(&home), Some(caller.clone())));
     }
 }
 

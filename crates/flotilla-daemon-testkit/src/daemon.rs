@@ -714,7 +714,7 @@ impl TestDaemon {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
-        let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon)));
+        let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
         let request = format!(
             "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
         );
@@ -1162,7 +1162,7 @@ async fn local_get_as(daemon: &Arc<InProcessDaemon>, target: &str, accept: &str)
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
     let mut client = Tracked::new(client);
-    let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(daemon)));
+    let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(daemon), None));
     let request = format!("GET {target} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: {accept}\r\nConnection: close\r\n\r\n");
     client.write_all(request.as_bytes()).await.expect("send request");
     let mut response = Vec::new();
