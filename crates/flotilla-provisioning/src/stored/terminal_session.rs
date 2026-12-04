@@ -68,7 +68,10 @@ impl LifecycleKind for TerminalSessionKind {
             column: "openable",
             parts: &[Part::Present("daemon"), Part::Field { field: "state", after: "", until: None }],
         },
-        Described::Computed { column: "unreachable", parts: &[Part::Otherwise { field: "ending", text: NO_ENDPOINT_REASON }] },
+        Described::Computed {
+            column: "unreachable",
+            parts: &[Part::Otherwise { field: "ending", parts: &[Part::Text(NO_ENDPOINT_REASON)] }],
+        },
         // The host paths serve only a viewer on the session's own machine.
         Described::Facet {
             recipe: "cleat-session",

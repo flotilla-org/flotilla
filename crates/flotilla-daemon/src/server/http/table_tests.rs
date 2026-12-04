@@ -623,7 +623,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
         flotilla_schema_sqlite::stream::Service::open(
             &directory.path().join("primitives.db"),
             "home",
-            flotilla_engine_store::registry().unwrap(),
+            crate::runtime::decided_registry().unwrap(),
         )
         .unwrap(),
     );
@@ -1457,6 +1457,46 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let launches = described(&router, "terminal_session").await;
     let cleat = launches.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "cleat-session").expect("cleat facet");
     assert_eq!(cleat.presentation, attach.presentation);
+}
+
+// Behaviour (#4598): a session's Attach command is reachable while the session has a terminal
+// launch; a session with none, such as a feeder's, describes its Attach unreachable and says why.
+#[tokio::test(start_paused = true)]
+async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
+    let terminals = TerminalsFixture::over_service(&service);
+    let launched = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    let reads = ResourceReads::new();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
+    let convoy = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
+        .await;
+    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    for name in [launched.as_str(), "feeder-1"] {
+        let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
+        sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+    }
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
+
+    let agents = described(&router, "agent_session").await;
+    let attach = |name: &str| {
+        let row = agents.row_key(&[Wire::Text("home".into()), Wire::Text(name.into())]).unwrap_or_else(|| panic!("{name}"));
+        let facets = agents.row_facets(row);
+        let attach = facets.into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
+        (attach.reachable, attach.reason)
+    };
+    assert_eq!(attach(&launched), (true, None), "a session with a terminal attaches");
+    assert_eq!(attach("feeder-1"), (false, Some("this session has no terminal")));
 }
 
 // Behaviour (#4603): a retired session leaves the `agent_session` listing, while its subject

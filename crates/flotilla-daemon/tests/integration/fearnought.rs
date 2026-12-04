@@ -87,6 +87,29 @@ async fn a_feeder_starts_its_vessels_server_on_demand_and_the_last_one_gone_stop
     socket_gone(&socket, "the server stopped and its directory went").await;
 }
 
+// A feeder's session is described truthfully (#4598): with no terminal, its Attach command is
+// unreachable and says why, and its running feeder's conversation, its thread observed, gives no
+// reason it could not be opened.
+#[tokio::test(start_paused = true)]
+async fn a_feeders_session_is_described_with_no_terminal_and_an_open_conversation() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "described", &kind, "coding=dummy:feeder").await;
+    let CommandValue::ConvoyStarted { .. } = &started else { panic!("the feeder convoy was refused: {started:?}") };
+
+    let running = daemon
+        .wait_row("the coder's feeder running, its thread observed", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "thread").is_empty()
+        })
+        .await;
+    assert!(running.get("unreachable").is_none_or(serde_json::Value::is_null), "{running:?}");
+    let name = text(&running, "resource.name");
+    let sessions = daemon.rows("agent_session", "").await;
+    let session = sessions.iter().find(|row| text(row, "resource.name") == name).expect("the feeder's session");
+    assert!(session.get("attachable").is_none_or(serde_json::Value::is_null), "{session:?}");
+    assert_eq!(text(session, "unattachable"), "this session has no terminal");
+}
+
 // A feeder freshly started, slow to declare its thread as one loading its harness's SDK is, takes
 // its brief as its conversation's first run: the brief, under the feeder's id, and its agent's
 // answer are its thread's first turn.

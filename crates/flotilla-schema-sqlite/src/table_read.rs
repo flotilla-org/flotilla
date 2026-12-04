@@ -236,41 +236,42 @@ fn read_field(kinds: &KindRegistry, source: &Table, name: &str, read: &BTreeMap<
                 }));
             }
             Described::NamedByAddress { column } if column == name => return Ok(Some("(SELECT s FROM strings WHERE id=i.name)".into())),
-            Described::Computed { column, parts } if column == name => {
-                let mut pieces = Vec::new();
-                for part in parts {
-                    let field = |field: &str| read.get(field).cloned().ok_or_else(|| unknown("earlier field"));
-                    pieces.push(match *part {
-                        Part::Text(text) => text_literal(text),
-                        Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
-                        Part::Otherwise { field: from, text } => format!("coalesce({},{})", field(from)?, text_literal(text)),
-                        Part::Reference(from) => reference(&field(from)?),
-                        Part::Field { field: from, after, until } => {
-                            let value = field(from)?;
-                            let mut text = match after.chars().count() {
-                                0 => value,
-                                length => format!(
-                                    "CASE WHEN substr({value},1,{length})={} THEN substr({value},{}) END",
-                                    text_literal(after),
-                                    length + 1
-                                ),
-                            };
-                            if let Some(until) = until {
-                                let until = text_literal(&until.to_string());
-                                text = format!(
-                                    "CASE WHEN instr({text},{until})>0 THEN substr({text},1,instr({text},{until})-1) ELSE {text} END"
-                                );
-                            }
-                            text
-                        }
-                    });
-                }
-                return Ok(Some(format!("({})", pieces.join("||"))));
-            }
+            Described::Computed { column, parts } if column == name => return computed(parts, read).map(Some),
             _ => {}
         }
     }
     Ok(None)
+}
+
+/// The text `parts` make, from the expressions of the fields before them in `read`: absent when
+/// any part is.
+fn computed(parts: &[Part], read: &BTreeMap<&str, String>) -> Result<String, StoreError> {
+    let field = |field: &str| read.get(field).cloned().ok_or_else(|| StoreError::Stream(format!("earlier field {field} of a read field")));
+    let mut pieces = Vec::new();
+    for part in parts {
+        pieces.push(match *part {
+            Part::Text(text) => text_literal(text),
+            Part::Present(present) => format!("CASE WHEN {} IS NOT NULL THEN '' END", field(present)?),
+            Part::Absent(absent) => format!("CASE WHEN {} IS NULL THEN '' END", field(absent)?),
+            Part::Otherwise { field: from, parts } => format!("coalesce({},{})", field(from)?, computed(parts, read)?),
+            Part::Reference(from) => reference(&field(from)?),
+            Part::Field { field: from, after, until } => {
+                let value = field(from)?;
+                let mut text = match after.chars().count() {
+                    0 => value,
+                    length => {
+                        format!("CASE WHEN substr({value},1,{length})={} THEN substr({value},{}) END", text_literal(after), length + 1)
+                    }
+                };
+                if let Some(until) = until {
+                    let until = text_literal(&until.to_string());
+                    text = format!("CASE WHEN instr({text},{until})>0 THEN substr({text},1,instr({text},{until})-1) ELSE {text} END");
+                }
+                text
+            }
+        });
+    }
+    Ok(format!("({})", pieces.join("||")))
 }
 
 /// The [`Part::Reference`] of the address `value`: its forge reference when it names a change
