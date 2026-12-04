@@ -6239,12 +6239,12 @@ async fn agent_activity_duplicates_skip_the_writer() {
         .hook_event("PreToolUse".to_string())
         .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "agent".into() })
         .build();
-    super::request_dispatch::record_hook_activity(Some(daemon.lifecycle_reads()), &primitives, &event).await.unwrap();
+    super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.unwrap();
     assert_eq!(primitives.sessions().get(&launch).unwrap(), before);
     event.event_type = AgentEventType::Idle;
     event.terminal = Some(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "gone".into() });
     assert!(
-        super::request_dispatch::record_hook_activity(Some(daemon.lifecycle_reads()), &primitives, &event).await.is_err(),
+        super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.is_err(),
         "changed activity still validates the session's launch"
     );
     assert_eq!(primitives.sessions().get(&launch).unwrap(), before);

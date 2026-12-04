@@ -889,9 +889,8 @@ fn spawn_controller_loops(
     controllers.extend(checkout);
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
-    let (turns, turned) = tokio::sync::mpsc::unbounded_channel();
-    controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state), turns));
-    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), turned));
+    controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
+    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state)));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);

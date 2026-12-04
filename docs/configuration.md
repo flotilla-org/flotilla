@@ -595,8 +595,12 @@ and cache fills without walking the full local blob directory.
 
 ### Session logs
 
-When a blob store is configured, the daemon ships each identified feeder crew's
-harness transcript to every store as it grows. A thread's log is a stream of
+When a blob store is configured, the daemon ships each identified crew's
+harness transcript to every store as it grows. A feeder's AgentSession is
+identified with the thread its feeder declares; a terminal crew's with the
+session id its harness's hooks report (Claude Code's and Codex's). A thread the
+harness moves to within the session, as a clear does, is another stream, and
+the one before it is closed. A thread's log is a stream of
 write-once objects under `<prefix>/sessions/<harness>/<thread>/<generation>/<seq>`.
 Each object is a JSON header line followed by raw transcript bytes, cut only at
 line ends. A chunk is written once `chunk_bytes` are waiting, once
@@ -615,9 +619,9 @@ vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
 have that agent. A host-direct vessel is the daemon's own host: its agent lists
 and follows the transcript there, in the daemon's process, the same way.
 
-A feeder that stops closes its generation with a close marker. So does its
+A crew whose launch stops closes its generation with a close marker. So does its
 vessel's teardown: before the vessel and its agent go, it ships the
-transcript's last lines and closes each of its feeders' generations, waiting at
+transcript's last lines and closes each of its crews' generations, waiting at
 most 30 seconds. A vessel lost or killed before then leaves its generations
 open.
 

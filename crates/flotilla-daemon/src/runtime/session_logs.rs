@@ -1,14 +1,15 @@
-//! Ships each running feeder crew's session log to every fleet blob store as it grows.
+//! Ships each running crew's session log to every fleet blob store as it grows: a feeder's, or
+//! an agent's in a terminal.
 //!
 //! The daemon follows a crew's transcript in its vessel through the vessel's agent ([`Follow`]),
 //! so nothing reads a vessel's files from this host's disk and the store's write credential never
 //! enters the vessel; a host-direct vessel's own agent follows its files on this host. A vessel
 //! whose agent cannot follow a file (a dummy one) is not shipped. A crew is shipped once its
 //! AgentSession has named its harness and thread: one stream per thread and store, written by
-//! this AgentSession's launch. A turn's end flushes it; the feeder stopping closes its
-//! generation, and so does its vessel's teardown, which waits for the close before the vessel's
-//! agent goes; the daemon stopping leaves it open, and the next daemon carries it on from the
-//! store.
+//! this AgentSession's launch, and a thread the session moves to is another stream. A turn's end
+//! flushes it; the launch stopping closes its generation, and so does its vessel's teardown,
+//! which waits for the close before the vessel's agent goes; the daemon stopping leaves it open,
+//! and the next daemon carries it on from the store.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,20 +23,23 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_agent_connector::{SessionLog, StreamKey, ThreadId};
 use flotilla_core::in_process::memory_tables::MemoryTable;
+use flotilla_engine_messages::SessionObserved;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
     account_access::requester_home,
     feeder_records::{FeederChange, FeederRecord},
+    terminal_records::{TerminalChange, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
     spawn, Follow, Followed, Listed as Entry, ListedKind, Progress, Settings, Shipping, Stream, VesselFiles,
 };
+use flotilla_state_machines::machines::agent_session::Activity;
 use futures::{future::join_all, StreamExt};
 use object_store::ObjectStore;
 use tokio::{
-    sync::{broadcast::error::RecvError, mpsc, watch},
+    sync::{broadcast::error::RecvError, watch},
     task::JoinHandle,
 };
 use tracing::{debug, info, warn};
@@ -45,7 +49,7 @@ use crate::blobs::FleetStore;
 
 /// The `session_logs` table, and the task shipping session logs when this host has a fleet store
 /// to ship them to.
-pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, turns: mpsc::UnboundedReceiver<String>) -> Option<JoinHandle<()>> {
+pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<JoinHandle<()>> {
     let config = match state.config.load_daemon_config() {
         Ok(config) => config,
         Err(error) => {
@@ -76,38 +80,90 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, turns: mpsc
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
         return None;
     }
-    Some(tokio::spawn(ship(logs, turns)))
+    Some(tokio::spawn(ship(logs)))
 }
 
-async fn ship(mut logs: Shippers, mut turns: mpsc::UnboundedReceiver<String>) {
+async fn ship(mut logs: Shippers) {
     let reads = logs.state.daemon.lifecycle_reads();
-    let mut changes = match reads.feeders() {
-        Ok(feeders) => feeders.changes(),
-        Err(error) => return warn!(%error, "the feeder launches cannot be followed; no session log is shipped"),
+    let (mut feeders, mut terminals) = match (reads.feeders(), reads.terminals()) {
+        (Ok(feeders), Ok(terminals)) => (feeders.changes(), terminals.changes()),
+        (Err(error), _) | (_, Err(error)) => return warn!(%error, "the crews' launches cannot be followed; no session log is shipped"),
     };
-    // An environment adopted after its feeders started gives them an agent to follow them through.
+    let home = logs.state.daemon.message_primitives().home().to_owned();
+    // A session identified, or its turn ended, is recorded on its AgentSession.
+    let mut observed = logs.state.daemon.message_primitives().sessions().observed();
+    // An environment adopted after its crews started gives them an agent to follow them through.
     let mut registered = logs.state.environment_registered.subscribe();
     logs.follow_live().await;
     loop {
         tokio::select! {
-            change = changes.recv() => match change {
+            change = feeders.recv() => match change {
                 Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
+            change = terminals.recv() => match change {
+                Ok(TerminalChange::Changed { home: at, .. }) if at != home => {}
+                Ok(TerminalChange::Changed { .. } | TerminalChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Err(RecvError::Closed) => return,
+            },
             Ok(()) = registered.changed() => logs.follow_live().await,
-            Some(session) = turns.recv() => logs.turn_ended(&session).await,
+            session = observed.recv() => match session {
+                Ok(SessionObserved::Identified) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Ok(SessionObserved::Activity(session, Activity::Idle | Activity::Interrupted | Activity::NeedsInput)) => {
+                    logs.turn_ended(&session).await
+                }
+                Ok(SessionObserved::Activity(..)) => {}
+                Err(RecvError::Closed) => return,
+            },
         }
     }
 }
 
-/// How long a vessel's teardown waits for its feeders' logs to close: a vessel whose agent no
+/// How long a vessel's teardown waits for its crews' logs to close: a vessel whose agent no
 /// longer answers holds it no longer than this, and leaves its generations open.
 pub(super) const CLOSE_BOUND: Duration = Duration::from_secs(30);
 
-/// One running feeder's log being shipped, to each store by its location.
+/// A running crew's launch, whose AgentSession's log is shipped: a feeder, or an agent's
+/// terminal.
+#[derive(Clone, Debug)]
+pub(super) struct CrewLaunch {
+    /// The launch's name.
+    name: String,
+    environment: String,
+    vessel: String,
+    role: String,
+    agent_session: String,
+}
+
+impl CrewLaunch {
+    /// A feeder's launch, when it is a crew's.
+    pub(super) fn feeder(record: &FeederRecord) -> Option<Self> {
+        Some(Self {
+            name: record.name.clone(),
+            environment: record.environment.clone(),
+            vessel: record.vessel.clone(),
+            role: record.role()?.to_owned(),
+            agent_session: record.agent_session.clone()?,
+        })
+    }
+
+    /// An agent's terminal launch, when it is a crew's.
+    pub(super) fn terminal(record: &TerminalRecord) -> Option<Self> {
+        Some(Self {
+            name: record.name.clone(),
+            environment: record.environment.clone(),
+            vessel: record.vessel.clone()?,
+            role: record.role.clone(),
+            agent_session: record.agent_session.clone()?,
+        })
+    }
+}
+
+/// One running crew's log being shipped, to each store by its location.
 struct Shipped {
     session: String,
     environment: String,
+    thread: ThreadId,
     shipping: BTreeMap<String, Shipping>,
 }
 
@@ -116,20 +172,20 @@ struct Shipped {
 #[derive(Default)]
 pub(super) struct Shipments {
     streams: tokio::sync::Mutex<Streams>,
-    /// Closes under way, each with its feeder's environment: its sender goes when the close ends.
+    /// Closes under way, each with its crew's environment: its sender goes when the close ends.
     closing: Mutex<Vec<(String, watch::Receiver<()>)>>,
 }
 
 #[derive(Default)]
 struct Streams {
-    /// By feeder name.
+    /// By launch name.
     shipped: BTreeMap<String, Shipped>,
-    /// Feeders still running whose logs their vessel's teardown closed: not opened again.
+    /// Crews still running whose logs their vessel's teardown closed: not opened again.
     closed: BTreeSet<String>,
 }
 
 impl Shipments {
-    /// Closes the logs of the feeders in `environment` and waits for those closes, and any under
+    /// Closes the logs of the crews in `environment` and waits for those closes, and any under
     /// way there, to end.
     pub(super) async fn close_environment(&self, environment: &str) {
         {
@@ -152,7 +208,7 @@ impl Shipments {
         join_all(closing.into_iter().map(|mut close| async move { while close.changed().await.is_ok() {} })).await;
     }
 
-    /// Ships the rest of feeder `name`'s log and closes its generation in each store. Closing
+    /// Ships the rest of launch `name`'s log and closes its generation in each store. Closing
     /// reads the transcript's last lines and writes the close marker: not on the caller's task.
     fn close(&self, streams: &mut Streams, name: String) {
         let Some(stopped) = streams.shipped.remove(&name) else { return };
@@ -161,7 +217,7 @@ impl Shipments {
             let _ending = ending;
             for shipping in stopped.shipping.into_values() {
                 if let Err(error) = shipping.close().await {
-                    warn!(feeder = %name, %error, "session log: the generation was not closed");
+                    warn!(launch = %name, %error, "session log: the generation was not closed");
                 }
             }
         });
@@ -186,15 +242,15 @@ struct Source {
     log: &'static dyn SessionLog,
 }
 
-/// The running feeders' logs this daemon ships, and the table they are read in.
+/// The running crews' logs this daemon ships, and the table they are read in.
 pub(super) struct Shippers {
     state: Arc<ControllerRuntimeState>,
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
     settings: Settings,
     shipments: Arc<Shipments>,
-    /// Running feeders, by name, whose stream is not yet open in every store, with their
+    /// Running crews, by launch name, whose stream is not yet open in every store, with their
     /// AgentSession.
-    unopened: BTreeMap<String, (String, FeederRecord)>,
+    unopened: BTreeMap<String, (String, CrewLaunch)>,
     table: Arc<SessionLogTable>,
 }
 
@@ -208,67 +264,76 @@ impl Shippers {
         Self { state, stores, settings, shipments, unopened: BTreeMap::new(), table }
     }
 
-    /// Follows this home's running feeders as they are now.
+    /// Follows this home's running crews as they are now: its feeders and its agents' terminals.
     async fn follow_live(&mut self) {
         let reads = self.state.daemon.lifecycle_reads();
-        // A store read: off the async workers.
-        let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.feeders()?.live()))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
+        // Store reads: off the async workers.
+        let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let feeders = reads.feeders()?.live()?.into_iter().filter(FeederRecord::is_running);
+            let terminals = reads.terminals()?.live()?.into_iter().filter(|record| record.is_running() && record.is_agent());
+            let feeders = feeders.filter_map(|record| CrewLaunch::feeder(&record));
+            Ok::<_, String>(feeders.chain(terminals.filter_map(|record| CrewLaunch::terminal(&record))).collect())
+        }))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
         match live {
-            Ok(live) => self.follow(live.into_iter().filter(FeederRecord::is_running).collect()).await,
-            Err(error) => warn!(%error, "this home's feeders could not be read; their logs wait for the next change"),
+            Ok(live) => self.follow(live).await,
+            Err(error) => warn!(%error, "this home's crews could not be read; their logs wait for the next change"),
         }
     }
 
     /// Ships each of `running` to each store it is not yet shipped to, and closes the logs of
-    /// feeders no longer among them. A store a feeder's stream did not open in is tried again at
-    /// the next feeder change, environment registered or end of its turn.
-    pub(super) async fn follow(&mut self, running: Vec<FeederRecord>) {
+    /// crews no longer among them. A store a crew's stream did not open in is tried again at the
+    /// next launch change, session identified, environment registered or end of its turn.
+    pub(super) async fn follow(&mut self, running: Vec<CrewLaunch>) {
         {
             let mut streams = self.shipments.streams.lock().await;
             let stopped: Vec<String> =
-                streams.shipped.keys().filter(|name| !running.iter().any(|record| &record.name == *name)).cloned().collect();
+                streams.shipped.keys().filter(|name| !running.iter().any(|launch| &launch.name == *name)).cloned().collect();
             for name in stopped {
                 self.shipments.close(&mut streams, name);
             }
-            streams.closed.retain(|name| running.iter().any(|record| &record.name == name));
+            streams.closed.retain(|name| running.iter().any(|launch| &launch.name == name));
         }
-        self.unopened.retain(|name, _| running.iter().any(|record| &record.name == name));
-        for record in running {
-            self.open(record).await;
+        self.unopened.retain(|name, _| running.iter().any(|launch| &launch.name == name));
+        for launch in running {
+            self.open(launch).await;
         }
     }
 
-    /// Opens `record`'s stream in each store it is not open in. A feeder left with a store
-    /// unopened is kept, so its turn's end tries again.
-    async fn open(&mut self, record: FeederRecord) {
+    /// Opens `launch`'s stream in each store it is not open in, closing the one of a thread its
+    /// session has since left. A crew left with a store unopened is kept, so its turn's end tries
+    /// again.
+    async fn open(&mut self, launch: CrewLaunch) {
+        let crew = match self.crew(&launch) {
+            Ok(Some(crew)) => crew,
+            Ok(None) => return,
+            Err(error) => return warn!(launch = %launch.name, %error, "session log: not shipped"),
+        };
         let missing: Vec<_> = {
-            let streams = self.shipments.streams.lock().await;
-            if streams.closed.contains(&record.name) {
-                self.unopened.remove(&record.name);
+            let mut streams = self.shipments.streams.lock().await;
+            if streams.closed.contains(&launch.name) {
+                self.unopened.remove(&launch.name);
                 return;
             }
-            let shipped = streams.shipped.get(&record.name);
+            if streams.shipped.get(&launch.name).is_some_and(|shipped| shipped.thread != crew.thread) {
+                self.shipments.close(&mut streams, launch.name.clone());
+            }
+            let shipped = streams.shipped.get(&launch.name);
             self.stores.iter().filter(|(store, _)| !shipped.is_some_and(|shipped| shipped.shipping.contains_key(store))).cloned().collect()
         };
         if missing.is_empty() {
             return;
         }
-        let crew = match self.crew(&record) {
-            Ok(Some(crew)) => crew,
-            Ok(None) => return,
-            Err(error) => return warn!(feeder = %record.name, %error, "session log: not shipped"),
-        };
-        let source = match self.source(&record, &crew).await {
+        let source = match self.source(&launch, &crew).await {
             Ok(Some(source)) => source,
             Ok(None) => return,
             Err(error) => {
-                warn!(feeder = %record.name, %error, "session log: not shipped yet; tried again at the next change or turn end");
+                warn!(launch = %launch.name, %error, "session log: not shipped yet; tried again at the next change or turn end");
                 for (store, _) in &missing {
                     self.table.failed(&crew, store, error.clone());
                 }
-                self.unopened.insert(record.name.clone(), (crew.session, record));
+                self.unopened.insert(launch.name.clone(), (crew.session, launch));
                 return;
             }
         };
@@ -280,43 +345,44 @@ impl Shippers {
                     let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), crew.thread.clone());
                     let shipping = spawn(stream, Arc::new(follow), self.settings.clone());
                     self.table.shipping(&crew, &store, shipping.progress());
-                    info!(feeder = %record.name, session = %crew.session, %store, "session log: shipping");
+                    info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
                     opened.insert(store, shipping);
                 }
                 Err(error) => {
-                    warn!(feeder = %record.name, %store, %error, "session log: not shipped yet; tried again at the next change or turn end");
+                    warn!(launch = %launch.name, %store, %error, "session log: not shipped yet; tried again at the next change or turn end");
                     self.table.failed(&crew, &store, error.to_string());
                 }
             }
         }
         let mut streams = self.shipments.streams.lock().await;
-        let shipped = streams.shipped.entry(record.name.clone()).or_insert_with(|| Shipped {
+        let shipped = streams.shipped.entry(launch.name.clone()).or_insert_with(|| Shipped {
             session: crew.session.clone(),
-            environment: record.environment.clone(),
+            environment: launch.environment.clone(),
+            thread: crew.thread.clone(),
             shipping: BTreeMap::new(),
         });
         shipped.shipping.extend(opened);
         let shipping = shipped.shipping.len();
         if shipping == 0 {
-            streams.shipped.remove(&record.name);
-        } else if streams.closed.contains(&record.name) {
+            streams.shipped.remove(&launch.name);
+        } else if streams.closed.contains(&launch.name) {
             // Its vessel's teardown closed its log while these opened.
-            self.shipments.close(&mut streams, record.name.clone());
+            self.shipments.close(&mut streams, launch.name.clone());
         }
-        if shipping < self.stores.len() && !streams.closed.contains(&record.name) {
-            self.unopened.insert(record.name.clone(), (crew.session, record));
+        if shipping < self.stores.len() && !streams.closed.contains(&launch.name) {
+            self.unopened.insert(launch.name.clone(), (crew.session, launch));
         } else {
-            self.unopened.remove(&record.name);
+            self.unopened.remove(&launch.name);
         }
     }
 
     /// Ships every finished line of `session`'s log now, first opening it in each store it did
     /// not open in before.
     pub(super) async fn turn_ended(&mut self, session: &str) {
-        let retried: Vec<FeederRecord> =
-            self.unopened.values().filter(|(unopened, _)| unopened == session).map(|(_, record)| record.clone()).collect();
-        for record in retried {
-            self.open(record).await;
+        let retried: Vec<CrewLaunch> =
+            self.unopened.values().filter(|(unopened, _)| unopened == session).map(|(_, launch)| launch.clone()).collect();
+        for launch in retried {
+            self.open(launch).await;
         }
         let streams = self.shipments.streams.lock().await;
         for shipped in streams.shipped.values().filter(|shipped| shipped.session == session) {
@@ -328,10 +394,10 @@ impl Shippers {
         }
     }
 
-    /// `record`'s crew, once its AgentSession has named its thread: no thread observed, no
+    /// `launch`'s crew, once its AgentSession has named its thread: no thread observed, no
     /// stream key assumed.
-    fn crew(&self, record: &FeederRecord) -> Result<Option<Crew>, String> {
-        let Some(session) = record.agent_session.clone() else { return Ok(None) };
+    fn crew(&self, launch: &CrewLaunch) -> Result<Option<Crew>, String> {
+        let session = launch.agent_session.clone();
         let Some(found) = self.state.daemon.message_primitives().sessions().get(&session) else { return Ok(None) };
         let Some((harness, thread)) = found.state().identity() else { return Ok(None) };
         let spec = found.spec();
@@ -341,41 +407,40 @@ impl Shippers {
         Ok(Some(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
     }
 
-    /// Where `record`'s transcript is read, or none where it is not shipped: a harness version
+    /// Where `launch`'s transcript is read, or none where it is not shipped: a harness version
     /// with no recorded log, or a vessel whose agent cannot follow a file.
-    async fn source(&self, record: &FeederRecord, crew: &Crew) -> Result<Option<Source>, String> {
+    async fn source(&self, launch: &CrewLaunch, crew: &Crew) -> Result<Option<Source>, String> {
         let state = &self.state;
         let harness = &crew.harness;
         // The pinned harness is the one a crew is given.
         let Some(version) = flotilla_resources::stdlib::stdlib_harness_pins().get(harness) else {
-            debug!(feeder = %record.name, %harness, "session log: no pinned harness version");
+            debug!(launch = %launch.name, %harness, "session log: no pinned harness version");
             return Ok(None);
         };
         let Some(log) = flotilla_protocol::agent_choice::session_log(harness, version) else {
-            debug!(feeder = %record.name, %harness, %version, "session log: no recorded log for this harness version");
+            debug!(launch = %launch.name, %harness, %version, "session log: no recorded log for this harness version");
             return Ok(None);
         };
         let Some(home) = state.agent_material.as_ref().and_then(|material| material.harness_home(harness)) else {
-            debug!(feeder = %record.name, %harness, "session log: no harness home for this harness");
+            debug!(launch = %launch.name, %harness, "session log: no harness home for this harness");
             return Ok(None);
         };
-        let access = match state.ssh_host.get(&record.environment) {
-            Some(profile) => Some(state.vessel_access(profile, &record.vessel).await?),
+        let access = match state.ssh_host.get(&launch.environment) {
+            Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
             None => None,
         };
-        let agent = state.vessel_agent(&record.environment, access.as_deref()).await?;
+        let agent = state.vessel_agent(&launch.environment, access.as_deref()).await?;
         if !agent.follows_files() {
-            debug!(feeder = %record.name, "session log: the vessel's agent cannot follow a file");
+            debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
             return Ok(None);
         }
-        let role = record.role().ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))?;
         let reads = state.daemon.lifecycle_reads();
-        let vessel = record.vessel.clone();
+        let vessel = launch.vessel.clone();
         let vessel = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.vessels()?.get(&vessel, None)))
             .await
             .map_err(|error| error.to_string())??
-            .ok_or_else(|| format!("vessel {} is not held", record.vessel))?;
-        let home = requester_home(&agent.home_base().await?, &vessel.convoy, role, home.name);
+            .ok_or_else(|| format!("vessel {} is not held", launch.vessel))?;
+        let home = requester_home(&agent.home_base().await?, &vessel.convoy, &launch.role, home.name);
         Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home, log }))
     }
 }
