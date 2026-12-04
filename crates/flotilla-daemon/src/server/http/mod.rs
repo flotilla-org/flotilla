@@ -410,6 +410,15 @@ async fn render(reply: Reply) -> Response {
     }
 }
 
+/// A router refusing every request with 403 and `reason`, closing the connection after it.
+pub(in crate::server) fn refusing(reason: String) -> Router {
+    Router::new().fallback(move || {
+        let mut refused = auth::refusal(StatusCode::FORBIDDEN, &reason);
+        refused.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+        std::future::ready(refused)
+    })
+}
+
 fn streaming(content_type: &'static str, body: Body) -> Response {
     ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }

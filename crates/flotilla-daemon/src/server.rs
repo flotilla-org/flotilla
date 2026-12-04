@@ -1003,12 +1003,10 @@ pub async fn refuse_main_socket(mut stream: tokio::net::UnixStream, reason: Stri
     warn!(%reason, "main socket caller refused");
     let Some(first_byte) = read_preface(&mut stream).await else { return };
     if http::is_http_preface(first_byte) {
-        let body = serde_json::json!({ "message": reason }).to_string();
-        let response = format!(
-            "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+        // Served, so the request is read before it is refused: a connection closed with its
+        // request unread is reset, and the caller never sees why.
+        let _ =
+            http::serve_sniffed(stream, first_byte, http::refusing(reason), |_| http::CallerAuth::Anonymous, std::future::pending()).await;
         return;
     }
     refuse_client_session(unix_message_session_with_prefix(stream, vec![first_byte]), reason).await;
