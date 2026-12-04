@@ -1,5 +1,6 @@
 //! Work about a record runs at its owner: the owner is found from the replicated records, and
-//! another host's front door is reached through Tender.
+//! another host's front door is reached through Tender. Each home's records are followed through
+//! that same door.
 
 use std::time::Duration;
 
@@ -11,16 +12,19 @@ use flotilla_resources::{Convoy, Host, ResourceObject};
 use tender_types::{api::PublicationEntry, Availability};
 
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
-/// second's convoy, and its name.
-async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, flotilla_daemon_testkit::daemon::Peering, String) {
+/// second's convoy, and its name. Trusted, each follows the other through the other's front door;
+/// untrusted, neither holds a Binding of the other's door, and a peering carries the records.
+async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Option<flotilla_daemon_testkit::daemon::Peering>, String) {
     let (here, there) = tokio::join!(
         TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
         TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
     );
-    if trusted {
+    let peering = if trusted {
         TestDaemon::trust(&here, &there).await;
-    }
-    let peering = TestDaemon::peer(&here, &there).await;
+        None
+    } else {
+        Some(TestDaemon::peer(&here, &there).await)
+    };
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     here.wait("the other host's convoy replicated", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
     (here, there, peering, convoy)
@@ -68,43 +72,41 @@ async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
     assert!(reason.starts_with("there's front door") && !reason.contains(&home), "{reason}");
 }
 
-// The owner's front door is found from Tender alone: no Host record of the owner has been
-// replicated, because nothing replicates between the two.
+// A home is followed through its front door while Tender holds a Binding of it: from the moment it
+// is published, no longer once it is withdrawn, and again once it is published anew.
 #[tokio::test(start_paused = true)]
-async fn a_call_reaches_its_owner_before_any_record_of_it_is_replicated() {
+async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
     let (here, there) = tokio::join!(
         TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
         TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
     );
     TestDaemon::trust(&here, &there).await;
+    let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    assert!(here.list::<Host>().await.iter().all(|host| host.spec.display_name != "there"), "no Host of there is held here");
-    assert!(here.get::<Convoy>(&convoy).await.is_none(), "the convoy is not replicated here");
+    here.wait("the other host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
 
-    let called = here.call_home(&there.home(), reconcile_now(&convoy)).await;
-    assert!(
-        matches!(&called, Called::Answered(answer) if matches!(**answer, CommandValue::ResourceReconciled { ref name, .. } if *name == convoy)),
-        "{called:?}"
-    );
+    let stopped = there.stop().await;
+    let unfollowed = format!("stopped following a home: its front door is gone home={home}");
+    logged(&logs, &unfollowed).await;
+
+    let there = stopped.start().await;
+    let after = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    here.wait("the restarted host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == after).await;
+    let followed = format!("following a home through its front door home={home}");
+    assert!(logs.lines().iter().filter(|line| line.contains(&followed)).count() >= 2, "{}", logs.text());
 }
 
-// With no Host record of the owner, a refusal names it by the name Tender trusts it under, not by
-// its node id.
-#[tokio::test(start_paused = true)]
-async fn an_unreachable_owner_with_no_host_record_is_named_by_its_host() {
-    let (here, there) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
-    );
-    TestDaemon::trust(&here, &there).await;
-    let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    assert!(here.list::<Host>().await.iter().all(|host| host.spec.display_name != "there"), "no Host of there is held here");
-    let home = there.home();
-    let _stopped = there.stop().await;
-
-    let called = here.call_home(&home, reconcile_now(&convoy)).await;
-    assert!(matches!(called, Called::Unreachable(_)), "{called:?}");
-    assert_eq!(here.home_named(&home).await, "there");
+/// Waits, in virtual time, until `logs` holds a line containing `line`.
+async fn logged(logs: &flotilla_log_testkit::Logs, line: &str) {
+    for _ in 0..600 {
+        if logs.lines().iter().any(|logged| logged.contains(line)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("no line with {line:?}: {}", logs.text());
 }
 
 // A call arriving through a Binding of the home's front door is the calling host's, by the name the

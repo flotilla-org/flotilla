@@ -1,7 +1,8 @@
-//! A daemon's front door as another home's daemon calls it: its main socket's framed client
-//! protocol. On the main socket the caller is the one flotillad's server names: another host's
-//! flotillad through a Tender Binding, or this machine's user. The in-memory doors of a routing
-//! topology pass no Tender, and their callers act as the user.
+//! A daemon's front door as another home's daemon calls it: its main socket, HTTP or the framed
+//! client protocol. On the main socket the caller is the one flotillad's server names: another
+//! host's flotillad through a Tender Binding, or this machine's user. The in-memory doors of a
+//! routing topology pass no Tender: their framed callers act as the user, and each HTTP door is
+//! served to the one host it is bound for.
 
 use std::{
     path::PathBuf,
@@ -14,7 +15,10 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::{
     peer::PeerManager,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
-    server::{build_remote_command_router, main_socket_caller, refuse_client_session, MainSocketCaller, PeerConnectionEvent},
+    server::{
+        build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, serve_main_http, speaks_http,
+        MainSocketCaller, PeerConnectionEvent,
+    },
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{CommandCaller, PrincipalRef};
@@ -62,13 +66,36 @@ pub async fn serve_socket(listener: tokio::net::UnixListener, daemon: Arc<InProc
     while let Ok((stream, _)) = listener.accept().await {
         let (daemon, tender) = (Arc::clone(&daemon), Arc::clone(&tender));
         tokio::spawn(async move {
-            let caller = main_socket_caller(&stream, &tender).await;
-            let session = flotilla_transport::message::unix_message_session(stream);
-            match caller {
-                Ok(MainSocketCaller::Local) => serve_session_as(session, daemon, None).await,
-                Ok(MainSocketCaller::Host(host)) => serve_session_as(session, daemon, Some(host)).await,
-                Err(reason) => refuse_client_session(session, reason).await,
-            }
+            let host = match main_socket_caller(&stream, &tender).await {
+                Ok(MainSocketCaller::Local) => None,
+                Ok(MainSocketCaller::Host(host)) => Some(host),
+                Err(reason) => return refuse_main_socket(stream, reason).await,
+            };
+            serve_connection(stream, daemon, host).await;
+        });
+    }
+}
+
+/// Serves one connection to `daemon`'s main socket, HTTP or framed, to `host`'s flotillad or, with
+/// none, to this machine's user.
+async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProcessDaemon>, host: Option<flotilla_protocol::CallerHost>) {
+    let Some(first_byte) = connection_preface(&mut stream).await else { return };
+    if speaks_http(first_byte) {
+        let _ = serve_main_http(stream, first_byte, daemon, host).await;
+        return;
+    }
+    let session = flotilla_transport::message::unix_message_session_with_prefix(stream, vec![first_byte]);
+    serve_session_as(session, daemon, host).await;
+}
+
+/// Serves `home`'s HTTP front door on `listener` to `caller`'s flotillad, as a Tender Binding of
+/// it on `caller`'s machine relays each connection.
+pub async fn serve_http_door(listener: tokio::net::UnixListener, home: Arc<InProcessDaemon>, caller: flotilla_protocol::CallerHost) {
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let (home, caller) = (Arc::clone(&home), caller.clone());
+        tokio::spawn(async move {
+            let Some(first_byte) = connection_preface(&mut stream).await else { return };
+            let _ = serve_main_http(stream, first_byte, home, Some(caller)).await;
         });
     }
 }

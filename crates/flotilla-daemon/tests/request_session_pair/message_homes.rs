@@ -50,7 +50,7 @@ pub(super) async fn seed_fleet(reads: &flotilla_read_surface::ResourceReads) {
     flotilla_engine_messages_testkit::designate_fleet(reads, NS).await;
 }
 
-/// A home read served by another home's store, as its record socket serves one.
+/// A home read served by another home's store, as its front door serves one.
 struct StoreReads {
     home: Arc<Service>,
     served: std::sync::Mutex<Vec<String>>,
@@ -138,26 +138,16 @@ pub(super) struct DropStep {
 // reads it from its replica, or at its home on a miss, marked remote with its
 // age; a reply to a fleet role is routed by subject. Returns the routed request's identity.
 pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subject(operations: &[DropStep]) -> String {
-    // Both homes' Convoy and session replicas are written by hand below, so the
-    // router replicates only Host identity. The decided stores' change streams are
-    // pumped by hand too: each home's request to follow the other is dropped.
-    let drop_change_streams: flotilla_daemon_testkit::server::EnvelopeFilter = Arc::new(|message| match &message {
-        flotilla_protocol::PeerWireMessage::Routed(flotilla_protocol::RoutedPeerMessage::CommandRequest { command, .. })
-            if matches!(command.action, flotilla_protocol::CommandAction::QueryChangeStream { .. }) =>
-        {
-            None
-        }
-        _ => Some(message),
-    });
+    // Both homes' Convoy and session replicas are written by hand below, and the decided stores'
+    // change streams are pumped by hand too: the homes do not follow each other.
     let (home_a_daemon, home_b_daemon) = (super::message_home_daemon("home-a").await, super::message_home_daemon("home-b").await);
-    // A reads a record it misses at B, its home, served from B's store as B's record socket would
-    // serve it. Installed before the mesh's peer runtime, which would install A's own.
+    // A reads a record it misses at B, its home, served from B's store as B's front door would
+    // serve it.
     let reads = Arc::new(StoreReads { home: home_b_daemon.decided_store(), served: Default::default() });
     home_a_daemon.message_primitives().install_home_reads(reads.clone()).expect("home reads");
-    let mesh =
-        flotilla_daemon_testkit::server::spawn_in_memory_request_mesh_with_filter(vec![home_a_daemon, home_b_daemon], drop_change_streams)
-            .await
-            .expect("two-home router");
+    let mesh = flotilla_daemon_testkit::server::spawn_in_memory_request_mesh_unreplicated(vec![home_a_daemon, home_b_daemon])
+        .await
+        .expect("two-home router");
     let (a, b) = (&mesh.hosts[0], &mesh.hosts[1]);
     // Each daemon reads the engine's environments, as its runtime installs them.
     engine_environments(a);

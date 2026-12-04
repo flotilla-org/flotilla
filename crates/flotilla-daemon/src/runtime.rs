@@ -80,7 +80,7 @@ use self::tasks::{
     CheckoutArchiveSweep, PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
-use crate::server::environment_sockets::EnvironmentSocketService;
+use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
     kind_reads::{cascade_sources, credential_reads, ensure_reads, occupancy_reads, receiver_reads},
@@ -115,6 +115,9 @@ pub struct RuntimeOptions {
     /// The Tender runtime directory of the account flotillad runs as, or why it has none: this
     /// daemon publishes its vessels' Cleat daemons and its HTTP front door there. In-process runtimes publish nothing.
     pub tender_runtime: Option<Result<PathBuf, String>>,
+    /// Where following other homes' logs is counted (#3206).
+    #[builder(default)]
+    pub replication_metrics: Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>,
 }
 
 impl Default for RuntimeOptions {
@@ -130,6 +133,7 @@ impl Default for RuntimeOptions {
             environment_sockets: None,
             hook_endpoint: None,
             tender_runtime: None,
+            replication_metrics: Arc::default(),
             // Codex only proactively refreshes within 5 minutes of expiry; a
             // central login's access token lives far longer than that, so a
             // conservative fixed cadence comfortably inside that window
@@ -289,6 +293,9 @@ impl DaemonRuntime {
             let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
             Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, daemon.node_id().to_string()))
         });
+        // Every other home's log is followed through its front door, as this account's Tender binds it.
+        let replication = matches!(options.tender_runtime, Some(Ok(_)))
+            .then(|| Arc::new(Replication::new(Arc::clone(&daemon), Default::default(), Arc::clone(&options.replication_metrics))));
 
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
         // The dummy fleet brings its own stand-in; any other host discovers
@@ -604,6 +611,7 @@ impl DaemonRuntime {
                 .options(options)
                 .runtime_health(runtime_health)
                 .maybe_front_door(front_door.clone())
+                .maybe_replication(replication)
                 .build(),
         ));
 
@@ -627,6 +635,8 @@ struct StartupRestoration {
     runtime_health: RuntimeHealth,
     /// The main socket's publication through Tender, when the daemon serves one and has Tender.
     front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
+    /// The following of other homes' logs, when the daemon has Tender to find their doors.
+    replication: Option<Arc<Replication>>,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -739,9 +749,13 @@ impl StartupRestoration {
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
         }
-        if let Some(Ok(runtime)) = &options.tender_runtime {
+        if let (Some(Ok(runtime)), Some(replication)) = (&options.tender_runtime, &self.replication) {
             let doors = state.door_changes.clone();
-            controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(runtime.clone(), doors)));
+            controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(
+                runtime.clone(),
+                doors,
+                Arc::clone(replication),
+            )));
         }
         if let Some(front_door) = &self.front_door {
             controller_tasks.push(AbortOnDropHandle::new(front_door_publication::spawn_front_door_publisher(Arc::clone(front_door))));

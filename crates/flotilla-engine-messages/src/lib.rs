@@ -811,8 +811,8 @@ impl MessagePrimitives {
     pub fn conditions(&self) -> &Arc<dyn ports::ConditionReads> {
         &self.conditions
     }
-    /// Installs the routed read for replica misses; the daemon's server owns
-    /// the peers' record sockets.
+    /// Installs the read of replica misses at their homes; the daemon reaches each home through
+    /// its front door.
     pub fn install_home_reads(&self, reads: Arc<dyn ports::HomeReads>) -> Result<(), String> {
         self.home_reads.set(reads).map_err(|_| "home reads are already installed".to_owned())
     }

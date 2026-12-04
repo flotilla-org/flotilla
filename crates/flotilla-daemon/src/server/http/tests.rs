@@ -821,13 +821,13 @@ struct HttpStreamSample {
     value: String,
 }
 
-// Replication cursors require a peer-issued capability on every transport. The same
-// global budget bounds HTTP and routed workers, leaving capacity for unrelated SQLite work.
+// A round of this home's log is read by another host's flotillad, or on the main socket, never by
+// a browser, bearer or environment. The rounds open at once are bounded, leaving capacity for
+// unrelated SQLite work, and a round whose reader is busy elsewhere waits on the home's log.
 #[tokio::test]
-async fn http_change_stream_requires_peer_session() {
-    use flotilla_protocol::CommandValue;
+async fn the_change_stream_route_serves_another_host_a_bounded_round() {
     use flotilla_schema::{NewChange, Timestamp};
-    use flotilla_schema_sqlite::stream::Service;
+    use flotilla_schema_sqlite::stream::{Frame, Service, PATH};
     let files = tempfile::tempdir().expect("files");
     let mut kinds = super::super::tests::decided_kinds();
     kinds.register::<HttpStreamSample>().expect("kind");
@@ -849,35 +849,43 @@ async fn http_change_stream_requires_peer_session() {
     let router =
         HttpRouter::for_daemon(Arc::clone(&daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
             .into_router();
-    // Non-GET requests do not consult the session map, including unissued tokens.
-    let mut request = get(flotilla_schema_sqlite::stream::PATH);
-    *request.method_mut() = axum::http::Method::POST;
-    request.extensions_mut().insert(CallerAuth::Socket(None));
-    request.headers_mut().insert(super::super::change_stream::SESSION_HEADER, "unissued-session".parse().expect("token"));
-    assert_eq!(router.clone().oneshot(request).await.expect("method refusal").status(), StatusCode::METHOD_NOT_ALLOWED);
+    let host = || CallerAuth::Host(flotilla_protocol::CallerHost { name: "there".into(), instance: "there-instance".into() });
+    let request = |target: &str, caller: CallerAuth| {
+        let mut request = get(target);
+        request.extensions_mut().insert(caller);
+        request
+    };
+    let mut posted = request(PATH, host());
+    *posted.method_mut() = axum::http::Method::POST;
+    assert_eq!(router.clone().oneshot(posted).await.expect("method refusal").status(), StatusCode::METHOD_NOT_ALLOWED);
     let login = Incarnation::new();
     let session = login.session_of(&login.login_cookie().await).expect("session");
-    for caller in [CallerAuth::Socket(None), CallerAuth::Bearer, CallerAuth::Session(session), environment()] {
-        let mut request = get(flotilla_schema_sqlite::stream::PATH);
-        request.extensions_mut().insert(caller);
-        request.headers_mut().insert(super::super::change_stream::SESSION_HEADER, "unissued-session".parse().expect("token"));
-        assert_eq!(router.clone().oneshot(request).await.expect("refusal").status(), StatusCode::FORBIDDEN);
+    for caller in [CallerAuth::Bearer, CallerAuth::Session(session), environment()] {
+        let refused = Reply::from(router.clone().oneshot(request(PATH, caller)).await.expect("refusal")).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert_eq!(refused.json()["message"], "replication reads are made by another host's flotillad");
     }
-    let mut bodies = Vec::new();
-    for index in 0..16 {
-        let CommandValue::ChangeStreamFrame { session, .. } =
-            daemon.next_change_stream_frame(&format!("peer-{index}"), None, None).await.expect("peer-issued cursor")
-        else {
-            panic!("frame")
-        };
-        let mut request = get(flotilla_schema_sqlite::stream::PATH);
-        request.extensions_mut().insert(CallerAuth::Socket(None));
-        request.headers_mut().insert(super::super::change_stream::SESSION_HEADER, session.parse().expect("token"));
-        let response = router.clone().oneshot(request).await.expect("peer HTTP continuation");
+    assert_eq!(router.clone().oneshot(request(&format!("{PATH}?after=last"), host())).await.expect("bad cursor").status(), 400);
+
+    // A snapshot round: its cut, each resource, its end and its keepalive.
+    let response = router.clone().oneshot(request(PATH, host())).await.expect("a round");
+    assert_eq!(response.status(), StatusCode::OK);
+    let chunks: Vec<_> = futures::StreamExt::collect(response.into_body().into_data_stream()).await;
+    let frames: Vec<_> = chunks.iter().map(|chunk| Frame::decode(chunk.as_ref().expect("chunk")).expect("frame")).collect();
+    assert_eq!(frames.len(), 23, "Begin, 20 resources, End and Keepalive");
+    assert!(matches!((frames.first(), frames.last()), (Some(Frame::Begin { .. }), Some(Frame::Keepalive { .. }))));
+
+    // Tail rounds of a quiet home are held open, each keeping a worker; one more is refused.
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        let response = router.clone().oneshot(request(&format!("{PATH}?after=40"), CallerAuth::Socket(None))).await.expect("a held round");
         assert_eq!(response.status(), StatusCode::OK);
-        bodies.push(response.into_body());
+        held.push(response.into_body());
     }
-    assert!(daemon.next_change_stream_frame("peer-17", None, None).await.expect_err("global cap").contains("too many"));
+    tokio::task::yield_now().await;
+    let busy = Reply::from(router.clone().oneshot(request(&format!("{PATH}?after=40"), host())).await.expect("refusal")).await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(busy.json()["message"], "change-stream workers busy");
     let read = tokio::task::spawn_blocking(move || service.with_store(|store| store.read()?.last_sequence("home")));
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(2), read)
@@ -888,23 +896,6 @@ async fn http_change_stream_requires_peer_session() {
         40,
         "twenty writes, each a change and its entry"
     );
-    // HTTP continues after the routed Begin and ends at the same Keepalive.
-    let chunks: Vec<_> = futures::StreamExt::collect(bodies.remove(0).into_data_stream()).await;
-    assert_eq!(chunks.len(), 22, "20 resources, End and Keepalive");
-    assert!(matches!(
-        flotilla_schema_sqlite::stream::Frame::decode(chunks.last().expect("keepalive").as_ref().expect("chunk")).expect("frame"),
-        flotilla_schema_sqlite::stream::Frame::Keepalive { .. }
-    ));
-    // Both transports use the same idle expiry. Explicit advance also works with
-    // the blocked producers, which prevent automatic paused-time advancement.
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(16)).await;
-    let first = bodies.remove(0);
-    let mut stream = first.into_data_stream();
-    let failure = futures::StreamExt::next(&mut stream).await.expect("expired cursor frame").expect("encoded failure");
-    assert!(matches!(flotilla_schema_sqlite::stream::Frame::decode(&failure).expect("frame"),
-        flotilla_schema_sqlite::stream::Frame::Failure { message } if message == "change-stream session expired"));
-    tokio::time::resume();
 }
 
 // The listen address must be loopback, and a hostname must resolve only to loopback.
