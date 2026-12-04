@@ -1746,6 +1746,10 @@ mod tests {
         assert!(content.contains("## Assignment\n\nFix the flux capacitor."));
         assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue."));
         assert!(content.contains("the body says `Part of #N` and has no closing line"));
+        assert!(content.contains("ready for review unless the human instruction says draft"));
+        assert!(content.contains("a draft stays a draft until every condition it was given is met"));
+        assert!(!content.contains("never a draft"));
+        assert!(!content.contains("mark it ready"));
         assert!(content.contains("Every item in every review is in scope"));
         assert!(content.contains("Reply to each finding with a fix and commit, concrete reasoning, or a filed follow-up issue number"));
         assert!(content.contains("While checks are pending, report the PR URL and current state, then yield at the turn boundary."));
