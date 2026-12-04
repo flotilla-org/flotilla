@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{Described, Stored, Timestamp};
+use flotilla_schema::{Described, Part, Reach, Stored, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -292,6 +292,10 @@ impl Source<Holds> for MemoryAgentSessionWorld {
 
 pub struct AgentSession;
 
+/// What a session with a terminal to attach to reads as.
+const ATTACHABLE: &str = "Attachable";
+const NO_TERMINAL_REASON: &str = "this session has no terminal";
+
 /// Activity observed by a harness hook, independent of session machine state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum Activity {
@@ -360,8 +364,19 @@ impl Machine for AgentSession {
         Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "activity", role: "badge" },
+        // Its terminal launch is named and homed as the session, and always has a working directory;
+        // a session with none, such as a feeder's, has no terminal to attach to.
+        Described::Joined { table: "terminal_session", on: None, columns: &[("cwd", "cwd")] },
+        Described::Computed { column: "attachable", parts: &[Part::Present("cwd"), Part::Text(ATTACHABLE)] },
+        Described::Computed { column: "unattachable", parts: &[Part::Absent("cwd"), Part::Text(NO_TERMINAL_REASON)] },
         // One route to the session's terminal; `terminal_session`'s `cleat-session` facet is the other.
-        Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"], presentation: Some("terminal") },
+        Described::Command {
+            label: "Attach",
+            argv: &["flotilla", "attach", "{address}"],
+            presentation: Some("terminal"),
+            reach: Some(Reach { state: "attachable", reachable: &[ATTACHABLE], reason: "unattachable" }),
+        },
+        Described::Retired { column: "state", state: "Retired" },
     ];
     type Request = AgentSessionRequest;
     type Spec = AgentSessionSpec;

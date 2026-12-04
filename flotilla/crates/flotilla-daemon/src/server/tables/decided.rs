@@ -69,7 +69,7 @@ fn read_sync(service: &Service, name: &str, query: &Query) -> Result<(u64, Table
     service
         .with_reader(|store| {
             // The filter checked against the served description, which is the store's own readable one.
-            let result = store.table_read(name, query.filter.as_ref(), query.limit + 1)?;
+            let result = store.table_read(name, query.filter.as_ref(), query.retired, query.limit + 1)?;
             let columns: BTreeMap<_, _> =
                 result.descriptor.key.iter().chain(&result.descriptor.columns).map(|column| (column.name.as_str(), &column.ty)).collect();
             let rows = result

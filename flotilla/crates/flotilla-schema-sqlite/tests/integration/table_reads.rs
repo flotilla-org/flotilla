@@ -35,7 +35,7 @@ fn filled<K: Fixture>(tc: &TestCase) -> Store {
 }
 
 fn read(store: &Store, table: &str, filter: Option<&Checked<Condition>>) -> Result<(Table, Rows), flotilla_schema_sqlite::StoreError> {
-    store.table_read(table, filter, 10_000).map(|read| (read.descriptor, read.rows))
+    store.table_read(table, filter, flotilla_schema_sqlite::Retired::Skip, 10_000).map(|read| (read.descriptor, read.rows))
 }
 
 /// `column == "value"`, checked against the read's description.
@@ -49,8 +49,8 @@ fn equal(descriptor: &Table, column: &str, value: &str) -> Result<Checked<Condit
 /// The column's cells in an independent reading of storage: the table's readable view, which
 /// names codes through the `codes` table, or for the log, `log_view` with `cause` named by the
 /// log's declared vocabulary. `None` for an inherited key column, which the view leaves coded.
-/// A withdrawn row is no row of the read.
-fn oracle(store: &Store, stored: &Table, column: &str, log: Option<&[(String, String)]>) -> Option<Vec<Value>> {
+/// A withdrawn row is no row of the read, and nor is a row of a record whose `root` row is retired.
+fn oracle(store: &Store, root: &Table, stored: &Table, column: &str, log: Option<&[(String, String)]>) -> Option<Vec<Value>> {
     let sql = match log {
         Some(_) => format!("SELECT \"{column}\" FROM log_view WHERE kind = '{}'", store_kind(stored)),
         None if stored.parent_key().iter().any(|key| key.name == column) => return None,
@@ -63,7 +63,18 @@ fn oracle(store: &Store, stored: &Table, column: &str, log: Option<&[(String, St
                     _ => None,
                 })
                 .collect();
-            format!("SELECT \"{column}\" FROM \"{}_view\" WHERE 1{kept}", stored.name)
+            let owner = if stored.parent.is_none() { "id" } else { &root.name };
+            let live: String = root
+                .described
+                .iter()
+                .filter_map(|mark| match *mark {
+                    Described::Retired { column, state } => {
+                        Some(format!(" AND \"{owner}\" NOT IN (SELECT id FROM \"{}_view\" WHERE \"{column}\" = '{state}')", root.name))
+                    }
+                    _ => None,
+                })
+                .collect();
+            format!("SELECT \"{column}\" FROM \"{}_view\" WHERE 1{kept}{live}", stored.name)
         }
     };
     let mut statement = store.connection().prepare(&sql).expect("prepare");
@@ -122,7 +133,7 @@ fn enums_read_as_names<K: Fixture>(tc: &TestCase) {
                 }
             }
             let categories = log.then_some(&source.categories[..]);
-            if let Some(expected) = oracle(&store, &stored, &column.name, categories) {
+            if let Some(expected) = oracle(&store, &set.tables[0], &stored, &column.name, categories) {
                 assert_eq!(sorted(cells.clone()), sorted(expected), "{at}: the read names each row's code as storage does");
             }
             let Some(Value::Text(name)) = cells.iter().find(|cell| **cell != Value::Null) else { continue };

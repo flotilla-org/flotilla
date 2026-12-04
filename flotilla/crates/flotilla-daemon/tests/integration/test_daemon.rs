@@ -767,7 +767,7 @@ async fn a_landed_convoy_held_by_a_clean_checkout_with_unjudged_landing_tells_a_
 
     let ruled = fleet.execute(CommandAction::CheckoutArchive { checkout }).await;
     assert_eq!(ruled, CommandValue::Ok);
-    fleet.wait_reached("Retired", "convoy", "Retired", |row| text(row, "resource.name") == name).await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
     let held = fleet.rows("checkout", "").await.into_iter().filter(|row| text(row, "state") == "Realised").count();
     assert_eq!(held, 0, "no checkout is left holding the convoy");
     let prefix = flotilla_resources::convoy::launch_of(&name);
@@ -818,7 +818,7 @@ async fn a_landed_convoy_whose_crew_session_was_lost_retires_with_the_lost_launc
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
     daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
-    daemon.wait_reached("Retired", "convoy", "Retired", |row| text(row, "resource.name") == convoy).await;
+    daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_gone::<TerminalSession>(&lost).await;
 }
 
@@ -859,10 +859,10 @@ async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lo
     assert_eq!(completed, CommandValue::Ok);
     daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the stalled coder was not relaunched: {:?}", daemon.counts());
-    daemon.wait_reached("Retired", "convoy", "Retired", |row| text(row, "resource.name") == convoy).await;
+    daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_gone::<TerminalSession>(&lost).await;
     let daemon = daemon.restart().await;
-    daemon.wait_reached("Retired", "convoy", "Retired", |row| text(row, "resource.name") == convoy).await;
+    daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_gone::<TerminalSession>(&lost).await;
 }
 

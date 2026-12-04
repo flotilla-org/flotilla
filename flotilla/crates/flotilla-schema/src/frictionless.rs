@@ -1,7 +1,7 @@
 //! ADR 0067's native-value Frictionless profile, rendered from the shared descriptor.
 use std::collections::BTreeMap;
 
-use crate::{ColumnType, Described, Layout, Table};
+use crate::{ColumnType, Described, Layout, Reach, Table};
 use serde_json::{json, Value};
 
 impl Table {
@@ -173,10 +173,15 @@ impl Table {
                     }
                     Some(facet)
                 }
-                Described::Command { label, argv, presentation } => {
+                Described::Command { label, argv, presentation, reach } => {
                     let mut facet = json!({"recipe":"command","label":label,"argv":argv});
                     if let Some(presentation) = presentation {
                         facet["presentation"] = json!(presentation);
+                    }
+                    if let Some(Reach { state, reachable, reason }) = reach {
+                        facet["state"] = json!(state);
+                        facet["reachable"] = json!(reachable);
+                        facet["reason"] = json!(reason);
                     }
                     Some(facet)
                 }

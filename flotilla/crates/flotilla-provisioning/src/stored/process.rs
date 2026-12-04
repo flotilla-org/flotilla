@@ -55,7 +55,11 @@ impl LifecycleKind for ProcessKind {
             column: "openable",
             parts: &[Part::Present("thread"), Part::Field { field: "state", after: "", until: None }],
         },
-        Described::Computed { column: "unreachable", parts: &[Part::Otherwise { field: "ending", text: NO_THREAD_REASON }] },
+        // How it ended, else that its thread is not yet observed.
+        Described::Computed {
+            column: "unreachable",
+            parts: &[Part::Otherwise { field: "ending", parts: &[Part::Absent("thread"), Part::Text(NO_THREAD_REASON)] }],
+        },
         Described::Facet {
             recipe: "agent-session",
             label: "Conversation",

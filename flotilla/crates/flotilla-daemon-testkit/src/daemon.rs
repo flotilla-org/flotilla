@@ -783,6 +783,26 @@ impl TestDaemon {
         })
     }
 
+    /// Wait until the log of engine table `table` holds record `name`'s move into `state`. A
+    /// record that has retired is no row of its table any more, so only its log says so. It
+    /// reads again at each change the table's watch streams.
+    pub fn wait_logged<'a>(&'a self, table: &'a str, name: &'a str, state: &'a str) -> Wait<'a, ()> {
+        let text = |entry: &Row, field: &str| entry.get(field).and_then(serde_json::Value::as_str).map(str::to_owned);
+        Wait::new(async move |deadline| {
+            let mut changes = self.changes().table(table).await;
+            loop {
+                let log = self.rows(&format!("{table}.log"), "").await;
+                let entries: Vec<&Row> = log.iter().filter(|entry| text(entry, "name").as_deref() == Some(name)).collect();
+                if entries.iter().any(|entry| text(entry, "to").as_deref() == Some(state)) {
+                    return;
+                }
+                if !changes.next(deadline).await {
+                    panic!("{table} {name} reached no {state}; its log entries: {}; fleet: {:?}", shown(&entries), self.counts());
+                }
+            }
+        })
+    }
+
     /// What wakes a wait: the changes the fleet records, and those of what the wait reads.
     fn changes(&self) -> ChangesBuilder<'_> {
         ChangesBuilder { daemon: self }

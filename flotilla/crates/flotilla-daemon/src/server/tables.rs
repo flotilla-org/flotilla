@@ -221,6 +221,8 @@ pub(crate) struct Query {
     pub(crate) watch: bool,
     pub(crate) keys: Vec<String>,
     sort_types: Vec<(ColumnType, bool)>,
+    /// Whether an engine table serves retired records' rows: only a read of a record by name does.
+    pub(crate) retired: flotilla_schema_sqlite::Retired,
 }
 /// Version 2 binds the filter's canonical text (#4108); a version 1 cursor, which embedded the
 /// former comparisons, does not decode and answers `resync`.
@@ -319,6 +321,7 @@ impl Query {
             .collect();
         Ok(Self {
             sort_types,
+            retired: flotilla_schema_sqlite::Retired::Skip,
             keys: table.key.iter().map(|column| column.name.clone()).collect(),
             namespace: get("namespace").map(Into::into),
             filter,
@@ -641,7 +644,8 @@ impl Catalog {
                 let condition = format!("resource.home == {} && resource.name == {}", json!(service.home()), json!(record));
                 let source = TableSource::Decided { service, name, subject };
                 let params = [("where".into(), condition)];
-                let query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
+                let mut query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
+                query.retired = flotilla_schema_sqlite::Retired::Read;
                 let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
                 Ok(rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())))
             }
