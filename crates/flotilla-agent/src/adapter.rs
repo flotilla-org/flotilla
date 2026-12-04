@@ -1749,6 +1749,7 @@ mod tests {
         assert!(content.contains("ready for review unless the human instruction says draft"));
         assert!(content.contains("a draft stays a draft until every condition it was given is met"));
         assert!(!content.contains("never a draft"));
+        assert!(content.contains("If the target branch itself does not compile, look for an open fix first"));
         assert!(content.contains("If CI fails on a test this PR does not touch, rerun the failed job once and note the rerun in the PR"));
         assert!(!content.contains("mark it ready"));
         assert!(content.contains("Every item in every review is in scope"));
