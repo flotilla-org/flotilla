@@ -168,7 +168,7 @@ async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
     controller.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn change_request_bound_after_claims_instantiates_and_settles() {
     let (surface, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);

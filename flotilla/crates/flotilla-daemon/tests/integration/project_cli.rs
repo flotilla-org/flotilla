@@ -56,6 +56,10 @@ fn symlinked_fixture(tmp: &tempfile::TempDir) -> PathBuf {
 }
 
 async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
+    start_daemon_in("flotilla").await
+}
+
+async fn start_daemon_in(namespace: &str) -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
     let daemon = InProcessDaemon::new(
@@ -68,7 +72,7 @@ async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore
     .await;
     let backend = daemon.resource_reads();
     let options = RuntimeOptions {
-        namespace: "flotilla".to_string(),
+        namespace: namespace.to_string(),
         heartbeat_interval: Duration::from_secs(300),
         controller_resync_interval: Duration::from_secs(300),
         start_controllers: false,
@@ -758,17 +762,19 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     );
 }
 
+// The charter authoring lock is shared by every daemon in the process, so a test of its own namespace
+// never waits on another test's runtime, whose real work the paused clock cannot see.
+const NAMESPACE: &str = "ops-entries";
+
 #[tokio::test(start_paused = true)]
 async fn ops_entries_materialize_by_frontmatter_scope_with_provenance_and_converge_drift() {
-    // #3097: this scenario includes watch-driven concurrent reads, ensure
-    // admission and teardown. A stalled phase must fail instead of holding CI.
     tokio::time::timeout(Duration::from_secs(30), ops_entries_materialization_scenario())
         .await
         .expect("ops-entry materialization and ensure reconciliation must complete within thirty seconds");
 }
 
 async fn ops_entries_materialization_scenario() {
-    let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
+    let (daemon, backend, _config, _runtime, tmp) = start_daemon_in(NAMESPACE).await;
     let ops_spec = RepositorySpec::remote("https://github.com/example/project-ops").expect("ops spec");
     let commit = Arc::new(RwLock::new("ops-commit".to_string()));
     daemon
@@ -814,28 +820,28 @@ async fn ops_entries_materialization_scenario() {
             .await,
         CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3 }
     );
-    let project = backend.keyed::<Project>().get("flotilla", "demo").await.expect("project");
+    let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let app = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app");
     let docs = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("docs")).expect("docs");
     let operations = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("operations")).expect("operations");
     let workflows = backend.listed::<WorkflowTemplate>();
     let scoped_name = materialized_workflow_name("demo", "scoped");
     let all_code_name = materialized_workflow_name("demo", "all-code");
-    let scoped = workflows.get("flotilla", &scoped_name).await.expect("scoped workflow");
+    let scoped = workflows.get(NAMESPACE, &scoped_name).await.expect("scoped workflow");
     assert_eq!(scoped.spec.repository_refs.as_deref(), Some(std::slice::from_ref(&app.repo)));
     assert!(scoped.spec.vessels.is_empty());
     assert_eq!(scoped.metadata.annotations.get(SOURCE_REPOSITORY_ANNOTATION), Some(&ops_spec.key().to_string()));
     // Its change names the ops repository at its commit; the entry's path is not kept (#4024).
     assert_eq!(scoped.metadata.annotations.get(SOURCE_COMMIT_ANNOTATION).map(String::as_str), Some("ops-commit"));
-    let all_code = workflows.get("flotilla", &all_code_name).await.expect("default-scoped workflow");
+    let all_code = workflows.get(NAMESPACE, &all_code_name).await.expect("default-scoped workflow");
     assert_eq!(all_code.spec.vessels[0].repository_refs.as_deref(), Some([app.repo.clone(), docs.repo.clone()].as_slice()));
-    let app_repository = backend.keyed::<Repository>().get("flotilla", &app.repo.to_string()).await.expect("app repository");
-    let docs_repository = backend.keyed::<Repository>().get("flotilla", &docs.repo.to_string()).await.expect("docs repository");
+    let app_repository = backend.keyed::<Repository>().get(NAMESPACE, &app.repo.to_string()).await.expect("app repository");
+    let docs_repository = backend.keyed::<Repository>().get(NAMESPACE, &docs.repo.to_string()).await.expect("docs repository");
     assert_eq!(app_repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
     assert!(docs_repository.spec.verification_commands().is_empty());
     let ensures = backend.listed::<ConvoyEnsure>();
     let ensure =
-        ensures.definitions("flotilla").await.expect("list ensures").into_iter().next().expect("materialized standing convoy ensure");
+        ensures.definitions(NAMESPACE).await.expect("list ensures").into_iter().next().expect("materialized standing convoy ensure");
     let ensure_name = ensure.metadata.name.clone();
     assert_eq!(ensure.spec.project_ref, "demo");
     assert_eq!(ensure.spec.role, "quartermaster");
@@ -846,10 +852,10 @@ async fn ops_entries_materialization_scenario() {
     assert_eq!(ensure.spec.presents_as.as_deref(), Some("fleet"));
 
     let repositories = backend.listed::<flotilla_resources::Repository>();
-    for source in repositories.local("flotilla").await.expect("list repositories") {
+    for source in repositories.local(NAMESPACE).await.expect("list repositories") {
         repositories
             .set_status(
-                "flotilla",
+                NAMESPACE,
                 &source.metadata.name,
                 &source.metadata.resource_version,
                 &flotilla_resources::RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
@@ -861,24 +867,24 @@ async fn ops_entries_materialization_scenario() {
     backend
         .keyed::<flotilla_resources::FleetDesignation>()
         .create(
-            "flotilla",
+            NAMESPACE,
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
             flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
         )
         .await
         .expect("designate the fleet");
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("start ensured standing convoy");
-    let ensured_convoy_ref = flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster")
+    daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("start ensured standing convoy");
+    let ensured_convoy_ref = flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster")
         .await
         .expect("the standing role reads")
         .convoy_ref
         .expect("ensured convoy ref");
     let convoys = backend.listed::<flotilla_resources::Convoy>();
-    convoys.get("flotilla", &ensured_convoy_ref).await.expect("ensured standing convoy record");
+    convoys.get(NAMESPACE, &ensured_convoy_ref).await.expect("ensured standing convoy record");
 
     workflows
         .update(
-            "flotilla",
+            NAMESPACE,
             &InputMeta::from(&scoped.metadata),
             &scoped.metadata.resource_version,
             WorkflowTemplateSpec::builder().vessels(Vec::new()).build(),
@@ -905,27 +911,27 @@ async fn ops_entries_materialization_scenario() {
             ],
         }
     );
-    assert_eq!(workflows.get("flotilla", &scoped_name).await.expect("converged workflow").spec, scoped.spec);
+    assert_eq!(workflows.get(NAMESPACE, &scoped_name).await.expect("converged workflow").spec, scoped.spec);
     let expected_override = AgentOverride {
         capability: "quartermaster".to_string(),
         adapter: "claude-code".to_string(),
         model: Some("claude-fable-5-1".to_string()),
         shape: None,
     };
-    assert_eq!(ensures.get("flotilla", &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
+    assert_eq!(ensures.get(NAMESPACE, &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
 
     std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nunknown_option: true\n")
         .expect("declare invalid ensure");
     let refused = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refused, CommandValue::Error { .. }));
-    let project = backend.keyed::<Project>().get("flotilla", "demo").await.expect("project");
+    let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let refusal = project.status.expect("status").declaration_refused.expect("visible refusal condition");
     assert!(refusal.message.contains("unknown_option"));
     assert_eq!(refusal.entry_path, "quartermaster: named.entry");
-    ensures.get("flotilla", &ensure_name).await.expect("last accepted ensure remains");
+    ensures.get(NAMESPACE, &ensure_name).await.expect("last accepted ensure remains");
     // The standing role shows its project's refusal, read from the Project.
     let role =
-        flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster").await.expect("the role reads");
+        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
     assert!(role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("unknown_option")));
     let refused = |fleet: flotilla_protocol::FleetListResponse| {
         fleet
@@ -944,16 +950,16 @@ async fn ops_entries_materialization_scenario() {
     ));
     assert!(backend
         .keyed::<Project>()
-        .get("flotilla", "demo")
+        .get(NAMESPACE, "demo")
         .await
         .expect("repaired project")
         .status
         .expect("status")
         .declaration_refused
         .is_none());
-    ensures.get("flotilla", &ensure_name).await.expect("retained ensure");
+    ensures.get(NAMESPACE, &ensure_name).await.expect("retained ensure");
     let role =
-        flotilla_projections::ports::StandingRoles::reading(&*daemon, "flotilla", "demo", "quartermaster").await.expect("the role reads");
+        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
     assert!(!role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:")), "the repair clears the role's refusal");
     assert!(!refused(daemon.fleet_list_internal().await.expect("fleet list")), "a repaired declaration needs no one");
 
@@ -972,9 +978,9 @@ async fn ops_entries_materialization_scenario() {
             ],
         }
     );
-    assert!(matches!(ensures.get("flotilla", &ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
+    assert!(matches!(ensures.get(NAMESPACE, &ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
     // A convoy ends on the engine and is never deleted: the torn-down standing convoy reads Abandoned.
-    let ended = convoys.get("flotilla", &ensured_convoy_ref).await.expect("the ended standing convoy");
+    let ended = convoys.get(NAMESPACE, &ensured_convoy_ref).await.expect("the ended standing convoy");
     assert_eq!(
         ended.status.map(|status| status.phase),
         Some(flotilla_resources::ConvoyPhase::Abandoned),
@@ -996,7 +1002,7 @@ async fn ops_entries_materialization_scenario() {
         }
     );
     assert!(matches!(
-        backend.keyed::<WorkflowTemplate>().get("flotilla", &scoped_name).await,
+        backend.keyed::<WorkflowTemplate>().get(NAMESPACE, &scoped_name).await,
         Err(flotilla_resources::ResourceError::NotFound { .. })
     ));
 
@@ -1012,7 +1018,7 @@ async fn ops_entries_materialization_scenario() {
             if changes.iter().any(|change| change == &format!("Repository/{} verification commands", app.repo))),
         "unexpected command result: {result:?}"
     );
-    let released = backend.keyed::<Repository>().get("flotilla", &app.repo.to_string()).await.expect("released repository");
+    let released = backend.keyed::<Repository>().get(NAMESPACE, &app.repo.to_string()).await.expect("released repository");
     assert!(released.spec.verification_commands().is_empty());
     assert!(!released.metadata.annotations.contains_key(VERIFICATION_PROJECT_ANNOTATION));
 }
