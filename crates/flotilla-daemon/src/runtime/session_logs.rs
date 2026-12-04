@@ -2,12 +2,13 @@
 //!
 //! The daemon follows a crew's transcript in its vessel through the vessel's agent ([`Follow`]),
 //! so nothing reads a vessel's files from this host's disk and the store's write credential never
-//! enters the vessel. A vessel whose agent cannot follow a file (a host-direct one) is not
-//! shipped. A crew is shipped once its AgentSession has named its harness and thread: one stream
-//! per thread and store, written by this AgentSession's launch. A turn's end flushes it; the
-//! feeder stopping closes its generation, and so does its vessel's teardown, which waits for the
-//! close before the vessel's agent goes; the daemon stopping leaves it open, and the next daemon
-//! carries it on from the store.
+//! enters the vessel; a host-direct vessel's own agent follows its files on this host. A vessel
+//! whose agent cannot follow a file (a dummy one) is not shipped. A crew is shipped once its
+//! AgentSession has named its harness and thread: one stream per thread and store, written by
+//! this AgentSession's launch. A turn's end flushes it; the feeder stopping closes its
+//! generation, and so does its vessel's teardown, which waits for the close before the vessel's
+//! agent goes; the daemon stopping leaves it open, and the next daemon carries it on from the
+//! store.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -364,7 +365,7 @@ impl Shippers {
         };
         let agent = state.vessel_agent(&record.environment, access.as_deref()).await?;
         if !agent.follows_files() {
-            debug!(feeder = %record.name, "session log: the vessel's agent cannot follow a file, as a host-direct one cannot");
+            debug!(feeder = %record.name, "session log: the vessel's agent cannot follow a file");
             return Ok(None);
         }
         let role = record.role().ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))?;

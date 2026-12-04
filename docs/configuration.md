@@ -612,8 +612,8 @@ flush_interval_secs = 30   # default
 The daemon follows the transcript in the crew's vessel through the vessel's
 agent, so the write credential never enters the vessel and nothing reads the
 vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
-have that agent. A host-direct vessel has none, and its crews' logs are not
-shipped.
+have that agent. A host-direct vessel is the daemon's own host: its agent lists
+and follows the transcript there, in the daemon's process, the same way.
 
 A feeder that stops closes its generation with a close marker. So does its
 vessel's teardown: before the vessel and its agent go, it ships the

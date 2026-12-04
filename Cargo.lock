@@ -3965,6 +3965,8 @@ dependencies = [
  "flotilla-build-features-os",
  "flotilla-build-features-types",
  "flotilla-connector-codex",
+ "flotilla-environment",
+ "flotilla-provider-runtime",
  "futures",
  "hegeltest",
  "object_store",
