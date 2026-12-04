@@ -1,0 +1,9 @@
+#!/bin/sh
+# Hosts without cleat have no terminal pool and seed no host-direct kind. The compose hosts
+# dispatch and heartbeat but launch no terminals, so this only lets discovery find a pool.
+if [ "$1" = list ]; then
+    echo '[]'
+    exit 0
+fi
+echo "cleat stub: the compose harness launches no terminals" >&2
+exit 1
