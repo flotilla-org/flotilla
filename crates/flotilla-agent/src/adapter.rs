@@ -1721,6 +1721,8 @@ mod tests {
         assert!(content.contains("**Alternative:**"));
         assert!(content.contains("**If asking were free:**"));
         assert!(content.contains("The trailing `### Friction` section is optional"));
+        assert!(content.contains("each field is one line"));
+        assert!(content.contains("entries are numbered `1.`, `2.`, … in order"));
         assert!(content.contains("flotilla artifact put --kind decision-ledger <path>"));
         // Settlement admits the ledger only after a clean final shepherd snapshot.
         // Select the brief section before the canonical fenced example, which repeats its heading.
