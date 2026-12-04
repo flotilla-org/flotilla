@@ -1721,6 +1721,8 @@ mod tests {
         assert!(content.contains("**Alternative:**"));
         assert!(content.contains("**If asking were free:**"));
         assert!(content.contains("The trailing `### Friction` section is optional"));
+        assert!(content.contains("each field is one line"));
+        assert!(content.contains("entries are numbered `1.`, `2.`, … in order"));
         assert!(content.contains("flotilla artifact put --kind decision-ledger <path>"));
         // Settlement admits the ledger only after a clean final shepherd snapshot.
         // Select the brief section before the canonical fenced example, which repeats its heading.
@@ -1744,7 +1746,16 @@ mod tests {
         assert!(content.contains("--propose <resume|reduce-scope|fail>"));
         assert!(!content.contains("crew fail"));
         assert!(content.contains("## Assignment\n\nFix the flux capacitor."));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue."));
+        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
+        assert!(content.contains("ready for review unless the human instruction says draft"));
+        assert!(content.contains("a draft stays a draft until every condition it was given is met"));
+        assert!(!content.contains("never a draft"));
+        assert!(content
+            .contains("with a bracketed pattern (`[c]argo`) so the calling shell is not matched. Commit before running a mutation check."));
+        assert!(content.contains("Put review fixes in new commits; rewrite history only when asked."));
+        assert!(content.contains("If the target branch itself does not compile, look for an open fix first"));
+        assert!(content.contains("If CI fails on a test this PR does not touch, rerun the failed job once and note the rerun in the PR"));
+        assert!(!content.contains("mark it ready"));
         assert!(content.contains("Every item in every review is in scope"));
         assert!(content.contains("Reply to each finding with a fix and commit, concrete reasoning, or a filed follow-up issue number"));
         assert!(content.contains("While checks are pending, report the PR URL and current state, then yield at the turn boundary."));
@@ -1790,8 +1801,8 @@ mod tests {
         assert!(!content.contains("flotilla crew complete"));
         assert!(!content.contains("flotilla crew fail"));
         assert!(!content.contains("flotilla crew stall"));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue."));
-        assert!(content.contains("Open a pull request that closes the issue"));
+        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
+        assert!(content.contains("Open a pull request (ready for review unless the human instruction says draft)"));
         assert!(content.contains("ADR carry:"));
         assert!(content.contains("yield at the turn boundary"));
         assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
