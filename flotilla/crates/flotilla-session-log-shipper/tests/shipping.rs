@@ -172,7 +172,8 @@ enum Op {
     Race,
     /// The harness starts another transcript for the thread, as a Codex revert does.
     Replace,
-    /// The file is rewritten in place, shorter than what was shipped.
+    /// The file is rewritten in place, shorter than what was shipped, and flushed before it can
+    /// grow back: transcripts are append-only, so only a shorter file is told from growth.
     Rewrite,
     /// A new launch resumes the thread without the last one closing its generation.
     Resume,
@@ -200,7 +201,7 @@ fn op(tc: &hegel::TestCase) -> Op {
 // The stream holds, after every step, each generation as the exact bytes of the file it came
 // from: appended bytes in order, cut at line ends, an unfinished last line held back. A restart
 // carries on in the same generation without a duplicate or a gap; a racing writer's chunk is kept
-// because its bytes are the file's; a replaced or rewritten file starts a new generation at 0; a
+// because its bytes are the file's; a replaced or truncated file starts a new generation at 0; a
 // resumed thread starts a new generation where the last one ended; a close marker ends a launch's
 // generation. Chunk sizes from 8 to 64 bytes put lines both shorter and longer than a chunk.
 fn the_stream_is_the_transcript(tc: hegel::TestCase) {
@@ -260,8 +261,8 @@ fn the_stream_is_the_transcript(tc: hegel::TestCase) {
                         model.flush();
                     }
                     Op::Replace => {
-                        model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lines);
                         model.lineage += 1;
+                        model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lineage);
                         model.contents.insert((model.path.clone(), model.lineage), Vec::new());
                         source.write(&model.path, b"");
                     }
@@ -276,10 +277,12 @@ fn the_stream_is_the_transcript(tc: hegel::TestCase) {
                             // A rewrite the shipper cannot tell from growth is not what this op
                             // exercises; make it a replacement instead.
                             model.lineage += 1;
-                            model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lines);
+                            model.path = format!("sessions/2026/12/01/rollout-{}.jsonl", model.lineage);
                             model.contents.insert((model.path.clone(), model.lineage), line.clone());
                             source.write(&model.path, &line);
                         }
+                        stream.flush(&source).await.expect("flush");
+                        model.flush();
                     }
                     Op::Resume => {
                         model.new_launch();
@@ -304,6 +307,51 @@ fn the_stream_is_the_transcript(tc: hegel::TestCase) {
 #[test]
 fn the_stream_is_the_transcript_property() {
     hegel::Hegel::new(the_stream_is_the_transcript).settings(hegel::Settings::new().test_cases(200)).run();
+}
+
+/// A source that notes where each read starts.
+#[derive(Default)]
+struct Counting {
+    transcripts: Transcripts,
+    reads: Mutex<Vec<u64>>,
+}
+
+#[async_trait]
+impl ByteSource for Counting {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        self.transcripts.transcript().await
+    }
+
+    async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        self.reads.lock().unwrap().push(offset);
+        self.transcripts.read(file, offset, len).await
+    }
+}
+
+// A flush reads the transcript only past what the stream holds, after a restart as well: no
+// shipped byte is read again.
+#[tokio::test]
+async fn a_flush_reads_only_new_bytes() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let source = Counting::default();
+    source.transcripts.write("projects/p/t.jsonl", b"one\ntwo\n");
+    let mut stream = Stream::open(Arc::clone(&store), key(), "launch", 4).await.unwrap();
+    stream.flush(&source).await.unwrap();
+    let reads_from = |end: u64| {
+        let reads = std::mem::take(&mut *source.reads.lock().unwrap());
+        assert!(!reads.is_empty() && reads.iter().all(|offset| *offset >= end), "reads from {end}: {reads:?}");
+    };
+    reads_from(0);
+
+    source.transcripts.append(b"three\n");
+    stream.flush(&source).await.unwrap();
+    reads_from(8);
+
+    source.transcripts.append(b"four\n");
+    let mut stream = Stream::open(Arc::clone(&store), key(), "launch", 4).await.unwrap();
+    stream.flush(&source).await.unwrap();
+    reads_from(14);
+    assert_eq!(shipped(&read(store.as_ref(), &key()).await.unwrap()), b"one\ntwo\nthree\nfour\n");
 }
 
 fn shipped(stored: &[Generation]) -> Vec<u8> {

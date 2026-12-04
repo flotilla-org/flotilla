@@ -615,6 +615,12 @@ vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
 have that agent. A host-direct vessel has none, and its crews' logs are not
 shipped.
 
+A feeder that stops closes its generation with a close marker. So does its
+vessel's teardown: before the vessel and its agent go, it ships the
+transcript's last lines and closes each of its feeders' generations, waiting at
+most 30 seconds. A vessel lost or killed before then leaves its generations
+open.
+
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
 

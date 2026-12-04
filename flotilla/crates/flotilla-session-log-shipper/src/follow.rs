@@ -53,8 +53,8 @@ pub struct Follow {
     following: Mutex<Option<Following>>,
 }
 
-/// The open follow and the bytes it has sent that a read may still want: from where the stream's
-/// last chunk starts.
+/// The open follow and the bytes it has sent that a read may still want: from where the stream
+/// ends.
 struct Following {
     path: String,
     /// Where in the file `bytes` starts.

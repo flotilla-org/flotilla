@@ -61,9 +61,6 @@ struct Tail {
     generation: u64,
     next_seq: u64,
     header: Header,
-    /// The generation's last chunk body and where it starts in the file, so the file can be
-    /// checked to still hold it. None only for a generation holding no chunk.
-    last: Option<(u64, Vec<u8>)>,
 }
 
 enum Put {
@@ -91,7 +88,7 @@ pub struct Stream {
 
 impl Stream {
     /// Opens `key` for `launch` from the store: one listing of its generations, one of the
-    /// newest generation and a read of its last chunk. Chunks are cut at about `chunk_bytes`.
+    /// newest generation and a read of its last object. Chunks are cut at about `chunk_bytes`.
     pub async fn open(store: Arc<dyn ObjectStore>, key: StreamKey, launch: &str, chunk_bytes: usize) -> Result<Self, ShipError> {
         let mut stream = Self { store, key, launch: launch.to_owned(), chunk_bytes: chunk_bytes.max(1), tail: None };
         stream.reload().await?;
@@ -162,7 +159,7 @@ impl Stream {
         let (generation, seq, start, previous) = match self.tail.clone() {
             None => (0, 0, 0, String::new()),
             Some(tail) if self.writing(&tail) => {
-                if !self.continues(source, file, &tail).await? {
+                if !continues(file, &tail) {
                     // The file is no longer the one this generation shipped from.
                     tracing::info!(stream = %self.key.prefix(), generation = tail.generation, file = %file.path, "transcript replaced: closing its generation");
                     return Ok(match self.close_generation(&tail).await? {
@@ -175,7 +172,7 @@ impl Stream {
             Some(tail) => {
                 // A new launch, or this one after a replacement: its part starts where the last
                 // generation ended if the file still holds it, and at the file's start if not.
-                let start = if self.continues(source, file, &tail).await? { tail.header.end } else { 0 };
+                let start = if continues(file, &tail) { tail.header.end } else { 0 };
                 (tail.generation + 1, 0, start, String::new())
             }
         };
@@ -193,26 +190,13 @@ impl Stream {
         };
         match self.put(generation, seq, &header, &body).await? {
             Put::Done => {
-                source.release(file, offset).await;
+                source.release(file, header.end).await;
                 let bytes = body.len() as u64;
-                self.tail = Some(Tail { generation, next_seq: seq + 1, header, last: Some((offset, body)) });
+                self.tail = Some(Tail { generation, next_seq: seq + 1, header });
                 Ok(Step::Wrote(bytes))
             }
             Put::Taken => Ok(Step::Raced),
         }
-    }
-
-    /// Whether `file` still holds what `tail`'s generation shipped: the same path, at least as
-    /// long, and the same bytes where its last chunk came from. The last chunk is read again
-    /// each time, so a file rewritten in place and grown back past it is still caught.
-    async fn continues(&self, source: &dyn ByteSource, file: &SourceFile, tail: &Tail) -> Result<bool, ShipError> {
-        if tail.header.file != file.path || file.len < tail.header.end {
-            return Ok(false);
-        }
-        Ok(match &tail.last {
-            None => true,
-            Some((offset, body)) => source.read(file, *offset, body.len()).await? == *body,
-        })
     }
 
     /// The finished lines of `file` from `offset`: up to about a chunk's worth, or one longer
@@ -251,7 +235,7 @@ impl Stream {
         let header = Header { offset: tail.header.end, close: true, ..tail.header.clone() };
         let put = self.put(tail.generation, tail.next_seq, &header, &[]).await?;
         if let Put::Done = put {
-            self.tail = Some(Tail { generation: tail.generation, next_seq: tail.next_seq + 1, header, last: tail.last.clone() });
+            self.tail = Some(Tail { generation: tail.generation, next_seq: tail.next_seq + 1, header });
         }
         Ok(put)
     }
@@ -282,25 +266,18 @@ impl Stream {
             })
             .await?;
         let Some(seq) = seq else { return Ok(()) };
-        let (header, body) = self.get(generation, seq).await?;
-        let last = match (header.close, seq) {
-            (false, _) => Some((header.offset, body)),
-            (true, 0) => None,
-            (true, _) => {
-                let (previous, body) = self.get(generation, seq - 1).await?;
-                Some((previous.offset, body))
-            }
-        };
-        self.tail = Some(Tail { generation, next_seq: seq + 1, header, last });
-        Ok(())
-    }
-
-    async fn get(&self, generation: u64, seq: u64) -> Result<(Header, Vec<u8>), ShipError> {
         let key = self.key.chunk(generation, seq);
         let object = self.store.get(&path(&key)?).await?.bytes().await?;
-        let (header, body) = Header::decode(&object).map_err(|reason| ShipError::Unreadable { key, reason })?;
-        Ok((header, body.to_vec()))
+        let (header, _) = Header::decode(&object).map_err(|reason| ShipError::Unreadable { key, reason })?;
+        self.tail = Some(Tail { generation, next_seq: seq + 1, header });
+        Ok(())
     }
+}
+
+/// Whether `file` is still the one `tail`'s generation shipped from: the same path, and at least
+/// as long. Harness transcripts are append-only, so a file rewritten in place is not looked for.
+fn continues(file: &SourceFile, tail: &Tail) -> bool {
+    tail.header.file == file.path && file.len >= tail.header.end
 }
 
 pub(crate) fn path(key: &str) -> Result<Path, ShipError> {
