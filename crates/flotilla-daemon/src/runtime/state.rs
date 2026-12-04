@@ -112,6 +112,9 @@ pub(super) struct ControllerRuntimeState {
     /// The homes whose front door this account's Tender says changed, which the controllers'
     /// requests that never reached a home wait for.
     pub(super) door_changes: flotilla_provisioning::engine::controller::DoorChanges,
+    /// The session logs this host ships, once it ships any: a vessel's teardown waits for its
+    /// feeders' logs to close.
+    pub(super) session_logs: std::sync::OnceLock<Arc<super::session_logs::Shipments>>,
 }
 
 impl ControllerRuntimeState {
@@ -377,6 +380,7 @@ impl ControllerRuntimeState {
             remote_reachability: Arc::new(RemoteProbe::new(super::health::RuntimeHealth::default())),
             credential_events: Arc::default(),
             door_changes: Default::default(),
+            session_logs: Default::default(),
         }
     }
 

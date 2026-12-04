@@ -25,6 +25,7 @@ use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
+use super::session_logs;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, DOCKER_PROVIDER_KIND};
 
@@ -561,6 +562,12 @@ impl EnvironmentRuntime for DockerControllerRuntime {
     }
 
     async fn destroy(&self, environment_ref: &str, container_id: &str) -> Result<(), String> {
+        // A feeder's last lines are read through the vessel's agent, which goes with the vessel.
+        if let Some(logs) = self.state.session_logs.get() {
+            if tokio::time::timeout(session_logs::CLOSE_BOUND, logs.close_environment(environment_ref)).await.is_err() {
+                warn!(environment = environment_ref, "session logs did not close in time; continuing environment teardown");
+            }
+        }
         let active = {
             let environments = self.state.provisioned_environments.lock().await;
             environments
