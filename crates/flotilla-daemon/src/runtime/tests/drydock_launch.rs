@@ -344,47 +344,11 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
 #[tokio::test(start_paused = true)]
 async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     use crate::runtime::session_logs::Shippers;
-    use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
-    use flotilla_session_log_shipper::{read, Settings, StreamKey};
-    use std::io::Write;
+    use flotilla_session_log_shipper::{read, Settings};
 
-    const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
     let stand_in = stand_in(None, true).await;
-    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
-        .await
-        .expect("provision");
-    // The crew's AgentSession, seated aboard the vessel and identified with the thread its feeder
-    // declared, as the seat and the feeder's launch record them.
-    let session = format!("feeder-{}-coder#1", stand_in.vessel);
-    let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
-    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-    let reads = stand_in.state.daemon.lifecycle_reads();
-    let vessels = reads.vessels().expect("vessel records");
-    sessions.ensure_crew(&session, vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
-    sessions.identify(&session, "codex", THREAD, now).expect("its thread");
-    let feeder = FeederRecord {
-        name: session.clone(),
-        home: "kiwi".into(),
-        environment: stand_in.env_id.as_str().into(),
-        vessel: stand_in.vessel.clone(),
-        cwd: "/workspace".into(),
-        agent_session: Some(session.clone()),
-        harness: "codex".into(),
-        model: None,
-        shape: "app-server".into(),
-        brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
-        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
-    };
-    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
-    let home = flotilla_resources::account_access::requester_home(
-        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
-        &stand_in.convoy,
-        "coder",
-        "codex",
-    );
-    let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
-    fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
-    let append = |bytes: &[u8]| fs::OpenOptions::new().create(true).append(true).open(&rollout).unwrap().write_all(bytes).unwrap();
+    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    let append = |bytes: &[u8]| append_to(&rollout, bytes);
     append(b"{\"type\":\"session_meta\"}\n{\"type\":\"tu");
 
     // The flushes run on the clock: the agent finds appends on a timer of its own.
@@ -394,7 +358,6 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
         vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
-    let key = StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
     held(logs.follow(vec![feeder.clone()])).await;
     logs.turn_ended(&session).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
@@ -446,6 +409,130 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
     stand_in.clean_up();
+}
+
+// A vessel's teardown ships its feeder's last lines and closes the generation before the vessel
+// and its agent go, though the feeder was never seen to stop; the row reads closed.
+#[tokio::test(start_paused = true)]
+async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
+    use crate::runtime::session_logs::Shippers;
+    use flotilla_session_log_shipper::{read, Settings};
+
+    let stand_in = stand_in(None, true).await;
+    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    append_to(&rollout, b"{\"type\":\"session_meta\"}\n");
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
+    let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
+    held(logs.follow(vec![feeder])).await;
+    logs.turn_ended(&session).await;
+    append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
+    // The agent finds the append on a timer of its own; nothing ships it before the teardown.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, b"{\"type\":\"session_meta\"}\n");
+
+    let backing = stand_in.handle().await.expect("provisioned handle").backing_id().to_owned();
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.destroy(stand_in.env_id.as_str(), &backing))
+        .await
+        .expect("teardown");
+    assert!(stand_in.handle().await.is_none(), "the vessel is gone");
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert_eq!(shipped.len(), 1);
+    assert!(shipped[0].closed);
+    assert_eq!(shipped[0].bytes, fs::read(&rollout).unwrap());
+    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
+    assert!(rows.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{rows:?}");
+
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
+// A vessel killed out from under its feeder's shipper leaves the generation open, and the row
+// says why the close failed.
+#[tokio::test(start_paused = true)]
+async fn a_killed_vessels_session_log_stays_open() {
+    use crate::runtime::session_logs::Shippers;
+    use flotilla_session_log_shipper::{read, Settings};
+
+    let stand_in = stand_in(None, true).await;
+    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    append_to(&rollout, b"{\"type\":\"session_meta\"}\n");
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
+    let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
+    held(logs.follow(vec![feeder])).await;
+    logs.turn_ended(&session).await;
+
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
+    held(logs.follow(Vec::new())).await;
+    settled("the close failed", || async {
+        table_rows(&stand_in.state.daemon, "session_logs").await.iter().any(|row| row["store"] == "memory" && row["error"].is_string())
+    })
+    .await;
+    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
+    assert!(rows.iter().all(|row| row["closed"] == json!(false)), "{rows:?}");
+    let shipped = read(store.as_ref(), &key).await.expect("a stream");
+    assert!(!shipped[0].closed);
+
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
+const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
+
+/// A feeder crew aboard the stand-in vessel, and the rollout its harness writes.
+struct SeatedFeeder {
+    session: String,
+    feeder: flotilla_resources::feeder_records::FeederRecord,
+    home: PathBuf,
+    rollout: PathBuf,
+    key: flotilla_session_log_shipper::StreamKey,
+}
+
+/// Provisions the stand-in's vessel and seats a Codex feeder crew aboard it: its AgentSession
+/// identified with the thread its feeder declared, as the seat and the feeder's launch record them.
+async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
+    use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+        .await
+        .expect("provision");
+    let session = format!("feeder-{}-coder#1", stand_in.vessel);
+    let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let reads = stand_in.state.daemon.lifecycle_reads();
+    let vessels = reads.vessels().expect("vessel records");
+    sessions.ensure_crew(&session, vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
+    sessions.identify(&session, "codex", THREAD, now).expect("its thread");
+    let feeder = FeederRecord {
+        name: session.clone(),
+        home: "kiwi".into(),
+        environment: stand_in.env_id.as_str().into(),
+        vessel: stand_in.vessel.clone(),
+        cwd: "/workspace".into(),
+        agent_session: Some(session.clone()),
+        harness: "codex".into(),
+        model: None,
+        shape: "app-server".into(),
+        brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+    };
+    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "codex",
+    );
+    let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
+    fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
+    let key = flotilla_session_log_shipper::StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
+    SeatedFeeder { session, feeder, home, rollout, key }
+}
+
+fn append_to(file: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    fs::OpenOptions::new().create(true).append(true).open(file).unwrap().write_all(bytes).unwrap();
 }
 
 /// An in-memory store that refuses every request until it is told to answer, as a store

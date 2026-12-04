@@ -143,8 +143,7 @@ async fn stored(store: &InMemory) -> Vec<Generation> {
 
 // The thread's own rollout is followed once as it grows, never another thread's: each flush ships
 // its finished lines and holds a torn one back. After a restart, the next follow opens where the
-// store's last chunk starts, not at the file's start, and ships what followed without a duplicate
-// or a gap.
+// store ends, not at the file's start, and ships what followed without a duplicate or a gap.
 #[tokio::test]
 async fn a_rollout_is_followed_as_it_grows_and_again_from_where_the_store_ends() {
     let vessel = Vessel::new();
@@ -165,6 +164,7 @@ async fn a_rollout_is_followed_as_it_grows_and_again_from_where_the_store_ends()
     assert_eq!(vessel.follows(), [(rollout_path.clone(), 0)], "one follow, of this thread's rollout");
 
     drop((stream, follow));
+    let ended = vessel.bytes(&path).len() as u64;
     vessel.append(&path, b"{\"type\":\"turn\",\"n\":3}\n");
     let follow = source(&vessel);
     let mut stream = Stream::open(objects, key(), "agent-session", 32).await.unwrap();
@@ -172,14 +172,12 @@ async fn a_rollout_is_followed_as_it_grows_and_again_from_where_the_store_ends()
     let shipped = stored(&store).await;
     assert_eq!(shipped.len(), 1);
     assert_eq!(shipped[0].bytes, vessel.bytes(&path));
-    let reopened = vessel.follows()[1].clone();
-    assert_eq!(reopened.0, rollout_path);
-    assert!(0 < reopened.1 && reopened.1 < shipped[0].bytes.len() as u64 - 22, "from the store's last chunk: {reopened:?}");
+    assert_eq!(vessel.follows()[1], (rollout_path, ended), "from where the store ends");
 }
 
 // A revert's new rollout is current as soon as it is written: the old one's generation closes
-// and the new one's starts at its first byte. A rollout replaced under its own name ends the
-// follow; the file is then read as it is now, and its generation starts again at 0.
+// and the new one's starts at its first byte. A rollout replaced under its own name by a shorter
+// one ends the follow; the file is then read as it is now, and its generation starts again at 0.
 #[tokio::test]
 async fn a_revert_and_a_replacement_each_start_a_generation() {
     let vessel = Vessel::new();
@@ -199,12 +197,8 @@ async fn a_revert_and_a_replacement_each_start_a_generation() {
     assert_eq!((shipped[1].file.as_str(), shipped[1].start), (reverted.as_str(), 0));
     assert_eq!(shipped[1].bytes, vessel.bytes(&reverted));
 
-    vessel.replace(&reverted, b"{\"type\":\"session_meta\",\"history_base\":\"y\"}\n{\"type\":\"turn\"}\n");
-    let mut flushes = 0;
-    while stream.flush(&follow).await.is_err() {
-        flushes += 1;
-        assert!(flushes < 2, "the read that saw the follow end fails, once");
-    }
+    vessel.replace(&reverted, b"{\"type\":\"turn\"}\n");
+    stream.flush(&follow).await.unwrap();
     let shipped = stored(&store).await;
     assert_eq!(shipped.len(), 3, "{shipped:?}");
     assert!(shipped[1].closed);
