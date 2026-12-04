@@ -1746,8 +1746,7 @@ mod tests {
         assert!(content.contains("--propose <resume|reduce-scope|fail>"));
         assert!(!content.contains("crew fail"));
         assert!(content.contains("## Assignment\n\nFix the flux capacitor."));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue."));
-        assert!(content.contains("the body says `Part of #N` and has no closing line"));
+        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
         assert!(content.contains("ready for review unless the human instruction says draft"));
         assert!(content.contains("a draft stays a draft until every condition it was given is met"));
         assert!(!content.contains("never a draft"));
@@ -1802,8 +1801,8 @@ mod tests {
         assert!(!content.contains("flotilla crew complete"));
         assert!(!content.contains("flotilla crew fail"));
         assert!(!content.contains("flotilla crew stall"));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue."));
-        assert!(content.contains("Open a pull request that closes the issue"));
+        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
+        assert!(content.contains("Open a pull request (ready for review unless the human instruction says draft)"));
         assert!(content.contains("ADR carry:"));
         assert!(content.contains("yield at the turn boundary"));
         assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
