@@ -24,7 +24,7 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::checkout_records::CheckoutRecords as _;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::terminal_records::TerminalRecords as _;
-use flotilla_resources::vessel_records::VesselStep;
+use flotilla_resources::vessel_records::{VesselChange, VesselRecords as _, VesselStep};
 use flotilla_resources::StatusPatch;
 use flotilla_resources::{
     external_patches, Artifact, ChangeRequest, Convoy, ConvoyAttention, HoldAct, Issue, LeafMaker, NudgeObligation, ObservedChecks,
@@ -193,14 +193,14 @@ async fn touch(home: &EngineHome, launch: &str) {
     home.note(launch, |status| status.branch_subject_scan_at = Some(flotilla_resources::clock::now())).await;
 }
 
-/// Yields until `ready` holds, for at most two seconds of real time. Engine reads run on blocking
-/// threads, which neither a yield nor paused time waits for. A wait polled by hand is polled in
-/// `ready` until it parks on its changes: one left inside a read holds the engine's Convoy views.
+/// Waits until `ready` holds, for at most two seconds of virtual time. A wait polled by hand is
+/// polled in `ready` until it parks on its changes: one left inside a read holds the engine's
+/// Convoy views.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !ready().await {
-        assert!(std::time::Instant::now() < deadline, "{what} within two seconds");
-        tokio::task::yield_now().await;
+        assert!(tokio::time::Instant::now() < deadline, "{what} within two seconds");
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
@@ -1290,7 +1290,8 @@ async fn landing_launch_with_vessel(home: &EngineHome, name: &str, spec: ConvoyS
 
 /// The convoy reconciler over `home`'s engine, observing change requests no older than
 /// `stale_after` when given it, passed as the daemon's Convoy controller passes it: each convoy at
-/// the start, then each convoy the leaf rows of `table` wake and each the engine edits.
+/// the start, then each convoy the leaf rows of `table` wake, each the engine edits and each whose
+/// vessel's record the log commits.
 fn convoy_controller(
     home: &EngineHome,
     table: &LeafSubscriptionTable,
@@ -1304,8 +1305,12 @@ fn convoy_controller(
     };
     let mut rows = table.reconciler_wakes("flotilla".into());
     let mut edits = home.path().changes();
+    let vessels = Arc::clone(&home.fixture().vessels.vessels);
+    let follower = vessels.follow(Arc::clone(home.service())).expect("follow the vessels");
+    let mut vessel_changes = vessels.changes();
     let convoys = home.listed::<Convoy>();
     tokio::spawn(async move {
+        let _follower = tokio_util::task::AbortOnDropHandle::new(follower);
         let pass = |name: String| {
             let (convoys, reconciler) = (convoys.clone(), reconciler.clone());
             async move {
@@ -1329,6 +1334,19 @@ fn convoy_controller(
                 edit = edits.recv() => match edit {
                     Ok(name) => name,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                change = vessel_changes.recv() => match change {
+                    Ok(VesselChange::Changed { name, home }) => match vessels.get(&name, Some(&home)).map_err(ResourceError::other)? {
+                        Some(vessel) => vessel.convoy,
+                        None => continue,
+                    },
+                    Ok(VesselChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        for convoy in convoys.local("flotilla").await? {
+                            pass(convoy.metadata.name).await?;
+                        }
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
             };
