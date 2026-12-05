@@ -359,7 +359,8 @@ fn shipped(stored: &[Generation]) -> Vec<u8> {
 }
 
 // Chunks are written once `chunk_bytes` wait, once the flush interval has passed with any
-// waiting, or at a turn's end, whichever comes first; and nothing is written before then.
+// waiting, or at a turn's end and the first look after it, whichever comes first; and nothing
+// is written before then.
 // Dropping the handle stops shipping without a close marker, and closing writes one.
 #[tokio::test(start_paused = true)]
 async fn chunks_go_on_size_timer_or_turn_end() {
@@ -388,6 +389,12 @@ async fn chunks_go_on_size_timer_or_turn_end() {
 
     source.append(b"end of turn\n");
     assert_eq!(shipping.flush().await.unwrap(), 12, "a turn's end ships at once");
+    source.append(b"written after the turn's end\n");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"written after the turn's end\n"), "the next look ships it");
+    source.append(b"next turn\n");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"next turn\n"), "then lines wait for the timer again");
     drop(shipping);
     tokio::time::sleep(Duration::from_secs(60)).await;
     source.append(b"after the daemon stopped\n");
