@@ -16,7 +16,6 @@ use std::{
 use flotilla_agent::adapter::{adapter_enabling_env, required_agent_adapters, CrewBriefTemplateResolver};
 use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision};
-use flotilla_resources::LOCAL_RETRY_BACKOFF;
 use flotilla_resources::{
     canonicalize_repo_url, host_direct_environment_name, is_prepared_snapshot, repository_workspace_slugs,
     terminal_records::{TerminalRecord, TerminalRecords},
@@ -32,7 +31,7 @@ use flotilla_resources::{
     realisation_settings,
 };
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeSources};
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 /// A vessel older than this still waiting for its convoy's snapshot is stuck, not racing admission.
 const VESSEL_SNAPSHOT_WAIT_WARN_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
@@ -1393,8 +1392,6 @@ enum ConvoyWoken {
     Launch(Composed),
     /// What changed is unknown: every vessel plans again.
     Every,
-    /// A source of wakes ended: the wakes are followed again, then every vessel plans again.
-    Lost,
 }
 
 /// A record a convoy's view is composed from, as a change names it.
@@ -1458,8 +1455,8 @@ pub struct ConvoyVesselWake {
     accounts: Arc<dyn AccountRecords>,
 }
 
-/// A change broadcast as wakes: each change mapped by `named`, a lag or rescan as every vessel,
-/// and the channel's close as the loss that follows the wakes again.
+/// A change broadcast as wakes: each change mapped by `named`, and a lag or rescan as every
+/// vessel. The channel closes only with its store.
 fn broadcast_wakes<T: Clone + Send + 'static>(
     receiver: tokio::sync::broadcast::Receiver<T>,
     named: impl Fn(T) -> Option<ConvoyWoken> + Clone + Send + Sync + 'static,
@@ -1476,7 +1473,7 @@ fn broadcast_wakes<T: Clone + Send + 'static>(
                         None => continue,
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return Some((ConvoyWoken::Every, Some(receiver))),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return Some((ConvoyWoken::Lost, None)),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
             }
         }
@@ -1494,7 +1491,8 @@ impl ConvoyVesselWake {
         Self { namespace: namespace.to_owned(), reads, artifacts, accounts }
     }
 
-    /// Every source of wakes, merged.
+    /// Every source of wakes, merged. A source that fails to read a change reads it again at its
+    /// store's next commit, so none ends while its store is open.
     async fn woken(&self, namespace: &str) -> Result<futures::stream::BoxStream<'static, ConvoyWoken>, ResourceError> {
         use flotilla_resources::{convoy_records::ConvoyChange, terminal_records::TerminalChange, vessel_records::VesselChange};
         use futures::StreamExt;
@@ -1532,14 +1530,12 @@ impl ConvoyVesselWake {
                 match change {
                     Ok(ArtifactChange::Convoy(convoy)) => Some(ConvoyWoken::Convoy(convoy)),
                     Ok(ArtifactChange::Rescanned) => Some(ConvoyWoken::Every),
-                    // The next write is read again.
                     Err(error) => {
                         warn!(%error, "the vessels' brief artifacts could not be read");
                         None
                     }
                 }
             })
-            .chain(futures::stream::once(async { ConvoyWoken::Lost }))
             .boxed();
         let accounts = self
             .accounts
@@ -1550,12 +1546,11 @@ impl ConvoyVesselWake {
                 match change {
                     Ok(AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. }) => convoy.map(ConvoyWoken::Convoy),
                     Err(error) => {
-                        warn!(%error, "the vessels' account binding watch failed");
-                        Some(ConvoyWoken::Lost)
+                        warn!(%error, "the vessels' account bindings could not be read");
+                        None
                     }
                 }
             })
-            .chain(futures::stream::once(async { ConvoyWoken::Lost }))
             .boxed();
         Ok(futures::stream::select_all([convoys, notes, vessels, sessions, artifacts, accounts]).boxed())
     }
@@ -1593,7 +1588,7 @@ impl ConvoyVesselWake {
         let reads = Arc::clone(&self.reads);
         let woken = match woken {
             ConvoyWoken::Convoy(convoy) => Some(convoy.clone()),
-            ConvoyWoken::Launch(_) | ConvoyWoken::Every | ConvoyWoken::Lost => None,
+            ConvoyWoken::Launch(_) | ConvoyWoken::Every => None,
         };
         tokio::task::spawn_blocking(carry(move || {
             let vessels = reads.vessels()?;
@@ -1625,79 +1620,53 @@ impl ConvoyVesselWake {
         }
     }
 
-    /// Names to the Vessel controller each launch to plan again, until it stops listening. A watch
-    /// that fails or ends is followed again after [`LOCAL_RETRY_BACKOFF`], and every launch plans
-    /// again then: what changed meanwhile is unknown.
+    /// Names to the Vessel controller each launch to plan again, until it stops listening or the
+    /// stores close. Wakes that cannot be followed at all stop the rechecks, with the reason.
     pub async fn recheck(self, namespace: String, rechecks: tokio::sync::mpsc::Sender<String>) {
         use futures::StreamExt;
 
         // What each convoy's vessels last planned on, as the wakes read it.
         let mut seen: BTreeMap<String, Box<PlanningFacts>> = BTreeMap::new();
-        // Losses in a row, each waited out before following the wakes again.
-        let mut losses = 0;
-        loop {
-            if losses > 0 {
-                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(losses)).await;
-            }
-            if rechecks.is_closed() {
+        let mut woken = match self.woken(&namespace).await {
+            Ok(woken) => woken,
+            Err(error) => {
+                error!(%error, "the vessel rechecks could not follow their convoys; vessels plan only on their own records' changes");
                 return;
             }
-            let mut woken = match self.woken(&namespace).await {
-                Ok(woken) => woken,
-                Err(error) => {
-                    losses += 1;
-                    warn!(%error, losses, "the vessel rechecks could not follow their convoys; following them again after a backoff");
-                    continue;
-                }
-            };
-            let mut first = (losses > 0).then_some(ConvoyWoken::Every);
-            loop {
-                let woken = match first.take() {
-                    Some(woken) => woken,
-                    None => {
-                        let Some(woken) = woken.next().await else { break };
-                        if !matches!(woken, ConvoyWoken::Lost) {
-                            losses = 0;
-                        }
-                        woken
+        };
+        while let Some(woken) = woken.next().await {
+            let (woken, moved) = match woken {
+                ConvoyWoken::Launch(composed) => match self.planning(composed).await {
+                    Ok(Some((name, facts))) => {
+                        let moved = Self::moved(&mut seen, &name, facts);
+                        (ConvoyWoken::Convoy(name), moved)
                     }
-                };
-                let (woken, moved) = match woken {
-                    ConvoyWoken::Lost => break,
-                    ConvoyWoken::Launch(composed) => match self.planning(composed).await {
-                        Ok(Some((name, facts))) => {
-                            let moved = Self::moved(&mut seen, &name, facts);
-                            (ConvoyWoken::Convoy(name), moved)
-                        }
-                        Ok(None) => continue,
-                        Err(error) => {
-                            warn!(%error, "a changed convoy could not be read; every vessel plans again");
-                            seen.clear();
-                            (ConvoyWoken::Every, true)
-                        }
-                    },
-                    ConvoyWoken::Every => {
+                    Ok(None) => continue,
+                    Err(error) => {
+                        warn!(%error, "a changed convoy could not be read; every vessel plans again");
                         seen.clear();
                         (ConvoyWoken::Every, true)
                     }
-                    woken @ ConvoyWoken::Convoy(_) => (woken, true),
-                };
-                if !moved {
-                    continue;
+                },
+                ConvoyWoken::Every => {
+                    seen.clear();
+                    (ConvoyWoken::Every, true)
                 }
-                match self.launches(&woken).await {
-                    Ok(launches) => {
-                        for launch in launches {
-                            if rechecks.send(launch).await.is_err() {
-                                return;
-                            }
+                woken @ ConvoyWoken::Convoy(_) => (woken, true),
+            };
+            if !moved {
+                continue;
+            }
+            match self.launches(&woken).await {
+                Ok(launches) => {
+                    for launch in launches {
+                        if rechecks.send(launch).await.is_err() {
+                            return;
                         }
                     }
-                    Err(error) => warn!(%error, "the vessel rechecks could not read this home's launches"),
                 }
+                Err(error) => warn!(%error, "the vessel rechecks could not read this home's launches"),
             }
-            losses += 1;
-            warn!(losses, "a vessel recheck watch failed or ended; following the convoys again after a backoff");
         }
     }
 }

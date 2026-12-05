@@ -55,13 +55,11 @@ async fn startup_runs_one_pass_and_watches_drive_the_rest() {
     let _logging = tracing::dispatcher::set_default(&logging);
     let (convoy_sender, convoy_receiver) = futures::channel::mpsc::unbounded();
     let (session_sender, session_receiver) = futures::channel::mpsc::unbounded();
-    let receivers = Arc::new(StdMutex::new(Some((convoy_receiver, session_receiver))));
     // The task's reads count for one caller.
     let reads = Arc::new(CallerReads::default());
     let (task, ready) = within(&reads, || {
-        super::super::tasks::spawn_pending_supervisor_turn_task_with_watches(daemon, NAMESPACE.into(), move || {
-            let (convoys, sessions) = receivers.lock().expect("receivers").take().expect("one subscription");
-            async move { Ok((convoys.boxed(), sessions.boxed())) }
+        super::super::tasks::spawn_pending_supervisor_turn_task_with_watches(daemon, NAMESPACE.into(), async move {
+            Ok((convoy_receiver.boxed(), session_receiver.boxed()))
         })
     });
     let task = tokio_util::task::AbortOnDropHandle::new(task);
@@ -69,7 +67,7 @@ async fn startup_runs_one_pass_and_watches_drive_the_rest() {
     assert_eq!(passes(&logs), 1);
     for sender in [&convoy_sender, &session_sender] {
         let before = passes(&logs);
-        sender.unbounded_send(Ok(())).expect("watch event");
+        sender.unbounded_send(()).expect("watch event");
         // The pass may read on the blocking pool, which holds the paused clock while it works.
         wait_for_pass(&logs, before).await;
         assert_eq!(passes(&logs) - before, 1);

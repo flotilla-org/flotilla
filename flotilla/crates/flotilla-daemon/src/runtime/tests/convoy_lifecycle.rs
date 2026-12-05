@@ -90,18 +90,16 @@ async fn a_requested_clone_wakes_standing_ensure_admission() {
     tokio::time::timeout(Duration::from_secs(1), wakes.next())
         .await
         .expect("a clone request should wake promptly")
-        .expect("the wakes stay open")
-        .expect("a wake");
+        .expect("the wakes stay open");
 }
 
 /// Waits for the next wake of standing ensure admission, then lets any others the same change
 /// raised pass, so the next change is judged on its own wakes.
-async fn next_wake(wakes: &mut (impl futures::Stream<Item = Result<serde_json::Value, ResourceError>> + Unpin), change: &str) {
+async fn next_wake(wakes: &mut (impl futures::Stream<Item = ()> + Unpin), change: &str) {
     tokio::time::timeout(Duration::from_secs(1), wakes.next())
         .await
         .unwrap_or_else(|_| panic!("{change} should wake promptly"))
-        .expect("the wakes stay open")
-        .expect("a wake");
+        .expect("the wakes stay open");
     while tokio::time::timeout(Duration::from_millis(100), wakes.next()).await.is_ok() {}
 }
 

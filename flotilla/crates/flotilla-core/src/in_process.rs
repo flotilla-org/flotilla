@@ -46,7 +46,6 @@ mod composed_attentions;
 pub mod decided;
 pub mod local_host;
 pub mod memory_tables;
-mod resubscribe;
 use flotilla_executor::executor_actions;
 use flotilla_projections::projections_actions;
 
@@ -112,7 +111,7 @@ use futures::{FutureExt, StreamExt};
 pub use image_check::{check_image, image_build_report, ImageCheckReads, ImageCheckSources};
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::host_identity::resolve_local_environment_state_dir;
 use crate::host_identity::resolve_local_host_id;
@@ -1695,7 +1694,6 @@ impl InProcessDaemon {
         let weak = Arc::downgrade(&daemon);
         let mut namespace_changes = daemon.checkout_namespace_changes.subscribe();
         tokio::spawn(flotilla_schema::reads::attributed(flotilla_schema::reads::caller("repository provider cache"), async move {
-            let mut restarts = resubscribe::Resubscribe::default();
             while let Some(daemon) = weak.upgrade() {
                 // Mark the current namespace before listing; a change during setup stays pending
                 // and restarts the subscription below.
@@ -1712,9 +1710,9 @@ impl InProcessDaemon {
                 let (listed, mut watch) = match setup {
                     Ok(setup) => setup,
                     Err(error) => {
-                        warn!(%error, "subscribe to repositories for provider cache eviction failed");
+                        error!(%error, %namespace, "subscribe to repositories for provider cache eviction failed; subscribing again at the next namespace change");
                         drop(daemon);
-                        if !restarts.after_failure(&mut namespace_changes, "repository provider cache").await {
+                        if namespace_changes.changed().await.is_err() {
                             return;
                         }
                         continue;
@@ -1728,28 +1726,25 @@ impl InProcessDaemon {
                     .await
                     .retain(|(cached_namespace, key), _| cached_namespace != &namespace || live.contains(key.to_string().as_str()));
                 drop(daemon);
-                let failed = loop {
+                loop {
                     let event = tokio::select! {
                         event = watch.next() => event,
                         changed = namespace_changes.changed() => {
                             if changed.is_err() { return; }
-                            break false;
+                            break;
                         }
                     };
                     let name = match event {
-                        Some(Ok(event)) => {
-                            restarts.delivered();
-                            match event {
-                                ReadWatchEvent::Deleted(repository) => repository.object.metadata.name,
-                                ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name,
-                                _ => continue,
-                            }
-                        }
+                        Some(Ok(ReadWatchEvent::Deleted(repository))) => repository.object.metadata.name,
+                        Some(Ok(ReadWatchEvent::DeletedByName { tombstone, .. })) => tombstone.name,
+                        Some(Ok(_)) => continue,
+                        // The watch reads the change again at the store's next commit.
                         Some(Err(error)) => {
-                            warn!(%error, "repository provider cache watch failed");
-                            break true;
+                            warn!(%error, "repository provider cache watch could not read a change");
+                            continue;
                         }
-                        None => break true,
+                        // Only with its store.
+                        None => return,
                     };
                     let Some(daemon) = weak.upgrade() else { return };
                     daemon.admission.repository_change_requests().write().await.retain(|key, _| key.to_string() != name);
@@ -1758,9 +1753,6 @@ impl InProcessDaemon {
                         .lock()
                         .await
                         .retain(|(cached_namespace, key), _| cached_namespace != &namespace || key.to_string() != name);
-                };
-                if failed && !restarts.after_failure(&mut namespace_changes, "repository provider cache").await {
-                    return;
                 }
             }
         }));

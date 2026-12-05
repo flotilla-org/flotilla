@@ -1,57 +1,29 @@
 use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalRecords as _};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex as StdMutex,
-    },
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_crew::leaf_engine::CrewTurnIntent;
 use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads};
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task;
-use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task_with_watches;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_messaging::ReceiverReads;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
-    ClaimExit, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector,
-    TerminalSession, Vessel, VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
+    ClaimExit, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
+    FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector, Vessel,
+    VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
 };
 use flotilla_store::CascadeSources;
-use futures::StreamExt;
 use tokio_util::task::AbortOnDropHandle;
 
 fn meta(name: &str) -> InputMeta {
     InputMeta::builder().name(name.to_string()).build()
 }
 
-#[derive(Clone, Copy)]
-enum ClosedWatch {
-    Convoy,
-    TerminalSession,
-}
-
-// #2287 recovery: a closed notification stream must be resubscribed, and the
-// recovery scan must deliver a turn replicated while that stream was down.
-#[tokio::test(start_paused = true)]
-async fn remote_turn_delivery_recovers_after_either_watch_closes() {
-    for input in [ClosedWatch::Convoy, ClosedWatch::TerminalSession] {
-        remote_turn_scenario(Some(input)).await;
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn modern_remote_nudge_uses_ordinary_message_admission() {
-    remote_turn_scenario(None).await;
-}
-
-async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
     let home_dir = tempfile::tempdir().expect("home config");
     std::fs::write(home_dir.path().join("daemon.toml"), "machine_id = \"home\"\n").expect("home identity");
     let home_daemon = Arc::new(
@@ -218,40 +190,7 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
     // Await the subscribed startup scan so delivery cannot accidentally come from startup.
     let (home_task, home_ready) = spawn_pending_supervisor_turn_task(Arc::clone(&home_daemon), "flotilla".to_string());
     let _home_task = AbortOnDropHandle::new(home_task);
-    let subscriptions = Arc::new(AtomicUsize::new(0));
-    let before_retry = Arc::new(StdMutex::new(None));
-    let (placement_task, placement_ready) = if let Some(closed_watch) = closed_watch {
-        let backend = placement.clone();
-        let subscriptions = Arc::clone(&subscriptions);
-        let before_retry = Arc::clone(&before_retry);
-        spawn_pending_supervisor_turn_task_with_watches(Arc::clone(&placement_daemon), "flotilla".to_string(), move || {
-            let backend = backend.clone();
-            let before_retry = Arc::clone(&before_retry);
-            let attempt = subscriptions.fetch_add(1, Ordering::SeqCst);
-            async move {
-                if attempt == 1 {
-                    // Capture the real store before replacing the failed watch.
-                    // Assert from the test body so failures do not hide in the spawned task.
-                    let stored = backend.listed::<TerminalSession>().local("flotilla").await?;
-                    *before_retry.lock().expect("retry observation lock") = Some(stored);
-                }
-                let convoys = backend.listed::<Convoy>().watch("flotilla").await?.map(|event| event.map(|_| ())).boxed();
-                let sessions = backend.listed::<TerminalSession>().watch("flotilla").await?.map(|event| event.map(|_| ())).boxed();
-                // Stand in only for a failed resource-notification stream;
-                // both stores and the delivery/acknowledgment pass remain real.
-                Ok(if attempt == 0 {
-                    match closed_watch {
-                        ClosedWatch::Convoy => (futures::stream::empty().boxed(), sessions),
-                        ClosedWatch::TerminalSession => (convoys, futures::stream::empty().boxed()),
-                    }
-                } else {
-                    (convoys, sessions)
-                })
-            }
-        })
-    } else {
-        spawn_pending_supervisor_turn_task(Arc::clone(&placement_daemon), "flotilla".to_string())
-    };
+    let (placement_task, placement_ready) = spawn_pending_supervisor_turn_task(Arc::clone(&placement_daemon), "flotilla".to_string());
     let _placement_task = AbortOnDropHandle::new(placement_task);
     tokio::time::timeout(Duration::from_secs(5), async {
         home_ready.await.expect("home turn task ready");
@@ -281,22 +220,12 @@ async fn remote_turn_scenario(closed_watch: Option<ClosedWatch>) {
         .build();
     // The receiver admits ordinary Message mutations through the real router.
     home_daemon.deliver_standing_turn(&request).await.expect("nudge accepted at convoy home");
-    // A replicated dependency wakes the standing-turn task while its other
-    // stream is closed; resubscription must happen before the periodic resync.
+    // The replicated Message wakes the placement's standing-turn task.
     flotilla_provisioning_testkit::other_home::replicate_home(
         &home_daemon.decided_store(),
         home_daemon.node_id().as_str(),
         &placement_daemon.decided_store(),
     );
-    if closed_watch.is_some() {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while subscriptions.load(Ordering::SeqCst) < 2 || before_retry.lock().expect("retry capture").is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("closed dependency watch resubscribes without a timer");
-    }
     // The receiver's Messages as the crew reads them.
     let records =
         flotilla_engine_messages_testkit::views(&placement_daemon.message_primitives(), &placement_daemon.resource_reads(), "flotilla")
