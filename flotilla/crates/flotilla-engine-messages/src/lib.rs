@@ -142,6 +142,16 @@ pub struct Sessions {
     /// when the home opens, then by each create and end. Who ends sessions reads this, not the
     /// whole kind.
     live: Mutex<LiveSessions>,
+    observed: tokio::sync::broadcast::Sender<SessionObserved>,
+}
+
+/// What this home's writer recorded of one of its sessions, as it recorded it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionObserved {
+    /// A session's harness and thread, as now observed.
+    Identified,
+    /// The session's activity changed to this.
+    Activity(String, flotilla_state_machines::machines::agent_session::Activity),
 }
 
 /// The Live records' names, and how many records this home has created since it opened.
@@ -153,7 +163,18 @@ struct LiveSessions {
 
 impl Sessions {
     fn over(home: Home<AgentSession, StoreLog>, service: Arc<Service>) -> Self {
-        Self { home_name: home.writer().to_owned(), home: Mutex::new(home), service, live: Mutex::default() }
+        Self {
+            home_name: home.writer().to_owned(),
+            home: Mutex::new(home),
+            service,
+            live: Mutex::default(),
+            observed: tokio::sync::broadcast::channel(256).0,
+        }
+    }
+
+    /// What this home records of its sessions' identities and activity from now on.
+    pub fn observed(&self) -> tokio::sync::broadcast::Receiver<SessionObserved> {
+        self.observed.subscribe()
     }
 
     /// Takes a stored record into the home, and into the Live names while it is Live; a retired
@@ -260,15 +281,28 @@ impl Sessions {
         };
         let mut home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
         match home.apply(name, Observe { activity, cause }, &MemoryAgentSessionWorld::default(), now) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                let _ = self.observed.send(SessionObserved::Activity(name.to_owned(), activity));
+                Ok(true)
+            }
             Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
             Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }
 
-    /// Records the session's harness and its thread id once observed; a later observation writes
-    /// nothing.
+    /// Whether `harness` and `thread_id` are not what the session's record holds: a keyed,
+    /// in-memory hint for keeping hooks' repeated identities off the writer, as
+    /// [`Self::needs_observation`] is for their activity.
+    pub fn needs_identity(&self, name: &str, harness: &str, thread_id: &str) -> Result<bool, String> {
+        let home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
+        Ok(home
+            .get(name)
+            .is_none_or(|session| session.state().end_reason().is_none() && session.state().identity() != Some((harness, thread_id))))
+    }
+
+    /// Records the session's harness and its thread id as observed: a thread the harness moves to
+    /// within the session replaces the one before, and the same again writes nothing.
     pub fn identify(&self, name: &str, harness: &str, thread_id: &str, now: Timestamp) -> Result<bool, String> {
         use flotilla_state_machines::{
             machines::agent_session::{AgentSessionRefusal, Identify},
@@ -277,7 +311,10 @@ impl Sessions {
         let mut home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
         let edge = Identify { harness: harness.to_owned(), thread_id: thread_id.to_owned() };
         match home.apply(name, edge, &MemoryAgentSessionWorld::default(), now) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                let _ = self.observed.send(SessionObserved::Identified);
+                Ok(true)
+            }
             Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
             Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),

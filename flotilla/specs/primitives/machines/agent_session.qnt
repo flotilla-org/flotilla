@@ -3,7 +3,8 @@ module agent_session {
   type Channel = Detached | Attached
   type Activity = Working | NeedsInput | Idle | Interrupted
   type Observation = Unobserved | Observed({ activity: Activity, since: int, cause: str })
-  // The harness and its thread id, set once when first observed.
+  // The harness and its thread id as last observed: a thread the harness moves to within the
+  // session (a clear, a resume) replaces the one before.
   type Identity = Unidentified | Identified({ harness: str, thread: str })
   type State = Live({ channel: Channel, observation: Observation, identity: Identity })
     | Ended({ reason: EndReason, observation: Observation, identity: Identity })
@@ -38,7 +39,7 @@ module agent_session {
       | Receive(_) => Moved(Live(a))
       | Observe(o) => if (sameActivity(a.observation, o.activity)) Refused(UnchangedActivity)
           else Moved(Live({ ...a, observation: Observed({ activity: o.activity, since: o.at, cause: o.cause }) }))
-      | Identify(o) => if (a.identity != Unidentified) Refused(AlreadyIdentified)
+      | Identify(o) => if (a.identity == Identified({ harness: o.harness, thread: o.thread })) Refused(AlreadyIdentified)
           else Moved(Live({ ...a, identity: Identified({ harness: o.harness, thread: o.thread }) }))
       | End(o) => if (o.observed) Moved(Ended({ reason: o.reason, observation: a.observation, identity: a.identity })) else Refused(MissingEvidence)
     }

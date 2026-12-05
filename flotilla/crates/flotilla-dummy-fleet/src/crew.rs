@@ -250,6 +250,12 @@ impl CrewIdentity {
     fn subject(&self) -> String {
         format!("{}/{}/{}", self.convoy, self.vessel, self.role)
     }
+
+    /// The session id its Claude Code reports in every hook: the crew's own, in the letters,
+    /// digits and dashes Claude Code's session ids are made of.
+    pub(crate) fn harness_session_id(&self) -> String {
+        self.crew_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    }
 }
 
 impl From<&LaunchedCrew> for CrewIdentity {

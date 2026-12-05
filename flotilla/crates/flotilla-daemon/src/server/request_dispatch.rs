@@ -735,7 +735,7 @@ async fn agent_hook(
         }
     }
     if let Some(primitives) = primitives {
-        if let Err(error) = record_hook_activity(daemon.as_ref().map(|daemon| daemon.lifecycle_reads()), &primitives, &event).await {
+        if let Err(error) = record_hook_observation(daemon.as_ref().map(|daemon| daemon.lifecycle_reads()), &primitives, &event).await {
             // Activity is an additional observer. Its store/join errors must not
             // suppress the established agent registry and terminal attention path.
             tracing::warn!(session = %terminal.session_name, %error, "failed to record agent session activity");
@@ -755,9 +755,10 @@ async fn agent_hook(
     crate::agent_attention::observe_hook_attention(reads.terminals()?, &terminal.session_name, state, native_codex)
 }
 
-/// Records change-only activity, keeping duplicate hooks off the store and
-/// blocking pool. The machine's gate remains authoritative across races.
-pub(super) async fn record_hook_activity(
+/// Records what a hook reports of the crew's AgentSession, change-only, keeping duplicate hooks
+/// off the store and blocking pool: its activity, and the harness and thread the harness names in
+/// its session id. The machine's gate remains authoritative across races.
+pub(super) async fn record_hook_observation(
     reads: Option<std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>>,
     primitives: &flotilla_engine_messages::MessagePrimitives,
     event: &AgentHookEvent,
@@ -765,14 +766,19 @@ pub(super) async fn record_hook_activity(
     use flotilla_protocol::AgentEventType;
     use flotilla_state_machines::machines::agent_session::Activity;
     let activity = match event.event_type {
-        AgentEventType::Active | AgentEventType::ToolActive => Activity::Working,
-        AgentEventType::WaitingForPermission => Activity::NeedsInput,
-        AgentEventType::Idle => Activity::Idle,
-        AgentEventType::Interrupted => Activity::Interrupted,
-        AgentEventType::Started | AgentEventType::Ended | AgentEventType::NoChange => return Ok(()),
+        AgentEventType::Active | AgentEventType::ToolActive => Some(Activity::Working),
+        AgentEventType::WaitingForPermission => Some(Activity::NeedsInput),
+        AgentEventType::Idle => Some(Activity::Idle),
+        AgentEventType::Interrupted => Some(Activity::Interrupted),
+        AgentEventType::Started | AgentEventType::Ended | AgentEventType::NoChange => None,
     };
-    let (Some(terminal), Some(cause)) = (event.terminal.as_ref(), event.hook_event.as_ref()) else { return Ok(()) };
+    let activity = activity.zip(event.hook_event.as_deref());
+    let identity = flotilla_agent::hooks::hook_harness_name(&event.harness).zip(event.session_id.as_deref());
+    let Some(terminal) = event.terminal.as_ref() else { return Ok(()) };
+    if activity.is_none() && identity.is_none() {
+        return Ok(());
+    }
     // What this home observes of its launches is its own: a daemon with no engine has none.
     let Some(reads) = reads else { return Ok(()) };
-    crate::agent_attention::record_agent_activity(reads, primitives, &terminal.session_name, activity, cause).await
+    crate::agent_attention::record_agent_session(reads, primitives, &terminal.session_name, activity, identity).await
 }

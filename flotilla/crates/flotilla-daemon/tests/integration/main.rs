@@ -15,6 +15,7 @@ mod peer_connect_flow;
 mod planner_hosts;
 mod project_cli;
 mod reconciled_remote_turn;
+mod session_logs;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

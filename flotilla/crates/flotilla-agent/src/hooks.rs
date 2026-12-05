@@ -353,6 +353,15 @@ pub fn parser_for_harness(harness: &str) -> Result<(AgentHarness, Box<dyn Harnes
     }
 }
 
+/// The name [`parser_for_harness`] reads `harness`'s hooks by, for a harness whose hooks it reads.
+pub fn hook_harness_name(harness: &AgentHarness) -> Option<&'static str> {
+    match harness {
+        AgentHarness::ClaudeCode => Some("claude-code"),
+        AgentHarness::Codex => Some("codex"),
+        AgentHarness::Gemini | AgentHarness::OpenCode => None,
+    }
+}
+
 /// One native hook event as Flotilla records it, built the same way wherever it arrives:
 /// `flotilla hook <harness> <event>` with its stdin, an HTTP hook route with its body, or a
 /// dummy crew's scripted hooks. `harness`'s parser reads `payload`; a managed `terminal` names

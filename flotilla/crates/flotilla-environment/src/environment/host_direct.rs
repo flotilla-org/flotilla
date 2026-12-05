@@ -154,7 +154,7 @@ impl ProvisionedEnvironment for HostHandle {
     }
     /// The host is the vessel: its agent works in process, through the host runner.
     fn agent(&self) -> Arc<dyn super::VesselAgent> {
-        Arc::new(super::vessel_ops::RunnerVesselAgent(Arc::clone(&self.runner)))
+        Arc::new(HostVesselAgent::new(Arc::clone(&self.runner)))
     }
     async fn destroy(&self) -> Result<(), String> {
         self.detached.store(true, Ordering::Release);
@@ -195,5 +195,64 @@ impl HostDirectEnvironmentProvider {
             egress_route: super::EgressRoute::Open,
             ..Default::default()
         }
+    }
+}
+
+/// The agent of a vessel that is this host: commands and delivery through the host runner, as
+/// [`super::vessel_ops::RunnerVesselAgent`]'s, and its files listed and followed in this process,
+/// as drydock's agent does in its vessel. Only this host's own vessel has it: a runner that
+/// reaches another machine's files reads none of them here.
+pub struct HostVesselAgent(super::vessel_ops::RunnerVesselAgent);
+
+impl HostVesselAgent {
+    /// `runner` runs on this host.
+    pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
+        Self(super::vessel_ops::RunnerVesselAgent(runner))
+    }
+}
+
+#[async_trait]
+impl super::VesselAgent for HostVesselAgent {
+    async fn ready(&self) -> Result<(), String> {
+        self.0.ready().await
+    }
+    async fn forward_socket(&self, guest: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        self.0.forward_socket(guest).await
+    }
+    async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
+        self.0.push_tools(tools).await
+    }
+    fn commands(&self) -> Arc<dyn CommandRunner> {
+        self.0.commands()
+    }
+    async fn writable_base(&self) -> Result<std::path::PathBuf, String> {
+        self.0.writable_base().await
+    }
+    async fn stat(&self, path: &std::path::Path) -> Result<Option<super::EntryKind>, String> {
+        self.0.stat(path).await
+    }
+    async fn create_dir(&self, path: &std::path::Path, mode: u32) -> Result<(), String> {
+        self.0.create_dir(path, mode).await
+    }
+    async fn read(&self, path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        self.0.read(path, limit).await
+    }
+    async fn write(&self, path: &std::path::Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+        self.0.write(path, bytes, mode).await
+    }
+    async fn symlink(&self, path: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+        self.0.symlink(path, target).await
+    }
+    #[cfg(unix)]
+    fn follows_files(&self) -> bool {
+        true
+    }
+    #[cfg(unix)]
+    async fn list_dir(&self, path: &std::path::Path) -> Result<Option<Vec<super::DirEntry>>, String> {
+        super::host_files::list_dir(path).await
+    }
+    #[cfg(unix)]
+    async fn follow_file(&self, path: &std::path::Path, start: u64) -> Result<super::FileFollow, String> {
+        super::host_files::follow_file(path, start).await
     }
 }

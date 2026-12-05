@@ -10,6 +10,8 @@ pub mod docker_image;
 pub mod docker_vessels;
 pub mod dummy;
 pub mod host_direct;
+#[cfg(unix)]
+mod host_files;
 pub mod image;
 pub mod image_dockerfile;
 pub mod registry_auth;
