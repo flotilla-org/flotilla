@@ -92,6 +92,9 @@ const KEY_STATUS_STATE: &str = "status.state";
 const KEY_DISPLAY_LABEL: &str = "display.label";
 const DISPLAY_SHOW_FINISHED: &str = "show-finished";
 const KEY_CONVOY_PHASE: &str = "flotilla.convoy.phase";
+/// A subject's state as flotillad's tables name it: a convoy's phase
+/// (`Landed`), an agent session's state (`Ended`).
+const KEY_SUBJECT_STATE: &str = "subject.state";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
@@ -646,6 +649,16 @@ fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, stale: bool) ->
     let declared = facts.contains_key(KEY_ENTITY_ID) && facts.contains_key(KEY_ENTITY_KIND);
     match subject.kind.as_str() {
         "role" | "project" if declared => SubjectLifecycle::Live,
+        "convoy" | "session" if facts.contains_key(KEY_SUBJECT_STATE) => {
+            let state = metadata_entry_text(facts, KEY_SUBJECT_STATE).unwrap_or_default().to_ascii_lowercase();
+            match state.as_str() {
+                "landed" | "abandoned" | "cancelled" | "ended" => SubjectLifecycle::Ended,
+                // A live state proves a subject live only once it's declared,
+                // as a convoy's phase does below; until then it's unknown.
+                "pending" | "active" | "interrupted" | "landing" | "live" if declared => SubjectLifecycle::Live,
+                _ => SubjectLifecycle::Unknown,
+            }
+        }
         "convoy" | "vessel" => {
             // TODO(#122): consume a producer-declared lifecycle-ended fact.
             if matches!(metadata_entry_text(facts, KEY_CONVOY_PHASE), Some("landed" | "abandoned" | "cancelled"))

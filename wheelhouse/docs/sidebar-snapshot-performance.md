@@ -37,7 +37,10 @@ effective worker/stripe CPU count; the runner stops if it differs from one. GPU 
 
 The production daily-driver configuration and `data/sidebar/fixture.jsonl` are
 loaded through the real core ABI, then ten projects and the stated number
-of synthetic attention-bearing issues are added. The resulting snapshots have
+of synthetic attention-bearing issues are added. (Since #810 each benchmark
+issue is a convoy under one of the projects that links it, with a live
+session, and Sessions stands in for Attention; the measurements below
+predate it.) The resulting snapshots have
 229, 629, and 2,029 nodes. Four docked sections render through the production
 control-surface/panel host. The merged arrangement pairs Projects/Sessions and
 Attention/Git, with **Projects and Attention selected**, rather than measuring

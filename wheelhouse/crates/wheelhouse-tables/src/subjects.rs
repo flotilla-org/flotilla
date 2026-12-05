@@ -17,6 +17,7 @@ use binnacle_format::Value;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
 
 use crate::opens::publish_opens;
+use crate::readiness::{self, CHANGE_REQUESTS, KEY_READINESS};
 
 /// The source every patch names.
 pub const SOURCE: &str = "flotilla-tables";
@@ -27,6 +28,8 @@ pub const KEY_PARENT: &str = "subject.parent";
 pub const KEY_STATE: &str = "subject.state";
 /// The row's `badge`-role values, in the description's order.
 pub const KEY_BADGES: &str = "card.badges";
+/// The kind of a change request's address (`…/cr:5`).
+const CHANGE_REQUEST_KIND: &str = "cr";
 const KEY_KIND: &str = "entity.kind";
 const KEY_ID: &str = "entity.id";
 const KEY_LABEL: &str = "display.label";
@@ -78,6 +81,8 @@ struct Read {
     label: Option<String>,
     state: Option<String>,
     badges: Vec<String>,
+    /// A change request's readiness, from a row that observes it.
+    readiness: Option<&'static str>,
     parent: Option<Subject>,
     /// The subjects its Facets open.
     opens: Vec<Subject>,
@@ -340,6 +345,8 @@ impl Subjects {
             label: subject.as_ref().and_then(|_| fields("caption").find_map(shown)),
             state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
+            readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
+                .then(|| readiness::of_row(|name| source.cell(key, source.column_key(name)?))),
             subject,
             parent,
             opens,
@@ -380,6 +387,11 @@ impl Subjects {
         }
         if let Some(state) = rows.iter().find_map(|r| r.state.as_deref()) {
             facts.insert(KEY_STATE.into(), text(state));
+        }
+        // A change request no row observes yet is unknown, never closed.
+        if subject.kind == CHANGE_REQUEST_KIND {
+            let readiness = rows.iter().find_map(|r| r.readiness).unwrap_or(readiness::UNKNOWN);
+            facts.insert(KEY_READINESS.into(), text(readiness));
         }
         let badges = distinct(rows.iter().flat_map(|r| r.badges.iter().cloned()));
         if !badges.is_empty() {

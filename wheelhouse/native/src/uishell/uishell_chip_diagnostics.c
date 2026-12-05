@@ -1,3 +1,31 @@
+// The fixture's (data/sidebar/fixture.jsonl) change requests and issue
+// under convoy build, and its session reviewer, whose workspace these
+// diagnostics open and end.
+#define ChipCr281 "forge:fixture/repo:org%2Fwheelhouse/cr:281"
+#define ChipCr1000 "forge:fixture/repo:org%2Fcleat/cr:1000"
+#define ChipCr2508 "forge:fixture/repo:org%2Fwheelhouse/cr:2508"
+#define ChipIssue137 "forge:fixture/repo:org%2Fwheelhouse/issue:137"
+#define ChipSession "host:h/convoy:build/role:reviewer/session:s2"
+#define ChipPatch(kind, id, rest) "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"" kind "\",\"id\":\"" id "\"}},\"source_id\":\"flotilla-tables\"," rest "}"
+
+// The daily driver with a convoy's sessions inline under it too, first, so
+// a convoy has an inline workspace child, which its collapse turns into a
+// row.
+internal String8
+uishell_chip_config(Arena *arena)
+{
+  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 loop = str8_lit("  for \"cr\" kind=\"cr\" tier=\"medium\" layout=\"inline\"");
+  U64 at = str8_find_needle(config, 0, loop, 0);
+  if(at >= config.size)
+  {
+    fprintf(stderr, "FAIL chip fixture: daily-driver.kdl's convoy template has no change request loop to put sessions before\n");
+    return config;
+  }
+  return push_str8f(arena, "%S  for \"session\" kind=\"session\" layout=\"inline\" {\n    match \"subject.parent\" of=\"convoy\"\n"
+    "    order \"display.label\"\n    apply-template \"session/native\"\n  }\n%S", str8_prefix(config, at), str8_skip(config, at));
+}
+
 // What a box draws: its text, its font and its text's colour.
 internal B32
 uishell_tool_strip_drawn_same(UI_Box *a, UI_Box *b)
@@ -21,16 +49,16 @@ uishell_tool_strip_drawn_chip(RD_WindowState *ws, UIShell_SidebarState *fixture,
 // in the chip's colour, from what the core says that chip presents and its
 // card's state, so the same for an entity the sidebar has no node for; and
 // the subject's own item as the subject's chip. Convoy `build`'s strip lists
-// its vessel `chip-v` (presenting an icon its kind wouldn't give it), change
-// requests and issue; change request `no-forge` (in no Attention row)
-// presents a producer's literal glyph. Each entry with
+// its session `reviewer` (presenting an icon its kind wouldn't give it),
+// change requests and issue; change request 2508 presents a producer's
+// literal glyph. Each entry with
 // a chip is built beside that chip and what they draw compared, as is the
-// item of vessel chip-v's own strip: while chip-v is latent, opening and
+// item of session reviewer's own strip: while it is latent, opening and
 // ended. A not-open workspace's item is weak, as its row is, so it's compared
 // with its chip built weak; a change request's chip draws its label, and a
 // project's its overview, so their items' glyphs are compared with their
 // rows' icons. Then, with a sidebar that
-// places no change request under a convoy, `no-forge` has no node and is
+// places no change request under a convoy, 2508 has no node and is
 // drawn the same. Call within a UI build, as the sidebar's window.
 internal B32
 uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fixture, String8 config)
@@ -40,35 +68,35 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
   // Nothing is hovered, so no hover card opens.
   ui_state->mouse = v2f32(-100, -100);
   WheelhouseText provider = uishell_sidebar_text(uishell_sidebar_host_provider);
-  String8 glyph_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
-    "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"\xe2\x98\x85\"}}},\"unset\":[]}");
+  String8 glyph_patch = str8_lit(ChipPatch("cr", ChipCr2508,
+    "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"\xe2\x98\x85\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(glyph_patch), 0) && ok;
-  // chip-v presents an icon its kind wouldn't give it.
-  String8 code_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
-    "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"code\"}}},\"unset\":[]}");
+  // The session presents an icon its kind wouldn't give it.
+  String8 code_patch = str8_lit(ChipPatch("session", ChipSession,
+    "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"code\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(code_patch), 0) && ok;
   uishell_sidebar_refresh(fixture);
-  String8 loop = str8_lit("for \"cr\" kind=\"cr\" visibility=\"wheelhouse/activity\" tier=\"medium\" layout=\"inline\"");
+  String8 loop = str8_lit("for \"cr\" kind=\"cr\" tier=\"medium\" layout=\"inline\"");
   U64 loop_at = str8_find_needle(config, 0, loop, 0);
   ok = loop_at < config.size && ok;
-  WheelhouseEntity convoy = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_lit("build"));
-  WheelhouseEntity vessel = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("vessel"), str8_lit("chip-v"));
+  WheelhouseEntity convoy = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_lit(UIShell_FixtureBuild));
+  WheelhouseEntity session = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("session"), str8_lit(ChipSession));
   Vec4F32 subject_tone = uishell_sidebar_subject_color(str8_lit("awaiting_review_response"));
-  // chip-v's glyph in each phase: its icon, then its marks.
-  String8 vessel_marks[] = {str8_zero(), str8_lit("…"), str8_lit("×"), str8_zero()};
+  // The session's glyph in each phase: its icon, then its marks.
+  String8 session_marks[] = {str8_zero(), str8_lit("…"), str8_lit("×"), str8_zero()};
   U64 request = 0;
   FNT_Tag main_font = rd_font_from_slot(RD_FontSlot_Main), icon_font = rd_font_from_slot(RD_FontSlot_Icons);
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
   for(U64 phase = 0; phase < 4; phase++)
   {
-    // Phase 1: chip-v is opening. Phase 2: that's cancelled, and it's ended.
-    // Phase 3: no change request is placed.
+    // Phase 1: the session is opening. Phase 2: that's cancelled, and it's ended.
+    // Phase 3: it's live again, and no change request is placed.
     if(phase == 1 || phase == 2)
     {
       for(U64 n = 0; phase == 1 && n < uishell_sidebar_node_count(fixture); n++)
       {
         UIShell_SidebarNode node = {0}; uishell_sidebar_node(fixture, n, &node);
-        if(!node.is_section && uishell_sidebar_card_entity_match(uishell_sidebar_card_entity(node), vessel))
+        if(!node.is_section && uishell_sidebar_card_entity_match(uishell_sidebar_card_entity(node), session))
         { ok = uishell_sidebar_intend(fixture, uishell_sidebar_activate_intent(node), 0) && ok; break; }
       }
       WheelhouseEffects *effects = wheelhouse_effects_take(fixture->core, 0);
@@ -79,23 +107,30 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
       if(phase == 2)
       {
         ok = wheelhouse_complete(fixture->core, request, WHEELHOUSE_COMPLETE_ERROR, (WheelhouseWorkspaceId){0}, uishell_sidebar_text(str8_zero()), 0) && ok;
-        String8 ended = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
-          "\"set\":{\"status.state\":{\"value\":{\"type\":\"text\",\"value\":\"ended\"}}},\"unset\":[]}");
+        String8 ended = str8_lit(ChipPatch("session", ChipSession,
+          "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Ended\"}}},\"unset\":[]"));
         ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(ended), 0) && ok;
       }
       uishell_sidebar_refresh(fixture);
     }
     if(phase == 3 && loop_at < config.size)
     {
-      String8 unplaced_config = push_str8f(scratch.arena, "%Sfor \"cr\" kind=\"unplaced\"%S",
+      // Nothing places a change request, so its kind's own compact template
+      // says what its chip presents.
+      String8 unplaced_config = push_str8f(scratch.arena, "%Sfor \"cr\" kind=\"unplaced\"%S"
+        "template \"cr/compact\" slot=\"compact\" node-kind=\"entity\" {\n  use \"wheelhouse/chip-presentation\"\n"
+        "  field \"readiness\" key=\"change_request.readiness\" presents=\"status\"\n}\n",
         str8_prefix(config, loop_at), str8_skip(config, loop_at+str8_lit("for \"cr\" kind=\"cr\"").size));
+      String8 live = str8_lit(ChipPatch("session", ChipSession,
+        "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Live\"}}},\"unset\":[]"));
+      ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(live), 0) && ok;
       ok = wheelhouse_configure(fixture->core, uishell_sidebar_text(unplaced_config), 0) && ok;
       uishell_sidebar_refresh(fixture);
     }
     UI_Box *pair = ui_build_box_from_stringf(0, "###tool_strip_chips_%I64u", phase);
     WheelhouseStrip *strip = wheelhouse_strip_get(fixture->core, convoy, 0);
     U64 count = strip ? strip->count : 0, compared = 0;
-    B32 subject_compared = 0, vessel_marked = 0, glyph_drawn = 0, unplaced = 0, own_compared = phase == 1;
+    B32 subject_compared = 0, session_marked = 0, glyph_drawn = 0, unplaced = 0, own_compared = phase == 1;
     UI_Parent(pair) for(U64 i = 0; i < count; i++)
     {
       WheelhouseStripEntry *e = &strip->entries[i];
@@ -116,7 +151,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
       UI_Key key = ui_key_from_stringf(pair->key, "item_%I64u", i);
       uishell_tool_strip_entity(fixture, r2f32p(0, 0, 20, 20), entry, key);
       UI_Box *item = ui_box_from_key(key);
-      if(str8_match(id, str8_lit("no-forge"), 0))
+      if(str8_match(id, str8_lit(ChipCr2508), 0))
       {
         glyph_drawn = str8_match(ui_box_display_string(item), str8_lit("\xe2\x98\x85"), 0) &&
           MemoryMatchStruct(&item->font, &main_font) && MemoryMatchStruct(&item->text_color, &subject_tone);
@@ -148,15 +183,15 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
       ok = same && ok;
       compared += 1;
       subject_compared |= subject;
-      if(str8_match(id, str8_lit("chip-v"), 0))
+      if(str8_match(id, str8_lit(ChipSession), 0))
       {
-        String8 mark = vessel_marks[phase];
-        vessel_marked = str8_match(ui_box_display_string(item), mark.size ? mark : rd_icon_kind_text_table[RD_IconKind_Module], 0);
-        // chip-v's own strip's subject item, as its chip. Its workspace is
+        String8 mark = session_marks[phase];
+        session_marked = str8_match(ui_box_display_string(item), mark.size ? mark : rd_icon_kind_text_table[RD_IconKind_Module], 0);
+        // The session's own strip's subject item, as its chip. Its workspace is
         // the one shown, so never opening.
         if(phase != 1)
         {
-          UIShell_StripLook look = uishell_tool_strip_subject_look(fixture, vessel);
+          UIShell_StripLook look = uishell_tool_strip_subject_look(fixture, session);
           UI_Key own_key = ui_key_from_stringf(pair->key, "subject");
           uishell_tool_strip_item(r2f32p(0, 0, 20, 20), look.glyph, look.icon_font, 0, look.weak, &look.tone, own_key);
           // Its chip again, not weak: built under a box of its own, so its
@@ -164,23 +199,21 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
           UI_Box *own = ui_box_from_key(own_key), *live_chip = &ui_nil_box;
           UI_Parent(ui_build_box_from_stringf(0, "###own_chip")) { live_chip = uishell_tool_strip_drawn_chip(ws, fixture, node, index, 0); }
           own_compared = uishell_tool_strip_drawn_same(own, live_chip);
-          if(!own_compared) { fprintf(stderr, "FAIL tool strip phase %llu: chip-v's subject item not drawn as its chip\n", (unsigned long long)phase); }
+          if(!own_compared) { fprintf(stderr, "FAIL tool strip phase %llu: the session's subject item not drawn as its chip\n", (unsigned long long)phase); }
         }
       }
     }
     wheelhouse_strip_free(strip);
-    B32 shown = glyph_drawn && own_compared && (phase == 3 ? unplaced : vessel_marked && subject_compared && compared > 1);
+    B32 shown = glyph_drawn && own_compared && (phase == 3 ? unplaced : session_marked && subject_compared && compared > 1);
     if(!shown)
-    { fprintf(stderr, "FAIL tool strip chips phase %llu: %llu entries, %llu compared, chip-v %d, own %d, no-forge glyph %d unplaced %d\n",
-        (unsigned long long)phase, (unsigned long long)count, (unsigned long long)compared, vessel_marked, own_compared, glyph_drawn, unplaced); }
+    { fprintf(stderr, "FAIL tool strip chips phase %llu: %llu entries, %llu compared, session %d, own %d, 2508 glyph %d unplaced %d\n",
+        (unsigned long long)phase, (unsigned long long)count, (unsigned long long)compared, session_marked, own_compared, glyph_drawn, unplaced); }
     ok = shown && ok;
   }
-  String8 restore = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"no-forge\"}},\"source_id\":\"fixture\","
-    "\"set\":{},\"unset\":[\"presentation.icon\"]}");
+  String8 restore = str8_lit(ChipPatch("cr", ChipCr2508, "\"set\":{},\"unset\":[\"presentation.icon\"]"));
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(restore), 0) && ok;
-  String8 active = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
-    "\"set\":{\"status.state\":{\"value\":{\"type\":\"text\",\"value\":\"active\"}},"
-    "\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"terminal\"}}},\"unset\":[]}");
+  String8 active = str8_lit(ChipPatch("session", ChipSession,
+    "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Live\"}}},\"unset\":[\"presentation.icon\"]"));
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(active), 0) && ok;
   ok = wheelhouse_configure(fixture->core, uishell_sidebar_text(config), 0) && ok;
   uishell_sidebar_refresh(fixture);
@@ -198,7 +231,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   UIShell_SidebarState *saved_sidebar = ws->sidebar, fixture = {0};
   UI_State *saved_ui = ui_state, *test = ui_state_alloc();
   fixture.initialized = 1;
-  String8 config = uishell_sidebar_subject_fixture_config(scratch.arena);
+  String8 config = uishell_chip_config(scratch.arena);
   fixture.core = wheelhouse_create(config.str, config.size, 0);
   if(!fixture.core)
   {
@@ -225,27 +258,36 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   // Producer suggestion, local template override, then kind fallback. Labels
   // must never participate in icon resolution.
   B32 icon_font = 0;
-  UIShell_SidebarNode default_role = {.entity.kind = uishell_sidebar_text(str8_lit("role")),
+  UIShell_SidebarNode default_convoy = {.entity.kind = uishell_sidebar_text(str8_lit("convoy")),
     .label = uishell_sidebar_text(str8_lit("terminal overview governor"))};
-  ok = str8_match(uishell_sidebar_chip_icon(&fixture, default_role, &icon_font),
+  ok = str8_match(uishell_sidebar_chip_icon(&fixture, default_convoy, &icon_font),
     rd_icon_kind_text_table[RD_IconKind_Threads], 0) && icon_font && ok;
   String8 override_field = str8_lit("value=\"\" presents=\"icon\"");
   U64 at = str8_find_needle(config, 0, override_field, 0);
   String8 override_config = push_str8f(scratch.arena, "%Svalue=\"review\" presents=\"icon\"%S",
     str8_prefix(config, at), str8_skip(config, at+override_field.size));
   ok = wheelhouse_configure(fixture.core, uishell_sidebar_text(override_config), 0) && ok;
+  // The issue's chip: its producer's icon, then the template's, never its
+  // kind's (which would be a file).
+  String8 gear = str8_lit(ChipPatch("issue", ChipIssue137, "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"gear\"}}},\"unset\":[]"));
+  ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(gear), 0) && ok;
   uishell_sidebar_refresh(&fixture);
   for(U64 phase = 0; phase < 2; phase++)
   {
+    B32 issue_seen = 0;
     for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.kind), str8_lit("role"), 0) &&
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(ChipIssue137), 0) &&
          str8_match(uishell_sidebar_string(node.layout), str8_lit("inline"), 0))
-      { ok = str8_match(uishell_sidebar_chip_icon(&fixture, node, &icon_font),
-          rd_icon_kind_text_table[phase ? RD_IconKind_Glasses : RD_IconKind_Gear], 0) && icon_font && ok; }
+      {
+        issue_seen = 1;
+        ok = str8_match(uishell_sidebar_chip_icon(&fixture, node, &icon_font),
+          rd_icon_kind_text_table[phase ? RD_IconKind_Glasses : RD_IconKind_Gear], 0) && icon_font && ok;
+      }
     }
-    String8 patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"role\",\"id\":\"p/governor\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"presentation.icon\"]}");
+    if(!issue_seen) { fprintf(stderr, "FAIL chip icons: no inline issue chip\n"); ok = 0; }
+    String8 patch = str8_lit(ChipPatch("issue", ChipIssue137, "\"set\":{},\"unset\":[\"presentation.icon\"]"));
     ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0) && ok;
     uishell_sidebar_refresh(&fixture);
   }
@@ -253,56 +295,45 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   uishell_sidebar_refresh(&fixture);
   // Producer labels that resemble directives remain ordinary labels. The
   // first width also exercises a wide-glyph compact subject reference.
-  String8 unicode_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"build\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"chip-icon:列車の作業\"}},\"display.label.medium\":{\"value\":{\"type\":\"text\",\"value\":\"chip-status:列車\"}},\"display.label.short\":{\"value\":{\"type\":\"text\",\"value\":\"列車\"}}},\"unset\":[]}");
+  String8 unicode_patch = str8_lit(ChipPatch("convoy", UIShell_FixtureBuild, "\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"chip-icon:列車の作業\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
-  unicode_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"漢!281\"}}},\"unset\":[]}");
+  unicode_patch = str8_lit(ChipPatch("cr", ChipCr281, "\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"漢!281\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
   uishell_sidebar_refresh(&fixture);
   for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
   {
     UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-    if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("build"), 0))
+    if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureBuild), 0))
     {
       ok = !uishell_sidebar_string(node.icon).size &&
-        str8_match(uishell_sidebar_string(node.medium_label), str8_lit("chip-status:列車"), 0) &&
-        str8_match(uishell_sidebar_chip_status(&fixture, node), str8_lit("active"), 0) && ok;
+        str8_match(uishell_sidebar_string(node.label), str8_lit("chip-icon:列車の作業"), 0) &&
+        str8_match(uishell_sidebar_chip_status(&fixture, node), str8_lit("Active"), 0) && ok;
     }
   }
-  // A chip takes its status and attention from what the template presents,
-  // here a fact other than the row's own status.
+  // A chip takes its status from what the template presents, here a fact
+  // other than its subject's state.
   {
-    String8 activity_field = str8_lit("field \"activity\" key=\"status.state\" presents=\"status\"");
+    String8 activity_field = str8_lit("field \"activity\" key=\"subject.state\" presents=\"status\"");
     U64 activity_at = str8_find_needle(config, 0, activity_field, 0);
     String8 presented_config = push_str8f(scratch.arena, "%Sfield \"activity\" key=\"presented.status\" presents=\"status\"%S",
       str8_prefix(config, activity_at), str8_skip(config, activity_at+activity_field.size));
     ok = activity_at < config.size && wheelhouse_configure(fixture.core, uishell_sidebar_text(presented_config), 0) && ok;
-    String8 attentions[] = {str8_lit("true"), str8_lit("false")};
-    for(U64 step = 0; step < ArrayCount(attentions); step++)
+    String8 patch = str8_lit(ChipPatch("session", ChipSession,
+      "\"set\":{\"presented.status\":{\"value\":{\"type\":\"text\",\"value\":\"waiting\"}}},\"unset\":[]"));
+    ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0) && ok;
+    uishell_sidebar_refresh(&fixture);
+    B32 found = 0;
+    for(U64 i = 0; !found && i < uishell_sidebar_node_count(&fixture); i++)
     {
-      String8 patch = push_str8f(scratch.arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
-        "\"set\":{\"status.state\":{\"value\":{\"type\":\"text\",\"value\":\"idle\"}},"
-        "\"presented.status\":{\"value\":{\"type\":\"text\",\"value\":\"waiting\"}},"
-        "\"status.attention\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}},\"unset\":[]}", attentions[step]);
-      ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0) && ok;
-      uishell_sidebar_refresh(&fixture);
-      B32 found = 0;
-      for(U64 i = 0; !found && i < uishell_sidebar_node_count(&fixture); i++)
-      {
-        UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-        if(!str8_match(uishell_sidebar_string(node.entity.id), str8_lit("chip-v"), 0)) { continue; }
-        found = 1;
-        node.state = WHEELHOUSE_LIVE; node.selected = 0;
-        String8 status = uishell_sidebar_chip_status(&fixture, node);
-        B32 attention = uishell_sidebar_chip_attention(&fixture, node);
-        B32 presented = str8_match(status, str8_lit("waiting"), 0) && attention == (step == 0);
-        if(!presented)
-        { fprintf(stderr, "FAIL chip presented values: step %llu status %.*s attention %d\n", (unsigned long long)step, (int)status.size, status.str, attention); }
-        ok = presented && ok;
-      }
-      ok = found && ok;
+      UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
+      if(!str8_match(uishell_sidebar_string(node.entity.id), str8_lit(ChipSession), 0)) { continue; }
+      found = 1;
+      String8 status = uishell_sidebar_chip_status(&fixture, node);
+      if(!str8_match(status, str8_lit("waiting"), 0))
+      { fprintf(stderr, "FAIL chip presented values: status %.*s\n", (int)status.size, status.str); ok = 0; }
     }
-    String8 restore = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\","
-      "\"set\":{\"status.state\":{\"value\":{\"type\":\"text\",\"value\":\"active\"}}},\"unset\":[\"presented.status\",\"status.attention\"]}");
+    ok = found && ok;
+    String8 restore = str8_lit(ChipPatch("session", ChipSession, "\"set\":{},\"unset\":[\"presented.status\"]"));
     ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(restore), 0) && ok;
     ok = wheelhouse_configure(fixture.core, uishell_sidebar_text(config), 0) && ok;
     uishell_sidebar_refresh(&fixture);
@@ -317,27 +348,28 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     ui_end_build();
   }
   // A convoy switches between a compact row of workspace actions and child
-  // rows. It starts collapsed; exercise the actual collapse action and
-  // renderer in both directions.
+  // rows: convoy multi, whose only inline children are its sessions. It
+  // starts collapsed; exercise the actual collapse action and renderer in
+  // both directions.
   for(U32 phase = 0; phase < 3; phase++)
   {
     UIShell_SidebarNode convoy = {0};
-    String8 vessel_key = str8_zero(), owner_key = str8_zero();
+    String8 session_key = str8_zero(), owner_key = str8_zero();
     for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("build"), 0)) { convoy = node; }
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("chip-v"), 0) &&
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureMulti), 0)) { convoy = node; }
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureSession), 0) &&
          str8_match(uishell_sidebar_string(node.layout), str8_lit("inline"), 0))
       {
-        vessel_key = push_str8_copy(scratch.arena, uishell_sidebar_string(node.key));
+        session_key = push_str8_copy(scratch.arena, uishell_sidebar_string(node.key));
         UIShell_SidebarNode owner = {0}; uishell_sidebar_node(&fixture, node.parent, &owner);
         owner_key = push_str8_copy(scratch.arena, uishell_sidebar_string(owner.key));
       }
     }
     if(!uishell_sidebar_string(convoy.key).size)
     {
-      fprintf(stderr, "FAIL chip fixture: build convoy is missing\n");
+      fprintf(stderr, "FAIL chip fixture: multi convoy is missing\n");
       ok = 0;
       break;
     }
@@ -357,28 +389,28 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
       ui_end_build();
     }
     B32 row_seen = 0, chip_seen = 0;
-    F32 convoy_x = 0, vessel_x = 0;
+    F32 convoy_x = 0, session_x = 0;
     for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
     {
       UI_Box *keyed = box->parent;
       while(!ui_box_is_nil(keyed) && ui_key_match(keyed->key, ui_key_zero())) { keyed = keyed->parent; }
       if(ui_box_is_nil(keyed)) { continue; }
-      row_seen |= ui_key_match(box->key, ui_key_from_stringf(keyed->key, "###sidebar_row_%S", vessel_key));
-      chip_seen |= ui_key_match(box->key, ui_key_from_stringf(keyed->key, "###action_%S", vessel_key));
+      row_seen |= ui_key_match(box->key, ui_key_from_stringf(keyed->key, "###sidebar_row_%S", session_key));
+      chip_seen |= ui_key_match(box->key, ui_key_from_stringf(keyed->key, "###action_%S", session_key));
       if(ui_key_match(box->key, ui_key_from_stringf(box->parent->key, "###entry_%S", owner_key))) { convoy_x = box->rect.x0; }
-      if(ui_key_match(box->key, ui_key_from_stringf(box->parent->key, "###entry_%S", vessel_key))) { vessel_x = box->rect.x0; }
+      if(ui_key_match(box->key, ui_key_from_stringf(box->parent->key, "###entry_%S", session_key))) { session_x = box->rect.x0; }
     }
-    if(!vessel_key.size || row_seen != (phase == 1) || chip_seen != (phase != 1))
+    if(!session_key.size || row_seen != (phase == 1) || chip_seen != (phase != 1))
     {
-      fprintf(stderr, "FAIL convoy expansion: phase %u vessel row=%u chip=%u\n", phase, row_seen, chip_seen);
+      fprintf(stderr, "FAIL convoy expansion: phase %u session row=%u chip=%u\n", phase, row_seen, chip_seen);
       ok = 0;
     }
-    // A vessel's row sits under its convoy's, a visible level further in: an
+    // A session's row sits under its convoy's, a visible level further in: an
     // icon's width (1.2 em, over 10 px at any sidebar font size), not a few
     // pixels that a narrow icon glyph hides.
-    if(row_seen && !(convoy_x > 0 && vessel_x >= convoy_x+10.f))
+    if(row_seen && !(convoy_x > 0 && session_x >= convoy_x+10.f))
     {
-      fprintf(stderr, "FAIL convoy expansion: phase %u vessel label x=%g not indented past convoy x=%g\n", phase, vessel_x, convoy_x);
+      fprintf(stderr, "FAIL convoy expansion: phase %u session label x=%g not indented past convoy x=%g\n", phase, session_x, convoy_x);
       ok = 0;
     }
   }
@@ -396,18 +428,18 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
         {
           UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-          if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("chip-v"), 0))
+          if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(ChipSession), 0))
           { ok = uishell_sidebar_intend(&fixture, uishell_sidebar_activate_intent(node), 0) && ok; break; }
         }
         uishell_sidebar_refresh(&fixture);
       }
       if(phase == 2)
       {
-        char *ids[] = {"pr-281", "pr-1000", "no-forge", "issue-137"};
+        char *ids[] = {ChipCr281, ChipCr1000, ChipCr2508, ChipIssue137};
         for(U64 i = 0; i < ArrayCount(ids); i++)
         {
           String8 patch = push_str8f(scratch.arena,
-            "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"%s\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"flotilla.subject_of\"]}",
+            "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"%s\"}},\"source_id\":\"flotilla-tables\",\"set\":{},\"unset\":[\"subject.parent\"]}",
             i == 3 ? "issue" : "cr", ids[i]);
           ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), 0) && ok;
         }
@@ -417,7 +449,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
       for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
       {
         UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-        if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("build"), 0)) { convoy = node; break; }
+        if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureBuild), 0)) { convoy = node; break; }
       }
       String8 convoy_key = push_str8_copy(scratch.arena, uishell_sidebar_string(convoy.key));
       UI_Box *row = &ui_nil_box;
@@ -480,7 +512,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
           if(display.size && display.str[0] == '+') { overflow = box; }
           String8 label = ui_box_display_string(box->first);
           if(box->flags & UI_BoxFlag_Clickable &&
-             (str8_match(label, str8_lit("漢!281"), 0) || str8_match(label, str8_lit("c!1000"), 0)))
+             (str8_match(label, str8_lit("漢!281"), 0) || str8_match(label, str8_lit("org/cleat!1000"), 0)))
           { if(ui_box_is_nil(first)) { first = box; } last = box; }
         }
         UI_Box *nav = viewport;
@@ -568,14 +600,14 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         for(UI_Box *box = row; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, row).next)
         {
           String8 text = ui_box_display_string(box);
-          subjects += str8_match(text, str8_lit("漢!281"), 0) || str8_match(text, str8_lit("!281"), 0) || str8_match(text, str8_lit("c!1000"), 0);
+          subjects += str8_match(text, str8_lit("漢!281"), 0) || str8_match(text, str8_lit("org/wheelhouse!281"), 0) || str8_match(text, str8_lit("org/cleat!1000"), 0);
           if(text.size && text.str[0] == '+' && box->pref_size[Axis2_X].kind == UI_SizeKind_Pixels)
           {
             if(dim_2f32(box->rect).x+1.f < box->pref_size[Axis2_X].value)
             { fprintf(stderr, "FAIL chip overflow: width %g expected %g\n", dim_2f32(box->rect).x, box->pref_size[Axis2_X].value); ok = 0; }
           }
         }
-        if(subjects != 2) { fprintf(stderr, "FAIL chip attention: width %g phase %llu subjects %llu\n", widths[w], (unsigned long long)phase, (unsigned long long)subjects); ok = 0; }
+        if(subjects != 2) { fprintf(stderr, "FAIL chip subjects: width %g phase %llu subjects %llu\n", widths[w], (unsigned long long)phase, (unsigned long long)subjects); ok = 0; }
       }
     }
     // Restore subjects and cancel the synthetic pending request for next width.
@@ -595,7 +627,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   {
     // Simulate a template with stale activity presentation. The core's retained
     // terminal status still wins, including pending glyphs and menu labels.
-    String8 activity_field = str8_lit("field \"activity\" key=\"status.state\" presents=\"status\"");
+    String8 activity_field = str8_lit("field \"activity\" key=\"subject.state\" presents=\"status\"");
     U64 activity_at = str8_find_needle(config, 0, activity_field, 0);
     String8 stale_config = push_str8f(scratch.arena, "%Sfield \"activity\" source=\"literal\" value=\"active\" presents=\"status\"%S",
       str8_prefix(config, activity_at), str8_skip(config, activity_at+activity_field.size));
@@ -604,7 +636,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     for(U64 i = 0; uishell_sidebar_viewing(&fixture) && i < uishell_sidebar_node_count(&fixture); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("chip-v"), 0))
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(ChipSession), 0))
       { ok = uishell_sidebar_intend(&fixture, uishell_sidebar_activate_intent(node), 0) && ok; break; }
     }
     WheelhouseEffects *effects = wheelhouse_effects_take(fixture.core, 0);
@@ -616,9 +648,9 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     uishell_workspace_index_insert(retained_id, 4242);
     if(materialized) { ok = wheelhouse_complete(fixture.core, effect.request_id, 1, uishell_sidebar_workspace(retained_id), uishell_sidebar_text(str8_zero()), 0) && ok; }
     if(effects) { wheelhouse_effects_release(effects); }
-    WheelhouseWorkspace retained = {uishell_sidebar_workspace(retained_id), 0, uishell_sidebar_text(str8_lit("chip-v")), 1};
+    WheelhouseWorkspace retained = {uishell_sidebar_workspace(retained_id), 0, uishell_sidebar_text(str8_lit("reviewer")), 1};
     ok = wheelhouse_observe(fixture.core, &retained, 1, 0, 0, 0) && ok;
-    String8 terminal_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\",\"set\":{\"flotilla.convoy.phase\":{\"value\":{\"type\":\"text\",\"value\":\"landed\"}}},\"unset\":[]}");
+    String8 terminal_patch = str8_lit(ChipPatch("session", ChipSession, "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Ended\"}}},\"unset\":[]"));
     ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(terminal_patch), 0) && ok;
     uishell_sidebar_refresh(&fixture);
     B32 toggled = 0;
@@ -637,13 +669,13 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      if(uishell_sidebar_node_cfg(&node) == 4242 && str8_match(uishell_sidebar_string(node.entity.id), str8_lit("chip-v"), 0))
+      if(uishell_sidebar_node_cfg(&node) == 4242 && str8_match(uishell_sidebar_string(node.entity.id), str8_lit(ChipSession), 0))
       {
         node.state = WHEELHOUSE_OPENING;
         ended_chip = str8_match(uishell_sidebar_string(node.status), str8_lit("active"), 0) &&
           str8_match(uishell_sidebar_chip_status(&fixture, node), str8_lit("ended"), 0) &&
           str8_match(uishell_sidebar_status_mark(node, uishell_sidebar_chip_status(&fixture, node)), str8_lit("×"), 0) &&
-          str8_match(uishell_sidebar_chip_label(&fixture, node), str8_lit("Subject workspace ×"), 0);
+          str8_match(uishell_sidebar_chip_label(&fixture, node), str8_lit("reviewer ×"), 0);
         if(!ended_chip)
         {
           String8 activity = uishell_sidebar_string(node.status);

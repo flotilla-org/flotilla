@@ -167,7 +167,7 @@ uishell_sidebar_model_patch(UIShell_SidebarModelRun *run, U64 now, String8 patch
 internal void
 uishell_sidebar_model_rename(Arena *arena, UIShell_SidebarModelRun *run, char *kind, char *id, String8 label)
 {
-  uishell_sidebar_model_patch(run, 0, push_str8f(arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"%s\"}},\"source_id\":\"fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}},\"unset\":[]}", kind, id, label));
+  uishell_sidebar_model_patch(run, 0, push_str8f(arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"%s\"}},\"source_id\":\"flotilla-tables\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}},\"unset\":[]}", kind, id, label));
   uishell_sidebar_model_follow(arena, run, "a rename");
 }
 
@@ -196,7 +196,7 @@ uishell_sidebar_model_scenario(B32 compact_always)
   Temp scratch = scratch_begin(0, 0);
   U64 saved_floor = uishell_sidebar_model_compact_floor;
   uishell_sidebar_model_compact_floor = compact_always ? 0 : saved_floor;
-  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
+  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
   UIShell_SidebarModelRun run = {0};
   run.core = wheelhouse_create(config.str, config.size, 0);
   if(!run.core || !wheelhouse_subscribe(run.core, &run.subscription, 0))
@@ -248,13 +248,14 @@ uishell_sidebar_model_scenario(B32 compact_always)
     String8 name = push_str8_copy(scratch.arena, uishell_sidebar_string(run.model.variables[i].name));
     uishell_sidebar_model_intent(scratch.arena, &run, WHEELHOUSE_INTENT_TOGGLE_DISPLAY_VARIABLE, (WheelhouseText){0}, uishell_sidebar_text(name), "a display variable");
   }
-  // Renames that sort nodes to the end of their lists move them.
-  char *ids[] = {"v", "multi", "chip-v"};
-  for(U64 i = 0; i < ArrayCount(ids); i++) { uishell_sidebar_model_rename(scratch.arena, &run, "vessel", ids[i], push_str8f(scratch.arena, "~%I64u", i)); }
-  for(U64 i = 0; i < ArrayCount(ids); i++) { uishell_sidebar_model_rename(scratch.arena, &run, "vessel", ids[i], push_str8f(scratch.arena, "!%I64u", i)); }
-  // A template whose attention placement is a tree: sections change and
+  // Renames that sort nodes to the end of their lists move them: the
+  // project's convoys.
+  char *ids[] = {"project:p/convoy:build", "project:p/convoy:multi", "project:p/convoy:readiness"};
+  for(U64 i = 0; i < ArrayCount(ids); i++) { uishell_sidebar_model_rename(scratch.arena, &run, "convoy", ids[i], push_str8f(scratch.arena, "~%I64u", i)); }
+  for(U64 i = 0; i < ArrayCount(ids); i++) { uishell_sidebar_model_rename(scratch.arena, &run, "convoy", ids[i], push_str8f(scratch.arena, "!%I64u", i)); }
+  // A template whose sessions placement is a tree: sections change and
   // two share a placement, so their nodes share keys.
-  String8 needle = str8_lit("placement=\"attention\"");
+  String8 needle = str8_lit("placement=\"sessions\"");
   U64 at = str8_find_needle(config, 0, needle, 0);
   if(at < config.size)
   {
@@ -264,18 +265,18 @@ uishell_sidebar_model_scenario(B32 compact_always)
     wheelhouse_configure(run.core, uishell_sidebar_text(config), 0);
     uishell_sidebar_model_follow(scratch.arena, &run, "the template again");
   }
-  else { fprintf(stderr, "FAIL sidebar model: the template has no attention placement\n"); run.failures++; }
-  // One whose tree region comes after attention and which has no sessions
+  else { fprintf(stderr, "FAIL sidebar model: the template has no sessions placement\n"); run.failures++; }
+  // One whose git region comes before the tree and which has no sessions
   // region: sections move, go, and come back.
   {
     String8 tree = uishell_sidebar_model_line(config, str8_lit("region \"tree\""));
     String8 sessions = uishell_sidebar_model_line(config, str8_lit("region \"sessions\""));
-    String8 attention = uishell_sidebar_model_line(config, str8_lit("region \"attention\""));
-    if(tree.size && sessions.size && attention.size && tree.str < sessions.str && sessions.str < attention.str)
+    String8 git = uishell_sidebar_model_line(config, str8_lit("region \"git\""));
+    if(tree.size && sessions.size && git.size && tree.str+tree.size == sessions.str && sessions.str < git.str)
     {
-      U64 t = tree.str-config.str, a_end = attention.str+attention.size-config.str;
-      String8 moved = push_str8f(scratch.arena, "%S%S%S%S", str8_prefix(config, t),
-        str8(attention.str, attention.size), tree, str8_skip(config, a_end));
+      U64 t = tree.str-config.str, s_end = sessions.str+sessions.size-config.str, g = git.str-config.str;
+      String8 moved = push_str8f(scratch.arena, "%S%S%S%S%S", str8_prefix(config, t), git, tree,
+        str8_substr(config, r1u64(s_end, g)), str8_skip(config, g+git.size));
       wheelhouse_configure(run.core, uishell_sidebar_text(moved), 0);
       uishell_sidebar_model_follow(scratch.arena, &run, "a template with sections moved and gone");
       if(uishell_sidebar_model_section(&run.model, str8_lit("sessions"))) { fprintf(stderr, "FAIL sidebar model: the sessions section stayed\n"); run.failures++; }

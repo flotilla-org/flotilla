@@ -30,7 +30,8 @@ PUBLIC_TEXT = {'entity.kind', 'entity.id', 'flotilla.project', 'flotilla.convoy'
                'flotilla.change_request.state', 'flotilla.change_request.readiness',
                'flotilla.change_request.checks', 'flotilla.change_request.mergeable',
                'flotilla.change_request.review_decision', 'flotilla.issue.state',
-               'forge.kind', 'forge.state', 'action.primary.target'}
+               'forge.kind', 'forge.state', 'action.primary.target',
+               'subject.state', 'change_request.readiness'}
 
 def digest(value):
     if not isinstance(value, str):

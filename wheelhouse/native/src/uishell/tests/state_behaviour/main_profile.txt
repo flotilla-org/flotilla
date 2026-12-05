@@ -1,6 +1,9 @@
 # The logical state (native/src/uishell/uishell_logical_state.c) main (f17979d) opens main_profile/ with,
 # written by main's build of tools/test-state-behaviour.py (its migrate phase), not by --update-goldens.
-# Since #759 a standing role is a row of its own, not an inline chip: the governor row has no layout=inline.
+# Since #810 the fixture is flotillad's tables' and its sidebar the daily driver's, which main's build
+# can't open the profile with: the sidebar's rows below are this build's, the rest still main's. The
+# profile's vessels and role have no rows, so their workspaces are local, and its Attention region is
+# flagged, as the template no longer has it.
 subscriptions none
 window 1
   workspaces
@@ -50,34 +53,38 @@ window 1
   sidebar
     display show-issues=off
     display show-finished=off
-    display show-role-attempts=off
     rows
       region "Projects"
-        row project/p "Example project" openable collapsed
-          row role/p/governor "governor" openable status="running"
-          row .workspace "Notes" live
-          row convoy/build "Ship sidebar subjects" openable status="active" collapsed
-            row cr/pr-281 "!281" layout=inline openable status="ready_to_merge"
-            row cr/pr-1000 "c!1000" layout=inline openable status="ci_failing"
-            row cr/no-forge "!2508" layout=inline status="awaiting_review_response"
-            row vessel/chip-v "Subject workspace" layout=inline live
+        row project/p "Example project" openable
+        row project/project:p "Example project" openable
+          row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:1 "org/fearnought!1" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:2 "org/fearnought!2" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:3 "org/fearnought!3" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:4 "org/fearnought!4" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:5 "org/fearnought!5" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:6 "org/fearnought!6" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:7 "org/fearnought!7" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:8 "org/fearnought!8" layout=inline
+          row convoy/project:p/convoy:build "Ship sidebar subjects" openable collapsed
+            row cr/forge:fixture/repo:org%2Fcleat/cr:1000 "org/cleat!1000" layout=inline
+            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:2508 "org/wheelhouse!2508" layout=inline
+            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:281 "org/wheelhouse!281" layout=inline
       region "Sessions"
-      region "Attention"
-        row cr/pr-281 "!281" openable status="ready_to_merge"
-        row cr/pr-1000 "c!1000" openable status="ci_failing"
-        row vessel/v "Example terminal" openable status="waiting"
-        row vessel/multi "Example workspace" live status="ended"
-        row role/p/governor "governor" openable status="running"
+        row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
       region "Git"
       region "Local"
         section "Workspaces"
           row .group "Workspaces" untitled
             row .workspace "Workspace" live
             row .workspace "Workspace 1" live
+            row .workspace "Notes" live
+            row .workspace "Example workspace" live
+            row .workspace "Subject workspace" live
         section "Builds"
           row .group "Builds" untitled
             row .workspace "Build logs" live
-            row .ref "Example project" openable
+            row .ref "Example project"
     orders
       order under "Workspaces"
         .workspace "Notes"
@@ -97,7 +104,7 @@ window 1
         panel weight=0.32
           section "Sessions" view=dashboard:"sessions" selected
         panel weight=0.04
-          section "Attention" view=dashboard:"attention" selected collapsed
+          section "attention" view=dashboard:"attention" selected collapsed flagged
         panel weight=0.25
           section "Workspaces" view=dashboard:".section" selected
         panel weight=0.19

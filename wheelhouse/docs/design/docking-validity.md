@@ -190,7 +190,7 @@ and persisted settings remain unchanged.
 Reproduce the fixture with disposable settings:
 
 ```sh
-./build/wheelhouse --sidebar_subject_fixture --user:/tmp/docking-user --project:/tmp/docking-project
+./build/wheelhouse --sidebar_fixture --user:/tmp/docking-user --project:/tmp/docking-project
 ```
 
 Hover a header to expose drag and close. Drag sections to reorder them, merge

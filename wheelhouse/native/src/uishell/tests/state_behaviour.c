@@ -18,8 +18,9 @@
 // or sidebar action exists; each such place says so.
 //
 // The fixture's producer is the core's patch ABI: the sidebar fixture's facts
-// (as --sidebar_subject_fixture), plus what the scenario's producer changes
-// later. A restarted producer reports its current state again.
+// (data/sidebar/fixture.jsonl, as --sidebar_fixture gives them), plus what the
+// scenario's producer changes later, in flotillad's tables' vocabulary. A
+// restarted producer reports its current state again.
 //
 // Subscriptions run live: the one to Flotilla's own daemon reads the tables
 // of a stand-in for flotillad (--fake_flotillad, written by the script),
@@ -27,27 +28,38 @@
 
 #define StateCheck(x) do { if(!(x)) { fprintf(stderr, "FAIL state behaviour line %d: %s\n", __LINE__, #x); state_failures++; } } while(0)
 global U32 state_failures;
-// What the producer reports beyond the fixture: vessel "multi" ended, and
-// vessel "chip-v" gone while its workspace is open.
+// The fixture's subjects the scenario opens: convoy multi, whose workspace
+// the fixture's resources fill; session coder; session reviewer; convoy
+// readiness.
+#define StateMulti "project:p/convoy:multi"
+#define StateCoder "host:h/convoy:multi/role:coder/session:s1"
+#define StateChip "host:h/convoy:build/role:reviewer/session:s2"
+#define StateReadiness "project:p/convoy:readiness"
+// The sessions the scenario's producer publishes: critic and bare.
+#define StateCritic "host:h/convoy:build/role:critic/session:c1"
+#define StateBareSession "host:h/convoy:build/role:bare/session:b1"
+// What the producer reports beyond the fixture: convoy multi landed, and
+// session reviewer gone while its workspace is open.
 global B32 state_multi_ended, state_chip_gone;
-// Role "p/reviewer", once published: a Suggested Layout of four slots, the
+// Session critic, once published: a Suggested Layout of four slots, the
 // primary terminal, `partner` (a provider facet keeping its previous
 // instance), `watch` (one asking first) and `log` (a local recipe), which it
-// arranges side by side. Each facet's target is "<slot>#<n>", running
-// "attach <slot> <n>"; 0 publishes nothing.
+// arranges side by side, as no Workspace Layout matches it (state_config).
+// Each facet's target is "<slot>#<n>", running "attach <slot> <n>"; 0
+// publishes nothing.
 global U32 state_reviewer_partner, state_reviewer_watch;
 // The partner slot's resolution state; and a third agent, `pair`, at target
 // `state_reviewer_pair` (0: not in the layout), with its own.
 global char *state_reviewer_partner_state = "ready";
 global U32 state_reviewer_pair;
 global char *state_reviewer_pair_state = "ready";
-// The reviewer's Suggested Layout version: 2 adds slot `notes` beside
+// The critic's Suggested Layout version: 2 adds slot `notes` beside
 // `log`; 3 gives `log` other content and its panel twice the room; 4 drops
 // `watch`.
 global U32 state_reviewer_version = 1;
-// The reviewer role's display label, which its provider may change.
-global char *state_reviewer_label = "reviewer";
-// Vessel `bare` in convoy build, as the producer publishes it.
+// The critic's display label, which its provider may change.
+global char *state_reviewer_label = "critic";
+// Session `bare` in convoy build, as the producer publishes it.
 typedef enum StateBare
 {
   StateBare_None,
@@ -73,7 +85,8 @@ state_reviewer_facet(Arena *arena, char *slot, char *rebind, U32 n)
   String8 prefix = push_str8f(arena, "layout.slot.%s.", slot);
   String8 facts[] =
   {
-    uishell_sidebar_json_fact_ref(arena, push_str8f(arena, "%Sentity", prefix), str8_lit("vessel"), push_str8f(arena, "%s-v", slot)),
+    uishell_sidebar_json_fact_ref(arena, push_str8f(arena, "%Sentity", prefix), str8_lit("session"),
+                                  push_str8f(arena, "host:h/convoy:build/role:%s/session:%s", slot, slot)),
     uishell_sidebar_json_fact_text(arena, push_str8f(arena, "%Sfacet", prefix), str8_lit("terminal")),
     uishell_sidebar_json_fact_text(arena, push_str8f(arena, "%Spresentation", prefix), str8_lit("terminal")),
     uishell_sidebar_json_fact_text(arena, push_str8f(arena, "%Srebind", prefix), str8_cstring(rebind)),
@@ -108,14 +121,11 @@ state_producer(UIShell_SidebarState *state)
     if(state_reviewer_version >= 2) { slots[slot_count++] = "notes"; }
     String8 facts[] =
     {
-      uishell_sidebar_json_fact_text(arena, str8_lit("flotilla.project"), str8_lit("p")),
+      uishell_sidebar_json_fact_text(arena, str8_lit("entity.kind"), str8_lit("session")),
+      uishell_sidebar_json_fact_text(arena, str8_lit("entity.id"), str8_lit(StateCritic)),
       uishell_sidebar_json_fact_text(arena, str8_lit("display.label"), str8_cstring(state_reviewer_label)),
-      uishell_sidebar_json_fact_text(arena, str8_lit("flotilla.role"), str8_lit("p/reviewer")),
-      uishell_sidebar_json_fact_text(arena, str8_lit("flotilla.role.name"), str8_lit("reviewer")),
-      uishell_sidebar_json_fact_text(arena, str8_lit("status.state"), str8_lit("running")),
-      str8_lit("\"status.attention\":{\"value\":{\"type\":\"bool\",\"value\":true}}"),
-      uishell_sidebar_json_fact_text(arena, str8_lit("workspace.primary.state"), str8_lit("ready")),
-      uishell_sidebar_json_fact_text(arena, str8_lit("workspace.primary.target"), str8_lit("vessel:reviewer-v")),
+      uishell_sidebar_json_fact_ref(arena, str8_lit("subject.parent"), str8_lit("convoy"), str8_lit(UIShell_FixtureBuild)),
+      uishell_sidebar_json_fact_text(arena, str8_lit("subject.state"), str8_lit("Live")),
       uishell_sidebar_json_fact_text(arena, str8_lit("action.primary.recipe"), str8_lit("exec /bin/sh")),
       uishell_sidebar_json_fact_text(arena, str8_lit("layout.version"), push_str8f(arena, "%u%s", state_reviewer_version, state_reviewer_pair ? "+pair" : "")),
       state_json_list(arena, str8_lit("layout.slots"), slots, slot_count),
@@ -147,8 +157,8 @@ state_producer(UIShell_SidebarState *state)
       if(!watch) { str8_list_pushf(arena, &unset, "\"layout.slot.watch.%s\"", fields[i]); }
       if(!state_reviewer_pair) { str8_list_pushf(arena, &unset, "\"layout.slot.pair.%s\"", fields[i]); }
     }
-    String8 patch = push_str8f(arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"role\",\"id\":\"p/reviewer\"}},"
-                                      "\"source_id\":\"fixture\",\"set\":{%S},\"unset\":[%S]}", str8_list_join(arena, &list, &join),
+    String8 patch = push_str8f(arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"session\",\"id\":\"" StateCritic "\"}},"
+                                      "\"source_id\":\"flotilla-tables\",\"set\":{%S},\"unset\":[%S]}", str8_list_join(arena, &list, &join),
                                str8_list_join(arena, &unset, &join));
     char *error = 0;
     StateCheck(uishell_sidebar_result(state, wheelhouse_apply_patch_json(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error), error));
@@ -158,16 +168,18 @@ state_producer(UIShell_SidebarState *state)
   {
     Temp scratch = scratch_begin(0, 0);
     String8 recipe = uishell_sidebar_json_fact_text(scratch.arena, str8_lit("action.primary.recipe"), str8_lit("attach bare"));
-    // In Attention, as its project is collapsed by then.
-    String8 set = push_str8f(scratch.arena, "%S,%S,%S,\"status.attention\":{\"value\":{\"type\":\"bool\",\"value\":true}}%s%S",
-      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("flotilla.project"), str8_lit("p")),
-      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("flotilla.convoy"), str8_lit("build")),
-      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("display.label"), str8_lit("Bare vessel")),
+    // In Sessions, whether or not its project is collapsed.
+    String8 set = push_str8f(scratch.arena, "%S,%S,%S,%S,%S%s%S",
+      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("entity.kind"), str8_lit("session")),
+      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("entity.id"), str8_lit(StateBareSession)),
+      uishell_sidebar_json_fact_ref(scratch.arena, str8_lit("subject.parent"), str8_lit("convoy"), str8_lit(UIShell_FixtureBuild)),
+      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("subject.state"), str8_lit("Live")),
+      uishell_sidebar_json_fact_text(scratch.arena, str8_lit("display.label"), str8_lit("Bare session")),
       state_bare == StateBare_Recipe ? "," : "", state_bare == StateBare_Recipe ? recipe : str8_zero());
-    String8 unset = state_bare == StateBare_Retracted ? str8_lit("\"flotilla.project\",\"flotilla.convoy\",\"display.label\",\"status.attention\",\"action.primary.recipe\"") :
+    String8 unset = state_bare == StateBare_Retracted ? str8_lit("\"entity.kind\",\"entity.id\",\"subject.parent\",\"subject.state\",\"display.label\",\"action.primary.recipe\"") :
                     state_bare == StateBare_NoRecipe ? str8_lit("\"action.primary.recipe\"") : str8_zero();
-    String8 patch = push_str8f(scratch.arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"bare\"}},"
-                                              "\"source_id\":\"fixture\",\"set\":{%S},\"unset\":[%S]}", state_bare == StateBare_Retracted ? str8_zero() : set, unset);
+    String8 patch = push_str8f(scratch.arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"session\",\"id\":\"" StateBareSession "\"}},"
+                                              "\"source_id\":\"flotilla-tables\",\"set\":{%S},\"unset\":[%S]}", state_bare == StateBare_Retracted ? str8_zero() : set, unset);
     char *error = 0;
     StateCheck(uishell_sidebar_result(state, wheelhouse_apply_patch_json(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error), error));
     if(state_bare == StateBare_Retracted) { state_bare = StateBare_None; }
@@ -175,21 +187,21 @@ state_producer(UIShell_SidebarState *state)
   }
   if(state_multi_ended)
   {
-    WheelhouseFact facts[2] = {0};
-    facts[0].key = uishell_sidebar_text(str8_lit("flotilla.convoy.phase"));
+    WheelhouseFact facts[1] = {0};
+    facts[0].key = uishell_sidebar_text(str8_lit("subject.state"));
     facts[0].kind = WHEELHOUSE_FACT_TEXT;
-    facts[0].text = uishell_sidebar_text(str8_lit("landed"));
-    facts[1].key = uishell_sidebar_text(str8_lit("status.state"));
-    facts[1].kind = WHEELHOUSE_FACT_TEXT;
-    facts[1].text = uishell_sidebar_text(str8_lit("ended"));
+    facts[0].text = uishell_sidebar_text(str8_lit("Landed"));
     char *error = 0;
-    StateCheck(uishell_sidebar_result(state, wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")),
-      uishell_sidebar_text(str8_lit("multi")), uishell_sidebar_text(str8_lit("fixture")), facts, ArrayCount(facts), &error), error));
+    StateCheck(uishell_sidebar_result(state, wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+      uishell_sidebar_text(str8_lit(StateMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), facts, ArrayCount(facts), &error), error));
   }
   if(state_chip_gone)
   {
-    String8 retract = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"chip-v\"}},\"source_id\":\"fixture\",\"set\":{},"
-      "\"unset\":[\"flotilla.project\",\"flotilla.convoy\",\"display.label\",\"status.state\",\"presentation.icon\",\"action.primary.recipe\"]}");
+    // Every fact its row gave goes, as the provider unsets them.
+    String8 retract = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"session\",\"id\":\"" StateChip "\"}},\"source_id\":\"flotilla-tables\",\"set\":{},"
+      "\"unset\":[\"action.primary.facet\",\"action.primary.label\",\"action.primary.recipe\",\"card.badges\",\"display.label\",\"entity.id\",\"entity.kind\","
+      "\"layout.slot.terminal.argv.0\",\"layout.slot.terminal.argv.1\",\"layout.slot.terminal.argv.2\",\"layout.slot.terminal.entity\",\"layout.slot.terminal.facet\","
+      "\"layout.slot.terminal.kind\",\"layout.slot.terminal.state\",\"layout.slot.terminal.target\",\"layout.slots\",\"layout.version\",\"subject.parent\",\"subject.state\"]}");
     char *error = 0;
     StateCheck(uishell_sidebar_result(state, wheelhouse_apply_patch_json(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(retract), &error), error));
   }
@@ -273,6 +285,26 @@ state_window_frame(RD_WindowState *ws)
 // A window's first frame: a new window state and the core (fixture
 // facts, and the window's records imported), what the producer reports now,
 // then the sidebar's first build: observe and reconcile docked sections.
+// The daily driver with a shell in a session's workspace, unplaced until
+// shown: a Slot its Workspace Layout declares, which the daily driver's
+// kinds don't yet have. The layout is the one for a session opened by its
+// terminal Facet, as the fixture's are; one with none, as the producer's
+// critic, is arranged by its Suggested Layout.
+internal String8
+state_config(Arena *arena)
+{
+  String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 kind = str8_lit("workspace kind=\"session\" {\n"), layout = str8_lit("  layout \"agent-and-files\" {\n");
+  U64 at = str8_find_needle(daily, 0, kind, 0);
+  U64 layout_at = str8_find_needle(daily, at, layout, 0);
+  StateCheck(at < daily.size && layout_at < daily.size);
+  if(at >= daily.size || layout_at >= daily.size) { return daily; }
+  at += kind.size; layout_at += layout.size;
+  return push_str8f(arena, "%S  slot \"shell\" role=\"shell\" kind=\"command\" command=\"exec \\\"$SHELL\\\" -l\"\n%S"
+    "    when { match \"action.primary.facet\" value=\"terminal\"; };\n    hide { slots role=\"shell\"; };\n%S",
+    str8_prefix(daily, at), str8_substr(daily, r1u64(at, layout_at)), str8_skip(daily, layout_at));
+}
+
 internal RD_WindowState *
 state_open_window(UI_Theme *theme)
 {
@@ -287,7 +319,9 @@ state_open_window(UI_Theme *theme)
   ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
   ui_end_build();
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
-  StateCheck(state->core != 0 && uishell_sidebar_viewing(state));
+  StateCheck(state->core != 0 && wheelhouse_configure(state->core, uishell_sidebar_text(state_config(scratch.arena)), 0));
+  uishell_sidebar_refresh(state);
+  StateCheck(uishell_sidebar_viewing(state));
   state_producer(state);
   if(state_draw_sidebar)
   {
@@ -776,16 +810,16 @@ state_has_view_state(RD_ViewAddress view)
   return 0;
 }
 
-// Opens vessel `v`'s workspace from its row, kept or not.
+// Opens session coder's workspace from its row, kept or not.
 internal CFG_Node *
 state_open_v(RD_WindowState *ws)
 {
   UIShell_SidebarNode node = {0};
-  StateCheck(state_find(ws->sidebar, str8_lit("vessel"), str8_lit("v"), &node) && node.openable);
+  StateCheck(state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node) && node.openable);
   state_click(ws, uishell_sidebar_activate_intent(node));
   CFG_Node *workspace = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
   StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0) &&
-             str8_match(cfg_node_child_from_string(workspace, str8_lit("sidebar_entity_id"))->first->string, str8_lit("v"), 0));
+             str8_match(cfg_node_child_from_string(workspace, str8_lit("sidebar_entity_id"))->first->string, str8_lit(StateCoder), 0));
   return workspace;
 }
 
@@ -883,7 +917,7 @@ state_views_phase(String8 dir, String8 phase, UI_Theme *theme)
     UIShell_SidebarState *state = ws->sidebar;
     state_producer(state);
     state_frame(ws);
-    CFG_Node *reviewer = state_open_subject(ws, str8_lit("role"), str8_lit("p/reviewer"));
+    CFG_Node *reviewer = state_open_subject(ws, str8_lit("session"), str8_lit(StateCritic));
     state_frame(ws);
     state_frame(ws);
     state_reviewer_partner = 2;
@@ -926,8 +960,8 @@ entry_point(CmdLine *cmdline)
 {
   String8 dir = cmd_line_string(cmdline, str8_lit("state_dir"));
   if(!dir.size) { fprintf(stderr, "state behaviour needs --state_dir:DIR --user:FILE --dashboard:DIR\n"); abort_self(2); }
-  // As --sidebar_subject_fixture: the daily-driver sidebar with fixture facts.
-  uishell_sidebar_fixture = uishell_sidebar_subject_fixture = 1;
+  // As --sidebar_fixture: the daily-driver sidebar with fixture facts.
+  uishell_sidebar_fixture = 1;
   wm_init(cmdline); fp_init(); r_init(cmdline); fnt_init(); rd_init(cmdline);
   // Every registered Renderer except visualizers renders, and so do docked
   // sections when the sidebar is drawn (state_sidebar_draw).
@@ -1044,19 +1078,19 @@ entry_point(CmdLine *cmdline)
   //- Subject workspaces opened from their rows: one whose layout the person
   // changes and whose subject then ends, one closed but kept, and one whose
   // subject the producer stops reporting while it is open.
-  CFG_Node *multi = state_open_subject(ws, str8_lit("vessel"), str8_lit("multi"));
+  CFG_Node *multi = state_open_subject(ws, str8_lit("convoy"), str8_lit(StateMulti));
   tree = state_panels(scratch.arena, multi);
   CFG_Node *tools = rd_cfg_from_view(tree.root->last->tabs.last->v);
   uishell_cmd("focus_tab", .window = window->id, .panel = rd_panel_from_cfg(tools), .tab = rd_view_address_from_cfg(tools));
   state_frame(ws);
-  CFG_Node *kept = state_open_subject(ws, str8_lit("vessel"), str8_lit("v"));
+  CFG_Node *kept = state_open_subject(ws, str8_lit("session"), str8_lit(StateCoder));
   uishell_cmd("detach_workspace", .window = window->id, .cfg = kept->id);
   state_frame(ws);
   StateCheck(str8_match(kept->string, str8_lit("detached_workspace"), 0));
-  CFG_Node *chip = state_open_subject(ws, str8_lit("vessel"), str8_lit("chip-v"));
+  CFG_Node *chip = state_open_subject(ws, str8_lit("session"), str8_lit(StateChip));
   state_frame(ws);
 
-  //- Workspace Layouts (daily-driver.kdl): a vessel's agent on the left, its
+  //- Workspace Layouts (daily-driver.kdl): a session's agent on the left, its
   // shell left out until + shows it; closing the shell's tab leaves it out
   // again, its slot kept. A convoy has two layouts to choose between.
   {
@@ -1239,7 +1273,7 @@ entry_point(CmdLine *cmdline)
       state_check_committed(ws);
     }
 
-    CFG_Node *convoy = state_open_subject(ws, str8_lit("convoy"), str8_lit("build"));
+    CFG_Node *convoy = state_open_subject(ws, str8_lit("convoy"), str8_lit(UIShell_FixtureBuild));
     state_frame(ws);
     UIShell_WorkspaceLayouts layouts = uishell_store_layouts(scratch.arena, convoy);
     StateCheck(layouts.count == 2 && layouts.current == 0 && layouts.fallback == 0 && !layouts.owned);
@@ -1288,7 +1322,7 @@ entry_point(CmdLine *cmdline)
     { if(str8_match(uishell_sidebar_string(name), str8_lit("show-issues"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
     state_click(ws, toggle);
     UIShell_SidebarNode project = {0};
-    StateCheck(state_find(state, str8_lit("project"), str8_lit("p"), &project) && !project.collapsed);
+    StateCheck(state_find(state, str8_lit("project"), str8_lit("project:p"), &project) && !project.collapsed);
     state_click(ws, uishell_sidebar_toggle_intent(project));
     // A row drop commits the run's whole order once the render ends.
     U64 row = state_find_local(state, str8_lit("Notes"));
@@ -1320,14 +1354,14 @@ entry_point(CmdLine *cmdline)
     uishell_sidebar_make(window, (UIShell_MakeAction){UIShell_Make_Workspace, str8_lit("New workspace"), group_id}, str8_lit("Build logs"));
     state_frame(ws);
     // Pin on the project's hover card.
-    UIShell_HoverCard card = {.subject = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("p")),
+    UIShell_HoverCard card = {.subject = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p")),
                               .retained_label = str8_lit("Example project")};
     UIShell_LocalPin *pin = uishell_sidebar_card_pin(ws, &card, 0);
     StateCheck(pin && str8_match(pin->group->id, group_id, 0));
     state_frame(ws);
   }
 
-  //- Docked sections: Git closed, Attention collapsed.
+  //- Docked sections: Git closed, Sessions collapsed.
   {
     String8 git = state_section_key(scratch.arena, state, str8_lit("Git"));
     CFG_Node *view = uishell_sidebar_region_view(window, git);
@@ -1353,13 +1387,13 @@ entry_point(CmdLine *cmdline)
       StateCheck(!state_sidebar_has_empty_leaf(window));
       state_check_sidebar_committed(ws);
     }
-    CFG_Node *attention = uishell_sidebar_region_view(window, state_section_key(scratch.arena, state, str8_lit("Attention")));
+    CFG_Node *attention = uishell_sidebar_region_view(window, state_section_key(scratch.arena, state, str8_lit("Sessions")));
     StateCheck(attention != &cfg_nil_node);
     // The section header's disclosure.
     uishell_sidebar_section_set_collapsed(attention, 1);
     state_frame(ws);
     // The sidebar's panel tree, as its render builds and sizes it, sees the
-    // collapse: Attention's leaf keeps only its header, and the leaves still
+    // collapse: Sessions' leaf keeps only its header, and the leaves still
     // fill the sidebar.
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_dock_layout(&split);
@@ -1627,7 +1661,7 @@ entry_point(CmdLine *cmdline)
   {
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    String8 daily = uishell_sidebar_subject_fixture_config(scratch.arena);
+    String8 daily = state_config(scratch.arena);
     U64 at = str8_find_needle(daily, 0, str8_lit("region \"sessions\""), 0);
     U64 end = str8_find_needle(daily, at, str8_lit("\n"), 0);
     StateCheck(at < daily.size);
@@ -1639,7 +1673,7 @@ entry_point(CmdLine *cmdline)
     state_frame(ws);
     StateCheck(uishell_sidebar_region_view(window, str8_lit("sessions")) == sessions && uishell_sidebar_section_gone(state, str8_lit("sessions")));
     String8 text = state_sidebar_text(scratch.arena);
-    StateCheck(str8_find_needle(text, 0, str8_lit("section \"Sessions\" view=dashboard:\"sessions\" selected flagged"), 0) < text.size);
+    StateCheck(str8_find_needle(text, 0, str8_lit("section \"Sessions\" view=dashboard:\"sessions\" selected collapsed flagged"), 0) < text.size);
     StateCheck(wheelhouse_configure(state->core, uishell_sidebar_text(daily), 0));
     uishell_sidebar_refresh(state);
     state_frame(ws);
@@ -1722,16 +1756,16 @@ entry_point(CmdLine *cmdline)
     state_check_committed(ws);
   }
 
-  //- A subject publishing workspace.primary.* has a Suggested Layout of its
+  //- A subject publishing an opening recipe has a Suggested Layout of its
   // own: its terminal is the provider's `primary` slot, which follows the
   // provider, so Wheelhouse never sets its spec and keeps what it runs on
   // this device.
   {
-    CFG_Node *governor = state_open_subject(ws, str8_lit("role"), str8_lit("p/governor"));
+    CFG_Node *governor = state_open_subject(ws, str8_lit("convoy"), str8_lit(StateReadiness));
     state = ws->sidebar;
     state_frame(ws);
-    CFG_Node *primary = rd_cfg_from_view(state_panels(scratch.arena, governor).root->tabs.first->v);
-    StateCheck(str8_match(uishell_store_setting(primary, str8_lit("slot")), str8_lit("primary"), 0));
+    CFG_Node *primary = state_slot_view(governor, str8_lit("primary"));
+    StateCheck(primary != &cfg_nil_node);
     StateCheck(cfg_node_child_from_string(primary, str8_lit("follows_provider")) != &cfg_nil_node);
     WheelhouseSlots *slots = wheelhouse_slots_get(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(governor)), 0);
     WheelhouseSlot slot = {0};
@@ -1754,16 +1788,17 @@ entry_point(CmdLine *cmdline)
     state = ws->sidebar;
     state_producer(state);
     state_frame(ws);
-    reviewer = state_open_subject(ws, str8_lit("role"), str8_lit("p/reviewer"));
+    reviewer = state_open_subject(ws, str8_lit("session"), str8_lit(StateCritic));
     state_frame(ws);
     state_frame(ws);
     String8 text = state_workspaces_text(scratch.arena);
-    String8 expected = str8_lit("workspace \"reviewer\" subject=role/p/reviewer\n"
+    String8 expected = str8_lit("workspace \"critic\" subject=session/" StateCritic "\n"
                                 "      panel split=x\n"
                                 "        panel weight=0.50\n"
                                 "          tab terminal \"Terminal\" view=workspace:\"primary\" command=\"exec /bin/sh\" selected\n"
                                 "          tab terminal view=workspace:\"partner\" command=\"attach partner 1\"\n"
                                 "          tab terminal view=workspace:\"watch\" command=\"attach watch 1\"\n"
+                                "          tab terminal \"critic\" view=workspace:\"t:shell\" command=\"exec \\\"$SHELL\\\" -l\"\n"
                                 "        panel weight=0.50\n"
                                 "          tab terminal view=workspace:\"log\" command=\"tail -f build.log\" selected");
     StateCheck(str8_find_needle(text, 0, expected, 0) < text.size);
@@ -1907,7 +1942,7 @@ entry_point(CmdLine *cmdline)
     state_check_committed(ws);
   }
 
-  //- A subject's workspace always opens (#415): a vessel with no opening
+  //- A subject's workspace always opens (#415): a session with no opening
   // recipe opens on its primary Slot, which waits rather than start a shell,
   // fills in once the recipe arrives, and stays, unverified, when it goes.
   {
@@ -1918,11 +1953,11 @@ entry_point(CmdLine *cmdline)
     CFG_Node *previous = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
     // It waits from the frame it opens in, before the store keys its View.
     UIShell_SidebarNode row = {0};
-    StateCheck(state_find(state, str8_lit("vessel"), str8_lit("bare"), &row) && row.state == WHEELHOUSE_LATENT && row.openable);
+    StateCheck(state_find(state, str8_lit("session"), str8_lit(StateBareSession), &row) && row.state == WHEELHOUSE_LATENT && row.openable);
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_perform(state, &split, uishell_sidebar_activate_intent(row));
     CFG_Node *bare = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
-    StateCheck(str8_match(cfg_node_child_from_string(bare, str8_lit("sidebar_entity_id"))->first->string, str8_lit("bare"), 0));
+    StateCheck(str8_match(cfg_node_child_from_string(bare, str8_lit("sidebar_entity_id"))->first->string, str8_lit(StateBareSession), 0));
     CFG_Node *primary = rd_cfg_from_view(state_panels(scratch.arena, bare).root->tabs.first->v);
     RD_ViewAddress address = rd_view_address_from_cfg(primary);
     WH_Renderer *renderer = wh_renderer_from_name(primary->string);
@@ -2135,7 +2170,7 @@ entry_point(CmdLine *cmdline)
     ws = state_restart(ws, &theme, str8_zero());
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    reviewer = state_workspace_labelled(window, str8_lit("reviewer"));
+    reviewer = state_workspace_labelled(window, str8_lit("critic"));
     partner = state_slot_view(reviewer, str8_lit("partner"));
     StateCheck(str8_match(uishell_store_setting(partner, str8_lit("session")), str8_lit("S1"), 0) &&
                str8_match(uishell_store_setting(partner, str8_lit("daemon_name")), str8_lit("D1"), 0));
@@ -2160,7 +2195,7 @@ entry_point(CmdLine *cmdline)
     ws = state_restart(ws, &theme, str8_zero());
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    reviewer = state_workspace_labelled(window, str8_lit("reviewer"));
+    reviewer = state_workspace_labelled(window, str8_lit("critic"));
     partner = state_slot_view(reviewer, str8_lit("partner"));
     previous = state_previous_view(reviewer, str8_lit("partner"));
     StateCheck(previous != &cfg_nil_node && rd_panel_address_match(rd_panel_from_cfg(previous), rd_panel_from_cfg(partner)) &&
@@ -2183,7 +2218,7 @@ entry_point(CmdLine *cmdline)
   {
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    reviewer = state_workspace_labelled(window, str8_lit("reviewer"));
+    reviewer = state_workspace_labelled(window, str8_lit("critic"));
     WheelhouseWorkspaceId id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(reviewer));
     UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, reviewer);
     RD_PanelNode *first = mount.panel_tree.root->first;
@@ -2209,7 +2244,7 @@ entry_point(CmdLine *cmdline)
                str8_match(rd_expr_from_cfg(notes), str8_lit("less NOTES.md"), 0));
     StateCheck(state_weight(state_panels(scratch.arena, reviewer).root->first->address) == weight);
     String8 text = state_workspaces_text(scratch.arena);
-    StateCheck(str8_find_needle(text, 0, str8_lit("workspace \"reviewer\" subject=role/p/reviewer soft\n"), 0) < text.size);
+    StateCheck(str8_find_needle(text, 0, str8_lit("workspace \"critic\" subject=session/" StateCritic " soft\n"), 0) < text.size);
     state_check_committed(ws);
   }
 
@@ -2294,7 +2329,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(str8_match(rd_expr_from_cfg(log), str8_lit("tail -f test.log"), 0));
     StateCheck(state_offers(log, UIShell_SlotAction_Reattach) && state_offers(log, UIShell_SlotAction_Remove));
     String8 text = state_workspaces_text(scratch.arena);
-    StateCheck(str8_find_needle(text, 0, str8_lit("workspace \"reviewer\" subject=role/p/reviewer provider-changed\n"), 0) < text.size &&
+    StateCheck(str8_find_needle(text, 0, str8_lit("workspace \"critic\" subject=session/" StateCritic " provider-changed\n"), 0) < text.size &&
                str8_find_needle(text, 0, str8_lit("tab terminal view=workspace:\"log\" command=\"tail -f test.log\" changed"), 0) < text.size);
     if(str8_find_needle(text, 0, str8_lit(" provider-changed\n"), 0) == text.size) { fprintf(stderr, "before:\n%.*s\nafter:\n%.*s\n", str8_varg(before), str8_varg(text)); }
     // The workspace's notice is on its first panel's Views.
@@ -2361,16 +2396,16 @@ entry_point(CmdLine *cmdline)
     WheelhouseOverlay *overlay = wheelhouse_overlay_get(state->core, id, 0);
     StateCheck(overlay && !overlay->has_name);
     wheelhouse_overlay_free(overlay);
-    state_reviewer_label = "reviewer (renamed)";
+    state_reviewer_label = "critic (renamed)";
     state_producer(state);
     state_frame(ws);
     state_frame(ws);
-    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("reviewer (renamed)"), 0));
-    state_reviewer_label = "reviewer";
+    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("critic (renamed)"), 0));
+    state_reviewer_label = "critic";
     state_producer(state);
     state_frame(ws);
     state_frame(ws);
-    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("reviewer"), 0));
+    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("critic"), 0));
   }
 
   //- A fact about an entity no workspace's overlay reads (an issue's, as a
@@ -2448,7 +2483,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(wheelhouse_workspace_set_name(state->core, id, 0, uishell_sidebar_text(str8_zero()), 0));
     state_frame(ws);
     state_frame(ws);
-    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("reviewer"), 0));
+    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("critic"), 0));
     overlay = wheelhouse_overlay_get(state->core, id, 0);
     StateCheck(overlay && !overlay->has_name);
     wheelhouse_overlay_free(overlay);
@@ -2461,7 +2496,7 @@ entry_point(CmdLine *cmdline)
   // back out it is away from the dock, after a restart too, and closing it
   // sends it home.
   {
-    CFG_Node *dock_ws = state_workspace_labelled(window, str8_lit("reviewer"));
+    CFG_Node *dock_ws = state_workspace_labelled(window, str8_lit("critic"));
     CFG_Node *host = state_slot_view(dock_ws, str8_lit("primary"));
     CFG_Node *notes = state_slot_view(dock_ws, str8_lit("notes"));
     StateCheck(host != &cfg_nil_node && notes != &cfg_nil_node);
@@ -2483,7 +2518,7 @@ entry_point(CmdLine *cmdline)
     ws = state_restart(ws, &theme, str8_zero());
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    dock_ws = state_workspace_labelled(window, str8_lit("reviewer"));
+    dock_ws = state_workspace_labelled(window, str8_lit("critic"));
     host = state_slot_view(dock_ws, str8_lit("primary"));
     notes = state_slot_view(dock_ws, str8_lit("notes"));
     dock = rd_dock_owner_from_view(rd_view_address_from_cfg(host));
@@ -2503,7 +2538,7 @@ entry_point(CmdLine *cmdline)
     ws = state_restart(ws, &theme, str8_zero());
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
-    dock_ws = state_workspace_labelled(window, str8_lit("reviewer"));
+    dock_ws = state_workspace_labelled(window, str8_lit("critic"));
     host = state_slot_view(dock_ws, str8_lit("primary"));
     notes = state_slot_view(dock_ws, str8_lit("notes"));
     dock = rd_dock_owner_from_view(rd_view_address_from_cfg(host));
@@ -2555,7 +2590,7 @@ entry_point(CmdLine *cmdline)
     WheelhouseControl control = {0}; WheelhouseText name = {0};
     UIShell_SidebarIntent toggle = {0};
     while(uishell_sidebar_next_persistent_control(&it, &control, &name))
-    { if(str8_match(uishell_sidebar_string(name), str8_lit("show-role-attempts"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
+    { if(str8_match(uishell_sidebar_string(name), str8_lit("show-finished"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
     String8 before = data_from_file_path(scratch.arena, path);
     state_click(ws, toggle);
     U64 now = 1000000;

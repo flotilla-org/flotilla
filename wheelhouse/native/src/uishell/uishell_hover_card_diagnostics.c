@@ -1,10 +1,7 @@
-// A card's Copy URL action (1), or NONE when it has no URL.
-internal size_t
-action_node_copy(UIShell_SidebarState *state, U64 index)
-{
-  WheelhouseCardAction action = {0};
-  return uishell_sidebar_card_action(state, index, 1, &action) ? 1 : WHEELHOUSE_NONE;
-}
+// The fixture's (data/sidebar/fixture.jsonl) change requests these
+// diagnostics hover.
+#define HoverCr281 "forge:fixture/repo:org%2Fwheelhouse/cr:281"
+#define HoverCr1000 "forge:fixture/repo:org%2Fcleat/cr:1000"
 
 // The kind of the intent a queued card action resolves to, plus one; 0 for none.
 internal U32
@@ -464,19 +461,30 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   // Render current detail fields through the production body in both states.
   // A LIVE observation exercises the existing preview demand and drawing box,
   // without starting a test terminal or altering the daily-driver inventory.
-  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
+  String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
   fixture.core = wheelhouse_create(config.str, config.size, 0);
   CardCheck(fixture.core != 0, "render fixture initializes");
   if(fixture.core)
   {
-    String8 patches = str8_cstring((char *)uishell_sidebar_fixture_patches);
-    for(U64 start = 0; start < patches.size;)
+    // The fixture's subjects, then Git's worktrees, for the worktree's card.
+    String8 sources[] = {str8_cstring((char *)uishell_sidebar_fixture_patches), str8_cstring((char *)uishell_sidebar_git_patches)};
+    for(U64 source = 0; source < ArrayCount(sources); source++)
     {
-      U64 end = start;
-      while(end < patches.size && patches.str[end] != '\n') { end++; }
-      CardCheck(wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8(patches.str+start, end-start)), 0), "render fixture patch applies");
-      start = end+1;
+      String8 patches = sources[source];
+      for(U64 start = 0; start < patches.size;)
+      {
+        U64 end = start;
+        while(end < patches.size && patches.str[end] != '\n') { end++; }
+        CardCheck(wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8(patches.str+start, end-start)), 0), "render fixture patch applies");
+        start = end+1;
+      }
     }
+    // A change request's relations: itself, which its card omits, and an
+    // issue never published, which isn't live.
+    String8 related = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"" HoverCr281 "\"}},\"source_id\":\"flotilla-tables\","
+      "\"set\":{\"related.entities\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"issue\",\"id\":\"unavailable\"},"
+      "{\"kind\":\"cr\",\"id\":\"" HoverCr281 "\"}]}}},\"unset\":[]}");
+    CardCheck(wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(related), 0), "relations apply");
     uishell_sidebar_refresh(&fixture);
     CardCheck(uishell_sidebar_viewing(&fixture), "the sidebar has a view");
     CardCheck(fixture.catalog_count == 0,
@@ -485,7 +493,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
     for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("pr-281"), 0))
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(HoverCr281), 0))
       { index = i; live = node; break; }
     }
     CardCheck(index != WHEELHOUSE_NONE, "subject details exist");
@@ -520,7 +528,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
         {
           String8 text = ui_box_display_string(box);
-          title |= str8_match(text, str8_lit("Render subjects"), 0);
+          title |= str8_match(text, str8_lit("org/wheelhouse!281"), 0);
           actions |= str8_match(text, str8_lit("Copy URL"), 0);
         }
         CardCheck(title, "structured title is rendered without a prefix");
@@ -528,13 +536,14 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       }
       // The cap holds the entity's actions as glyphs, with their labels as
       // tooltips, then ⓘ, Pin and × on a hover card; Float and Dock under
-      // source are gone (#269). A narrow cap folds actions into ⋯.
+      // source are gone (#269). A cap too narrow for its action moves it to
+      // the card's footer.
       for(U64 narrow = 0; narrow < 2; narrow++)
       {
         UI_EventList events = {0};
         ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
         MemoryZeroArray(test->hover_card_keys);
-        F32 cap_width = narrow ? 4*UIShell_ControlMinimumPT+8 : 400;
+        F32 cap_width = narrow ? 3*UIShell_ControlMinimumPT+8 : 400;
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
         { uishell_sidebar_card_cap(&fixture, card, index, r2f32p(0, 100, cap_width, 300), r2f32p(0, 0, 800, 800), v2f32(0, 0), 3.f, 1.f, 1); }
         ui_end_build();
@@ -546,14 +555,14 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
                   "the cap joins the card's top edge at the card's width");
         if(narrow)
         {
-          CardCheck(glyph_count == 4 && str8_match(glyphs[0], str8_lit("⋯"), 0) && !card->cap_footer,
-                    "a narrow cap folds the actions into ⋯");
+          CardCheck(glyph_count == 3 && str8_match(glyphs[0], str8_lit("ⓘ"), 0) && card->cap_footer,
+                    "a cap with no room for its action puts it in the footer");
         }
         else
         {
-          CardCheck(glyph_count == 5 && str8_match(glyphs[1], str8_lit("⧉"), 0) && str8_match(glyphs[2], str8_lit("ⓘ"), 0) &&
-                    str8_match(glyphs[3], str8_lit("🖈"), 0) && str8_match(glyphs[4], str8_lit("×"), 0),
-                    "a hover card's cap holds its actions, ⓘ, Pin and ×");
+          CardCheck(glyph_count == 4 && str8_match(glyphs[1], str8_lit("ⓘ"), 0) &&
+                    str8_match(glyphs[2], str8_lit("🖈"), 0) && str8_match(glyphs[3], str8_lit("×"), 0),
+                    "a hover card's cap holds its action, ⓘ, Pin and ×");
         }
       }
       {
@@ -683,23 +692,24 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         card->placement = UIShell_CardPlacement_Transient;
       }
       uishell_sidebar_card_close(card);
-      // A relation target without a tree placement is still a live related
-      // item, resolved by catalog identity; no placement edge may invent one.
+      // A relation target without a tree placement (a convoy Show finished
+      // hides) is still a live related item, resolved by catalog identity;
+      // no placement edge may invent one.
       uishell_sidebar_card_set(card, live, ui_key_zero(), str8_zero(), 0, now_time_us());
       B32 hidden_in_tree = 0;
       for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
       {
         UIShell_SidebarNode row = {0}; uishell_sidebar_node(&fixture, i, &row);
-        hidden_in_tree |= str8_match(uishell_sidebar_string(row.entity.id), str8_lit("hidden-detail"), 0);
+        hidden_in_tree |= str8_match(uishell_sidebar_string(row.entity.id), str8_lit("project:p/convoy:superseded"), 0);
       }
       CardCheck(!hidden_in_tree, "hidden relation target has no tree placement");
-      CardCheck(uishell_hover_card_test_click(ws, &fixture, card, str8_lit("Hidden related issue"), 0),
+      CardCheck(uishell_hover_card_test_click(ws, &fixture, card, str8_lit("Earlier generation"), 0),
                 "a related item without a tree placement is live");
       uishell_sidebar_card_set(card, live, ui_key_zero(), str8_zero(), 0, now_time_us());
       fixture.card_has_action = 0;
-      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("!281"), 0),
+      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("org/wheelhouse!281"), 0),
                 "a card's relation to itself is omitted");
-      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("Unavailable"), 0),
+      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("unavailable"), 0),
                 "an unavailable relation target isn't a live item");
       uishell_sidebar_card_set(card, live, ui_key_zero(), str8_zero(), 0, now_time_us());
       CardCheck(!card->enriched && uishell_hover_card_test_click(ws, &fixture, card, str8_lit("ⓘ"), 0) && card->enriched,
@@ -724,7 +734,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
           for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
           {
             uishell_sidebar_node(&fixture, i, &next);
-            if(str8_match(uishell_sidebar_string(next.entity.id), str8_lit("pr-1000"), 0)) { break; }
+            if(str8_match(uishell_sidebar_string(next.entity.id), str8_lit(HoverCr1000), 0)) { break; }
           }
           uishell_sidebar_card_set(card, next, ui_key_zero(), str8_zero(), 0, now_time_us());
           uishell_sidebar_card_set(&fixture.cards[1], parent, ui_key_zero(), str8_zero(), 0, now_time_us());
@@ -837,7 +847,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       uishell_sidebar_card_set(&fixture.cards[1], parent, ui_key_zero(), str8_zero(), 0, now_time_us());
       fixture.card_escape_down = 1;
       U64 hidden_index = uishell_sidebar_card_find(&fixture, uishell_sidebar_card_entity(live), 0);
-      uishell_sidebar_card_queue_action(&fixture, live, action_node_copy(&fixture, hidden_index));
+      uishell_sidebar_card_queue_action(&fixture, live, action_node_activate(&fixture, hidden_index));
       CardCheck(fixture.card_has_action && fixture.card_action_intent.size, "hidden sidebar trace starts with real queued intent");
       UI_EventList hidden_events = {0};
       ui_begin_build(ws->os, &hidden_events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
@@ -850,7 +860,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       UI_EventList late_events = {0};
       ui_begin_build(ws->os, &late_events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
       uishell_sidebar_cards_ui_at(ws, now_time_us(), 1, 1);
-      uishell_sidebar_card_queue_action(&fixture, live, action_node_copy(&fixture, hidden_index));
+      uishell_sidebar_card_queue_action(&fixture, live, action_node_activate(&fixture, hidden_index));
       CardCheck(fixture.card_has_action, "late View can queue card intent after the overlay pass");
       WheelhouseCore *dispatch_core = fixture.core; fixture.core = 0;
       uishell_sidebar_cards_dispatch(ws);
@@ -862,35 +872,20 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       // intent but before sidebar dispatch. Never retain the old index.
       UIShell_SidebarNode action_node = {0};
       U64 action_index = uishell_sidebar_card_find(&fixture, card->subject, &action_node);
-      size_t copy_action = action_node_copy(&fixture, action_index);
-      CardCheck(copy_action != WHEELHOUSE_NONE, "refresh trace starts with a Copy URL action");
-      uishell_sidebar_card_queue_action(&fixture, action_node, copy_action);
-      WheelhouseFact refreshed_title = {.key = uishell_sidebar_text(str8_lit("flotilla.change_request.title")),
+      size_t open_action = action_node_activate(&fixture, action_index);
+      CardCheck(open_action != WHEELHOUSE_NONE, "refresh trace starts with its primary action");
+      uishell_sidebar_card_queue_action(&fixture, action_node, open_action);
+      WheelhouseFact refreshed_title = {.key = uishell_sidebar_text(str8_lit("display.label")),
                                        .kind = WHEELHOUSE_FACT_TEXT, .text = uishell_sidebar_text(str8_lit("Refreshed title"))};
       CardCheck(wheelhouse_apply_entity(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("cr")),
-                uishell_sidebar_text(str8_lit("pr-281")), uishell_sidebar_text(str8_lit("fixture")), &refreshed_title, 1, 0),
+                uishell_sidebar_text(str8_lit(HoverCr281)), uishell_sidebar_text(str8_lit("flotilla-tables")), &refreshed_title, 1, 0),
                 "refresh trace updates the selected entity");
       uishell_sidebar_refresh(&fixture);
       action_index = uishell_sidebar_card_find(&fixture, fixture.card_action_target, &action_node);
-      copy_action = action_node_copy(&fixture, action_index);
-      CardCheck(copy_action != WHEELHOUSE_NONE && card_taken(&fixture) == WHEELHOUSE_INTENT_COPY_SUBJECT_URL+1 &&
+      CardCheck(action_index != WHEELHOUSE_NONE && card_taken(&fixture) == WHEELHOUSE_INTENT_ACTIVATE+1 &&
                 !fixture.card_has_action && card_taken(&fixture) == 0,
-                "Copy URL intent resolves against the refreshed card exactly once");
-      size_t open_action = action_node_activate(&fixture, action_index);
-      uishell_sidebar_card_queue_action(&fixture, action_node, open_action);
-      CardCheck(open_action != WHEELHOUSE_NONE && card_taken(&fixture) == WHEELHOUSE_INTENT_ACTIVATE+1,
-                "Open intent remains distinct from Copy URL intent");
-      uishell_sidebar_card_queue_action(&fixture, action_node, copy_action);
-      CardCheck(row_copies_url(&fixture, str8_lit("pr-281")) == 1, "a subject's row with a URL offers Copy URL");
-      String8 remove_url = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"cr\",\"id\":\"pr-281\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"flotilla.forge\"]}");
-      CardCheck(wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(remove_url), 0), "refresh trace removes URL metadata");
-      uishell_sidebar_refresh(&fixture);
-      action_index = uishell_sidebar_card_find(&fixture, fixture.card_action_target, &action_node);
-      CardCheck(action_index != WHEELHOUSE_NONE && action_node_copy(&fixture, action_index) == WHEELHOUSE_NONE,
-                "refresh keeps the entity but removes its Copy URL action");
-      CardCheck(row_copies_url(&fixture, str8_lit("pr-281")) == 0, "a subject's row without a URL offers no Copy URL");
-      CardCheck(card_taken(&fixture) == 0 && !fixture.card_has_action,
-                "refresh drops a removed action rather than dispatching it");
+                "a queued intent resolves against the refreshed card exactly once");
+      CardCheck(row_copies_url(&fixture, str8_lit(HoverCr281)) == 0, "a subject's row without a URL offers no Copy URL");
       // Without a URL its primary action inspects it: applied as its intent,
       // its effect reaches the sidebar.
       WheelhouseCardAction primary = {0};
@@ -899,7 +894,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       uishell_sidebar_card_queue_action(&fixture, action_node, 0);
       fixture.error[0] = fixture.inspection[0] = 0;
       uishell_sidebar_cards_dispatch(ws);
-      CardCheck(!fixture.error[0] && str8_match(str8_cstring((char *)fixture.inspection), str8_lit("cr: pr-281"), 0),
+      CardCheck(!fixture.error[0] && str8_match(str8_cstring((char *)fixture.inspection), str8_lit("cr: " HoverCr281), 0),
                 "a card's action is applied as its intent, and its effect runs");
       fixture.inspection[0] = 0;
     }
@@ -907,12 +902,12 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   if(fixture.core)
   {
     struct { char *kind, *id, *title; } cards[] = {
-      {"cr", "pr-281", "Refreshed title"},
-      {"issue", "issue-137", "Sidebar subject rows"},
-      {"convoy", "build", "Ship sidebar subjects"},
-      {"role", "p/governor", "governor"},
-      {"project", "p", "Example project"},
-      {"worktree", "hover-worktree", "Hover-card worktree"},
+      {"cr", HoverCr281, "Refreshed title"},
+      {"issue", "forge:fixture/repo:org%2Fwheelhouse/issue:137", "org/wheelhouse#137"},
+      {"convoy", "project:p/convoy:build", "Ship sidebar subjects"},
+      {"session", "host:h/convoy:build/role:reviewer/session:s2", "reviewer"},
+      {"project", "project:p", "Example project"},
+      {"worktree", "/tmp/wheelhouse-git-fixture/alpha/feature", "/tmp/wheelhouse-git-fixture/alpha/feature"},
     };
     for(U64 i = 0; i < ArrayCount(cards); i++)
     {
@@ -929,8 +924,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       { uishell_sidebar_card_content(&fixture, ws, card, 0, node, index, 400, 0); }
       ui_end_build();
       B32 title = 0, identity = 0, facts = 0, expected_facts = 0;
-      // The header's icon is its entity's chip icon (the governor role's
-      // presented gear, not its kind's threads), the first icon drawn.
+      // The header's icon is its entity's chip icon, the first icon drawn.
       B32 icon_font = 0;
       String8 chip_icon = uishell_sidebar_node_icon(&fixture, node, &icon_font), header_icon = str8_zero();
       FNT_Tag icons_tag = rd_font_from_slot(RD_FontSlot_Icons);
@@ -976,12 +970,13 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         start = end+1;
       }
       String8 subscription_patches[] = {
-        str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"project\",\"id\":\"p\"}},\"source_id\":\"connector\",\"unset\":[],\"set\":{"
-                 "\"flotilla.project\":{\"value\":{\"type\":\"text\",\"value\":\"p\"}},\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Subscribed project\"}},"
-                 "\"related.entities\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"role\",\"id\":\"p/governor\"}]}}}}"),
-        str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"role\",\"id\":\"p/governor\"}},\"source_id\":\"connector\",\"unset\":[],\"set\":{"
-                 "\"flotilla.project\":{\"value\":{\"type\":\"text\",\"value\":\"p\"}},\"flotilla.role\":{\"value\":{\"type\":\"text\",\"value\":\"p/governor\"}},"
-                 "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Subscribed governor\"}}}}"),
+        str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"project\",\"id\":\"project:p\"}},\"source_id\":\"flotilla-tables\",\"unset\":[],\"set\":{"
+                 "\"entity.kind\":{\"value\":{\"type\":\"text\",\"value\":\"project\"}},\"entity.id\":{\"value\":{\"type\":\"text\",\"value\":\"project:p\"}},"
+                 "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Subscribed project\"}}}}"),
+        str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:p/convoy:build\"}},\"source_id\":\"flotilla-tables\",\"unset\":[],\"set\":{"
+                 "\"entity.kind\":{\"value\":{\"type\":\"text\",\"value\":\"convoy\"}},\"entity.id\":{\"value\":{\"type\":\"text\",\"value\":\"project:p/convoy:build\"}},"
+                 "\"subject.parent\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"project\",\"id\":\"project:p\"}]}},"
+                 "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Subscribed convoy\"}}}}"),
       };
       for(U64 i = 0; subscribed.core && i < ArrayCount(subscription_patches); i++)
       {
@@ -989,7 +984,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
                   "subscription fixture patch applies");
       }
       if(subscribed.core) { uishell_sidebar_refresh(&subscribed); }
-      WheelhouseEntity project = uishell_sidebar_entity(provider, str8_lit("project"), str8_lit("p"));
+      WheelhouseEntity project = uishell_sidebar_entity(provider, str8_lit("project"), str8_lit("project:p"));
       UIShell_SidebarNode row = {0}; B32 has_row = 0;
       for(U64 i = 0; uishell_sidebar_viewing(&subscribed) && i < uishell_sidebar_node_count(&subscribed) && !has_row; i++)
       {
@@ -1023,8 +1018,14 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
           { title |= str8_match(ui_box_display_string(box), str8_lit("Subscribed project"), 0); }
         }
         CardCheck(title, "a subscription entity's card renders its details");
-        CardCheck(uishell_hover_card_test_click(ws, &subscribed, sub_card, str8_lit("Subscribed governor"), 0) && subscribed.card_has_action &&
-                  uishell_sidebar_card_entity_match(subscribed.card_action_target, uishell_sidebar_entity(provider, str8_lit("role"), str8_lit("p/governor"))),
+        // Its convoy's card relates it, under the subscription's provider.
+        WheelhouseEntity convoy = uishell_sidebar_entity(provider, str8_lit("convoy"), str8_lit("project:p/convoy:build"));
+        UIShell_SidebarNode convoy_node = {0};
+        CardCheck(uishell_sidebar_card_find(&subscribed, convoy, &convoy_node) != WHEELHOUSE_NONE, "a subscription's convoy has its card");
+        uishell_sidebar_card_close(sub_card);
+        uishell_sidebar_card_set(sub_card, convoy_node, ui_key_zero(), str8_zero(), 0, now_time_us());
+        CardCheck(uishell_hover_card_test_click(ws, &subscribed, sub_card, str8_lit("Subscribed project"), 0) && subscribed.card_has_action &&
+                  uishell_sidebar_card_entity_match(subscribed.card_action_target, project),
                   "a subscription entity's related item acts on the subscription's entity");
         subscribed.card_has_action = 0;
         uishell_sidebar_card_close(sub_card);

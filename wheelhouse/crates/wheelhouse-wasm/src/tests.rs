@@ -116,7 +116,13 @@ fn a_model_built_from_web_deltas_is_the_fresh_view(tc: TestCase) {
     let mut model = Model::default();
     sidebar.apply(0, PROVIDER, patches(FACTS).unwrap()).unwrap();
     follow(&mut sidebar, id, &mut model);
-    let ids = ["v", "multi", "chip-v", "build"];
+    // Live sessions, which sort in Sessions, and convoys, under their project.
+    let ids = [
+        ("session", "host:h/convoy:multi/role:coder/session:s1"),
+        ("session", "host:h/convoy:build/role:reviewer/session:s2"),
+        ("convoy", "project:p/convoy:multi"),
+        ("convoy", "project:p/convoy:build"),
+    ];
     for now in 1..tc.draw(gs::integers::<u64>().max_value(16)) {
         let mut accepted = vec![];
         let mut intend = |sidebar: &mut Sidebar, intent: Intent| match Receipt::from(sidebar.apply_intent(intent.read().unwrap())) {
@@ -130,8 +136,7 @@ fn a_model_built_from_web_deltas_is_the_fresh_view(tc: TestCase) {
         let key = keys[tc.draw(gs::integers::<usize>().max_value(keys.len() - 1))].clone();
         match tc.draw(gs::integers::<u8>().max_value(5)) {
             0 => {
-                let id = ids[tc.draw(gs::integers::<usize>().max_value(ids.len() - 1))];
-                let kind = if id == "build" { "convoy" } else { "vessel" };
+                let (kind, id) = ids[tc.draw(gs::integers::<usize>().max_value(ids.len() - 1))];
                 let label = ["~last", "!first", "Middle"][tc.draw(gs::integers::<usize>().max_value(2))];
                 let rename = format!(
                     r#"{{"target":{{"kind":"entity","value":{{"kind":"{kind}","id":"{id}"}}}},"source_id":"fixture","set":{{"display.label":{{"value":{{"type":"text","value":"{label}"}}}}}},"unset":[]}}"#

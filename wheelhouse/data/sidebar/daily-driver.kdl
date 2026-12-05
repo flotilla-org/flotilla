@@ -126,7 +126,7 @@ template "convoy/native" {
   for "cr" kind="cr" tier="medium" layout="inline" {
     match "subject.parent" of="convoy"
     order "display.label"
-    apply-template "link/native"
+    apply-template "cr/native"
   }
   for "issue" kind="issue" visibility="wheelhouse/activity" tier="medium" layout="inline" {
     match "subject.parent" of="convoy"
@@ -147,6 +147,15 @@ template "session/native" {
   field "kind" key="entity.kind"
   field "status" key="status.state"
   use "wheelhouse/subject-chip"
+}
+// A change request's chip is coloured by its readiness, which Wheelhouse
+// derives from what its change_request row observed (wheelhouse-tables'
+// readiness.rs): unknown until a row observes it.
+template "cr/native" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  use "wheelhouse/chip-presentation"
+  field "readiness" key="change_request.readiness" presents="status"
 }
 template "link/native" {
   field "label" key="display.label"
@@ -200,6 +209,7 @@ template "session/detail" slot="detail" node-kind="entity" {
 }
 template "cr/detail" slot="detail" node-kind="entity" {
   use "wheelhouse/subject-details"
+  field "readiness" section="facts" role="fact" label="Readiness" key="change_request.readiness" prefix="Readiness: "
 }
 template "issue/detail" slot="detail" node-kind="entity" {
   use "wheelhouse/subject-details"

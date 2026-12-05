@@ -180,6 +180,36 @@ fn ended_workspace_records(kind: &str) -> (String, Vec<(String, String)>) {
     (config, export_all(&mut sidebar))
 }
 
+/// flotillad's tables give a convoy's phase and a session's state as
+/// `subject.state`, in their records' case: a live one revives a saved
+/// ended workspace, and a finished one then ends it again.
+#[test]
+fn a_tables_subject_state_revives_or_ends_its_workspace() {
+    for (kind, live, finished) in [
+        ("convoy", "Active", "Landed"),
+        ("convoy", "Landing", "Abandoned"),
+        ("convoy", "Pending", "Cancelled"),
+        ("session", "Live", "Ended"),
+    ] {
+        let (config, records) = ended_workspace_records(kind);
+        let mut sidebar = Sidebar::new(&config).unwrap();
+        for (name, record) in &records {
+            sidebar.import_record(name, record).unwrap();
+        }
+        let mut publication = vessel("v", "Worker");
+        publication.target = wheelhouse_core::MetadataTarget::Entity(entity(kind, "v"));
+        publication.set.get_mut("entity.kind").unwrap().value = text(kind);
+        let shown_ended = |sidebar: &Sidebar, ends: bool| {
+            nodes(&sidebar.snapshot().surface).iter().any(|node| node.entity == entity(kind, "v") && ended(node) == ends)
+        };
+        sidebar.feed(200, [project(), publication, patch(entity(kind, "v"), &[("subject.state", text(live))], None)]);
+        sidebar.observe(vec![workspace(true)], vec![]);
+        assert!(shown_ended(&sidebar, false), "{kind} {live}");
+        sidebar.feed(201, [patch(entity(kind, "v"), &[("subject.state", text(finished))], None)]);
+        assert!(shown_ended(&sidebar, true), "{kind} {finished}");
+    }
+}
+
 #[test]
 fn fresh_lifecycle_overrides_saved_ended_when_opening_and_after_another_restart() {
     for (kind, phase) in [("role", "landed"), ("vessel", "active"), ("convoy", "pending"), ("convoy", "interrupted"), ("convoy", "landing")]

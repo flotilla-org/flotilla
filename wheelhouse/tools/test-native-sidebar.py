@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check the sidebar templates against the core's real typed C ABI: the
-fixture's (subject-fixture.kdl), whose facts exercise the host's rows, and
-the shipped daily driver's regions."""
+"""Check the shipped daily driver (daily-driver.kdl) against the core's real
+typed C ABI: its regions, rows, chips, strips and workspaces, from the
+fixture flotillad's tables give (fixture.jsonl) and from facts in the tables'
+vocabulary."""
 import ctypes as C
 import faulthandler
-import itertools
 import json
 import os
 import shutil
@@ -15,9 +15,7 @@ import unittest
 # A crash inside a ctypes call (#336) prints every thread's Python stack.
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[1]
-# The template the fixture's facts are written for: standing roles, vessels,
-# readiness and label tiers, which flotillad's tables don't describe.
-FIXTURE = ROOT / 'data/sidebar/subject-fixture.kdl'
+DAILY_DRIVER = ROOT / 'data/sidebar/daily-driver.kdl'
 U32, U64, Size, Ptr = C.c_uint32, C.c_uint64, C.c_size_t, C.c_void_p
 
 class Text(C.Structure):
@@ -136,68 +134,86 @@ def load(path):
     return lib
 
 
+
+
+def typed(value):
+    if isinstance(value, bool):
+        return {'type': 'bool', 'value': value}
+    if isinstance(value, list):
+        refs = all(isinstance(item, dict) for item in value)
+        return {'type': 'entity-refs' if refs else 'string-list', 'value': value}
+    return {'type': 'text', 'value': value}
+
+
 def patch(kind, identity, **facts):
+    """An entity's facts as flotillad's tables give them: named by its
+    address, labelled by it unless the facts say otherwise."""
     facts = {'entity.kind': kind, 'entity.id': identity, 'display.label': identity, **facts}
-    # A convoy's parent is its project, as flotillad's tables give it.
-    if kind == 'convoy' and 'flotilla.project' in facts:
-        facts.setdefault('subject.parent', [{'kind': 'project', 'id': facts['flotilla.project']}])
+    return update(kind, identity, **facts)
+
+
+def update(kind, identity, **facts):
+    """A producer's partial update: only the facts it changes."""
     return {'type': 'metadata-patch', 'target': {'kind': 'entity', 'value': {'kind': kind, 'id': identity}},
-            'source_id': 'native-test', 'set': {k: {'value': {'type': 'bool' if isinstance(v, bool) else 'entity-refs' if isinstance(v, list) else 'text', 'value': v}}
-                                              for k, v in facts.items()}, 'unset': []}
+            'source_id': 'native-test', 'set': {k: {'value': typed(v)} for k, v in facts.items()}, 'unset': []}
 
 
-CONVOY_ISSUES = '''  for "issue" kind="issue" visibility="wheelhouse/activity" tier="medium" layout="inline" {
-    match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
-    apply-template "issue/native"
-  }
-'''
+def parent(kind, identity):
+    return [{'kind': kind, 'id': identity}]
 
 
-def daily_driver_with_vessels():
-    """The fixture's template with its convoys' vessels inline under them, as
-    the subject fixture nests them (uishell_sidebar_subject_fixture_config)."""
-    config = FIXTURE.read_text()
-    assert config.count(CONVOY_ISSUES) == 1
-    return config.replace(CONVOY_ISSUES, CONVOY_ISSUES + '''  for "vessel" kind="vessel" visibility="wheelhouse/activity" layout="inline" {
-    match "flotilla.convoy" of="convoy"
-    order "display.label"
-    apply-template "wheelhouse/entry"
-  }
-''')
+def cr(repo, number):
+    return f'forge:fixture/repo:org%2F{repo}/cr:{number}'
+
+
+# The test's own entities, by address.
+PROJECT = 'project:p'
+CONVOY = 'project:p/convoy:c'
+OTHER_CONVOY = 'project:p/convoy:c2'
+SESSION = 'host:h/convoy:c/role:coder/session:s1'
+ISSUE = 'forge:fixture/repo:org%2Fwheelhouse/issue:1'
+# The fixture's (data/sidebar/fixture.jsonl).
+BUILD = 'project:p/convoy:build'
+READINESS_CONVOY = 'project:p/convoy:readiness'
+SUPERSEDED = 'project:p/convoy:superseded'
+LANDED = 'project:p/convoy:landed'
+FIXTURE_ISSUE = 'forge:fixture/repo:org%2Fwheelhouse/issue:137'
+# Every readiness a change request's chip presents (wheelhouse-tables'
+# readiness.rs).
+READINESS = ['ready_to_merge', 'ci_failing', 'awaiting_review_response', 'conflicting', 'draft',
+             'checks_pending', 'review_required', 'merged_not_landed', 'closed', 'unknown']
 
 
 class NativeSidebarTests(unittest.TestCase):
-    def with_vessels(self, config=None):
-        config = config or daily_driver_with_vessels()
-        self.assertEqual(lib.wheelhouse_configure(self.core, Text.of(config), None), 1)
-
     def setUp(self):
-        config = FIXTURE.read_bytes()
+        self.core = None
+        self.reset_core()
+        self.facts = [patch('project', PROJECT, **{'display.label': 'p', 'subject.state': 'Active'}),
+                      patch('convoy', CONVOY, **{'display.label': 'c', 'subject.parent': parent('project', PROJECT),
+                            'subject.state': 'Active', 'action.primary.recipe': 'flotilla attach --host test terminal'}),
+                      patch('convoy', OTHER_CONVOY, **{'display.label': 'c2', 'subject.parent': parent('project', PROJECT),
+                            'subject.state': 'Active'}),
+                      patch('session', SESSION, **{'display.label': 'coder', 'subject.parent': parent('convoy', CONVOY),
+                            'subject.state': 'Live', 'action.primary.recipe': 'flotilla attach terminal'}),
+                      patch('issue', ISSUE, **{'display.label': 'org/wheelhouse#1', 'subject.parent': parent('convoy', CONVOY)})]
+        for item in self.facts:
+            self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(item)), None), 1)
+        self.snapshots = []
+
+    def reset_core(self):
+        # A fresh core is the process boundary used by the host restart path.
+        for snapshot in getattr(self, 'snapshots', []):
+            lib.wheelhouse_snapshot_release(snapshot)
+        if self.core:
+            lib.wheelhouse_destroy(self.core)
+        config = DAILY_DRIVER.read_bytes()
         error = C.c_char_p()
         self.core = lib.wheelhouse_create(config, len(config), C.byref(error))
         self.assertTrue(self.core, error.value)
-        facts = [patch('project', 'p', **{'flotilla.project': 'p'}),
-                 patch('checkout', 'checkout', **{'flotilla.project': 'p', 'action.primary.recipe': 'exec /bin/sh'}),
-                 patch('convoy', 'c', **{'flotilla.project': 'p', 'flotilla.convoy': 'c',
-                                      'action.primary.target': 'vessel:v', 'action.primary.recipe': 'flotilla attach --host test terminal'}),
-                 patch('convoy', 'c2', **{'flotilla.project': 'p', 'flotilla.convoy': 'c2'}),
-                 # The convoy's explicit target names this vessel by its own: a
-                 # provider's fallback target is qualified by its provider.
-                 patch('vessel', 'v', **{'flotilla.project': 'p', 'flotilla.convoy': 'c', 'flotilla.vessel': 'v',
-                                       'action.primary.target': 'vessel:v',
-                                       'action.primary.recipe': 'flotilla attach --host test terminal', 'status.attention': True}),
-                 patch('vessel', 'unavailable', **{'flotilla.convoy': 'c2'}),
-                 patch('session', 'session', **{'action.primary.recipe': 'flotilla attach terminal'}),
-                 patch('issue', 'issue', **{'flotilla.project': 'p'})]
-        for item in facts:
-            self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(item)), None), 1)
         self.snapshots = []
 
     def test_region_hints_match_shipped_order(self):
         # Shipped placement hints preserve today's order across the native ABI.
-        config = (ROOT / 'data/sidebar/daily-driver.kdl').read_text()
-        self.assertEqual(lib.wheelhouse_configure(self.core, Text.of(config), None), 1)
         _, nodes = self.snapshot()
         hints_seen = [(n.key.string(), n.default_host.string(), n.has_order, n.order) for n in nodes if n.is_section]
         # The workspace fallback is always emitted, unhinted; Wheelhouse places it last.
@@ -232,6 +248,10 @@ class NativeSidebarTests(unittest.TestCase):
     def children(self, nodes, identity):
         parent = next(i for i, n in enumerate(nodes) if n.entity_id.string() == identity)
         return [n for n in nodes if n.parent == parent]
+
+    def section(self, nodes, key):
+        index = next(i for i, n in enumerate(nodes) if n.is_section and n.key.string() == key)
+        return [n for n in nodes if n.parent == index]
 
     @unittest.skipUnless(shutil.which('cc') or (os.environ.get('CI') == 'true' and sys.platform != 'win32'),
                          'A C compiler is required for the standalone layout test')
@@ -297,250 +317,93 @@ int main(void) {
                             str(source_file), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
 
-    # The issue's multi-repository fixture is a scenario through the real core:
-    # numeric order, duplicate edges, shared generations, missing forge and label tiers.
-    def test_subject_fixture_joins_order_and_label_tiers(self):
+    # The fixture through the real core: a convoy's change requests and issue
+    # are inline chips under it, joined by their parents, each kind by label;
+    # one linked to two convoys is under both; finished convoys and issues
+    # follow their toggles; only running sessions are rows.
+    def test_fixture_chips_join_their_convoys_by_parent(self):
         self.publish_fixture()
         snapshot, nodes = self.snapshot()
-        subjects = [n for n in self.children(nodes, 'build') if n.entity_kind.string() in ('cr', 'issue')]
-        self.assertEqual([n.entity_id.string() for n in subjects], ['pr-281', 'pr-1000', 'no-forge', 'issue-137'])
+        subjects = [n for n in self.children(nodes, BUILD) if n.entity_kind.string() in ('cr', 'issue')]
+        self.assertEqual([n.entity_id.string() for n in subjects],
+                         [cr('cleat', 1000), cr('wheelhouse', 2508), cr('wheelhouse', 281), FIXTURE_ISSUE])
         self.assertTrue(all(n.layout.string() == 'inline' for n in subjects))
-        self.assertEqual([self.values(snapshot, n)[0] for n in subjects], ['!281', 'c!1000', '!2508', '#137'])
-        self.assertEqual([self.values(snapshot, n)[:3] for n in subjects], [
-            ['!281', 'cr', 'ready_to_merge'],
-            ['c!1000', 'cr', 'ci_failing'],
-            ['!2508', 'cr', 'awaiting_review_response'],
-            ['#137', 'issue', 'open']])
-        self.assertNotIn('superseded', [n.entity_id.string() for n in nodes])
+        # Readiness is presented (the chip's status), not a field.
+        self.assertEqual([self.values(snapshot, n) for n in subjects], [
+            ['org/cleat!1000', 'cr'], ['org/wheelhouse!2508', 'cr'], ['org/wheelhouse!281', 'cr'],
+            ['org/wheelhouse#137', 'issue']])
+        self.assertEqual([[v for v in self.values(snapshot, n, detail=True) if v.startswith('Readiness:')] for n in subjects], [
+            ['Readiness: ci_failing'], ['Readiness: awaiting_review_response'], ['Readiness: ready_to_merge'], []])
+        sessions = [n.entity_id.string() for n in self.section(nodes, 'sessions')]
+        self.assertIn('host:h/convoy:multi/role:coder/session:s1', sessions)
+        self.assertIn('host:h/convoy:build/role:reviewer/session:s2', sessions)
+        ids = [n.entity_id.string() for n in nodes]
+        self.assertNotIn('host:h/convoy:multi/role:planner/session:s0', ids)
+        self.assertNotIn(SUPERSEDED, ids)
+        self.assertNotIn(LANDED, ids)
         self.toggle_variable('Show finished')
         _, nodes = self.snapshot()
-        self.assertEqual([n.entity_id.string() for n in self.children(nodes, 'superseded')], ['pr-281', 'pr-1000'])
+        self.assertEqual([n.entity_id.string() for n in self.children(nodes, SUPERSEDED)], [cr('wheelhouse', 281)])
+        self.assertIn(LANDED, [n.entity_id.string() for n in nodes])
         self.toggle_variable('Issues')
         _, nodes = self.snapshot()
-        self.assertNotIn('issue-137', [n.entity_id.string() for n in nodes])
-        config = FIXTURE.read_text().replace('tier="medium"', 'tier="short"')
-        self.assertTrue(lib.wheelhouse_configure(self.core, Text.of(config), None))
-        snapshot, nodes = self.snapshot()
-        pr = next(n for n in self.children(nodes, 'build') if n.entity_id.string() == 'pr-1000')
-        self.assertEqual(self.values(snapshot, pr)[0], '!1000')
-        self.assertEqual(pr.label.string(), 'c!1000')
+        self.assertNotIn(FIXTURE_ISSUE, [n.entity_id.string() for n in nodes])
 
-    # Each published readiness is exercised across changes, with no status.attention.
-    # Finished subjects obey the existing toggle; pending/draft/conflicting stay in the tree.
-    def test_subject_readiness_attention_and_finished_lifecycle(self):
-        self.publish_fixture()
-        for readiness, state in [('ready_to_merge', 'open'), ('awaiting_review_response', 'open'),
-                ('ci_failing', 'open'), ('conflicting', 'open'), ('draft', 'draft'),
-                ('merged_not_landed', 'merged'), ('closed', 'closed')]:
-            update = patch('cr', 'pr-281', **{'flotilla.change_request.readiness': readiness,
-                                                        'flotilla.change_request.state': state})
-            # Patch identity/label are omitted, matching producer partial updates.
-            for key in ('entity.kind', 'entity.id', 'display.label'):
-                update['set'].pop(key)
-            self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(update)), None))
-            for show in (False, True):
-                snapshot, nodes = self.snapshot()
-                tree = self.children(nodes, 'build')
-                ids = [n.entity_id.string() for n in tree]
-                self.assertEqual('pr-281' in ids, show or state not in ('merged', 'closed'))
-                attention = [n.entity_id.string() for n in nodes if n.parent != Size(-1).value and
-                             nodes[n.parent].is_section and nodes[n.parent].label.string() == 'attention']
-                self.assertEqual('pr-281' in attention, readiness in ('ready_to_merge', 'ci_failing'))
-                self.toggle_variable('Show finished')
-        update = patch('issue', 'issue-137', **{'flotilla.issue.state': 'closed'})
-        update['set'].pop('display.label')
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(update)), None))
-        _, nodes = self.snapshot()
-        self.assertNotIn('issue-137', [n.entity_id.string() for n in nodes])
-        self.toggle_variable('Show finished')
-        _, nodes = self.snapshot()
-        self.assertIn('issue-137', [n.entity_id.string() for n in nodes])
-        self.toggle_variable('Issues')
-        _, nodes = self.snapshot()
-        self.assertNotIn('issue-137', [n.entity_id.string() for n in nodes])
-
-    # Canonical actions use the fixture forge's deliberately nonstandard URL shapes.
-    # Missing forge keeps the row and short reference, with no URL or workspace action.
-    def test_subject_actions_and_observation_details(self):
+    # Each readiness the fixture gives is its chip's, and a change request's
+    # chip follows its readiness through every value, in its hover and in its
+    # convoy's strip. No readiness hides a chip: the daily driver has no
+    # finished rule for change requests.
+    def test_chip_readiness_follows_its_change_request(self):
         self.publish_fixture()
         snapshot, nodes = self.snapshot()
-        for identity, url in [('pr-281', 'https://forge.example/org/wheelhouse/review/281'),
-                              ('issue-137', 'https://forge.example/org/wheelhouse/ticket/137')]:
-            index = next(i for i, n in enumerate(nodes) if n.entity_id.string() == identity)
-            self.assertEqual(self.dispatch(snapshot, nodes[index].activate)[0::3], (3, url))
-            copy = nodes[index].copy_url
-            self.assertNotEqual(copy, Size(-1).value)
-            self.assertEqual(self.dispatch(snapshot, copy)[0::3], (4, url))
-        missing = next(i for i, n in enumerate(nodes) if n.entity_id.string() == 'no-forge')
-        self.assertEqual(nodes[missing].copy_url, Size(-1).value)
-        self.assertFalse(nodes[missing].openable)
-        self.assertEqual(self.values(snapshot, nodes[missing])[0], '!2508')
-        pr = next(n for n in nodes if n.entity_id.string() == 'pr-281')
-        details = self.values(snapshot, pr, detail=True)
-        for expected in ['Title: Render subjects', 'State: open', 'Checks: pass', 'Review: approved',
-                         'Mergeable: mergeable', 'Checks observed: 2026-10-03T09:19:00Z']:
-            self.assertIn(expected, details)
-        forge = patch('forge', 'fixture', **{'flotilla.forge.web_url': 'https://new.example'})
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(forge)), None))
-        self.assertFalse(lib.wheelhouse_dispatch(self.core, snapshot, pr.activate, None))
-        fresh, nodes = self.snapshot()
-        pr = next(n for n in nodes if n.entity_id.string() == 'pr-281')
-        self.assertEqual(self.dispatch(fresh, pr.activate)[3], 'https://new.example/org/wheelhouse/review/281')
-
-    # Producer templates may be malformed: only http(s) URL actions may reach a host.
-    def test_subject_rejects_non_web_forge_templates(self):
-        self.publish_fixture()
-        for template in ('file:///tmp/program', 'javascript:alert(1)', '/tmp/program', 'custom:handler'):
-            update = patch('forge', 'fixture', **{'flotilla.forge.change_request_url_template': template})
-            self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(update)), None))
+        given = [[v for v in self.values(snapshot, n, detail=True) if v.startswith('Readiness:')]
+                 for n in self.children(nodes, READINESS_CONVOY)]
+        self.assertEqual(given, [['Readiness: ' + r] for r in ['conflicting', 'draft', 'checks_pending', 'review_required',
+                                                               'merged_not_landed', 'closed', 'unknown', 'unknown']])
+        pr = cr('wheelhouse', 281)
+        for readiness in READINESS:
+            # A producer's partial update: no identity or label.
+            self.apply_fact(update('cr', pr, **{'change_request.readiness': readiness}))
             snapshot, nodes = self.snapshot()
-            index = next(i for i, n in enumerate(nodes) if n.entity_id.string() == 'pr-281')
-            self.assertEqual(nodes[index].copy_url, Size(-1).value)
-            self.assertEqual(self.dispatch(snapshot, nodes[index].activate)[0], 2)  # inspect, no URL launch
+            chip = next(n for n in self.children(nodes, BUILD) if n.entity_id.string() == pr)
+            self.assertIn('Readiness: ' + readiness, self.values(snapshot, chip, detail=True))
+            self.assertIn(('linked', 'cr/' + pr, readiness), self.strip('convoy', BUILD, status=True))
 
-    # Role attachment/status come from lifted facts. Forward edges supply current
-    # detail and oldest-first attempts even when IDs sort in the opposite order.
-    def test_role_fixture_current_detail_and_ordered_attempts(self):
+    # A linked change request or issue has no URL: activating its chip
+    # inspects it, and its hover gives what its rows observed.
+    def test_linked_subjects_inspect_and_detail_their_rows(self):
         self.publish_fixture()
-        snapshot, nodes = self.snapshot()
-        role = next(n for n in nodes if n.entity_id.string() == 'p/governor')
-        self.assertTrue(role.openable)
-        self.assertEqual(role.layout.string(), '')  # a row of its own
-        self.assertIn('running', self.values(snapshot, role))
-        details = self.values(snapshot, role, detail=True)
-        self.assertIn('Current attempt: governor', details)
-        self.assertIn('Attempt phase: active', details)
-        self.assertIn('Attachment: ready', details)
-        self.assertEqual(self.children(nodes, 'p/governor'), [])
-        self.toggle_variable('Role history')
-        _, nodes = self.snapshot()
-        self.assertEqual([n.entity_id.string() for n in self.children(nodes, 'p/governor')], ['z-attempt-1', 'abandoned-1', 'abandoned-2', 'a-attempt-2'])
-        self.toggle_variable('Show finished')
-        _, nodes = self.snapshot()
-        # Attempts have one placement under the role, including when finished work is shown.
-        for identity in ('z-attempt-1', 'abandoned-1', 'abandoned-2', 'a-attempt-2'):
-            instances = [n for n in nodes if n.entity_id.string() == identity]
-            self.assertEqual(len(instances), 1)
-            self.assertEqual(nodes[instances[0].parent].entity_id.string(), 'p/governor')
-        self.toggle_variable('Role history')
-        _, nodes = self.snapshot()
-        self.assertEqual(self.children(nodes, 'p/governor'), [])
-
-    def reset_core(self):
-        # A fresh core is the process boundary used by the host restart path.
-        for snapshot in self.snapshots:
-            lib.wheelhouse_snapshot_release(snapshot)
-        self.snapshots.clear()
-        lib.wheelhouse_destroy(self.core)
-        config = FIXTURE.read_bytes()
-        self.core = lib.wheelhouse_create(config, len(config), None)
-        self.assertTrue(self.core)
-        # These governor scenarios need only a project, unlike the broader setUp fixture.
-        self.apply_fact(patch('project', 'p', **{'flotilla.project': 'p'}))
+        for identity in (cr('wheelhouse', 281), FIXTURE_ISSUE):
+            # Inspecting changes the snapshot.
+            snapshot, nodes = self.snapshot()
+            node = next(n for n in nodes if n.entity_id.string() == identity)
+            self.assertFalse(node.openable)
+            self.assertEqual(node.copy_url, Size(-1).value)
+            self.assertEqual(self.dispatch(snapshot, node.activate)[0], 2)  # inspect, no URL launch
+        pr = next(n for n in nodes if n.entity_id.string() == cr('cleat', 1000))
+        details = self.values(snapshot, pr, detail=True)
+        for expected in ['Readiness: ci_failing', 'operator']:
+            self.assertIn(expected, details)
 
     def apply_fact(self, item):
         self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
 
-    def assert_running_governor(self, workspace_id=None, current=None, expect_history=False):
-        snapshot, nodes = self.snapshot()
-        role = next(n for n in nodes if n.entity_kind.string() == 'role' and n.entity_id.string() == 'p/governor')
-        # label/kind/status positions are the native renderer contract (node_status reads field 2).
-        self.assertEqual(self.values(snapshot, role)[2], 'running')
-        if workspace_id is not None:
-            self.assertEqual((role.state, role.workspace_id, role.selected), (3, workspace_id, 1))
-        if current is not None:
-            self.assertEqual([v for v in self.values(snapshot, role, detail=True) if v.startswith('Attempt phase:')],
-                             ['Attempt phase: active'])
-            self.assertIn('Current attempt: governor', self.values(snapshot, role, detail=True))
-            # History rows retain distinct resource IDs even with identical names.
-            attempts = self.children(nodes, 'p/governor')
-            expected = current if expect_history else []
-            self.assertEqual([n.entity_id.string() for n in attempts], expected)
-            self.assertEqual(len({n.key.string() for n in attempts}), len(expected))
-
-    # Guard for the #213 scenario (no failing replay yet): same-address governors keep the
-    # role running in every catalog order. Six permutations cover order collisions.
-    def test_running_governor_with_abandoned_same_address_attempts(self):
-        identities = ('old-1', 'old-2', 'live')
-        for order in itertools.permutations(identities):
-            with self.subTest(order=order):
+    # A workspace opened on a subject survives the host's restart seam: it
+    # saves only the subject's identity, a fresh core replays the producer's
+    # facts (parents first or children first), and the latent row's effect
+    # rebinds the existing workspace ID. This exercises the ABI, not native
+    # CFG serialization.
+    def test_workspace_restore_after_restart(self):
+        for children_first in (False, True):
+            with self.subTest(children_first=children_first):
                 self.reset_core()
-                self.publish_role('governor', attempt='live-v', **{'status.state': 'running',
-                    'flotilla.role.current_attempt': [{'kind': 'convoy', 'id': 'live'}],
-                    'flotilla.role.attempts': [{'kind': 'convoy', 'id': i} for i in identities]})
-                for identity in order:
-                    self.publish_attempt(identity, 'governor', **{'display.label': 'governor',
-                        'flotilla.convoy': 'governor',
-                        'flotilla.convoy.phase': 'active' if identity == 'live' else 'abandoned',
-                        'status.state': 'running' if identity == 'live' else 'ended'})
-                self.assert_running_governor(current=list(identities))
-                self.open_workspace('p/governor', 44)
-                self.toggle_variable('Role history')
-                self.assert_running_governor(44, list(identities), expect_history=True)
-
-    # A workspace opened during attempt A follows the role through A -> B -> C.
-    # Check both update interleavings, history visibility, and the host's restart
-    # seam: saved subject kind/id selects a latent row, whose effect rebinds the
-    # existing workspace ID. This exercises the ABI, not native CFG serialization.
-    def test_governor_readmit_lifecycle_and_workspace_restore(self):
-        for history, abandon_first, role_first in itertools.product((False, True), repeat=3):
-            with self.subTest(history=history, abandon_first=abandon_first, role_first=role_first):
-                self.reset_core()
-                attempts = []
-                facts = {}
-
-                # These helpers retain exact patches for restart/removal replay; the
-                # class helpers publish directly and do not keep a replay catalog.
-                def publish(identity, phase):
-                    for kind, resource in [('convoy', identity), ('vessel', identity + '-v')]:
-                        item = patch(kind, resource, **{'flotilla.project': 'p', 'flotilla.role': 'p/governor',
-                            'flotilla.convoy': 'governor', 'display.label': 'governor',
-                            'flotilla.convoy.phase': phase,
-                            'status.state': 'running' if phase == 'active' else 'ended'})
-                        facts[(kind, resource)] = item
-                        self.apply_fact(item)
-
-                def update_role():
-                    item = patch('role', 'p/governor', **{'flotilla.project': 'p',
-                        'flotilla.role': 'p/governor', 'flotilla.role.name': 'governor',
-                        'display.label': 'governor', 'status.state': 'running',
-                        'action.primary.target': 'role:p/governor', 'action.primary.recipe': 'exec sh',
-                        'workspace.primary.state': 'ready', 'workspace.primary.target': 'vessel:' + attempts[-1] + '-v',
-                        'flotilla.role.current_attempt': [{'kind': 'convoy', 'id': attempts[-1]}],
-                        'flotilla.role.attempts': [{'kind': 'convoy', 'id': i} for i in attempts]})
-                    facts[('role', 'p/governor')] = item
+                for item in self.facts:
                     self.apply_fact(item)
-
-                attempts.append('A')
-                publish('A', 'active')
-                update_role()
-                if history:
-                    self.toggle_variable('Role history')
-                self.open_workspace('p/governor', 44)
-                self.assert_running_governor(44, attempts, expect_history=history)
-                for identity in ('B', 'C'):
-                    previous = attempts[-1]
-                    if abandon_first:
-                        publish(previous, 'abandoned')
-                        self.assert_running_governor(44)
-                    attempts.append(identity)
-                    publish(identity, 'active')
-                    update_role()
-                    if not abandon_first:
-                        publish(previous, 'abandoned')
-                    self.assert_running_governor(44, attempts, expect_history=history)
-
-                # Save only the subject identity the host stores, then start a fresh
-                # core and replay the current producer facts before restoring it.
-                saved = {'kind': 'role', 'id': 'p/governor', 'workspace_id': 44}
+                self.open_workspace(CONVOY, 44)
+                saved = {'kind': 'convoy', 'id': CONVOY, 'workspace_id': 44}
                 self.reset_core()
-                replay = list(facts.values())
-                if role_first:
-                    replay.sort(key=lambda item: item['target']['value']['kind'] != 'role')
-                for item in replay:
+                for item in reversed(self.facts) if children_first else self.facts:
                     self.apply_fact(item)
-                if history:
-                    self.toggle_variable('Role history')
                 snapshot, nodes = self.snapshot()
                 node = next(n for n in nodes if (n.entity_kind.string(), n.entity_id.string()) ==
                             (saved['kind'], saved['id']))
@@ -549,22 +412,12 @@ int main(void) {
                 kind, request, _, _ = self.dispatch(snapshot, node.activate)
                 self.assertEqual(kind, 1)
                 self.assertTrue(lib.wheelhouse_complete(self.core, request, 1, saved['workspace_id'], Text.of(''), None))
-                workspace = Workspace(saved['workspace_id'], 0, Text.of('governor'), 1)
+                workspace = Workspace(saved['workspace_id'], 0, Text.of('c'), 1)
                 self.assertTrue(lib.wheelhouse_observe(self.core, C.byref(workspace), 1, None, 0, None))
-                self.assert_running_governor(44, attempts, expect_history=history)
-
-                # Deleting terminal catalog records must leave the same live role
-                # and workspace; check each removal, as in the operator's cure.
-                abandoned_resources = {resource for identity in attempts[:-1]
-                                       for resource in (identity, identity + '-v')}
-                for (_, resource), item in facts.items():
-                    if resource not in abandoned_resources:
-                        continue
-                    self.apply_fact({'target': item['target'], 'source_id': item['source_id'],
-                                     'set': {}, 'unset': list(item['set'])})
-                    self.assert_running_governor(44)
-                _, nodes = self.snapshot()
-                self.assertFalse(any(n.entity_id.string() in abandoned_resources for n in nodes))
+                snapshot, nodes = self.snapshot()
+                node = next(n for n in nodes if n.entity_id.string() == CONVOY)
+                self.assertEqual((node.state, node.workspace_id, node.selected), (3, 44, 1))
+                self.assertEqual(self.values(snapshot, node)[2], '')  # live, not ended
 
     def test_git_fixture_groups_and_materializes_worktrees(self):
         for line in (ROOT / 'data/sidebar/git-fixture.jsonl').read_text().splitlines():
@@ -600,30 +453,28 @@ int main(void) {
         self.assertEqual(lib.wheelhouse_snapshot_is_current(self.core, displayed, None), 1)
         self.assertEqual(lib.wheelhouse_tick(self.core, 100, None), 1)
         self.assertEqual(lib.wheelhouse_snapshot_is_current(self.core, displayed, None), 1)
-        update = patch('vessel', 'v', **{'action.primary.recipe': 'exec changed'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 100, Text.of(json.dumps(update)), None), 1)
+        change = update('convoy', CONVOY, **{'action.primary.recipe': 'exec changed'})
+        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 100, Text.of(json.dumps(change)), None), 1)
         self.assertEqual(lib.wheelhouse_snapshot_is_current(self.core, displayed, None), 0)
         fresh = lib.wheelhouse_snapshot_acquire(self.core, None)
         self.snapshots.append(fresh)
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 200, Text.of(json.dumps(update)), None), 1)
+        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 200, Text.of(json.dumps(change)), None), 1)
         self.assertEqual(lib.wheelhouse_snapshot_is_current(self.core, fresh, None), 1)
 
     def test_finished_toggle_keeps_failures_and_active_entries(self):
-        for phase in ('active', 'landed', 'cancelled', 'abandoned', 'failed', 'pending'):
-            for item in [patch('convoy', phase, **{'flotilla.project': 'p', 'flotilla.convoy': phase,
-                                                  'flotilla.convoy.phase': phase, 'status.attention': True}),
-                         patch('vessel', phase + '-worker', **{'flotilla.convoy': phase,
-                                   'flotilla.convoy.phase': phase, 'status.attention': True})]:
-                self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
+        # Landed and Abandoned convoys follow Show finished; any other state,
+        # one the daily driver doesn't name included, stays.
+        states = ('Active', 'Landed', 'Abandoned', 'Failed', 'Pending')
+        for state in states:
+            self.apply_fact(patch('convoy', 'project:p/convoy:' + state.lower(),
+                                  **{'subject.parent': parent('project', PROJECT), 'subject.state': state}))
         for show in (False, True, False):
             snapshot, nodes = self.snapshot()
             ids = {node.entity_id.string() for node in nodes}
-            for phase in ('active', 'failed', 'pending'):
-                self.assertIn(phase, ids)
-                self.assertIn(phase + '-worker', ids)
-            for phase in ('landed', 'cancelled', 'abandoned'):
-                self.assertEqual(phase in ids, show)
-                self.assertEqual(phase + '-worker' in ids, show)
+            for state in ('Active', 'Failed', 'Pending'):
+                self.assertIn('project:p/convoy:' + state.lower(), ids)
+            for state in ('Landed', 'Abandoned'):
+                self.assertEqual('project:p/convoy:' + state.lower() in ids, show)
             controls = []
             for node in nodes:
                 for index in range(node.first_control, node.first_control + node.control_count):
@@ -634,30 +485,6 @@ int main(void) {
             self.assertEqual(len(controls), 1)
             self.assertEqual(bool(controls[0].checked), show)
             self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, controls[0].action, None))
-
-    def test_superseded_failure_is_hidden_but_current_failure_remains(self):
-        for identity, superseded in [('old-governor', True), ('current-governor', False)]:
-            for kind, name in [('convoy', identity), ('vessel', identity + '-worker')]:
-                item = patch(kind, name, **{'flotilla.project': 'p', 'flotilla.convoy': identity,
-                             'flotilla.convoy.phase': 'failed', 'flotilla.convoy.superseded': superseded,
-                             'status.state': 'failed', 'status.attention': True})
-                self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
-        snapshot, nodes = self.snapshot()
-        ids = {node.entity_id.string() for node in nodes}
-        self.assertNotIn('old-governor', ids)
-        self.assertNotIn('old-governor-worker', ids)
-        self.assertIn('current-governor', ids)
-        self.assertIn('current-governor-worker', ids)
-        for node in nodes:
-            for index in range(node.first_control, node.first_control + node.control_count):
-                control = Control()
-                self.assertTrue(lib.wheelhouse_snapshot_control(snapshot, index, C.byref(control)))
-                if control.label.string() == 'Show finished':
-                    self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, control.action, None))
-        _, shown = self.snapshot()
-        shown_ids = {node.entity_id.string() for node in shown}
-        for identity in ('old-governor', 'old-governor-worker', 'current-governor', 'current-governor-worker'):
-            self.assertIn(identity, shown_ids)
 
     def tearDown(self):
         for snapshot in self.snapshots:
@@ -686,26 +513,6 @@ int main(void) {
         lib.wheelhouse_effects_release(batch)
         return result
 
-    # Facts shaped as flotilla pm connect publishes standing roles (flotilla#1908).
-    def publish_role(self, name, ready=True, attempt=None, **extra):
-        identity = 'p/' + name
-        facts = {'flotilla.project': 'p', 'flotilla.role': identity, 'flotilla.role.name': name,
-                 'display.label': name, 'action.primary.target': 'role:' + identity,
-                 'workspace.primary.state': 'ready' if ready else 'held', **extra}
-        if ready:
-            facts['workspace.primary.target'] = 'vessel:' + attempt
-            facts['action.primary.recipe'] = 'flotilla attach --host test ' + attempt
-        item = patch('role', identity, **facts)
-        if not ready:
-            item['unset'] = ['workspace.primary.target', 'action.primary.recipe']
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
-
-    def publish_attempt(self, convoy, role, **facts):
-        for kind, identity in [('convoy', convoy), ('vessel', convoy + '-v')]:
-            item = patch(kind, identity, **{'flotilla.project': 'p', 'flotilla.convoy': convoy,
-                         'flotilla.convoy.standing': True, **({'flotilla.role': 'p/' + role} if role else {}), **facts})
-            self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
-
     def toggle_variable(self, label):
         snapshot, nodes = self.snapshot()
         for node in nodes:
@@ -717,121 +524,22 @@ int main(void) {
                     return
         self.fail('no control ' + label)
 
-    def test_standing_roles_are_project_rows_and_replace_their_attempts(self):
-        self.publish_role('quartermaster', attempt='q-v', **{'flotilla.role.attempts': [{'kind': 'convoy', 'id': 'q'}]})
-        self.publish_role('governor', attempt='g-v', **{'flotilla.role.attempts': [{'kind': 'convoy', 'id': 'g'}]})
-        self.publish_attempt('g', 'governor', **{'status.attention': True})
-        self.publish_attempt('q', 'quartermaster')
-        # A task convoy that happens to share a role name is not a role attempt.
-        self.publish_attempt('task', None, **{'display.label': 'governor', 'flotilla.convoy.standing': False})
-        snapshot, nodes = self.snapshot()
-        project = next(i for i, n in enumerate(nodes) if n.entity_id.string() == 'p' and not n.is_section)
-        roles = [n for n in nodes if n.entity_kind.string() == 'role']
-        self.assertEqual([n.entity_id.string() for n in roles], ['p/governor', 'p/quartermaster'])
-        self.assertTrue(all(n.parent == project and n.openable for n in roles))
-        self.assertTrue(all(n.layout.string() == '' for n in roles),
-                        'standing roles are rows of their own under the project')
-        ids = {n.entity_id.string() for n in nodes}
-        for hidden in ('g', 'g-v', 'q', 'q-v'):
-            self.assertNotIn(hidden, ids)
-        self.assertIn('task', ids)
-        self.toggle_variable('Role history')
-        _, nodes = self.snapshot()
-        ids = {n.entity_id.string() for n in nodes}
-        for shown in ('g', 'q', 'task', 'p/governor'):
-            self.assertIn(shown, ids)
-        # An attempt's vessel is a detail of its convoy, not a row in the tree.
-        self.assertNotIn('q-v', ids)
-        # Role attempts and project convoys both start closed.
-        convoys = [n for n in nodes if n.entity_kind.string() == 'convoy' and not n.is_section]
-        self.assertEqual({n.entity_id.string() for n in convoys}, {'c', 'c2', 'g', 'q', 'task'})
-        self.assertTrue(all(n.collapsed for n in convoys))
-
-    def test_opening_a_role_records_its_current_managed_target(self):
-        self.publish_role('governor', attempt='g-v')
-        snapshot, nodes = self.snapshot()
-        role = next(n for n in nodes if n.entity_id.string() == 'p/governor')
-        self.assertEqual(lib.wheelhouse_dispatch(self.core, snapshot, role.activate, None), 1)
-        batch = lib.wheelhouse_effects_take(self.core, None)
-        effect = Effect()
-        self.assertEqual(lib.wheelhouse_effects_get(batch, 0, C.byref(effect)), 1)
-        self.assertEqual((effect.kind, effect.recipe.string()), (1, 'flotilla attach --host test g-v'))
-        self.assertEqual(effect.has_primary_target, 1)
-        self.assertEqual(effect.primary_target.string(), 'vessel:g-v')
-        lib.wheelhouse_effects_release(batch)
-
-    def test_held_and_removed_roles(self):
-        self.publish_role('governor', ready=False)
-        _, nodes = self.snapshot()
-        held = next(n for n in nodes if n.entity_id.string() == 'p/governor')
-        # A workspace subject opens while held; its primary Slot waits, never a
-        # stale attachment.
-        self.assertTrue(held.openable)
-        self.publish_role('governor', attempt='g-v')
-        self.open_workspace('p/governor', 44)
-        _, nodes = self.snapshot()
-        role = next(n for n in nodes if n.entity_id.string() == 'p/governor')
-        self.assertEqual((role.workspace_id, role.selected), (44, 1))
-        # A removed declaration retracts the action; its open workspace survives.
-        removed = patch('role', 'p/governor')
-        removed['set'] = {}
-        removed['unset'] = ['entity.kind', 'entity.id', 'display.label', 'flotilla.project', 'flotilla.role',
-                            'flotilla.role.name', 'action.primary.target', 'action.primary.recipe',
-                            'workspace.primary.state', 'workspace.primary.target']
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(removed)), None), 1)
-        _, nodes = self.snapshot()
-        # An open removed role remains visible with its ended marker.
-        self.assertTrue(any(n.entity_id.string() == 'p/governor' and n.workspace_id == 44 for n in nodes))
-        self.toggle_variable('Show finished')
-        snapshot, nodes = self.snapshot()
-        role = next(n for n in nodes if n.entity_id.string() == 'p/governor')
-        self.assertEqual(role.workspace_id, 44)
-        self.assertEqual(self.values(snapshot, role)[2], 'ended')
-
-    def test_project_hover_lists_repository_membership_without_placing_it(self):
-        # Facts shaped as flotilla pm connect publishes membership (flotilla#1897).
-        count = patch('project', 'p', **{'flotilla.project': 'p'})
-        count['set']['flotilla.project.repository_count'] = {'value': {'type': 'integer', 'value': 2}}
-        items = [count,
-                 patch('project_repository', 'm-web', **{'flotilla.project': 'p', 'display.label': 'org/web',
-                       'flotilla.membership.repository_key': 'repo-web'}),
-                 patch('project_repository', 'm-docs', **{'flotilla.project': 'p', 'display.label': 'org/docs',
-                       'flotilla.membership.repository_key': 'repo-docs', 'flotilla.membership.subpath': 'guide'}),
-                 patch('project', 'q', **{'flotilla.project': 'q'}),
-                 patch('project_repository', 'm-other', **{'flotilla.project': 'q', 'display.label': 'org/other'})]
-        for item in items:
-            self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(item)), None), 1)
-        snapshot, nodes = self.snapshot()
-        project = next(n for n in nodes if n.entity_id.string() == 'p' and not n.is_section)
-        detail = []
-        for index in range(project.first_detail, project.first_detail + project.detail_count):
-            field = Field()
-            self.assertEqual(lib.wheelhouse_snapshot_field(snapshot, index, C.byref(field)), 1)
-            detail.append(field.text.string())
-        start = detail.index('Repositories: 2')
-        self.assertEqual(detail[start:], ['Repositories: 2', '  org/docs', '    path: guide', '  org/web'])
-        self.assertFalse(any(n.entity_kind.string() == 'project_repository' for n in nodes))
-
     # Lifecycle scenario through the real daily-driver KDL and C ABI: an ended
     # workspace stays on its subject, follows Show finished, and remains focusable.
     def test_ended_workspace_retains_subject_after_producer_removal(self):
-        self.with_vessels()
-        self.open_workspace('v', 42)
-        # Removal has the real producer shape: identity unsets and a source heartbeat.
-        removal = patch('vessel', 'v', source='flotilla')
-        removal['set'] = {'source': removal['set']['source']}
-        removal['unset'] = ['entity.kind', 'entity.id', 'display.label', 'flotilla.project',
-                            'flotilla.convoy', 'flotilla.vessel', 'action.primary.recipe', 'status.attention']
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(removal)), None))
+        self.open_workspace(CONVOY, 42)
+        # Removal has the real producer shape: every fact of the row unset.
+        convoy = next(item for item in self.facts if item['target']['value']['id'] == CONVOY)
+        self.apply_fact(dict(convoy, set={}, unset=list(convoy['set'])))
         _, nodes = self.snapshot()
         self.assertTrue(any(n.workspace_id == 42 for n in nodes))
         self.toggle_variable('Show finished')
         snapshot, nodes = self.snapshot()
-        retained = next(n for n in nodes if n.workspace_id == 42 and n.entity_id.string() == 'v')
-        self.assertEqual((retained.entity_kind.string(), retained.entity_id.string(), retained.state), ('vessel', 'v', 3))
+        retained = next(n for n in nodes if n.workspace_id == 42 and n.entity_id.string() == CONVOY)
+        self.assertEqual((retained.entity_kind.string(), retained.entity_id.string(), retained.state), ('convoy', CONVOY, 3))
         self.assertEqual(self.values(snapshot, retained)[2], 'ended')
-        parent = nodes[retained.parent]
-        self.assertEqual((parent.entity_kind.string(), parent.entity_id.string()), ('convoy', 'c'))
+        project = nodes[retained.parent]
+        self.assertEqual((project.entity_kind.string(), project.entity_id.string()), ('project', PROJECT))
         self.assertFalse(any(n.entity_kind.string() == '.workspace' for n in nodes))
         kind, request, identity, _ = self.dispatch(snapshot, retained.activate)
         self.assertEqual((kind, identity), (0, 42))
@@ -843,17 +551,17 @@ int main(void) {
     def test_open_ended_subject_is_visible_with_show_finished_off(self):
         # Owner ruling on #188: the open ended subject remains reachable in its
         # original project path, marked ended, without enabling Show finished.
-        self.open_workspace('v', 42)
-        update = patch('vessel', 'v', **{'flotilla.convoy.phase': 'landed'})
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None))
+        self.open_workspace(CONVOY, 42)
+        self.apply_fact(update('convoy', CONVOY, **{'subject.state': 'Landed'}))
         snapshot, nodes = self.snapshot()
         live = [n for n in nodes if n.workspace_id == 42]
         self.assertTrue(live, 'open ended workspace has no sidebar entry')
-        self.assertTrue(any(n.entity_kind.string() == 'vessel' for n in live))
-        self.assertEqual(self.values(snapshot, next(n for n in live if n.entity_kind.string() == 'vessel'))[2], 'ended')
+        convoy = next(n for n in live if n.entity_id.string() == CONVOY)
+        self.assertEqual(nodes[convoy.parent].entity_id.string(), PROJECT)
+        self.assertEqual(self.values(snapshot, convoy)[2], 'ended')
         self.assertTrue(lib.wheelhouse_observe(self.core, None, 0, None, 0, None))
         _, nodes = self.snapshot()
-        self.assertFalse(any(n.entity_id.string() == 'v' for n in nodes))
+        self.assertFalse(any(n.entity_id.string() == CONVOY for n in nodes))
 
     def test_local_sidebar_has_only_observed_workspaces(self):
         lib.wheelhouse_destroy(self.core)
@@ -884,19 +592,18 @@ int main(void) {
         for scenario in ('withdrawn', 'restart', 'unplaced-kind'):
             with self.subTest(scenario=scenario):
                 if scenario == 'restart':
-                    lib.wheelhouse_destroy(self.core)
-                    config = FIXTURE.read_bytes()
-                    self.core = lib.wheelhouse_create(config, len(config), None)
-                kind = 'unplaced' if scenario == 'unplaced-kind' else 'vessel'
-                identity = 'missing'
-                update = patch(kind, identity, **{'flotilla.project': 'p', 'action.primary.recipe': 'exec sh'})
+                    self.reset_core()
+                kind = 'unplaced' if scenario == 'unplaced-kind' else 'convoy'
+                identity = 'project:p/convoy:missing'
+                item = patch(kind, identity, **{'subject.parent': parent('project', PROJECT),
+                                                'subject.state': 'Active', 'action.primary.recipe': 'exec sh'})
                 if scenario == 'withdrawn':
                     # Entity facts don't expire: the producer unsets them.
-                    self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 10, Text.of(json.dumps(update)), None))
-                    withdrawal = dict(update, set={}, unset=list(update['set']))
+                    self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 10, Text.of(json.dumps(item)), None))
+                    withdrawal = dict(item, set={}, unset=list(item['set']))
                     self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(withdrawal)), None))
                 elif scenario == 'unplaced-kind':
-                    self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(update)), None))
+                    self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(item)), None))
                 binding = patch(kind, identity)
                 binding['target'] = {'kind': 'tab', 'value': workspace_text(70)}
                 self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(binding)), None))
@@ -929,26 +636,24 @@ int main(void) {
         _, nodes = self.snapshot()
         self.assertEqual([n.workspace_id for n in nodes if n.entity_kind.string() == '.workspace'], [70])
 
-    # Terminal phases retain open workspaces. Stale facts preserve that history;
+    # Terminal states retain open workspaces. Stale facts preserve that history;
     # fresh lifecycle evidence reconciles it when the provider reconnects.
     def test_finished_open_workspace_stays_visible_with_show_finished_off(self):
-        self.open_workspace('v', 42)
-        for phase in ('landed', 'active'):
-            if phase == 'active':
+        self.open_workspace(CONVOY, 42)
+        for state in ('Landed', 'Active'):
+            if state == 'Active':
                 self.assertTrue(lib.wheelhouse_provider_set_stale(self.core, PROVIDER, 1, None))
-            for kind, identity in [('convoy', 'c'), ('vessel', 'v')]:
-                update = patch(kind, identity, **{'flotilla.convoy.phase': phase})
-                self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None))
+            self.apply_fact(update('convoy', CONVOY, **{'subject.state': state}))
             _, nodes = self.snapshot()
             self.assertTrue(any(n.workspace_id == 42 for n in nodes))
         self.toggle_variable('Show finished')
         snapshot, nodes = self.snapshot()
-        live = next(n for n in nodes if n.entity_id.string() == 'v' and n.workspace_id == 42)
+        live = next(n for n in nodes if n.entity_id.string() == CONVOY and n.workspace_id == 42)
         self.assertEqual(self.values(snapshot, live)[2], 'ended')
         self.assertTrue(live.stale)
         self.assertTrue(lib.wheelhouse_provider_set_stale(self.core, PROVIDER, 0, None))
         snapshot, nodes = self.snapshot()
-        live = next(n for n in nodes if n.entity_id.string() == 'v' and n.workspace_id == 42)
+        live = next(n for n in nodes if n.entity_id.string() == CONVOY and n.workspace_id == 42)
         self.assertNotEqual(self.values(snapshot, live)[2], 'ended')
         self.assertFalse(live.stale)
         kind, request, identity, _ = self.dispatch(snapshot, live.activate)
@@ -956,125 +661,89 @@ int main(void) {
         self.assertTrue(lib.wheelhouse_complete(self.core, request, 0, 0, Text.of(''), None))
 
     def test_hover_details_use_templates_without_changing_compact_rows(self):
-        update = patch('vessel', 'v', **{'flotilla.vessel.host': 'remote',
-                       'vcs.repo': 'github.com/example/repo', 'checkout.path': '/work/repo'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
-        update = patch('project', 'p')
-        update['set']['count.convoys'] = {'value': {'type': 'integer', 'value': 3}}
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
+        self.apply_fact(update('convoy', CONVOY, **{'card.badges': ['ci', 'review']}))
         snapshot, nodes = self.snapshot()
-        def fields(start, count):
-            values = []
-            for index in range(start, start + count):
-                field = Field()
-                self.assertEqual(lib.wheelhouse_snapshot_field(snapshot, index, C.byref(field)), 1)
-                values.append(field.text.string())
-            return values
-        for vessel in [n for n in nodes if n.entity_id.string() == 'v']:
-            detail = fields(vessel.first_detail, vessel.detail_count)
-            self.assertIn('Host: remote', detail)
-            self.assertIn('Repository: github.com/example/repo', detail)
-            self.assertIn('Path: /work/repo', detail)
-            self.assertNotIn('Host: remote', fields(vessel.first_field, vessel.field_count))
-        project = next(n for n in nodes if n.entity_id.string() == 'p')
-        self.assertIn('Convoys: 3', fields(project.first_detail, project.detail_count))
+        convoy = next(n for n in nodes if n.entity_id.string() == CONVOY)
+        detail = self.values(snapshot, convoy, detail=True)
+        self.assertIn('Status: Active', detail)
+        self.assertIn('ci, review', detail)
+        compact = self.values(snapshot, convoy)
+        self.assertNotIn('Status: Active', compact)
+        self.assertNotIn('ci, review', compact)
+        project = next(n for n in nodes if n.entity_id.string() == PROJECT)
+        self.assertIn('Status: Active', self.values(snapshot, project, detail=True))
 
     def test_hierarchy_and_truthful_openability(self):
-        self.with_vessels()
         snapshot, nodes = self.snapshot()
         find = lambda identity: next(n for n in nodes if n.entity_id.string() == identity)
-        self.assertEqual(nodes[find('checkout').parent].entity_id.string(), 'p')
-        self.assertEqual(nodes[find('c').parent].entity_id.string(), 'p')
-        self.assertEqual(nodes[find('v').parent].entity_id.string(), 'c')
-        self.assertTrue(find('checkout').openable)
-        self.assertTrue(find('v').openable)  # one-vessel convoy must not hide its activation
-        self.assertTrue(find('session').openable)
-        self.assertFalse(find('issue').openable)
+        self.assertEqual(nodes[find(CONVOY).parent].entity_id.string(), PROJECT)
+        self.assertEqual(nodes[find(OTHER_CONVOY).parent].entity_id.string(), PROJECT)
+        self.assertEqual(nodes[find(ISSUE).parent].entity_id.string(), CONVOY)
+        # A running session is a row of the Sessions region, not of its convoy.
+        self.assertEqual([n.entity_id.string() for n in self.section(nodes, 'sessions')], [SESSION])
+        self.assertTrue(find(CONVOY).openable)
+        self.assertTrue(find(SESSION).openable)
+        self.assertFalse(find(ISSUE).openable)
         # A session is a workspace subject: it opens without an opening
         # recipe, its primary Slot unfilled until one arrives.
-        bare = patch('session', 'bare', **{'subject.parent': [{'kind': 'convoy', 'id': 'c'}]})
+        bare = patch('session', 'host:h/convoy:c/role:bare/session:b', **{'subject.parent': parent('convoy', CONVOY),
+                                                                          'subject.state': 'Live'})
         self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(bare)), None), 1)
         snapshot, nodes = self.snapshot()
         find = lambda identity: next(n for n in nodes if n.entity_id.string() == identity)
-        self.assertTrue(find('bare').openable)
-        kind, _, _, recipe = self.dispatch(snapshot, find('bare').activate)
+        self.assertTrue(find('host:h/convoy:c/role:bare/session:b').openable)
+        kind, _, _, recipe = self.dispatch(snapshot, find('host:h/convoy:c/role:bare/session:b').activate)
         self.assertEqual((kind, recipe), (1, ''))
 
-    def test_inline_siblings_keep_independent_bindings_when_parent_collapses(self):
-        self.with_vessels()
-        update = patch('vessel', 'review', **{'flotilla.convoy': 'c',
-                                             'action.primary.recipe': 'exec review'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
+    def test_siblings_keep_independent_bindings_when_parent_collapses(self):
         snapshot, nodes = self.snapshot()
-        convoy = next(n for n in nodes if n.entity_id.string() == 'c')
-        children = [n for n in nodes if n.parent != Size(-1).value and
-                    nodes[n.parent].entity_id.string() == 'c']
-        self.assertEqual({n.entity_id.string() for n in children}, {'v', 'review'})
-        self.assertTrue(all(n.layout.string() == 'inline' for n in children))
+        project = next(n for n in nodes if n.entity_id.string() == PROJECT)
+        self.assertEqual(lib.wheelhouse_dispatch(self.core, snapshot, project.toggle, None), 1)
+        snapshot, nodes = self.snapshot()
+        children = self.children(nodes, PROJECT)
+        self.assertEqual({n.entity_id.string() for n in children}, {CONVOY, OTHER_CONVOY})
         original_keys = {n.entity_id.string(): n.key.string() for n in children}
-        self.assertTrue(convoy.collapsed)  # convoys start closed
-        review = next(n for n in nodes if n.entity_id.string() == 'review')
-        kind, request, _, recipe = self.dispatch(snapshot, review.activate)
-        self.assertEqual((kind, recipe), (1, 'exec review'))
+        self.assertTrue(next(n for n in nodes if n.entity_id.string() == PROJECT).collapsed)
+        other = next(n for n in nodes if n.entity_id.string() == OTHER_CONVOY)
+        kind, request, _, recipe = self.dispatch(snapshot, other.activate)
+        self.assertEqual((kind, recipe), (1, ''))
         self.assertEqual(lib.wheelhouse_complete(self.core, request, 1, 43, Text.of(''), None), 1)
-        workspace = Workspace(43, 0, Text.of('review'), 1)
+        workspace = Workspace(43, 0, Text.of('c2'), 1)
         self.assertEqual(lib.wheelhouse_observe(self.core, C.byref(workspace), 1, None, 0, None), 1)
         snapshot, nodes = self.snapshot()
-        review = next(n for n in nodes if n.entity_id.string() == 'review')
-        worker = next(n for n in nodes if n.entity_id.string() == 'v')
-        self.assertEqual((review.workspace_id, review.selected), (43, 1))
-        self.assertFalse(worker.selected)
-        self.assertEqual(review.key.string(), original_keys['review'])
-        self.assertEqual(worker.key.string(), original_keys['v'])
-        self.assertTrue(next(n for n in nodes if n.entity_id.string() == 'c').collapsed)
-        kind, _, identity, _ = self.dispatch(snapshot, review.activate)
+        other = next(n for n in nodes if n.entity_id.string() == OTHER_CONVOY)
+        convoy = next(n for n in nodes if n.entity_id.string() == CONVOY)
+        self.assertEqual((other.workspace_id, other.selected), (43, 1))
+        self.assertFalse(convoy.selected)
+        self.assertEqual(other.key.string(), original_keys[OTHER_CONVOY])
+        self.assertEqual(convoy.key.string(), original_keys[CONVOY])
+        self.assertTrue(next(n for n in nodes if n.entity_id.string() == PROJECT).collapsed)
+        kind, _, identity, _ = self.dispatch(snapshot, other.activate)
         self.assertEqual((kind, identity), (0, 43))
 
-    def test_subject_selection_with_convoy_and_vessel_workspaces(self):
-        # A convoy and its vessel can both own open workspaces even when the
-        # convoy action subsequently aliases the vessel. Only the subject owns selection.
-        update = patch('convoy', 'c', **{'action.primary.target': 'convoy:c'})
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None))
-        self.open_workspace('c', 43)
-        self.open_workspace('v', 42)
-        update = patch('convoy', 'c', **{'action.primary.target': 'vessel:v'})
-        self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 2, Text.of(json.dumps(update)), None))
+    def test_subject_selection_with_convoy_and_session_workspaces(self):
+        # A convoy and its session can both own open workspaces. Only the
+        # subject owns selection, however its rows are collapsed.
+        self.open_workspace(CONVOY, 43)
+        self.open_workspace(SESSION, 42)
         for selected in (42, 43):
             for project_closed in (False, True):
                 for convoy_closed in (False, True):
                     with self.subTest(selected=selected, project=project_closed, convoy=convoy_closed):
-                        for identity, closed in [('p', project_closed), ('c', convoy_closed)]:
+                        for identity, closed in [(PROJECT, project_closed), (CONVOY, convoy_closed)]:
                             snap, nodes = self.snapshot()
                             node = next(n for n in nodes if n.entity_id.string() == identity)
                             if bool(node.collapsed) != closed:
                                 self.assertTrue(lib.wheelhouse_dispatch(self.core, snap, node.toggle, None))
-                        workspaces = (Workspace * 2)(Workspace(42, 0, Text.of('v'), selected == 42),
+                        workspaces = (Workspace * 2)(Workspace(42, 0, Text.of('coder'), selected == 42),
                                                      Workspace(43, 1, Text.of('c'), selected == 43))
                         self.assertTrue(lib.wheelhouse_observe(self.core, workspaces, 2, None, 0, None))
                         _, nodes = self.snapshot()
-                        convoy = next(n for n in nodes if n.entity_id.string() == 'c')
-                        vessels = [n for n in nodes if n.entity_id.string() == 'v']
+                        convoy = next(n for n in nodes if n.entity_id.string() == CONVOY)
+                        sessions = [n for n in nodes if n.entity_id.string() == SESSION]
                         self.assertEqual((convoy.workspace_id, bool(convoy.selected)), (43, selected == 43))
-                        self.assertTrue(all(n.workspace_id == 42 and bool(n.selected) == (selected == 42) for n in vessels))
-
-    def test_open_from_attention_then_focus_from_tree(self):
-        self.with_vessels()
-        snapshot, nodes = self.snapshot()
-        vessels = [n for n in nodes if n.entity_id.string() == 'v']
-        self.assertEqual(len(vessels), 2)
-        kind, request, _, recipe = self.dispatch(snapshot, vessels[1].activate)
-        self.assertEqual(kind, 1)  # materialize, never inspect
-        self.assertIn('flotilla attach', recipe)
-        self.assertEqual(lib.wheelhouse_complete(self.core, request, 1, 42, Text.of(''), None), 1)
-        workspace = Workspace(42, 0, Text.of('v'), 1)
-        self.assertEqual(lib.wheelhouse_observe(self.core, C.byref(workspace), 1, None, 0, None), 1)
-        snapshot, nodes = self.snapshot()
-        vessels = [n for n in nodes if n.entity_id.string() == 'v']
-        self.assertTrue(all(n.state == 3 and n.workspace_id == 42 and n.selected for n in vessels))
-        convoy = next(n for n in nodes if n.entity_id.string() == 'c')
-        self.assertEqual((convoy.state, convoy.workspace_id, convoy.selected), (3, 42, 0))
-        kind, _, workspace_id, _ = self.dispatch(snapshot, vessels[0].activate)
-        self.assertEqual((kind, workspace_id), (0, 42))  # focus, no duplicate
+                        self.assertTrue(sessions)
+                        self.assertTrue(all(n.workspace_id == 42 and bool(n.selected) == (selected == 42) for n in sessions))
 
     def test_nested_collapse_survives_refresh_and_parent_reopening(self):
         def toggle(identity):
@@ -1084,40 +753,40 @@ int main(void) {
             self.assertEqual(lib.wheelhouse_dispatch(self.core, snapshot, node.toggle, None), 1)
 
         # Convoys start closed; c2 is opened away from that default.
-        self.with_vessels()
         _, before = self.snapshot()
-        self.assertTrue(all(n.collapsed for n in before if n.entity_id.string() in ('c', 'c2')))
-        toggle('c2')
-        toggle('p')
+        self.assertTrue(all(n.collapsed for n in before if n.entity_id.string() in (CONVOY, OTHER_CONVOY)))
+        toggle(OTHER_CONVOY)
+        toggle(PROJECT)
         _, before = self.snapshot()
         keys = [(n.key.string(), n.parent) for n in before]
         # A producer update and host observation must not reset collapse, change
         # placement identities, or remove the children needed for reopening.
-        update = patch('vessel', 'v', **{'display.label': 'renamed vessel'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
+        self.apply_fact(update('issue', ISSUE, **{'display.label': 'renamed issue'}))
         self.assertEqual(lib.wheelhouse_observe(self.core, None, 0, None, 0, None), 1)
         _, after = self.snapshot()
         self.assertEqual([(n.key.string(), n.parent) for n in after], keys)
         find = lambda identity: next(n for n in after if n.entity_id.string() == identity)
-        self.assertTrue(find('p').collapsed)
-        self.assertTrue(find('c').collapsed)
-        self.assertFalse(find('c2').collapsed)
-        project_index = next(i for i, n in enumerate(after) if n.entity_id.string() == 'p')
+        self.assertTrue(find(PROJECT).collapsed)
+        self.assertTrue(find(CONVOY).collapsed)
+        self.assertFalse(find(OTHER_CONVOY).collapsed)
+        project_index = next(i for i, n in enumerate(after) if n.entity_id.string() == PROJECT)
         self.assertEqual(after[project_index + 1].parent, project_index)
-        toggle('p')
+        toggle(PROJECT)
         _, after = self.snapshot()
-        self.assertFalse(find('p').collapsed)
-        self.assertTrue(find('c').collapsed)
-        self.assertFalse(find('c2').collapsed)
-        # The same vessel's Attention placement is still independently present.
-        self.assertEqual(sum(n.entity_id.string() == 'v' for n in after), 2)
-        toggle('c')
+        self.assertFalse(find(PROJECT).collapsed)
+        self.assertTrue(find(CONVOY).collapsed)
+        self.assertFalse(find(OTHER_CONVOY).collapsed)
+        # The renamed issue is still its convoy's chip, once.
+        issues = [n for n in after if n.entity_id.string() == ISSUE]
+        self.assertEqual([after[n.parent].entity_id.string() for n in issues], [CONVOY])
+        self.assertEqual(issues[0].label.string(), 'renamed issue')
+        toggle(CONVOY)
         _, after = self.snapshot()
-        self.assertFalse(find('c').collapsed)
+        self.assertFalse(find(CONVOY).collapsed)
 
     def test_issues_toggle_filters_placements_and_restores_identity(self):
         snapshot, nodes = self.snapshot()
-        original = next(n.key.string() for n in nodes if n.entity_id.string() == 'issue')
+        original = next(n.key.string() for n in nodes if n.entity_id.string() == ISSUE)
         for checked in (True, False):
             controls = []
             for node in nodes:
@@ -1130,74 +799,62 @@ int main(void) {
             self.assertEqual((controls[0].value_kind, bool(controls[0].checked)), (1, checked))
             self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, controls[0].action, None))
             snapshot, nodes = self.snapshot()
-            self.assertEqual(any(n.entity_id.string() == 'issue' for n in nodes), not checked)
-            self.assertTrue(any(n.entity_id.string() == 'v' for n in nodes))
-        self.assertEqual(next(n.key.string() for n in nodes if n.entity_id.string() == 'issue'), original)
+            self.assertEqual(any(n.entity_id.string() == ISSUE for n in nodes), not checked)
+            self.assertTrue(any(n.entity_id.string() == CONVOY for n in nodes))
+        self.assertEqual(next(n.key.string() for n in nodes if n.entity_id.string() == ISSUE), original)
 
-    def test_abbreviated_row_retains_full_label_and_declared_field_slots(self):
-        self.with_vessels(daily_driver_with_vessels().replace(
-            'for "vessel" kind="vessel" visibility=', 'for "vessel" kind="vessel" tier="short" visibility='))
-        update = patch('vessel', 'v', **{'display.label': 'Full worker label', 'display.label.short': 'w'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
-        snapshot, nodes = self.snapshot()
-        vessel = next(n for n in nodes if n.entity_id.string() == 'v')
-        fields = []
-        for index in range(vessel.first_field, vessel.first_field + vessel.field_count):
-            field = Field()
-            self.assertEqual(lib.wheelhouse_snapshot_field(snapshot, index, C.byref(field)), 1)
-            fields.append(field.text.string())
-        self.assertEqual(fields[:3], ['w', 'vessel', ''])
-        self.assertEqual(vessel.label.string(), 'Full worker label')
-        self.assertTrue(vessel.openable)
-
-    def test_loop_keys_group_siblings_but_separate_attention_aliases(self):
-        self.with_vessels()
-        update = patch('vessel', 'v2', **{'flotilla.project': 'p', 'flotilla.convoy': 'c'})
-        self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 1, Text.of(json.dumps(update)), None), 1)
-        snapshot, nodes = self.snapshot()
+    def test_loop_keys_group_siblings_but_separate_placements_under_other_parents(self):
+        # A change request linked to two convoys is a chip under each.
+        both, sibling = cr('wheelhouse', 1), cr('wheelhouse', 2)
+        self.apply_fact(patch('cr', both, **{'subject.parent': parent('convoy', CONVOY) + parent('convoy', OTHER_CONVOY)}))
+        self.apply_fact(patch('cr', sibling, **{'subject.parent': parent('convoy', CONVOY)}))
+        _, nodes = self.snapshot()
         keys = {}
-        for index, node in enumerate(nodes):
-            if node.entity_id.string() not in ('v', 'v2'):
+        for node in nodes:
+            if node.entity_id.string() not in (both, sibling):
                 continue
             self.assertTrue(node.loop_key.len)
             keys.setdefault(node.entity_id.string(), []).append(node.loop_key.string())
-        self.assertEqual(keys['v'][0], keys['v2'][0])
-        self.assertNotEqual(keys['v'][0], keys['v'][1])
+        self.assertEqual(len(keys[both]), 2)
+        self.assertEqual(keys[both][0], keys[sibling][0])
+        self.assertNotEqual(keys[both][0], keys[both][1])
 
-    def strip(self, kind, identity):
+    def strip(self, kind, identity, status=False):
         strip = lib.wheelhouse_strip_get(self.core, Entity(PROVIDER, Text.of(kind), Text.of(identity)), None)
         self.assertTrue(strip)
         try:
             entries = [strip.contents.entries[i] for i in range(strip.contents.count)]
-            return [('related' if e.section == 0 else 'linked', e.entity.kind.string() + '/' + e.entity.id.string()) for e in entries]
+            return [('related' if e.section == 0 else 'linked', e.entity.kind.string() + '/' + e.entity.id.string())
+                    + ((e.status.string(),) if status else ()) for e in entries]
         finally:
             lib.wheelhouse_strip_free(strip)
 
     def test_shipped_strips_list_related_workspaces_and_linked_items(self):
-        # A subject names its parent; a standing role names its project's id.
-        for item in [patch('session', 's2', **{'display.label': 'a', 'subject.parent': [{'kind': 'convoy', 'id': 'c'}]}),
-                     patch('session', 's1', **{'display.label': 'b', 'subject.parent': [{'kind': 'convoy', 'id': 'c'}]}),
-                     patch('convoy', 'landed', **{'flotilla.project': 'p', 'flotilla.convoy': 'landed', 'flotilla.convoy.phase': 'landed'}),
-                     patch('role', 'p/governor', **{'flotilla.project': 'p', 'flotilla.role': 'p/governor'}),
-                     patch('cr', 'cr', **{'flotilla.subject.number': '12', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c'}]}),
-                     patch('issue', 'i3', **{'flotilla.subject.number': '3', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c'}]}),
-                     patch('issue', 'other', **{'flotilla.subject.number': '1', 'flotilla.subject_of': [{'kind': 'convoy', 'id': 'c2'}]})]:
-            self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(item)), None), 1)
-        # A convoy: its project, its sessions by label, then its PRs and issues.
-        self.assertEqual(self.strip('convoy', 'c'), [
-            ('related', 'project/p'), ('related', 'session/s2'), ('related', 'session/s1'),
-            ('linked', 'cr/cr'), ('linked', 'issue/i3')])
+        # A subject names its parents.
+        reviewer = 'host:h/convoy:c/role:reviewer/session:s2'
+        for item in [patch('session', reviewer, **{'display.label': 'a', 'subject.parent': parent('convoy', CONVOY),
+                                                   'subject.state': 'Live'}),
+                     update('session', SESSION, **{'display.label': 'b'}),
+                     patch('convoy', 'project:p/convoy:landed', **{'subject.parent': parent('project', PROJECT),
+                                                                   'subject.state': 'Landed'}),
+                     patch('cr', cr('wheelhouse', 12), **{'subject.parent': parent('convoy', CONVOY),
+                                                          'change_request.readiness': 'draft'}),
+                     patch('issue', 'forge:fixture/repo:org%2Fwheelhouse/issue:3',
+                           **{'subject.parent': parent('convoy', OTHER_CONVOY)}),
+                     patch('session', 'host:h/session:orphan', **{'subject.state': 'Live'})]:
+            self.apply_fact(item)
+        # A convoy: its project, its sessions by label, then its change
+        # requests and issues, each chip coloured as the sidebar colours it.
+        self.assertEqual(self.strip('convoy', CONVOY, status=True), [
+            ('related', 'project/' + PROJECT, 'Active'), ('related', 'session/' + reviewer, 'Live'),
+            ('related', 'session/' + SESSION, 'Live'),
+            ('linked', 'cr/' + cr('wheelhouse', 12), 'draft'), ('linked', 'issue/' + ISSUE, '')])
         # A session: its convoy, never its siblings.
-        self.assertEqual(self.strip('session', 's1'), [('related', 'convoy/c')])
-        # A project: its governors, then its convoys that haven't landed.
-        self.assertEqual(self.strip('project', 'p'), [
-            ('related', 'role/p/governor'), ('related', 'convoy/c'), ('related', 'convoy/c2')])
-        self.assertEqual(self.strip('session', 'session'), [])
-
-    def test_checkout_opens_instead_of_inspecting(self):
-        snapshot, nodes = self.snapshot()
-        node = next(n for n in nodes if n.entity_id.string() == 'checkout')
-        self.assertEqual(self.dispatch(snapshot, node.activate)[0], 1)
+        self.assertEqual(self.strip('session', SESSION), [('related', 'convoy/' + CONVOY)])
+        # A project: its convoys that haven't landed.
+        self.assertEqual(self.strip('project', PROJECT), [
+            ('related', 'convoy/' + CONVOY), ('related', 'convoy/' + OTHER_CONVOY)])
+        self.assertEqual(self.strip('session', 'host:h/session:orphan'), [])
 
 
 if __name__ == '__main__':

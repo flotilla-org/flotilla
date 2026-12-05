@@ -23,23 +23,22 @@ window 1
           tab jackstay view=workspace:"u:3" source_endpoint="porthole-demo" selected
         panel weight=0.28
           tab text view=workspace:"u:2" expression="query:output" selected
-    workspace "Example workspace" subject=vessel/multi
+    workspace "Example workspace" subject=convoy/project:p/convoy:multi
       panel split=x
         panel weight=0.60
-          tab terminal "Primary" view=workspace:"primary" command="printf 'Wheelhouse sidebar fixture\\n'; exec /bin/sh" selected
+          tab terminal "Primary" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Convoy fixture\\n'\\''; exec /bin/sh'" selected
         panel weight=0.40
           tab terminal "Shell" view=workspace:"u:shell" command="printf 'Wheelhouse Shell terminal\\n'; exec /bin/sh"
           tab terminal "Tools" view=workspace:"u:tools" command="printf 'Wheelhouse Tools terminal\\n'; exec /bin/sh" selected
-    workspace "Example terminal" subject=vessel/v kept
+    workspace "coder" subject=session/host:h/convoy:multi/role:coder/session:s1 kept
       panel split=x
         panel weight=1.00
-          tab terminal "Terminal" view=workspace:"primary" command="printf 'Wheelhouse sidebar fixture\\n'; exec /bin/sh" selected
+          tab terminal "Terminal" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
         panel weight=0.00
-    workspace "Subject workspace" subject=vessel/chip-v
-      panel split=x
-        panel weight=1.00
-          tab terminal "Terminal" view=workspace:"primary" command="printf 'Subject workspace fixture\\n'; exec /bin/sh" selected
-        panel weight=0.00
+    workspace "reviewer" subject=session/host:h/convoy:build/role:reviewer/session:s2
+      panel
+        tab terminal "Terminal" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
+        tab terminal view=workspace:"t:shell" command="exec \"$SHELL\" -l"
     workspace "Build logs" local group="Builds"
       panel split=x
         panel weight=0.72
@@ -49,23 +48,26 @@ window 1
   sidebar
     display show-issues=off
     display show-finished=off
-    display show-role-attempts=off
     rows
       region "Projects"
-        row project/p "Example project" openable collapsed
-          row role/p/governor "governor" openable status="running"
-          row convoy/build "Ship sidebar subjects" openable status="active" collapsed
-            row cr/pr-281 "!281" layout=inline openable status="ready_to_merge"
-            row cr/pr-1000 "c!1000" layout=inline openable status="ci_failing"
-            row cr/no-forge "!2508" layout=inline status="awaiting_review_response"
-            row vessel/chip-v "Subject workspace" layout=inline live status="active"
+        row project/project:p "Example project" openable collapsed
+          row convoy/project:p/convoy:multi "Example workspace" live status="ended"
+          row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:1 "org/fearnought!1" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:2 "org/fearnought!2" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:3 "org/fearnought!3" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:4 "org/fearnought!4" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:5 "org/fearnought!5" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:6 "org/fearnought!6" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:7 "org/fearnought!7" layout=inline
+            row cr/forge:fixture/repo:org%2Ffearnought/cr:8 "org/fearnought!8" layout=inline
+          row convoy/project:p/convoy:build "Ship sidebar subjects" openable collapsed
+            row cr/forge:fixture/repo:org%2Fcleat/cr:1000 "org/cleat!1000" layout=inline
+            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:2508 "org/wheelhouse!2508" layout=inline
+            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:281 "org/wheelhouse!281" layout=inline
       region "Sessions"
-      region "Attention"
-        row cr/pr-281 "!281" openable status="ready_to_merge"
-        row cr/pr-1000 "c!1000" openable status="ci_failing"
-        row vessel/v "Example terminal" openable status="waiting"
-        row vessel/multi "Example workspace" live status="ended"
-        row role/p/governor "governor" openable status="running"
+        row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
+        row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
       region "Git"
       region "Local"
         section "Workspaces"
@@ -87,21 +89,19 @@ window 1
         group "Workspaces" default
       section "Builds"
         group "Builds"
-          pin project/p "Example project" card
+          pin project/project:p "Example project" card
   sidebar arrangement
     docked
       panel split=y
-        panel weight=0.23
+        panel weight=0.38
           section "Projects" view=dashboard:"tree" selected
-        panel weight=0.32
-          section "Sessions" view=dashboard:"sessions" selected
         panel weight=0.04
-          section "Attention" view=dashboard:"attention" selected collapsed
-        panel weight=0.25
+          section "Sessions" view=dashboard:"sessions" selected collapsed
+        panel weight=0.32
           section "Workspaces" view=dashboard:".section" selected
-        panel weight=0.19
+        panel weight=0.22
           section "Other workspaces" view=dashboard:".unplaced" selected hidden
-        panel weight=0.16
+        panel weight=0.26
           section "Builds" view=dashboard:".section" selected
     closed "Git"
 presentation

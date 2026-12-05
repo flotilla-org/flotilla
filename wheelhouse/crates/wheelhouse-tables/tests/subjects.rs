@@ -131,7 +131,32 @@ fn a_table_of_several_kinds_gives_each_row_its_addresses_kind() {
         .collect();
     assert_eq!(linked, [named("cr", CR), named("issue", ISSUE)]);
     let card = fleet.sidebar.detail_card(&fleet.entity("cr", CR)).expect("its card");
-    assert_eq!(card.label, CR, "captioned by its address");
+    assert_eq!(card.label, "org/repo!5", "captioned as its forge writes it");
+}
+
+/// A linked change request's chip is coloured by the readiness its
+/// change_request row gives: unknown, never closed, while no row observes
+/// it, and again once its row has gone.
+#[test]
+fn a_change_requests_chip_presents_its_readiness() {
+    let mut fleet = crewed();
+    fleet.rows("convoy_subjects", vec![link("c1", 0, CR, "operator")]);
+    let readiness = |fleet: &Fleet| {
+        let node = find(&fleet.sidebar, "cr", &reference(CR)).expect("the convoy's change request chip");
+        let card = fleet.sidebar.detail_card(&fleet.entity("cr", CR)).expect("its card");
+        let fact = card.fields.iter().find(|f| f.name == "readiness").and_then(|f| f.text.clone());
+        assert_eq!(fact.as_deref(), node.content.presented.status.as_deref(), "its card says what its chip presents");
+        node.content.presented.status.clone()
+    };
+    assert_eq!(readiness(&fleet).as_deref(), Some("unknown"));
+    let ready = [Some("Open"), Some("Pass"), Some("Mergeable"), Some("Approved")];
+    fleet.rows("change_request", vec![change_request(CR, ready, Some(false))]);
+    assert_eq!(readiness(&fleet).as_deref(), Some("ready_to_merge"));
+    let failing = [Some("Open"), Some("Fail"), Some("Mergeable"), Some("Approved")];
+    fleet.upsert("change_request", json!([CR]), change_request(CR, failing, Some(false)));
+    assert_eq!(readiness(&fleet).as_deref(), Some("ci_failing"));
+    fleet.send("change_request", json!({"type": "delete", "key": [CR]}));
+    assert_eq!(readiness(&fleet).as_deref(), Some("unknown"));
 }
 
 /// One issue two convoys link is two rows with one subject: one entity,

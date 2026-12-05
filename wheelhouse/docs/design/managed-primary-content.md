@@ -86,17 +86,18 @@ Opening a role records the managed target its recipe resolves
 (`wheelhouse_effects_primary_target`) on the new primary slot. Without it, the
 first reconciliation would restart the attachment that was just created.
 
-Validation: `tools/test-native-sidebar.py` covers inline placement, two roles on
+Validation: `tools/test-native-sidebar.py` covered inline placement, two roles on
 one project, hidden attempts and the toggle, a task convoy sharing a role name,
-held roles, the recorded target, and declaration removal. The managed-content
+held roles, the recorded target, and declaration removal, until #810 removed
+those tests with pm connect's rules. The managed-content
 diagnostic opens a role through the production effect path and checks that its
 first plan is current. A live check needs a Flotilla release containing #1908.
 
 The same change folds in project repository membership (Flotilla #1897): the
 project hover card lists each `project_repository` relation through a loop in
 `project/detail`, which the core evaluates as related-entity detail rather than
-tree rows. `tools/test-native-sidebar.py` covers ordering, subpaths, exclusion of
-other projects' memberships, and that memberships are never placed.
+tree rows. `tools/test-native-sidebar.py` covered ordering, subpaths, exclusion of
+other projects' memberships, and that memberships are never placed, until #810.
 
 ## Observed worktree directories
 

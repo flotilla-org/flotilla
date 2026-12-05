@@ -53,16 +53,14 @@ driver was not restarted or replaced.
 Reproduce with disposable settings:
 
 ```sh
-./build/wheelhouse --sidebar_subject_fixture --user:/tmp/chips-user --project:/tmp/chips-project
+./build/wheelhouse --sidebar_fixture --user:/tmp/chips-user --project:/tmp/chips-project
 ```
 
-- Hover a subject for its title, readiness, checks, review and observation times.
-- Click a subject to open its canonical URL; right-click for Copy URL.
-- The no-forge subject offers Copy reference and has no browser action.
-- Open Subject workspace from `+N`: its active chip remains on the convoy row.
-- Toggle Issues, Show finished and Role attempts to check existing placements.
-
-The fixture forge uses `/review/` and `/ticket/` to expose hard-coded URL shapes.
+- Hover a change request for its readiness and badges; its chip is coloured
+  by its readiness.
+- Click a change request or issue to inspect it; right-click for Copy reference.
+  Subjects have no URL since the fixture is flotillad's tables' (#810).
+- Toggle Issues and Show finished to check existing placements.
 
 ## Verification
 
@@ -83,6 +81,9 @@ Icon resolution checks cover suggestion
 precedence, a local template override and a default for a role with an arbitrary
 label. The macOS PR chip Copy URL interaction also passed against the real
 clipboard.
+
+Since #810 that X11 action test, the geometry output it read and the forge
+URLs it clicked are gone; what follows describes it as it was.
 
 The X11 action test now reads actual fixture hit rectangles through
 `--sidebar_subject_geometry:<path>` instead of clicking the retired child-row

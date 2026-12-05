@@ -15,8 +15,6 @@ use crate::stream::{StreamView, SubscriptionId, UnknownSubscription};
 use crate::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
-/// The template data/sidebar/fixture.jsonl's facts are written for.
-const SUBJECT_FIXTURE: &str = include_str!("../../../data/sidebar/subject-fixture.kdl");
 
 /// A small fleet with every kind in it: two projects, roles, change
 /// requests, attention, and convoys both active and landed.
@@ -532,27 +530,38 @@ fn presents_fields_fill_typed_values() {
     assert_eq!(node.content.presented.icon.as_deref(), Some("terminal"), "the producer's icon comes first");
 }
 
-/// Whether a subject has a URL is its node's content: forge facts that
-/// arrive after the subject's give its node a URL by an Upsert, and the
-/// snapshot and the stream agree on it.
+/// A change request's readiness is its chip's content: a readiness that
+/// arrives after the change request's chip, as its change_request row
+/// does, changes the chip by an Upsert, and the snapshot and the stream
+/// agree on it.
 #[test]
-fn a_url_that_arrives_later_reaches_the_stream() {
+fn a_readiness_that_arrives_later_reaches_the_stream() {
     let fixture: Vec<MetadataPatch> =
         include_str!("../../../data/sidebar/fixture.jsonl").lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    let is_forge = |patch: &MetadataPatch| patch.set.contains_key("flotilla.forge.web_url");
-    let (forge, rest): (Vec<_>, Vec<_>) = fixture.into_iter().partition(is_forge);
-    assert_eq!(forge.len(), 1, "the fixture has one forge");
-    let mut sidebar = Sidebar::new(SUBJECT_FIXTURE).unwrap();
-    sidebar.apply(1, "fixture", rest).unwrap();
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    sidebar.apply(1, "fixture", fixture).unwrap();
     let id = sidebar.subscribe();
     let mut followed = StreamView::default();
     followed.apply(&sidebar.poll(id).unwrap().unwrap()).unwrap();
-    let with_url = |view: &StreamView| view.nodes.values().filter(|n| n.has_url).count();
-    assert_eq!(with_url(&followed), 0);
-    sidebar.apply(2, "fixture", forge).unwrap();
-    let delta = sidebar.poll(id).unwrap().expect("the forge gave subjects URLs");
+    let presenting = |view: &StreamView, status: &str| {
+        view.nodes.values().filter(|n| n.entity.kind == "cr" && n.content.presented.status.as_deref() == Some(status)).count()
+    };
+    assert_eq!(presenting(&followed, "ci_failing"), 1);
+    let cr = EntityRef::new("", "cr", "forge:fixture/repo:org%2Fwheelhouse/cr:281");
+    let readiness = MetadataPatch {
+        target: MetadataTarget::Entity(cr),
+        source_id: "flotilla-tables".into(),
+        set: [(
+            "change_request.readiness".to_owned(),
+            crate::MetadataValueUpdate { value: text("ci_failing"), ttl_ms: None, precedence: None, ordinal: None },
+        )]
+        .into(),
+        unset: vec![],
+    };
+    sidebar.apply(2, "fixture", vec![readiness]).unwrap();
+    let delta = sidebar.poll(id).unwrap().expect("the readiness changed a chip");
     followed.apply(&delta).unwrap();
-    assert!(with_url(&followed) > 0);
+    assert_eq!(presenting(&followed, "ci_failing"), 2);
     assert_eq!(followed, StreamView::of(sidebar.snapshot_shared()));
 }
 

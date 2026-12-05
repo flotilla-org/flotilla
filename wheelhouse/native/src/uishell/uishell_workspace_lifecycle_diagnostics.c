@@ -101,17 +101,17 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   //  again, so the core lets a close keep it.
   {
     WheelhouseFact live[3] = {0};
-    String8 keys[3] = {str8_lit("flotilla.convoy.phase"), str8_lit("entity.kind"), str8_lit("entity.id")};
-    String8 values[3] = {str8_lit("active"), str8_lit("vessel"), str8_lit("multi")};
+    String8 keys[3] = {str8_lit("subject.state"), str8_lit("entity.kind"), str8_lit("entity.id")};
+    String8 values[3] = {str8_lit("Active"), str8_lit("convoy"), str8_lit(UIShell_FixtureMulti)};
     for(U64 i = 0; i < ArrayCount(live); i++)
     { live[i].key = uishell_sidebar_text(keys[i]); live[i].kind = WHEELHOUSE_FACT_TEXT; live[i].text = uishell_sidebar_text(values[i]); }
-    LifecycleCheck(wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")),
-                                          uishell_sidebar_text(str8_lit("multi")), uishell_sidebar_text(str8_lit("fixture")), live, ArrayCount(live), 0),
+    LifecycleCheck(wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+                                          uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), live, ArrayCount(live), 0),
                    "the fixture subject is live");
     uishell_sidebar_refresh(state);
   }
   UIShell_SidebarNode node = {0};
-  LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("multi"), 0, &node), "fixture subject row");
+  LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit(UIShell_FixtureMulti), 0, &node), "fixture subject row");
   if(node.state != WHEELHOUSE_LIVE)
   {
     LifecycleCheck(uishell_sidebar_intend(state, uishell_sidebar_activate_intent(node), 0), "open subject");
@@ -119,7 +119,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
-    uishell_workspace_lifecycle_find(state, str8_lit("multi"), 0, &node);
+    uishell_workspace_lifecycle_find(state, str8_lit(UIShell_FixtureMulti), 0, &node);
   }
   CFG_Node *subject = cfg_node_from_id(uishell_sidebar_node_cfg(&node));
   LifecycleCheck(node.state == WHEELHOUSE_LIVE && subject != &cfg_nil_node, "subject workspace live");
@@ -140,7 +140,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   { LifecycleCheck(w->id != subject_id, "detached workspace is not materialized"); }
   uishell_sidebar_observe(state, &split);
   uishell_sidebar_refresh(state);
-  uishell_workspace_lifecycle_find(state, str8_lit("multi"), 0, &node);
+  uishell_workspace_lifecycle_find(state, str8_lit(UIShell_FixtureMulti), 0, &node);
   LifecycleCheck(node.state == WHEELHOUSE_LATENT && node.openable, "detached subject row goes latent and stays openable");
 
   //- Reopening the row reattaches the same layout.
@@ -166,8 +166,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
                  "a subjectless workspace offers close");
   LifecycleCheck(!uishell_workspace_cfg_has_subject(loose), "new workspaces have no subject");
 
-  //- A local workspace is its own host entity: it has details (a hover card),
-  //  lives with a project when annotated, and returns to Workspaces without.
+  //- A local workspace is its own host entity: it has details (a hover card).
   String8 local_id = push_str8_copy(scratch.arena, uishell_sidebar_local_entity(loose));
   {
     LifecycleCheck(str8_match(uishell_sidebar_string(loose_node.entity.kind), str8_lit(".workspace"), 0) &&
@@ -175,61 +174,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
                    "a local workspace's row is its host entity");
     WheelhouseEntity local = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit(".workspace"), local_id);
     LifecycleCheck(uishell_sidebar_card_find(state, local, 0) != WHEELHOUSE_NONE, "a local workspace has details for its hover card");
-    // Its home is the core's.
-    LifecycleCheck(uishell_workspace_set_home(window, loose, 0, str8_zero(), str8_lit("p")), "a local workspace is re-homed with a project");
-    uishell_sidebar_observe(state, &split);
-    uishell_sidebar_refresh(state);
-    UIShell_SidebarNode homed = {0}, parent = {0};
-    B32 found = uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &homed);
-    if(found && homed.parent != WHEELHOUSE_NONE) { uishell_sidebar_node(state, homed.parent, &parent); }
-    LifecycleCheck(found && str8_match(uishell_sidebar_string(parent.entity.kind), str8_lit("project"), 0) &&
-                   str8_match(uishell_sidebar_string(parent.entity.id), str8_lit("p"), 0) &&
-                   str8_match(uishell_sidebar_string(homed.entity.id), local_id, 0),
-                   "a local workspace that lives with a project is placed in its group, live");
-    LifecycleCheck(uishell_workspace_set_home(window, loose, 0, str8_zero(), str8_zero()), "its project is cleared");
-    uishell_sidebar_observe(state, &split);
-    uishell_sidebar_refresh(state);
-    found = uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &homed);
-    UIShell_SidebarNode section = {0};
-    if(found && homed.parent != WHEELHOUSE_NONE) { uishell_sidebar_node(state, homed.parent, &section); }
-    LifecycleCheck(found && str8_match(uishell_sidebar_string(section.entity.kind), str8_lit(".group"), 0) &&
-                   str8_match(uishell_sidebar_string(section.entity.id), uishell_sidebar_default_local_id, 0) &&
-                   str8_match(uishell_sidebar_string(homed.entity.id), local_id, 0), "without its project it returns to the default Workspaces group");
-    loose_node = homed;
-
-    //- Dragging it onto the project's group moves it there (Move, not ghost),
-    //  as a row; dragging that row back to the Workspaces group moves it back.
-    UIShell_SidebarNode project = {0};
-    LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("p"), 0, &project), "fixture project row");
-    String8 project_box = push_str8f(scratch.arena, "###project_%S", uishell_sidebar_string(project.key));
-    String8 row = push_str8f(scratch.arena, "###entry_%S", uishell_sidebar_string(homed.key));
-    B32 lit = uishell_workspace_lifecycle_drag(ws, window, scratch.arena, row, project_box, str8_lit("sidebar_home_project"));
-    LifecycleCheck(lit, "a local workspace dragged over a project's group lights the group");
-    LifecycleCheck(str8_match(uishell_sidebar_local_home(loose), str8_lit("p"), 0), "dropping it there makes it live with the project");
-    split = uishell_root_controlled_split_from_window(scratch.arena, window);
-    uishell_sidebar_observe(state, &split);
-    uishell_sidebar_refresh(state);
-    found = uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &homed);
-    LifecycleCheck(found && !str8_match(uishell_sidebar_string(homed.layout), str8_lit("inline"), 0), "it lives in the project's group as a row, not a chip");
-    String8 homed_row = push_str8f(scratch.arena, "###entry_%S", uishell_sidebar_string(homed.key));
-    // Onto another workspace's row in the Workspaces group.
-    String8 workspaces_row = str8_zero();
-    for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
-    {
-      UIShell_SidebarNode n = {0}; uishell_sidebar_node(state, i, &n);
-      String8 k = uishell_sidebar_string(n.key);
-      if(str8_match(uishell_sidebar_string(n.entity.kind), str8_lit(".workspace"), 0) && uishell_sidebar_node_cfg(&n) != loose_id &&
-         str8_find_needle(k, 0, str8_lit(".section10:workspaces"), 0) < k.size)
-      { workspaces_row = push_str8f(scratch.arena, "###sidebar_row_%S", k); break; }
-    }
-    lit = uishell_workspace_lifecycle_drag(ws, window, scratch.arena, homed_row, workspaces_row, str8_lit("group_drop_line_workspaces"));
-    LifecycleCheck(found && lit && !uishell_sidebar_local_home(loose).size &&
-                   str8_match(uishell_sidebar_local_lives_in(loose), uishell_sidebar_default_local_id, 0),
-                   "its row dragged to the Workspaces group moves it back, with an insertion line there");
-    split = uishell_root_controlled_split_from_window(scratch.arena, window);
-    uishell_sidebar_observe(state, &split);
-    uishell_sidebar_refresh(state);
-    uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &loose_node);
+    B32 lit = 0;
 
     //- Dropped on another local group with Option/Alt held, a workspace stays
     //  at home and that group gets a ghost of it; without, it moves there.
@@ -238,7 +183,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       String8 builds_id = push_str8_copy(scratch.arena, builds->id);
       String8 builds_section = push_str8_copy(scratch.arena, builds->section->id);
       UIShell_LocalPin seed = {.ghost = str8_lit("lifecycle-seed"), .compact = 1,
-        .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("p"))};
+        .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p"))};
       uishell_sidebar_local_put_pin(state, &seed, builds_id, 0);
       uishell_sidebar_observe(state, &split);
       uishell_sidebar_refresh(state);
@@ -279,14 +224,13 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &loose_node);
     }
   }
-  // The subject is a chip in the tree and a full row in Attention; match every
-  // placement and use whichever renders as a row.
+  // Match every placement of the subject and use whichever renders as a row.
   String8 row_keys[8] = {push_str8_copy(scratch.arena, uishell_sidebar_string(loose_node.key))};
   U64 row_key_count = 1;
   for(U64 i = 0; i < uishell_sidebar_node_count(state) && row_key_count < ArrayCount(row_keys); i++)
   {
     UIShell_SidebarNode n = {0}; uishell_sidebar_node(state, i, &n);
-    if(!n.is_section && str8_match(uishell_sidebar_string(n.entity.id), str8_lit("multi"), 0))
+    if(!n.is_section && str8_match(uishell_sidebar_string(n.entity.id), str8_lit(UIShell_FixtureMulti), 0))
     { row_keys[row_key_count++] = push_str8_copy(scratch.arena, uishell_sidebar_string(n.key)); }
   }
 
@@ -296,11 +240,8 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   //  a row's, opens the project workspace's menu, so it shows only once that
   //  has something.
   {
-    String8 config = push_str8f(scratch.arena, "%s\nworkspace kind=\"project\"\n", uishell_sidebar_fixture_config);
-    LifecycleCheck(wheelhouse_configure(state->core, uishell_sidebar_text(config), 0), "configure a project workspace");
-    uishell_sidebar_refresh(state);
     UIShell_SidebarNode project = {0};
-    LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("p"), 0, &project) && project.state != WHEELHOUSE_LIVE,
+    LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("project:p"), 0, &project) && project.state != WHEELHOUSE_LIVE,
                    "the fixture project isn't open");
     String8 key = push_str8_copy(scratch.arena, uishell_sidebar_string(project.key));
     UI_State *saved_ui = ui_state, *test = ui_state_alloc();
@@ -368,7 +309,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
-    uishell_workspace_lifecycle_find(state, str8_lit("p"), 0, &project);
+    uishell_workspace_lifecycle_find(state, str8_lit("project:p"), 0, &project);
     LifecycleCheck(title.x > 0 && !more_closed, "a project with no open workspace or order shows no ⋯");
     LifecycleCheck(project.state == WHEELHOUSE_LIVE && !project.collapsed, "a click on its header opens its workspace, and leaves it open");
     LifecycleCheck(more_open && more_inside && uishell_sidebar_close_kind(project) != UIShell_SidebarCloseKind_None,
@@ -376,8 +317,6 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     LifecycleCheck(menu_opened, "⋯ opens the project workspace's menu");
     CFG_Node *opened = cfg_node_from_id(uishell_sidebar_node_cfg(&project));
     if(opened != &cfg_nil_node) { uishell_workspace_close(window, uishell_workspace_id_from_cfg(opened), 0); }
-    LifecycleCheck(wheelhouse_configure(state->core, uishell_sidebar_text(str8_cstring((char *)uishell_sidebar_fixture_config)), 0), "restore the fixture config");
-    uishell_sidebar_refresh(state);
   }
 
   //- Hovering a row swaps its status mark for ⋯, inside the row, and ⋯ opens
@@ -658,7 +597,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
-    uishell_workspace_lifecycle_find(state, str8_lit("multi"), 0, &node);
+    uishell_workspace_lifecycle_find(state, str8_lit(UIShell_FixtureMulti), 0, &node);
     LifecycleCheck(uishell_sidebar_intend(state, uishell_sidebar_activate_intent(node), 0), "reopen subject after name check");
     uishell_sidebar_effects(state, &split);
     LifecycleCheck(str8_match(subject->string, str8_lit("workspace"), 0), "subject reopened after name check");
@@ -667,21 +606,12 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   //- Detaching a workspace whose subject ended destroys it, even from the palette:
   //  its row will never open it again.
   {
-    // Native status is field 2 (label/kind/status). The fixture's vessel line
-    // omits kind, so give it the production field order for this check.
-    String8 config = str8_cstring((char *)uishell_sidebar_fixture_config);
-    String8 status_field = str8_lit("field \"status\" key=\"status.state\"");
-    U64 at = str8_find_needle(config, 0, status_field, 0);
-    LifecycleCheck(at < config.size, "fixture vessel template has a status field");
-    String8 ordered = push_str8f(scratch.arena, "%S field \"kind\" source=\"literal\" value=\"vessel\"\n  %S",
-                                 str8_prefix(config, at), str8_skip(config, at));
-    LifecycleCheck(wheelhouse_configure(state->core, uishell_sidebar_text(ordered), 0), "reconfigure with native field order");
     WheelhouseFact end_fact = {0};
-    end_fact.key = uishell_sidebar_text(str8_lit("flotilla.convoy.phase"));
+    end_fact.key = uishell_sidebar_text(str8_lit("subject.state"));
     end_fact.kind = WHEELHOUSE_FACT_TEXT;
-    end_fact.text = uishell_sidebar_text(str8_lit("landed"));
-    LifecycleCheck(wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")), uishell_sidebar_text(str8_lit("multi")),
-                                          uishell_sidebar_text(str8_lit("fixture")), &end_fact, 1, 0), "end the fixture subject");
+    end_fact.text = uishell_sidebar_text(str8_lit("Landed"));
+    LifecycleCheck(wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")), uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)),
+                                          uishell_sidebar_text(str8_lit("flotilla-tables")), &end_fact, 1, 0), "end the fixture subject");
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
@@ -702,7 +632,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     UIShell_SidebarNode gone = {0};
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     U64 before = split.inventory.count;
-    LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("multi"), 0, &gone) && !uishell_workspace_remove_ended(window, gone.entity) &&
+    LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit(UIShell_FixtureMulti), 0, &gone) && !uishell_workspace_remove_ended(window, gone.entity) &&
                    uishell_root_controlled_split_from_window(scratch.arena, window).inventory.count == before,
                    "removing a row nothing keeps is refused, changing nothing");
   }

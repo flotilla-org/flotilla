@@ -61,7 +61,13 @@ internal WheelhouseIngressView uishell_automation_view(Arena *arena, CFG_Node *v
 global String8 uishell_sidebar_live_config;
 global B32 uishell_sidebar_live;
 global B32 uishell_sidebar_fixture;
-global B32 uishell_sidebar_subject_fixture;
+// The fixture's (data/sidebar/fixture.jsonl) entities the host and its
+// diagnostics name: the convoy whose workspace the fixture's resources
+// fill, the session whose terminal opens, and the convoy that links
+// change requests and an issue.
+#define UIShell_FixtureMulti "project:p/convoy:multi"
+#define UIShell_FixtureSession "host:h/convoy:multi/role:coder/session:s1"
+#define UIShell_FixtureBuild "project:p/convoy:build"
 global U64 uishell_sidebar_last_tick;
 // Unity-build benchmark controls: declared here for the adapter and set by
 // uishell_main.c only for native diagnostics. Normal frames avoid clock queries.
@@ -80,8 +86,6 @@ struct UIShell_SidebarBuiltRow { UIShell_SidebarBuiltRow *next; U64 key; UI_Box 
 global Arena *uishell_sidebar_row_log_arena;
 global UIShell_SidebarBuiltRow *uishell_sidebar_row_log;
 // Optional fixture-only hit rectangles for the external mouse/clipboard test.
-global String8 uishell_sidebar_subject_geometry_path;
-global String8List uishell_sidebar_subject_geometry;
 
 // The first resource is primary. This descriptor is local fixture input, not
 // an andamento wire format. Persist IDs on tabs independently of their labels.
@@ -527,20 +531,6 @@ internal CFG_ID
 uishell_sidebar_node_cfg(UIShell_SidebarNode *node)
 {
   return uishell_sidebar_workspace_cfg(node->workspace_id);
-}
-
-internal void
-uishell_sidebar_subject_hit(UIShell_SidebarNode node, UI_Box *box, char *action, B32 menu)
-{
-  if(!uishell_sidebar_subject_fixture || !uishell_sidebar_subject_geometry_path.size ||
-     dim_2f32(box->rect).x <= 0 || dim_2f32(box->rect).y <= 0) { return; }
-  // Rectangles come from the previous layout; fixture consumers poll until
-  // it settles. The embedded subject IDs are fixed ASCII identifiers.
-  str8_list_pushf(ui_build_arena(), &uishell_sidebar_subject_geometry,
-    "{\"id\":\"%S\",\"chip\":%s,\"action\":\"%s\",\"menu\":%s,\"rect\":[%g,%g,%g,%g]}",
-    uishell_sidebar_string(node.entity.id),
-    str8_match(uishell_sidebar_string(node.layout), str8_lit("inline"), 0) ? "true" : "false", action, menu ? "true" : "false",
-    box->rect.x0, box->rect.y0, box->rect.x1, box->rect.y1);
 }
 
 internal void
@@ -2054,34 +2044,6 @@ uishell_sidebar_store_settle(UIShell_SidebarState *state, CFG_Node *window)
 internal void uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state);
 internal void uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state);
 
-// The subject fixture's sidebar (--sidebar_subject_fixture): its template
-// (subject-fixture.kdl) with its convoys' vessels inline under them and
-// related in their tool strips, which the fixture's scenarios (state
-// behaviour, chip geometry) open and nest.
-internal String8
-uishell_sidebar_subject_fixture_config(Arena *arena)
-{
-  String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
-  String8 issues = str8_lit("    apply-template \"issue/native\"\n  }\n}\n");
-  String8 loop = str8_lit("for \"issue\" kind=\"issue\" visibility=\"wheelhouse/activity\" tier=\"medium\" layout=\"inline\"");
-  String8 strip = str8_lit("      for \"session\" kind=\"session\" { match \"subject.parent\" of=\"convoy\"; order \"display.label\"; };\n");
-  U64 at = str8_find_needle(config, str8_find_needle(config, 0, loop, 0), issues, 0);
-  U64 strip_at = str8_find_needle(config, 0, strip, 0);
-  if(at >= config.size || strip_at >= at)
-  {
-    // The template's issue loop or convoy strip changed: say so here,
-    // not in the scenarios that then find no vessels.
-    fprintf(stderr, "subject fixture: subject-fixture.kdl has no issue loop or convoy strip to put vessels in; using it without vessels\n");
-    return config;
-  }
-  at += issues.size-str8_lit("}\n").size;
-  strip_at += strip.size;
-  return push_str8f(arena, "%S      for \"vessel\" kind=\"vessel\" { match \"flotilla.convoy\" of=\"convoy\"; order \"display.label\"; };\n%S"
-    "  for \"vessel\" kind=\"vessel\" visibility=\"wheelhouse/activity\" layout=\"inline\" {\n"
-    "    match \"flotilla.convoy\" of=\"convoy\"\n    order \"display.label\"\n    apply-template \"wheelhouse/entry\"\n  }\n%S",
-    str8_prefix(config, strip_at), str8_substr(config, r1u64(strip_at, at)), str8_skip(config, at));
-}
-
 internal UIShell_SidebarState *
 uishell_sidebar_init(RD_WindowState *ws)
 {
@@ -2101,9 +2063,9 @@ uishell_sidebar_init(RD_WindowState *ws)
       return state;
     }
     Temp scratch = scratch_begin(0, 0);
+    // The fixture's sidebar is the daily driver's, with the fixture's facts.
     String8 config = uishell_sidebar_live ? uishell_sidebar_live_config :
-      uishell_sidebar_subject_fixture ? uishell_sidebar_subject_fixture_config(scratch.arena) :
-      str8_cstring((char *)(uishell_sidebar_fixture ? uishell_sidebar_fixture_config : uishell_sidebar_local_config));
+      str8_cstring((char *)(uishell_sidebar_fixture ? uishell_sidebar_daily_config : uishell_sidebar_local_config));
     state->core = wheelhouse_create(config.str, config.size, &error);
     scratch_end(scratch);
     if(uishell_sidebar_result(state, state->core != 0, error))
@@ -2135,7 +2097,7 @@ uishell_sidebar_init(RD_WindowState *ws)
       recipe.kind = WHEELHOUSE_FACT_TEXT;
       recipe.text = uishell_sidebar_text(str8_lit("cmd.exe /K echo Wheelhouse sidebar fixture"));
       error = 0;
-      B32 ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")), uishell_sidebar_text(str8_lit("v")), uishell_sidebar_text(str8_lit("fixture")), &recipe, 1, &error);
+      B32 ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("session")), uishell_sidebar_text(str8_lit(UIShell_FixtureSession)), uishell_sidebar_text(str8_lit("flotilla-tables")), &recipe, 1, &error);
       uishell_sidebar_result(state, ok, error);
       }
 #endif
@@ -2285,11 +2247,14 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
         if(!str8_match(provider, uishell_sidebar_host_provider, 0))
         { cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, workspace, str8_lit("sidebar_entity_provider")), provider); }
         String8 cwd = effect.has_cwd ? uishell_sidebar_string(effect.cwd) : str8_zero();
-        if(uishell_sidebar_fixture && !uishell_sidebar_live && str8_match(uishell_sidebar_string(effect.entity.kind), str8_lit("vessel"), 0) &&
-           str8_match(uishell_sidebar_string(effect.entity.id), str8_lit("multi"), 0))
+        if(uishell_sidebar_fixture && !uishell_sidebar_live && str8_match(uishell_sidebar_string(effect.entity.kind), str8_lit("convoy"), 0) &&
+           str8_match(uishell_sidebar_string(effect.entity.id), str8_lit(UIShell_FixtureMulti), 0))
         {
           uishell_sidebar_populate(workspace, uishell_sidebar_fixture_resources,
                                    ArrayCount(uishell_sidebar_fixture_resources), cwd);
+          // Its tabs are the user's, which its subject's Suggested Layout
+          // doesn't rearrange.
+          cfg_node_release(rd_state->cfg, cfg_node_child_from_string(workspace, str8_lit("arrangement_fresh")));
         }
         else
         {
@@ -3163,7 +3128,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   String8 kind = uishell_sidebar_string(node.entity.kind);
   B32 subject = str8_match(kind, str8_lit("cr"), 0) || str8_match(kind, str8_lit("issue"), 0);
   UIShell_SidebarIntent copy_url = subject ? uishell_sidebar_copy_url_intent(node) : (UIShell_SidebarIntent){0};
-  B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), 0);
+  B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
   Temp scratch = scratch_begin(0, 0);
@@ -3251,7 +3216,6 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   }
   else if(subject)
   {
-    uishell_sidebar_subject_hit(node, sig.box, "subject", menu);
     UI_Key menu_key = ui_key_from_stringf(sig.box->key, "subject_menu");
     UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
     {
@@ -3261,7 +3225,6 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
       if(copy_url.some && ui_clicked(ui_button(str8_lit("Open in browser"))))
       { action = uishell_sidebar_activate_intent(node); ui_ctx_menu_close(); }
       UI_Signal copy = ui_button(copy_url.some ? str8_lit("Copy URL") : str8_lit("Copy reference"));
-      uishell_sidebar_subject_hit(node, copy.box, "copy", 1);
       if(ui_clicked(copy))
       {
         if(copy_url.some) { action = copy_url; }
@@ -3365,7 +3328,7 @@ uishell_sidebar_action_border(void)
 // Inline actions and rows share terminal-state precedence. Project rows keep
 // their own spacer at the call site rather than displaying a workspace marker.
 // flotillad's tables name states as their records do ("Ended"), so a
-// status is matched in any case.
+// status is matched in any case, here and wherever "ended" is.
 internal String8
 uishell_sidebar_status_mark(UIShell_SidebarNode node, String8 status)
 {
@@ -3435,7 +3398,7 @@ uishell_sidebar_subject_color(String8 status)
 internal Vec4F32
 uishell_sidebar_chip_text_color(String8 kind, String8 status)
 {
-  if(str8_match(status, str8_lit("ended"), 0)) { return uishell_sidebar_ended_color(); }
+  if(str8_match(status, str8_lit("ended"), StringMatchFlag_CaseInsensitive)) { return uishell_sidebar_ended_color(); }
   if(uishell_sidebar_kind_is_subject(kind)) { return uishell_sidebar_subject_color(status); }
   return ui_color_from_name(str8_lit("text"));
 }
@@ -3501,7 +3464,7 @@ uishell_sidebar_chip_icon(UIShell_SidebarState *state, UIShell_SidebarNode node,
 internal String8
 uishell_sidebar_chip_glyph(String8 icon, B32 *icon_font, String8 kind, String8 status, uint32_t state)
 {
-  if(uishell_sidebar_kind_is_subject(kind) || !(str8_match(status, str8_lit("ended"), 0) || state == WHEELHOUSE_OPENING))
+  if(uishell_sidebar_kind_is_subject(kind) || !(str8_match(status, str8_lit("ended"), StringMatchFlag_CaseInsensitive) || state == WHEELHOUSE_OPENING))
   { return icon; }
   *icon_font = 0;
   return uishell_sidebar_status_mark((UIShell_SidebarNode){.state = state}, status);
@@ -3511,7 +3474,7 @@ internal String8
 uishell_sidebar_chip_label(UIShell_SidebarState *state, UIShell_SidebarNode node)
 {
   String8 label = uishell_sidebar_string(node.label);
-  if(str8_match(uishell_sidebar_chip_status(state, node), str8_lit("ended"), 0))
+  if(str8_match(uishell_sidebar_chip_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive))
   { label = push_str8f(ui_build_arena(), "%S ×", label); }
   return label;
 }
@@ -3766,7 +3729,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   F32 label_width = r->title_max > 0 ? Min(text_width, r->title_max) : text_width;
   UI_PrefWidth(r->disclosure ? ui_px(label_width, 1) : ui_pct(1, 0))
   {
-    if(!r->present || str8_match(r->status, str8_lit("ended"), 0)) { ui_set_next_text_color(uishell_sidebar_ended_color()); }
+    if(!r->present || str8_match(r->status, str8_lit("ended"), StringMatchFlag_CaseInsensitive)) { ui_set_next_text_color(uishell_sidebar_ended_color()); }
     UI_Box *label = &ui_nil_box;
     if(r->renaming) { r->entry_sig = uishell_sidebar_local_rename_field(state, push_str8f(arena, "###rename_%S", r->key)); }
     else if(r->entry) { r->entry_sig = uishell_sidebar_button(push_str8f(arena, "%S###entry_%S", r->text, r->key)); label = r->entry_sig.box; }
@@ -4220,7 +4183,6 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
 {
   B32 section_panel = params.mode == UIShell_SidebarRenderMode_SectionPanel;
   String8 only_section = params.section_key;
-  if(!section_panel) { MemoryZeroStruct(&uishell_sidebar_subject_geometry); }
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   B32 prepare = state->render_ui != ui_state || state->render_build_index != ui_state->build_index;
@@ -5297,18 +5259,6 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
     if(!section_panel)
     { uishell_sidebar_footer_ui(r2f32p(0, dim.y-footer_height, dim.x, dim.y), split); }
   }
-  if(uishell_sidebar_subject_fixture && uishell_sidebar_subject_geometry_path.size)
-  {
-    // Fixture-only controller state accompanies hit rectangles for diagnostics.
-    UIShell_HoverCard *c = &state->cards[0];
-    write_data_to_file_path(push_str8f(scratch.arena, "%S.cards", uishell_sidebar_subject_geometry_path),
-      push_str8f(scratch.arena, "{\"mouse\":[%g,%g],\"open\":%u,\"engaged\":%u,\"candidate_since\":%I64u,\"now\":%I64u,\"source_seen\":%u,\"rect\":[%g,%g,%g,%g]}",
-        ui_state->mouse.x, ui_state->mouse.y, c->open, c->engaged,
-        c->candidate_since, now_time_us(), c->source_seen, c->rect.x0, c->rect.y0, c->rect.x1, c->rect.y1));
-    StringJoin join = {.pre = str8_lit("["), .sep = str8_lit(","), .post = str8_lit("]")};
-    write_data_to_file_path(uishell_sidebar_subject_geometry_path,
-      str8_list_join(scratch.arena, &uishell_sidebar_subject_geometry, &join));
-  }
   scratch_end(scratch);
   // Intents go after the rows are built, before topology mutations.
   if(state->core != 0)
@@ -6005,16 +5955,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
 {
   Temp scratch = scratch_begin(0, 0);
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
-  // The normal host fixture folds its vessels into inline header buttons.
-  // Use those same live entities as child rows for the motion/input exercise.
-  String8 config = str8_cstring((char *)uishell_sidebar_fixture_config);
-  String8 inline_layout = str8_lit(" layout=\"inline\"");
-  U64 at = str8_find_needle(config, 0, inline_layout, 0);
-  String8 tree_config = push_str8f(scratch.arena, "%S%S", str8_prefix(config, at), str8_skip(config, at+inline_layout.size));
-  char *config_error = 0;
-  B32 configured = wheelhouse_configure(state->core, uishell_sidebar_text(tree_config), &config_error);
-  if(!uishell_sidebar_result(state, configured, config_error)) { scratch_end(scratch); return 0; }
-  uishell_sidebar_refresh(state);
+  // The project's convoys are its child rows, for the motion/input exercise.
   UIShell_SidebarNode project = {0}, section = {0};
   uishell_sidebar_node(state, project_index, &project);
   uishell_sidebar_node(state, project.parent, &section);
@@ -6100,10 +6041,6 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   rd_state->menu_animation_rate = saved_rate;
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
-  config_error = 0;
-  configured = wheelhouse_configure(state->core, uishell_sidebar_text(config), &config_error);
-  ok &= uishell_sidebar_result(state, configured, config_error);
-  uishell_sidebar_refresh(state);
   scratch_end(scratch);
   return ok;
 }
@@ -6195,7 +6132,7 @@ uishell_sidebar_lost_subscription_diagnostics(UIShell_SidebarState *state)
   fact.text = uishell_sidebar_text(str8_lit("applied"));
   char *error = 0;
   B32 ok = uishell_sidebar_result(state, wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider),
-    uishell_sidebar_text(str8_lit("vessel")), uishell_sidebar_text(str8_lit("v")), uishell_sidebar_text(str8_lit("fixture")), &fact, 1, &error), error);
+    uishell_sidebar_text(str8_lit("session")), uishell_sidebar_text(str8_lit(UIShell_FixtureSession)), uishell_sidebar_text(str8_lit("flotilla-tables")), &fact, 1, &error), error);
   uishell_sidebar_follow(state);
   B32 reported = state->error[0] != 0;
   String8 mismatch = uishell_sidebar_model_mismatch(scratch.arena, &state->model, state->core);
@@ -6241,7 +6178,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
   {
     UIShell_SidebarNode node = {0};
     if(uishell_sidebar_node(state, i, &node) &&
-       str8_match(uishell_sidebar_string(node.entity.id), str8_lit("multi"), 0))
+       str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureMulti), 0))
     { activate = uishell_sidebar_activate_intent(node); break; }
   }
   char *error = 0;
@@ -6296,8 +6233,8 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     tree = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, workspace).panel_tree;
     ok = ok && rd_cfg_from_view(tree.root->last->selected_tab) == tools_tab;
     uishell_sidebar_refresh(state);
-    // Reveal prefers the nested tree occurrence over Attention, expands its
-    // ancestor through intents, and emits no host effects.
+    // Reveal finds its tree occurrence, expands its ancestor through
+    // intents, and emits no host effects.
     U64 reveal_target = uishell_sidebar_reveal_target(state, created);
     UIShell_SidebarNode reveal_node = {0}, reveal_parent = {0};
     ok = ok && reveal_target != WHEELHOUSE_NONE &&
@@ -6384,7 +6321,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("multi"), 0) && node.state == WHEELHOUSE_LATENT)
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureMulti), 0) && node.state == WHEELHOUSE_LATENT)
       { latent = 1; activate = uishell_sidebar_activate_intent(node); }
     }
     ok = ok && latent && split.inventory.count == before;
@@ -6420,18 +6357,20 @@ uishell_sidebar_diagnostics(CFG_Node *window)
          tree.root->first->tabs.count == 1 && tree.root->last->tabs.count == 2;
     // Authoritative end and focus retain the host's user-selected overflow tab
     // and panel identities, including content that the producer did not create.
-    String8 retained_config = push_str8f(scratch.arena, "%s\ndisplay-variable \"show-finished\" type=\"bool\" default=true label=\"Show finished\" icon=\"F\"\n",
-                                        uishell_sidebar_fixture_config);
+    String8 daily = str8_cstring((char *)uishell_sidebar_daily_config), finished = str8_lit("\"show-finished\" type=\"bool\" default=false");
+    U64 finished_at = str8_find_needle(daily, 0, finished, 0);
+    String8 retained_config = push_str8f(scratch.arena, "%S\"show-finished\" type=\"bool\" default=true%S",
+                                        str8_prefix(daily, finished_at), str8_skip(daily, finished_at+finished.size));
     error = 0;
-    B32 retained_call_ok = wheelhouse_configure(state->core, uishell_sidebar_text(retained_config), &error);
+    B32 retained_call_ok = finished_at < daily.size && wheelhouse_configure(state->core, uishell_sidebar_text(retained_config), &error);
     ok = uishell_sidebar_result(state, retained_call_ok, error) && ok;
     WheelhouseFact end_fact = {0};
-    end_fact.key = uishell_sidebar_text(str8_lit("flotilla.convoy.phase"));
+    end_fact.key = uishell_sidebar_text(str8_lit("subject.state"));
     end_fact.kind = WHEELHOUSE_FACT_TEXT;
-    end_fact.text = uishell_sidebar_text(str8_lit("landed"));
+    end_fact.text = uishell_sidebar_text(str8_lit("Landed"));
     error = 0;
-    retained_call_ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")),
-      uishell_sidebar_text(str8_lit("multi")), uishell_sidebar_text(str8_lit("fixture")), &end_fact, 1, &error);
+    retained_call_ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+      uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), &end_fact, 1, &error);
     ok = uishell_sidebar_result(state, retained_call_ok, error) && ok;
     uishell_sidebar_refresh(state);
     B32 retained_live = 0;
@@ -6440,7 +6379,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
       if(uishell_sidebar_node_cfg(&node) == workspace->id && node.state == WHEELHOUSE_LIVE &&
-         str8_match(uishell_sidebar_string(node.entity.id), str8_lit("multi"), 0))
+         str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureMulti), 0))
       {
         retained_live = str8_match(uishell_sidebar_string(node.label), str8_lit("Example workspace"), 0);
         activate = uishell_sidebar_activate_intent(node);
@@ -6465,7 +6404,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     uishell_sidebar_release(state);
     MemoryZeroStruct(state);
     state = uishell_sidebar_init(ws);
-    String8 unavailable_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"vessel\",\"id\":\"multi\"}},\"source_id\":\"fixture\",\"set\":{},\"unset\":[\"action.primary.recipe\"]}");
+    String8 unavailable_patch = str8_lit("{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"" UIShell_FixtureMulti "\"}},\"source_id\":\"flotilla-tables\",\"set\":{},\"unset\":[\"action.primary.recipe\"]}");
     // A core change the view doesn't show still moves what follows the core
     // (managed content, records, the store syncs), and not what follows rows.
     {
@@ -6500,8 +6439,8 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     recipe.kind = WHEELHOUSE_FACT_TEXT;
     recipe.text = uishell_sidebar_text(str8_lit("restore-existing-only"));
     error = 0;
-    B32 accepted = wheelhouse_apply_entity(state->core, 4, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("vessel")),
-      uishell_sidebar_text(str8_lit("multi")), uishell_sidebar_text(str8_lit("fixture")), &recipe, 1, &error);
+    B32 accepted = wheelhouse_apply_entity(state->core, 4, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+      uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), &recipe, 1, &error);
     restore_ok = uishell_sidebar_result(state, accepted, error) && restore_ok;
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
@@ -6509,7 +6448,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit("multi"), 0))
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureMulti), 0))
       { recipe_restored |= node.state == WHEELHOUSE_LIVE && uishell_sidebar_node_cfg(&node) == workspace->id; }
     }
     split = uishell_root_controlled_split_from_window(scratch.arena, window);

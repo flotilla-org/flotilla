@@ -58,9 +58,9 @@ of physical pointer acceptance.
 To reproduce with disposable settings:
 
 ```sh
-./build/wheelhouse --sidebar_subject_fixture \
+./build/wheelhouse --sidebar_fixture \
   --user:/tmp/hover-near-user --project:/tmp/hover-near-project
-./build/wheelhouse --sidebar_subject_fixture --hover_cards_outside \
+./build/wheelhouse --sidebar_fixture --hover_cards_outside \
   --user:/tmp/hover-outside-user --project:/tmp/hover-outside-project
 ```
 

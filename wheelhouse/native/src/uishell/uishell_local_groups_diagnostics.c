@@ -286,12 +286,12 @@ uishell_local_groups_row(Arena *arena, UIShell_SidebarState *state, String8 id)
   return push_str8f(arena, "###entry_%S", uishell_sidebar_string(uishell_sidebar_reorder_node(state, id).key));
 }
 
-// A ghost of project `p` in group `group`, so the group has a row to drop on.
+// A ghost of project `project:p` in group `group`, so the group has a row to drop on.
 internal void
 uishell_local_groups_seed(CFG_Node *window, String8 group, String8 ghost)
 {
   UIShell_LocalPin seed = {.ghost = ghost, .compact = 1,
-    .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("p"))};
+    .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p"))};
   UIShell_LocalGroup *g = uishell_sidebar_local_group(window, group);
   uishell_sidebar_local_put_pin(uishell_sidebar_window_state(window), &seed, group, g ? g->pin_count : 0);
 }

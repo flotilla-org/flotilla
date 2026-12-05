@@ -271,14 +271,14 @@ class IngressTests(unittest.TestCase):
         self.assertFalse(list(Path(self.dir.name).glob('ingress.jsonl*')))
 
     def test_recorded_fixture_replays_to_identical_sidebar(self):
-        # Issue #223: pm-connect and git-watcher style sources retain byte-exact
+        # Issue #223: flotilla-tables and git-watcher style sources retain byte-exact
         # messages and replay every intermediate state through the shipped ABI.
         spec = importlib.util.spec_from_file_location('replay_ingress', ROOT / 'tools/replay-ingress.py')
         replay = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(replay)
         core.wheelhouse_destroy(self.core)
-        # The template the fixture's facts are written for.
-        template = ROOT / 'data/sidebar/subject-fixture.kdl'
+        # The daily driver, which the fixture (what flotillad's tables give) is for.
+        template = ROOT / 'data/sidebar/daily-driver.kdl'
         config = template.read_bytes()
         self.core = core.wheelhouse_create(config, len(config), None)
         self.assertTrue(self.core)
@@ -287,7 +287,7 @@ class IngressTests(unittest.TestCase):
         for index, line in enumerate((ROOT / 'data/sidebar/fixture.jsonl').read_text().splitlines()):
             item = json.loads(line)
             item['type'] = 'metadata-patch'
-            item['source_id'] = 'andamento-git-watcher' if any(k.startswith('git.') for k in item['set']) else 'pm-connect'
+            item['source_id'] = 'andamento-git-watcher' if any(k.startswith('git.') for k in item['set']) else 'flotilla-tables'
             fixtures.append(item)
             body = json.dumps(item, ensure_ascii=False, indent=1).encode()
             self.assertEqual(self.request(body), 204)
@@ -318,7 +318,8 @@ class IngressTests(unittest.TestCase):
         self.assertEqual([r['nodes'] for r in captured], [r['nodes'] for r in direct])
         abi, native = replay.native_api(library)
         self.assertEqual(captured[-1]['nodes'], replay.snapshot_nodes(abi, native, self.core))
-        self.assertTrue(any(n['kind'] == 'role' for n in captured[-1]['nodes']))
+        self.assertTrue(any(n['kind'] == 'session' for n in captured[-1]['nodes']))
+        self.assertTrue(any(n['kind'] == 'cr' for n in captured[-1]['nodes']))
         self.assertTrue(any(n['kind'] == 'convoy' for n in captured[-1]['nodes']))
         redacted = list(replay.replay(list(replay.redact(records)), library, template))
         identity = lambda frames: [sorted((n['kind'], n['id'], n['state']) for n in f['nodes']) for f in frames]

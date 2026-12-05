@@ -7677,7 +7677,6 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   rd_boundary_resize_show(scratch.arena, &mount);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   ws->sidebar->rect = rect;
-  MemoryZeroStruct(&uishell_sidebar_subject_geometry);
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
   Rng2F32 panels_rect = rect;
   panels_rect.y1 -= footer_height;

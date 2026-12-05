@@ -763,7 +763,7 @@ fn a_host_following_the_stream_has_what_the_snapshot_presents() {
         assert_eq!(wheelhouse_changed_since(h, subscription, ptr::null_mut()), 0, "neither changed anything");
 
         // A fact change arrives as a delta too.
-        let rename = r#"{"target":{"kind":"entity","value":{"kind":"convoy","id":"build"}},"source_id":"fixture","set":{"display.label":{"value":{"type":"text","value":"Renamed"}}},"unset":[]}"#;
+        let rename = r#"{"target":{"kind":"entity","value":{"kind":"convoy","id":"project:p/convoy:build"}},"source_id":"fixture","set":{"display.label":{"value":{"type":"text","value":"Renamed"}}},"unset":[]}"#;
         assert_eq!(wheelhouse_apply_patch_json(h, 1, text(PROVIDER), text(rename), &mut error), 1);
         follow(&mut followed);
         assert!(followed.nodes.values().any(|(label, ..)| label == "Renamed"));
@@ -772,14 +772,14 @@ fn a_host_following_the_stream_has_what_the_snapshot_presents() {
         // project's convoys, with two more beside the fixture's.
         for id in ["more-1", "more-2"] {
             let convoy = format!(
-                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"{id}"}}}},"source_id":"fixture","set":{{"flotilla.convoy":{{"value":{{"type":"text","value":"{id}"}}}},"subject.parent":{{"value":{{"type":"entity-refs","value":[{{"kind":"project","id":"p"}}]}}}},"display.label":{{"value":{{"type":"text","value":"{id}"}}}}}},"unset":[]}}"#
+                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"project:p/convoy:{id}"}}}},"source_id":"fixture","set":{{"entity.kind":{{"value":{{"type":"text","value":"convoy"}}}},"entity.id":{{"value":{{"type":"text","value":"project:p/convoy:{id}"}}}},"subject.state":{{"value":{{"type":"text","value":"Active"}}}},"subject.parent":{{"value":{{"type":"entity-refs","value":[{{"kind":"project","id":"project:p"}}]}}}},"display.label":{{"value":{{"type":"text","value":"{id}"}}}}}},"unset":[]}}"#
             );
             assert_eq!(wheelhouse_apply_patch_json(h, 2, text(PROVIDER), text(&convoy), &mut error), 1);
             follow(&mut followed);
         }
         for (i, id) in ["build", "more-1", "more-2"].into_iter().enumerate() {
             let rename = format!(
-                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"{id}"}}}},"source_id":"fixture","set":{{"display.label":{{"value":{{"type":"text","value":"~{i}"}}}}}},"unset":[]}}"#
+                r#"{{"target":{{"kind":"entity","value":{{"kind":"convoy","id":"project:p/convoy:{id}"}}}},"source_id":"fixture","set":{{"display.label":{{"value":{{"type":"text","value":"~{i}"}}}}}},"unset":[]}}"#
             );
             assert_eq!(wheelhouse_apply_patch_json(h, 2, text(PROVIDER), text(&rename), &mut error), 1);
             follow(&mut followed);
@@ -983,19 +983,20 @@ fn a_card_is_current_until_the_core_changes() {
                 assert_eq!(wheelhouse_apply_patch_json(core, 0, text(PROVIDER), text(line), ptr::null_mut()), 1);
             }
         }
-        let entity = EntityView { provider: text(PROVIDER), kind: text("vessel"), id: text("chip-v") };
+        let entity =
+            EntityView { provider: text(PROVIDER), kind: text("session"), id: text("host:h/convoy:build/role:reviewer/session:s2") };
         let card = wheelhouse_card_acquire(h, entity, ptr::null_mut());
         assert!(!card.is_null());
         assert_eq!(wheelhouse_card_is_current(h, card, ptr::null_mut()), 1);
         assert_eq!(wheelhouse_card_is_current(other, card, ptr::null_mut()), 0, "another core's card");
         assert_eq!(wheelhouse_card_is_current(h, ptr::null(), ptr::null_mut()), 0);
-        let rename = r#"{"target":{"kind":"entity","value":{"kind":"vessel","id":"chip-v"}},"source_id":"fixture","set":{"display.label":{"value":{"type":"text","value":"Renamed"}}},"unset":[]}"#;
+        let rename = r#"{"target":{"kind":"entity","value":{"kind":"session","id":"host:h/convoy:build/role:reviewer/session:s2"}},"source_id":"fixture","set":{"display.label":{"value":{"type":"text","value":"Renamed"}}},"unset":[]}"#;
         assert_eq!(wheelhouse_apply_patch_json(h, 1, text(PROVIDER), text(rename), ptr::null_mut()), 1);
         assert_eq!(wheelhouse_card_is_current(h, card, ptr::null_mut()), 0);
         // The old card stays readable; a new one has the change.
         let mut c = MaybeUninit::uninit();
         assert_eq!(wheelhouse_card(card, c.as_mut_ptr()), 1);
-        assert_eq!(c.assume_init().label.read().unwrap(), "Subject workspace");
+        assert_eq!(c.assume_init().label.read().unwrap(), "reviewer");
         let renamed = wheelhouse_card_acquire(h, entity, ptr::null_mut());
         let mut c = MaybeUninit::uninit();
         assert_eq!(wheelhouse_card(renamed, c.as_mut_ptr()), 1);

@@ -11,7 +11,7 @@ uishell_sidebar_benchmark_label_lifecycle(UIShell_SidebarState *state)
   U64 count = uishell_sidebar_node_count(state);
   UIShell_SidebarNode *nodes = push_array(scratch.arena, UIShell_SidebarNode, count);
   for(U64 i = 0; i < count; i++) { uishell_sidebar_node(state, i, &nodes[i]); }
-  String8 identity = str8_lit("bench-project-0");
+  String8 identity = str8_lit("project:bench-project-0");
   String8 label = uishell_sidebar_context_label(state, nodes, count, identity);
   ok &= str8_match(label, str8_lit("Benchmark project 0"), 0);
   UIShell_SidebarLabel *labels = state->labels;
@@ -28,7 +28,7 @@ uishell_sidebar_benchmark_label_lifecycle(UIShell_SidebarState *state)
   for(U64 i = 0; i < ArrayCount(values); i++)
   {
     String8 patch = push_str8f(scratch.arena,
-      "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"project\",\"id\":\"bench-project-0\"}},"
+      "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"project\",\"id\":\"project:bench-project-0\"}},"
       "\"source_id\":\"benchmark\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"%s\"}}},\"unset\":[]}", values[i]);
     error = 0;
     B32 applied = wheelhouse_apply_patch_json(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error);
@@ -234,7 +234,7 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
   {
     UIShell_SidebarState state = {.initialized = 1};
     char *error = 0;
-    String8 config = str8_cstring((char *)uishell_sidebar_subject_config);
+    String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
     state.core = wheelhouse_create(config.str, config.size, &error);
     ok &= uishell_sidebar_result(&state, state.core != 0, error);
     if(!state.core) { scratch_end(scratch); return 0; }
@@ -249,23 +249,41 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
       ok &= uishell_sidebar_result(&state, applied, error);
       start = end+1;
     }
+    // Ten projects, and for each issue a convoy under one of them that links
+    // it, with a live session: rows in Projects, chips, and rows in Sessions.
     for(U64 i = 0; i < sizes[size_index]+10; i++)
     {
       B32 project = i < 10;
-      U64 number = project ? i : i-10;
-      String8 patch = push_str8f(scratch.arena,
-        "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%s\",\"id\":\"bench-%s-%I64u\"}},"
-        "\"source_id\":\"benchmark\",\"set\":{"
-        "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Benchmark %s %I64u\"}},"
-        "\"flotilla.project\":{\"value\":{\"type\":\"text\",\"value\":\"bench-project-%I64u\"}},"
-        "\"flotilla.issue.state\":{\"value\":{\"type\":\"text\",\"value\":\"open\"}},"
-        "\"status.attention\":{\"value\":{\"type\":\"bool\",\"value\":%s}}},\"unset\":[]}",
-        project ? "project" : "issue", project ? "project" : "issue", number,
-        project ? "project" : "issue", number, project ? number : number%10,
-        project ? "false" : "true");
-      error = 0;
-      B32 applied = wheelhouse_apply_patch_json(state.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error);
-      ok &= uishell_sidebar_result(&state, applied, error);
+      U64 n = project ? i : i-10;
+      String8 facts[3] = {0};
+      if(project)
+      {
+        facts[0] = push_str8f(scratch.arena, "\"project\",\"id\":\"project:bench-project-%I64u\"}},\"source_id\":\"benchmark\",\"set\":{"
+          "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Benchmark project %I64u\"}}", n, n);
+      }
+      else
+      {
+        String8 convoy = push_str8f(scratch.arena, "project:bench-project-%I64u/convoy:bench-%I64u", n%10, n);
+        facts[0] = push_str8f(scratch.arena, "\"convoy\",\"id\":\"%S\"}},\"source_id\":\"benchmark\",\"set\":{"
+          "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Benchmark convoy %I64u\"}},"
+          "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Active\"}},"
+          "\"subject.parent\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"project\",\"id\":\"project:bench-project-%I64u\"}]}}",
+          convoy, n, n%10);
+        facts[1] = push_str8f(scratch.arena, "\"issue\",\"id\":\"forge:bench/repo:org%%2Fbench/issue:%I64u\"}},\"source_id\":\"benchmark\",\"set\":{"
+          "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"org/bench#%I64u\"}},"
+          "\"subject.parent\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"convoy\",\"id\":\"%S\"}]}}", n, n, convoy);
+        facts[2] = push_str8f(scratch.arena, "\"session\",\"id\":\"host:bench/convoy:bench-%I64u/role:coder/session:%I64u\"}},\"source_id\":\"benchmark\",\"set\":{"
+          "\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"Benchmark session %I64u\"}},"
+          "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Live\"}},"
+          "\"subject.parent\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"convoy\",\"id\":\"%S\"}]}}", n, n, n, convoy);
+      }
+      for(U64 f = 0; f < ArrayCount(facts) && facts[f].size; f++)
+      {
+        String8 patch = push_str8f(scratch.arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":%S},\"unset\":[]}", facts[f]);
+        error = 0;
+        B32 applied = wheelhouse_apply_patch_json(state.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error);
+        ok &= uishell_sidebar_result(&state, applied, error);
+      }
     }
     uishell_sidebar_refresh(&state);
     ok &= uishell_sidebar_benchmark_label_lifecycle(&state);
@@ -286,8 +304,8 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
     state.window = window->id;
     uishell_sidebar_dock_layout(&split);
     // The shipped KDL may add regions (such as local sections); the benchmark
-    // needs the four it measures.
-    String8 measured[] = {str8_lit("tree"), str8_lit("sessions"), str8_lit("attention"), str8_lit("git")};
+    // needs the three it measures.
+    String8 measured[] = {str8_lit("tree"), str8_lit("sessions"), str8_lit("git")};
     for(U64 i = 0; i < ArrayCount(measured); i++)
     {
       if(uishell_sidebar_region_view(window, measured[i]) == &cfg_nil_node)
@@ -298,10 +316,10 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
     {
       if(merged)
       {
-        // Pair Projects/Sessions and Attention/Git, keeping both expensive
-        // views visible while exercising the production merged-tab host.
-        String8 destinations[] = {str8_lit("tree"), str8_lit("attention")};
-        String8 sources[] = {str8_lit("sessions"), str8_lit("git")};
+        // Pair Projects/Git, keeping both expensive views (Projects and
+        // Sessions) visible while exercising the production merged-tab host.
+        String8 destinations[] = {str8_lit("tree")};
+        String8 sources[] = {str8_lit("git")};
         for(U64 pair = 0; pair < ArrayCount(destinations); pair++)
         {
           RD_ViewAddress selected = rd_view_address_from_cfg(uishell_sidebar_region_view(window, destinations[pair]));
@@ -375,22 +393,22 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
           uishell_sidebar_benchmark_active = 0;
         }
         UI_Key tree_key = ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", str8_lit("tree"));
-        UI_Key attention_key = ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", str8_lit("attention"));
+        UI_Key sessions_key = ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", str8_lit("sessions"));
         UI_Box *tree_body = ui_box_from_key(ui_key_from_stringf(tree_key, "section_body_%S", str8_lit("tree")));
-        UI_Box *attention_body = ui_box_from_key(ui_key_from_stringf(attention_key, "section_body_%S", str8_lit("attention")));
-        // Precise events must move Projects while Attention keeps its own offset,
+        UI_Box *sessions_body = ui_box_from_key(ui_key_from_stringf(sessions_key, "section_body_%S", str8_lit("sessions")));
+        // Precise events must move Projects while Sessions keeps its own offset,
         // with both expensive sections visible in each panel arrangement.
-        B32 layout_ok = !ui_box_is_nil(tree_body) && !ui_box_is_nil(attention_body) &&
-          dim_2f32(tree_body->rect).y > 0 && dim_2f32(attention_body->rect).y > 0 &&
+        B32 layout_ok = !ui_box_is_nil(tree_body) && !ui_box_is_nil(sessions_body) &&
+          dim_2f32(tree_body->rect).y > 0 && dim_2f32(sessions_body->rect).y > 0 &&
           (scrolling ? tree_body->view_off_target.y > 0 : tree_body->view_off_target.y == 0) &&
-          attention_body->view_off_target.y == 0;
+          sessions_body->view_off_target.y == 0;
         ok &= layout_ok;
         if(!layout_ok) { fprintf(stderr, "FAIL sidebar benchmark visible sections/independent scroll\n"); }
-        fprintf(stderr, "SIDEBAR_LAYOUT panels=%s input=%s tree_scroll=%g attention_scroll=%g tree_height=%g attention_height=%g\n",
-          merged ? "merged" : "four", scrolling ? "precise" : "idle", tree_body->view_off_target.y,
-          attention_body->view_off_target.y, dim_2f32(tree_body->rect).y, dim_2f32(attention_body->rect).y);
+        fprintf(stderr, "SIDEBAR_LAYOUT panels=%s input=%s tree_scroll=%g sessions_scroll=%g tree_height=%g sessions_height=%g\n",
+          merged ? "merged" : "separate", scrolling ? "precise" : "idle", tree_body->view_off_target.y,
+          sessions_body->view_off_target.y, dim_2f32(tree_body->rect).y, dim_2f32(sessions_body->rect).y);
         fprintf(stderr, "SIDEBAR_BENCH issues=%llu nodes=%llu panels=%s input=%s frames=%u frame_us=%.2f analysis_us=%.2f context_us=%.2f\n",
-          (unsigned long long)sizes[size_index], (unsigned long long)uishell_sidebar_node_count(&state), merged ? "merged" : "four",
+          (unsigned long long)sizes[size_index], (unsigned long long)uishell_sidebar_node_count(&state), merged ? "merged" : "separate",
           scrolling ? "precise" : "idle", frames-warmup, elapsed/(F64)(frames-warmup), analysis/(F64)(frames-warmup), context/(F64)(frames-warmup));
         ui_select_state(saved_ui); ui_state_release(test_ui);
       }

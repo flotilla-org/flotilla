@@ -92,9 +92,9 @@ same rules and template as the chip:
   placed without one does.
 - **What it presents** is what that template's `presents` fields give for
   the entity's facts: its icon (the producer's `presentation.icon`, else
-  the template's `icon-override`, else none), its status (`status.state` in
-  the shipped chip templates; a change request's readiness and an issue's
-  state for theirs) and its attention (`status.attention`).
+  the template's `icon-override`, else none), its status (`subject.state` in
+  the shipped chip templates; a change request's readiness,
+  `change_request.readiness`, for its) and its attention (`status.attention`).
 
 A state-specific icon (a draft or merged PR, a closed issue) is the
 provider publishing another `presentation.icon`; a new symbolic name is one
