@@ -310,6 +310,7 @@ fn advertisement_fields_default_when_omitted(tc: hegel::TestCase) {
         kind: Some(provider.kind()),
         capabilities: provider.capabilities().unwrap(),
         readiness: ProviderReadiness::Ready,
+        drydock: None,
     };
     let mut value = serde_json::to_value(&advertisement).unwrap();
     let nested = tc.draw(gs::booleans());

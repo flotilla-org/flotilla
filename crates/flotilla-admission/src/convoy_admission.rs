@@ -4917,6 +4917,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
         instance: format!("{host}-direct"),
         kind: Some(ProviderKind::new(EnvironmentClass::HostDirect, "fixture")),
         readiness: ProviderReadiness::Ready,
+        drydock: None,
         capabilities: ProviderCapabilities {
             material_modes: vec![MaterialMode::Shared],
             checkout_strategies: vec![CheckoutStrategy::HostWorktree],
@@ -5414,6 +5415,7 @@ mod tests {
                 instance: "docker".into(),
                 kind: Some(ProviderKind::new(EnvironmentClass::Container, "docker")),
                 readiness: readiness.clone(),
+                drydock: None,
                 capabilities: ProviderCapabilities {
                     material_modes: vec![MaterialMode::Shared],
                     checkout_strategies: vec![CheckoutStrategy::HostWorktree],
@@ -5999,6 +6001,7 @@ mod tests {
                     instance: format!("{platform}-instance"),
                     kind: Some(ProviderKind::new(EnvironmentClass::HostDirect, "fixture")),
                     readiness: ProviderReadiness::Ready,
+                    drydock: None,
                     capabilities: ProviderCapabilities {
                         material_modes: vec![MaterialMode::Shared],
                         checkout_strategies: vec![CheckoutStrategy::HostWorktree],
