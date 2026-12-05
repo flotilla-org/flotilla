@@ -69,14 +69,20 @@ impl Follow {
     }
 
     /// The thread's transcript written last, from a listing of the declared trees, as deep as
-    /// a declared file can be.
+    /// a declared file can be. The home is there before its harness names a thread, so a home
+    /// that is not is an error, not a transcript yet to come.
     async fn search(&self) -> io::Result<Option<SourceFile>> {
         let depth = self.patterns.iter().map(|file| file.pattern.split('/').count()).max().unwrap_or(0);
         let tops: Vec<&str> = self.patterns.iter().filter_map(|file| file.pattern.split('/').next()).collect();
         let mut newest: Option<(i128, String, u64)> = None;
         let mut pending = vec![(String::new(), 0)];
         while let Some((relative, level)) = pending.pop() {
-            let Some(entries) = self.files.list(&self.home.join(&relative)).await? else { continue };
+            let Some(entries) = self.files.list(&self.home.join(&relative)).await? else {
+                if relative.is_empty() {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist", self.home.display())));
+                }
+                continue;
+            };
             for entry in entries {
                 let path = if relative.is_empty() { entry.name.clone() } else { format!("{relative}/{}", entry.name) };
                 match entry.kind {

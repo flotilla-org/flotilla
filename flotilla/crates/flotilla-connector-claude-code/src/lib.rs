@@ -45,7 +45,10 @@ fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> Launc
         args.extend(["--permission-mode".to_owned(), "bypassPermissions".to_owned()]);
     }
     args.extend(request.args.iter().cloned());
-    LaunchPlan { program: SDK_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(thread.to_owned()) }
+    // The Claude Code the SDK runs never updates itself.
+    let mut env = request.env.clone();
+    env.insert("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
+    LaunchPlan { program: SDK_FEEDER.to_owned(), args, env, thread: Some(thread.to_owned()) }
 }
 
 impl SessionLogs for ClaudeCode {
@@ -114,6 +117,7 @@ mod tests {
                 "bypassPermissions"
             ]
         );
+        assert_eq!(plan.env.get("DISABLE_AUTOUPDATER").map(String::as_str), Some("1"), "its Claude Code never updates itself");
         assert!(ClaudeCode.launch(&ShapeId::new(TUI_SHAPE), &request).is_err());
     }
 

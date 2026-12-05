@@ -118,7 +118,7 @@ pub(super) async fn deliver_host_account(
 ) -> Result<AccessDelivered, String> {
     let bound = BoundAccount::resolve(state, launch, access).await?;
     let store = state.credential_store.as_ref().ok_or("host-local credential store unavailable for account delivery")?;
-    let home = requester_home(store.home_base(), launch.convoy, launch.role, "claude");
+    let home = requester_home(state.host_home_base(), launch.convoy, launch.role, "claude");
     let dir = requester_material(&store.writable_base(runner).await?, launch.convoy, launch.role, "claude").display().to_string();
     vessel_ops::create_dir(runner, &home, 0o700).await?;
     bound.deliver(state, launch, &dir, runner).await?;
