@@ -208,7 +208,7 @@ impl ForgejoChangeRequestProvider {
     /// What CI reports on commit `sha`: the worst of its statuses, every page of them, since
     /// Forgejo combines only the page it returns. A commit with none reports none, which is a
     /// fact and reads as passing, as an empty GitHub check rollup does. Beside it, each failed
-    /// status by context, with its target URL when it has one.
+    /// status by context and id, with its target URL when it has one.
     async fn read_checks(&self, sha: &str) -> Result<(Option<ObservedChecks>, Vec<FailingCheck>), ObservationError> {
         const PAGE_SIZE: usize = 50;
         const MAX_PAGES: usize = 100;
@@ -237,6 +237,7 @@ impl ForgejoChangeRequestProvider {
                         Some(FailingCheck {
                             name: status["context"].as_str()?.to_string(),
                             url: status["target_url"].as_str().filter(|url| !url.is_empty()).map(str::to_string),
+                            run: status["id"].as_u64()?.to_string(),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -843,11 +844,11 @@ mod tests {
             json_response(&serde_json::json!({
                 "state": statuses[0], "total_count": 3,
                 "statuses": statuses.iter().map(|status| serde_json::json!({
-                    "status": status, "context": format!("ci/{status}"), "target_url": format!("https://ci.example/{status}"),
+                    "id": status.len(), "status": status, "context": format!("ci/{status}"), "target_url": format!("https://ci.example/{status}"),
                 })).collect::<Vec<_>>(),
             }))
         };
-        let failing = vec![FailingCheck { name: "ci/failure".into(), url: Some("https://ci.example/failure".into()) }];
+        let failing = vec![FailingCheck { name: "ci/failure".into(), url: Some("https://ci.example/failure".into()), run: "7".into() }];
         for (second, expected) in
             [("failure", (Some(ObservedChecks::Fail), failing)), ("warning", (Some(ObservedChecks::Pending), Vec::new()))]
         {

@@ -376,13 +376,14 @@ fn check_failed(check: &serde_json::Value) -> bool {
         || matches!(check["state"].as_str(), Some("FAILURE" | "ERROR"))
 }
 
-/// A check run's `name` and `url`, or a commit status's `context` and `targetUrl`.
+/// A check run's `name`, `url` and `databaseId`, or a commit status's `context`, `targetUrl` and
+/// node `id`.
 fn failing_check(check: &serde_json::Value) -> Option<FailingCheck> {
-    let (name, url) = match check["name"].as_str() {
-        Some(name) => (name, &check["url"]),
-        None => (check["context"].as_str()?, &check["targetUrl"]),
+    let (name, url, run) = match check["name"].as_str() {
+        Some(name) => (name, &check["url"], check["databaseId"].as_u64()?.to_string()),
+        None => (check["context"].as_str()?, &check["targetUrl"], check["id"].as_str()?.to_string()),
     };
-    Some(FailingCheck { name: name.to_string(), url: url.as_str().map(str::to_string) })
+    Some(FailingCheck { name: name.to_string(), url: url.as_str().map(str::to_string), run })
 }
 
 fn check_pending(check: &serde_json::Value) -> bool {
@@ -670,15 +671,15 @@ mod tests {
         assert_eq!(status.state.value, Some(ObservedChangeRequestState::Draft));
     }
 
-    // A failed check run is named with its run's URL, and a failed commit status by its context
-    // and target URL; passing checks are not listed.
+    // A failed check run is named with its run's URL and id, and a failed commit status by its
+    // context, target URL and id; passing checks are not listed.
     #[test]
     fn failing_checks_are_named_with_their_links() {
         let status = parse_gh_observation(
             &serde_json::json!({"state": "OPEN", "headRefOid": "abc", "statusCheckRollup": [
-                {"name": "test", "url": "https://github.com/o/r/runs/7", "conclusion": "FAILURE", "status": "COMPLETED"},
-                {"name": "lint", "url": "https://github.com/o/r/runs/8", "conclusion": "SUCCESS", "status": "COMPLETED"},
-                {"context": "ci/deploy", "targetUrl": null, "state": "ERROR"},
+                {"databaseId": 7, "name": "test", "url": "https://github.com/o/r/runs/7", "conclusion": "FAILURE", "status": "COMPLETED"},
+                {"databaseId": 8, "name": "lint", "url": "https://github.com/o/r/runs/8", "conclusion": "SUCCESS", "status": "COMPLETED"},
+                {"id": "SC_kwDOdeploy", "context": "ci/deploy", "targetUrl": null, "state": "ERROR"},
             ]})
             .to_string(),
             "2026-08-03T20:00:00Z".parse().expect("time"),
@@ -688,8 +689,8 @@ mod tests {
         assert_eq!(
             status.failing_checks,
             [
-                FailingCheck { name: "test".into(), url: Some("https://github.com/o/r/runs/7".into()) },
-                FailingCheck { name: "ci/deploy".into(), url: None },
+                FailingCheck { name: "test".into(), url: Some("https://github.com/o/r/runs/7".into()), run: "7".into() },
+                FailingCheck { name: "ci/deploy".into(), url: None, run: "SC_kwDOdeploy".into() },
             ]
         );
     }

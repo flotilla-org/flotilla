@@ -672,9 +672,9 @@ pub(super) fn asks_now(rule: &TurnDeliveryRule, leaf: &Leaf, subject: &dyn LeafS
 
 /// The subject revision a turn on change-request leaf `leaf` (not a merged settlement) fires at
 /// while the change request is observed as `cr`: its head, with the checks' state for a checks
-/// leaf. A failure also carries a digest of its failing checks' URLs, so a re-run at the same
-/// head that fails again is a new revision. `None` while the head, or a checks leaf's checks, is
-/// unknown.
+/// leaf. A failure also carries a digest of its failing checks' run ids, so a re-run at the same
+/// head that fails again is a new revision, whether or not its URL changed. `None` while the
+/// head, or a checks leaf's checks, is unknown.
 pub(super) fn change_request_turn_revision(leaf: &Leaf, cr: &flotilla_resources::ChangeRequestStatus) -> Option<String> {
     use sha2::Digest;
 
@@ -686,8 +686,8 @@ pub(super) fn change_request_turn_revision(leaf: &Leaf, cr: &flotilla_resources:
         ObservedChecks::Pass => format!("{head}@pass"),
         ObservedChecks::Fail => {
             let mut digest = sha2::Sha256::new();
-            for url in cr.failing_checks.iter().filter_map(|check| check.url.as_deref()) {
-                digest.update(url.as_bytes());
+            for check in &cr.failing_checks {
+                digest.update(check.run.as_bytes());
                 digest.update([0]);
             }
             let digest = digest.finalize();

@@ -32,6 +32,10 @@ pub(crate) struct DummyChangeRequest {
     /// `opened_at` on the wall clock, in milliseconds, which the state file carries.
     opened_at_ms: i64,
     head_sha: String,
+    /// When the checks at the head last started, and which run of them that is (the first is 1).
+    /// A re-run is not in the state file: a restored change request is at its first run.
+    checks_started: tokio::time::Instant,
+    checks_run: u32,
 }
 
 /// Change requests per repository (`owner/name`), numbered per repository.
@@ -80,10 +84,13 @@ impl DummyForge {
             Some((number, _)) => (*number, false),
             None => {
                 let number = requests.keys().next_back().map_or(1, |last| last + 1);
+                let opened_at = tokio::time::Instant::now();
                 let request = DummyChangeRequest {
                     branch: branch.into(),
                     title: title.into(),
-                    opened_at: tokio::time::Instant::now(),
+                    opened_at,
+                    checks_started: opened_at,
+                    checks_run: 1,
                     opened_at_ms: flotilla_resources::clock::now().timestamp_millis(),
                     head_sha: format!("{:040x}", (dummy_draw(self.seed, "head", &format!("{repository}#{number}")) * 1e15) as u64),
                 };
@@ -111,8 +118,22 @@ impl DummyForge {
         let age = Duration::from_millis(u64::try_from(flotilla_resources::clock::now().timestamp_millis() - opened_at_ms).unwrap_or(0));
         let now = tokio::time::Instant::now();
         let opened_at = now.checked_sub(age).unwrap_or(now);
-        let request = DummyChangeRequest { branch, title, opened_at, opened_at_ms, head_sha };
+        let request = DummyChangeRequest { branch, title, opened_at, opened_at_ms, head_sha, checks_started: opened_at, checks_run: 1 };
         self.repositories().entry(repository).or_default().insert(number, request);
+    }
+
+    /// Re-run the checks of the change request from `branch`, as a person does on the forge: they
+    /// are pending again for their delay, then settle as a new run at the same head. False when
+    /// no change request is from `branch`.
+    pub(crate) fn rerun_checks(&self, branch: &str) -> bool {
+        let mut repositories = self.repositories();
+        let Some(request) = repositories.values_mut().flat_map(|requests| requests.values_mut()).find(|request| request.branch == branch)
+        else {
+            return false;
+        };
+        request.checks_started = tokio::time::Instant::now();
+        request.checks_run += 1;
+        true
     }
 
     /// The events that restore every change request.
@@ -140,7 +161,7 @@ impl DummyForge {
     /// configured rate or passing. None when the forge is configured with no checks.
     fn checks(&self, repository: &str, request: &DummyChangeRequest, number: u64) -> Option<ObservedChecks> {
         let checks_after = self.checks_after?;
-        Some(if request.opened_at.elapsed() < checks_after {
+        Some(if request.checks_started.elapsed() < checks_after {
             ObservedChecks::Pending
         } else if dummy_draw(self.seed, "change-request-checks", &format!("{repository}#{number}")) < self.checks_fail_rate {
             ObservedChecks::Fail
@@ -149,13 +170,15 @@ impl DummyForge {
         })
     }
 
-    /// The one check the dummy forge runs, when it failed: its run is at the head.
+    /// The one check the dummy forge runs, when it failed. Its page is the head's, whichever run
+    /// failed, so a re-run is told apart only by its run id.
     fn failing_checks(&self, repository: &str, request: &DummyChangeRequest, number: u64) -> Vec<FailingCheck> {
         if self.checks(repository, request, number) != Some(ObservedChecks::Fail) {
             return Vec::new();
         }
         let url = format!("{}/{repository}/pulls/{number}/checks/{}", self.service_url, request.head_sha);
-        vec![FailingCheck { name: "dummy-ci".into(), url: Some(url) }]
+        let run = format!("{}/{}", request.head_sha, request.checks_run);
+        vec![FailingCheck { name: "dummy-ci".into(), url: Some(url), run }]
     }
 
     fn protocol_request(&self, repository: &str, number: u64, request: &DummyChangeRequest) -> ChangeRequest {

@@ -50,23 +50,25 @@ pub enum Checks {
     Pending,
 }
 
-/// One check the forge reports failed: its name, and the URL of its run when the forge gives one.
-/// A re-run is a new run at a new URL.
+/// One check the forge reports failed: its name, the URL of its run when the forge gives one, and
+/// the forge's id of that run. A re-run is a new id, whether or not its URL changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct FailingCheck {
     pub name: String,
     pub url: Option<String>,
+    /// The forge's id of the run: a check run's or a commit status's.
+    pub run: String,
 }
 
 impl From<flotilla_resources::FailingCheck> for FailingCheck {
     fn from(check: flotilla_resources::FailingCheck) -> Self {
-        Self { name: check.name, url: check.url }
+        Self { name: check.name, url: check.url, run: check.run }
     }
 }
 
 impl From<FailingCheck> for flotilla_resources::FailingCheck {
     fn from(check: FailingCheck) -> Self {
-        Self { name: check.name, url: check.url }
+        Self { name: check.name, url: check.url, run: check.run }
     }
 }
 

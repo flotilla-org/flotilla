@@ -814,6 +814,12 @@ impl TestDaemon {
         self.fleet.vendor()
     }
 
+    /// Re-run the checks of the change request `role`'s crew in convoy `convoy` opened, as a
+    /// person does on the dummy forge. False when it opened none.
+    pub fn rerun_checks(&self, convoy: &str, role: &str) -> bool {
+        self.fleet.rerun_checks(convoy, role)
+    }
+
     /// End the process of `role`'s crew in convoy `convoy`, as a crashed harness's ends. False
     /// when no such crew runs.
     pub fn end_crew(&self, convoy: &str, role: &str) -> bool {

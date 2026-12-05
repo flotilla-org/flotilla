@@ -80,6 +80,7 @@ CREATE TABLE "change_request_failing_checks" (
   "pos" INTEGER NOT NULL,
   "name" TEXT NOT NULL,
   "url" TEXT,
+  "run" TEXT NOT NULL,
   PRIMARY KEY ("change_request", "pos"),
   FOREIGN KEY ("change_request") REFERENCES "change_request" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -122,7 +123,8 @@ CREATE VIEW "change_request_failing_checks_view" AS SELECT
   "change_request_failing_checks"."change_request",
   "change_request_failing_checks"."pos",
   "change_request_failing_checks"."name",
-  "change_request_failing_checks"."url"
+  "change_request_failing_checks"."url",
+  "change_request_failing_checks"."run"
 FROM "change_request_failing_checks";
 CREATE TABLE "issue" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
