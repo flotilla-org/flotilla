@@ -83,7 +83,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_sources, credential_reads, ensure_reads, occupancy_reads, receiver_reads},
+    kind_reads::{cascade_catalog, credential_reads, ensure_reads, occupancy_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -464,10 +464,14 @@ impl DaemonRuntime {
                         if let Some(vessels) = &ssh_host_vessels {
                             let retired = async {
                                 let reads = daemon.resource_reads();
-                                let (vessel_records, sessions) = (reads.listed(), reads.listed());
-                                let live =
-                                    ssh_host_vessels::live_vessels(&*vessel_records, &*sessions, &namespace, ssh.environment_id.as_str())
-                                        .await?;
+                                let (vessel_records, sessions) = (reads.keyed(), reads.queried());
+                                let live = ssh_host_vessels::VesselLiveness::read(
+                                    &*vessel_records,
+                                    &*sessions,
+                                    &namespace,
+                                    ssh.environment_id.as_str(),
+                                )
+                                .await?;
                                 vessels.retire_absent(&ssh, &live).await
                             }
                             .await;
@@ -1319,7 +1323,7 @@ fn spawn_feeder_controller(
 /// landed against the replicated observation of its change request.
 fn checkout_routing(state: &Arc<ControllerRuntimeState>) -> RoutingCheckoutRuntime {
     let reads = state.daemon.resource_reads();
-    let change_requests = ChangeRequestObservations::new(reads.listed(), reads.listed(), &state.namespace);
+    let change_requests = ChangeRequestObservations::new(reads.queried(), reads.queried(), &state.namespace);
     RoutingCheckoutRuntime { state: Arc::clone(state), change_requests: Some(change_requests) }
 }
 
@@ -1343,7 +1347,7 @@ fn spawn_checkout_controller(
             daemon: Arc::clone(&state.daemon),
             vessels: state.daemon.resource_reads().keyed(),
             convoys: state.daemon.resource_reads().keyed(),
-            forges: state.daemon.resource_reads().listed(),
+            forges: state.daemon.resource_reads().queried(),
             namespace: state.namespace.clone(),
             lifecycle_reads: state.daemon.lifecycle_reads(),
         }),
@@ -1389,8 +1393,8 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, n
         repositories: reads.keyed(),
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
-        receivers: receiver_reads(reads),
-        cascade: cascade_sources(reads),
+        receivers: receiver_catalog(reads),
+        cascade: cascade_catalog(reads),
     };
     VesselPlanning::new_with_config_dir(
         planning,

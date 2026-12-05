@@ -14,7 +14,10 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::Leaf;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
-use flotilla_store::kind_ports::KindListed;
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindQueried},
+    Followed,
+};
 use tokio::{
     sync::{broadcast, Mutex},
     task::JoinHandle,
@@ -150,28 +153,43 @@ pub trait TurnDeliveryActuator: Send + Sync {
     async fn hold(&self, request: &CrewTurnIntent, act: &HoldAct, reason: &str) -> Result<(), String>;
 }
 
-/// The records the leaf engine reads and follows, at its home `home`.
+/// The records the leaf engine reads and follows, at its home `home`: each by its key, a declared
+/// query or a watch, and whole only through the views it follows.
 #[derive(Clone)]
 pub struct LeafReads {
     pub home: flotilla_protocol::NodeId,
-    pub convoys: Arc<dyn KindListed<flotilla_resources::Convoy>>,
-    pub vessels: Arc<dyn KindListed<flotilla_resources::Vessel>>,
-    pub terminals: Arc<dyn KindListed<flotilla_resources::TerminalSession>>,
-    pub change_requests: Arc<dyn KindListed<flotilla_resources::ChangeRequest>>,
-    pub issues: Arc<dyn KindListed<flotilla_resources::Issue>>,
-    pub artifacts: Arc<dyn KindListed<flotilla_resources::Artifact>>,
-    pub forges: Arc<dyn KindListed<flotilla_resources::Forge>>,
-    pub projects: Arc<dyn KindListed<flotilla_resources::Project>>,
-    pub designations: Arc<dyn KindListed<flotilla_resources::FleetDesignation>>,
-    pub crew_defaults: Arc<dyn KindListed<flotilla_resources::CrewDefaults>>,
+    pub convoys: Arc<dyn KindQueried<flotilla_resources::Convoy>>,
+    pub vessels: Arc<dyn KindQueried<flotilla_resources::Vessel>>,
+    pub terminals: Arc<dyn KindQueried<flotilla_resources::TerminalSession>>,
+    pub change_requests: Arc<dyn KindQueried<flotilla_resources::ChangeRequest>>,
+    pub issues: Arc<dyn KindQueried<flotilla_resources::Issue>>,
+    pub artifacts: Arc<dyn KindQueried<flotilla_resources::Artifact>>,
+    pub projects: Arc<dyn KindKeyed<flotilla_resources::Project>>,
+    pub designations: Arc<dyn KindKeyed<flotilla_resources::FleetDesignation>>,
+    pub crew_defaults: Arc<dyn KindQueried<flotilla_resources::CrewDefaults>>,
+    pub followed: LeafFollowed,
     pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
+}
+
+/// The kinds the leaf engine's views follow whole: listed as a view starts, then kept by their
+/// changes.
+#[derive(Clone)]
+pub struct LeafFollowed {
+    pub crew_defaults: Followed<flotilla_resources::CrewDefaults>,
+    pub designations: Followed<flotilla_resources::FleetDesignation>,
+    pub projects: Followed<flotilla_resources::Project>,
+    pub convoys: Followed<flotilla_resources::Convoy>,
+    pub terminals: Followed<flotilla_resources::TerminalSession>,
+    pub change_requests: Followed<flotilla_resources::ChangeRequest>,
+    pub vessels: Followed<flotilla_resources::Vessel>,
+    pub forges: Followed<flotilla_resources::Forge>,
 }
 
 impl LeafReads {
     fn cascade_sources(&self) -> flotilla_store::CascadeSources {
         flotilla_store::CascadeSources {
             projects: Arc::clone(&self.projects),
-            designations: Arc::clone(&self.designations) as _,
+            designations: Arc::clone(&self.designations),
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
     }

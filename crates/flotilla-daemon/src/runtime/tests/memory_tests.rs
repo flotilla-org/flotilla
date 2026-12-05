@@ -160,8 +160,8 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
         repositories: surface.keyed(),
         kinds: surface.keyed(),
         artifacts: surface.keyed(),
-        receivers: crate::kind_reads::receiver_reads(&surface),
-        cascade: crate::kind_reads::cascade_sources(&surface),
+        receivers: crate::kind_reads::receiver_catalog(&surface),
+        cascade: crate::kind_reads::cascade_catalog(&surface),
     };
     let _running = flotilla_orchestration_testkit::run_vessels(
         daemon.account_records(),

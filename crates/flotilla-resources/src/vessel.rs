@@ -14,7 +14,7 @@ define_resource!(
     VesselStatus,
     NoStatusPatch,
     replication = ReplicationClass::HomeBoundRuntime,
-    queryable = &["metadata.name", "status.phase"]
+    queryable = &["metadata.name", "status.phase", "status.environment_ref"]
 );
 
 pub const ACTUATOR_HOST_REF_ANNOTATION: &str = "flotilla.work/actuator-host-ref";

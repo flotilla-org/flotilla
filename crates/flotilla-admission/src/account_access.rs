@@ -25,7 +25,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Records, State, Timestamp};
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     StoreQuery,
 };
 
@@ -77,9 +77,9 @@ const ACCOUNT_SCOPE: &str = "account";
 /// name, the placement hosts that hold credentials and the admitted workflows.
 #[derive(Clone)]
 pub struct AccountAccessReads {
-    pub grants: Arc<dyn KindListed<CredentialGrant>>,
-    pub credentials: Arc<dyn KindListed<CredentialSpec>>,
-    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub grants: Arc<dyn KindQueried<CredentialGrant>>,
+    pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
+    pub repositories: Arc<dyn KindQueried<Repository>>,
     pub hosts: Arc<dyn KindListed<ResourceHost>>,
     pub templates: Arc<dyn KindKeyed<WorkflowTemplate>>,
 }

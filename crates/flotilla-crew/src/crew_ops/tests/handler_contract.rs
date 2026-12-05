@@ -49,6 +49,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         port: &UnusedSubjects,
         crew: &crew,
         convoys: &*convoys,
+        catalog: &super::catalog(&surface),
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };
@@ -103,6 +104,7 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
         port: &UnusedSubjects,
         crew: &crew,
         convoys: &*convoys,
+        catalog: &super::catalog(&surface),
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };
@@ -176,6 +178,7 @@ async fn escalation_refusal_reaches_command_finished() {
         port: &UnusedSubjects,
         crew: &crew,
         convoys: &*convoys,
+        catalog: &super::catalog(&surface),
         clock: &clock,
         events: ActionEvents { sink: &sink, node_id: &node },
     };

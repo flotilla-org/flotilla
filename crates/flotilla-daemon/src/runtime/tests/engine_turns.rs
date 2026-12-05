@@ -362,20 +362,6 @@ async fn typing_a_turn_loads_each_due_message_once_and_converts_none() {
     assert_eq!(read_typing_turns(60).await, (60, 0), "sixty due turns");
 }
 
-/// The store reads of one delivery pass, once delivery has settled, with `idle` crews running
-/// beside the one turns go to, none of them sent anything, and nothing changed since the last pass.
-async fn settled_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCounts {
-    let crew = engine_crew("claude-code", lossy_pool()).await;
-    for n in 0..idle {
-        launch_crew(&crew.daemon, &crew.profile, "claude-code", &format!("idle-{n}"), &format!("idle-agent-{n}")).await;
-    }
-    let mut delivery = crew.delivery();
-    passes(&mut delivery, 10).await;
-    let (pass, reads) = flotilla_store::load_metrics::measure(delivery.pass()).await;
-    pass.expect("delivery pass");
-    reads
-}
-
 /// The store reads of the pass that types one turn to one crew, with `idle` crews running beside
 /// it that were sent nothing.
 async fn typing_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCounts {
@@ -400,13 +386,25 @@ async fn typing_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCou
     reads
 }
 
-// Behaviour (d12, d13): a pass costs the same however many idle crews run. A pass with nothing
-// changed, and one that types a turn to one crew, neither route every session again nor read
-// every idle session's inboxes.
+// Behaviour (d12, d13): a pass that types a turn to one crew costs the same however many idle
+// crews run: it neither routes every session again nor reads every idle session's inboxes.
 #[tokio::test(start_paused = true)]
 async fn a_pass_reads_nothing_per_idle_session() {
-    assert_eq!(settled_pass_reads(2).await, settled_pass_reads(12).await, "a settled pass's reads do not grow with idle sessions");
     assert_eq!(typing_pass_reads(2).await, typing_pass_reads(12).await, "a typing pass's reads do not grow with idle sessions");
+}
+
+// Behaviour: a wake for a commit delivery needs nothing from does no store reads. With no message
+// open and no turn held, a crew's screen read (an AgentSession write, whose receipts only an open
+// message waits on) wakes a pass that reads nothing.
+#[tokio::test(start_paused = true)]
+async fn a_pass_woken_by_a_commit_it_needs_nothing_from_reads_nothing() {
+    let crew = engine_crew("claude-code", lossy_pool()).await;
+    let mut delivery = crew.delivery();
+    passes(&mut delivery, 10).await;
+    crew.primitives.sessions().observe_screen(&crew.launch, Activity::Working, EngineCrew::at(crew.now())).expect("a screen read");
+    let (pass, reads) = flotilla_store::load_metrics::measure(delivery.pass()).await;
+    pass.expect("delivery pass");
+    assert_eq!(reads, flotilla_store::load_metrics::ReadCounts::default(), "the pass reads nothing");
 }
 
 // Behaviour (d13): holdings follow the changes to the records routing reads, not a re-read every

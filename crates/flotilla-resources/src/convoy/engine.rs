@@ -295,6 +295,12 @@ pub fn split_launch(name: &str) -> Option<(&str, u64)> {
     Some((of, n.parse().ok()?))
 }
 
+/// The standing role launch `launch` is of, as its project and role; `None` for a finite convoy's.
+pub fn standing_role_of(launch: &str) -> Option<(String, String)> {
+    let standing = launch_of(launch).parse::<flotilla_address::Address>().ok().filter(|of| of.kind() == flotilla_address::Kind::Convoy)?;
+    Some((standing.get(flotilla_address::Kind::Project)?.to_owned(), standing.name().to_owned()))
+}
+
 /// What `name` is a launch of: the name less its `#<n>`, or the name itself when it is no launch.
 pub fn launch_of(name: &str) -> &str {
     split_launch(name).map_or(name, |(of, _)| of)
