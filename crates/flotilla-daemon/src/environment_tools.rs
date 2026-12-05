@@ -553,7 +553,9 @@ async fn resolve_cleat_ghostty_library(
 /// linker option in a wrapper leaves repository Cargo config and RUSTFLAGS to
 /// Cargo's own resolution rules instead of replacing either source. The cap is
 /// limited to x86_64 Linux, where rustc's default lld path is known here.
-pub(crate) const RUSTC_LINKER_WRAPPER: &str = r#"#!/bin/sh
+/// Bash, because dash drops variables whose names are not identifiers, such as
+/// Cargo's `CARGO_BIN_EXE_<bin-name>` for a hyphenated binary.
+pub(crate) const RUSTC_LINKER_WRAPPER: &str = r#"#!/usr/bin/env bash
 compiler=$1
 shift
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
@@ -1271,6 +1273,22 @@ dependency = { path = "../dependency" }
             ProcessCommand::new(&wrapper).arg(&compiler).env_remove("FLOTILLA_LINKER_THREADS").output().expect("run wrapper without cap");
         assert!(output.status.success(), "missing optional cap must not fail rustc");
         assert!(!String::from_utf8_lossy(&output.stdout).contains("--threads="));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linker_cap_wrapper_passes_hyphenated_variables_to_rustc() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let wrapper = stage_local_rustc_wrapper(temp.path()).expect("stage wrapper");
+        let output = ProcessCommand::new(&wrapper)
+            .arg("/usr/bin/env")
+            .env("CARGO_BIN_EXE_fake-tables", "/target/debug/fake-tables")
+            .env_remove("FLOTILLA_LINKER_THREADS")
+            .output()
+            .expect("run wrapper");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let environment = String::from_utf8(output.stdout).expect("UTF-8 environment");
+        assert!(environment.lines().any(|line| line == "CARGO_BIN_EXE_fake-tables=/target/debug/fake-tables"), "{environment}");
     }
 
     struct TestToolContext;

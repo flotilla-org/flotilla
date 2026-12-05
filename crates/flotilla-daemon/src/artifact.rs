@@ -31,12 +31,12 @@ pub(crate) fn validate_decision_ledger(body: &[u8]) -> Result<(), String> {
         return Err(format!("decision ledger exceeds {MAX_DECISION_LEDGER_BYTES} bytes"));
     }
     let text = std::str::from_utf8(body).map_err(|_| "decision ledger must be UTF-8".to_string())?;
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    if lines.next() != Some("## Decision ledger") {
+    let mut lines = text.lines().map(str::trim).enumerate().filter(|(_, line)| !line.is_empty());
+    if lines.next().map(|(_, line)| line) != Some("## Decision ledger") {
         return Err("decision ledger must start with `## Decision ledger`".to_string());
     }
     let mut entries = 0;
-    while let Some(line) = lines.next() {
+    while let Some((_, line)) = lines.next() {
         // Friction is optional trailing prose; complete decisions remain mandatory.
         if line == "### Friction" {
             break;
@@ -48,7 +48,7 @@ pub(crate) fn validate_decision_ledger(body: &[u8]) -> Result<(), String> {
         }
         for field in ["Choice", "Alternative", "If asking were free"] {
             let prefix = format!("- **{field}:** ");
-            let value = lines.next().ok_or_else(|| format!("decision ledger entry {entries} is missing `{field}`"))?;
+            let (_, value) = lines.next().ok_or_else(|| format!("decision ledger entry {entries} is missing `{field}`"))?;
             if !value.starts_with(&prefix) || value[prefix.len()..].trim().is_empty() {
                 return Err(format!("decision ledger entry {entries} needs a nonempty `{field}` field"));
             }
@@ -57,7 +57,16 @@ pub(crate) fn validate_decision_ledger(body: &[u8]) -> Result<(), String> {
     if entries == 0 {
         return Err("decision ledger needs at least one numbered entry".to_string());
     }
+    // Nothing reads past the friction heading, so a decision there would be lost.
+    if let Some((index, _)) = lines.find(|(_, line)| is_decision_start(line)) {
+        return Err(format!("decision ledger line {} is a decision after `### Friction`; decisions go before it", index + 1));
+    }
     Ok(())
+}
+
+fn is_decision_start(line: &str) -> bool {
+    line.split_once(". **Brief silence:**")
+        .is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 pub(crate) fn read_decision_ledger(path: &Path) -> Result<Vec<u8>, String> {
@@ -518,6 +527,13 @@ mod tests {
         ] {
             assert!(validate_decision_ledger(invalid.as_bytes()).is_err());
         }
+        let friction = "### Friction\n1. Slow check.\n";
+        let late = format!("## Decision ledger\n{decision}{friction}{second}");
+        assert!(validate_decision_ledger(format!("## Decision ledger\n{decision}{friction}").as_bytes()).is_ok());
+        assert_eq!(
+            validate_decision_ledger(late.as_bytes()),
+            Err("decision ledger line 8 is a decision after `### Friction`; decisions go before it".to_string())
+        );
     }
 
     fn input(subject: &str, summary: BTreeMap<String, serde_json::Value>, body: &[u8]) -> ArtifactPutInput {
