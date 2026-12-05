@@ -8,14 +8,14 @@ use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads};
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_discovery_testkit::fake_discovery;
-use flotilla_messaging::ReceiverReads;
+use flotilla_messaging::ReceiverCatalog;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
     ClaimExit, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
     FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector, Vessel,
     VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
 };
-use flotilla_store::CascadeSources;
+use flotilla_store::CascadeCatalog;
 use tokio_util::task::AbortOnDropHandle;
 
 fn meta(name: &str) -> InputMeta {
@@ -149,8 +149,8 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
                 repositories: placement.keyed(),
                 kinds: placement.keyed(),
                 artifacts: placement.keyed(),
-                receivers: ReceiverReads { convoys: placement.listed(), terminals: placement.listed() },
-                cascade: CascadeSources {
+                receivers: ReceiverCatalog { convoys: placement.listed(), terminals: placement.listed() },
+                cascade: CascadeCatalog {
                     projects: placement.listed(),
                     designations: placement.keyed(),
                     crew_defaults: placement.listed(),

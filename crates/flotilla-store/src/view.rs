@@ -69,6 +69,28 @@ impl<T: Resource> ViewSource<T> for ListedViewSource<T> {
     }
 }
 
+/// A kind followed whole by a watch view: listed as the view starts, and again only when its watch
+/// is lost, then kept by its changes. A reader holding one reads the view, never the kind.
+pub struct Followed<T: Resource>(Arc<dyn KindListed<T>>);
+impl<T: Resource> Clone for Followed<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+impl<T: Resource> Followed<T> {
+    pub fn new(records: Arc<dyn KindListed<T>>) -> Self {
+        Self(records)
+    }
+    /// The view of the kind's records in `namespace`, read at home `root`.
+    pub async fn view(&self, namespace: &str, root: NodeId) -> Result<WatchView<T>, ResourceError> {
+        WatchView::start(Arc::clone(&self.0), namespace, root).await
+    }
+    /// The kind's records in `namespace` as a view source: a snapshot and the changes after it.
+    pub fn source(&self, namespace: &str) -> ListedViewSource<T> {
+        ListedViewSource::new(Arc::clone(&self.0), namespace)
+    }
+}
+
 fn event_is_local<T: Resource>(event: &ReadWatchEvent<T>) -> bool {
     match event {
         ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {

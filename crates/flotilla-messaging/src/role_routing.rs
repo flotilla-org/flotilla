@@ -10,8 +10,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CascadeDeclarations, CascadeSources, Convoy, MessageReceiverSnapshot, Project, ReceiverReads, ResolvedCascade, ResourceError,
-    TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    CascadeCatalog, CascadeDeclarations, CascadeSources, Convoy, MessageReceiverSnapshot, Project, ReceiverCatalog, ResolvedCascade,
+    ResourceError, TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
 
 pub const FLEET_STORE_SENDER: &str = "system:fleet-store";
@@ -76,6 +76,16 @@ pub fn supervision_path(
     )
 }
 
+/// Every address supervision of `project` may route to among its and its ancestors' declared
+/// roles, held or not: the receivers [`supervision_path`] resolves.
+pub fn supervision_addresses(declarations: &CascadeDeclarations, project: &str) -> Result<Vec<String>, ResourceError> {
+    let routing = TopicRouting::builder().project(project).topic("supervision").reach(TopicReach::Ancestors).build();
+    Ok(topic_candidates_from_declarations(routing, ReceiverPresence::Declared, declarations)?
+        .into_iter()
+        .map(|contact| contact.address)
+        .collect())
+}
+
 /// Ordinary topics reach subtree subscribers; supervision can fall back through
 /// every ancestor regardless of subtree reach.
 #[derive(Debug, Clone, Copy, Default)]
@@ -97,6 +107,8 @@ pub struct TopicRouting<'a> {
 #[derive(Clone, Copy)]
 enum ReceiverPresence<'a> {
     Current(&'a MessageReceiverSnapshot),
+    /// Every declared role, held or not.
+    Declared,
 }
 
 fn topic_candidates_from_declarations(
@@ -170,16 +182,16 @@ fn terminal_has_address(terminal: &crate::ResourceObject<TerminalSession>, proje
 }
 
 pub async fn crew_address_book(
-    reads: &ReceiverReads,
-    sources: &CascadeSources,
+    receivers: &ReceiverCatalog,
+    cascade: &CascadeCatalog,
     namespace: &str,
     own_address: &str,
 ) -> Result<CrewAddressBook, ResourceError> {
     crate::validate_message_address(own_address)?;
     let parts: Vec<_> = own_address.split('/').collect();
     let project = parts.first().copied().ok_or_else(|| ResourceError::invalid("crew address requires a Project"))?;
-    let receivers = MessageReceiverSnapshot::load(reads, namespace).await?;
-    let declarations = CascadeDeclarations::load(sources, namespace).await?;
+    let receivers = MessageReceiverSnapshot::load(receivers, namespace).await?;
+    let declarations = CascadeDeclarations::load(cascade, namespace).await?;
     let supervision = topic_candidates_from_declarations(
         TopicRouting::builder().project(project).topic("supervision").sender(own_address).reach(TopicReach::Ancestors).build(),
         ReceiverPresence::Current(&receivers),

@@ -52,7 +52,7 @@ use flotilla_resources::{
 #[cfg(test)]
 use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
@@ -64,8 +64,9 @@ use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::project_ops;
 use crate::support::{
     authoritative_placement_host, check_placement_capacity, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot,
-    home_copy_wins_by_name, host_generation, is_ssh_host, placement_actuator_host_ref, placement_host_not_ready_reason,
-    placement_target_host, prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
+    home_copy_wins_by_name, host_generation, is_ssh_host, named_placement_host, placement_actuator_host_ref,
+    placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal,
+    SSH_HOST_PIN_ONLY,
 };
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
@@ -499,9 +500,11 @@ impl ConvoyAdmission {
             .query(namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
             .await
             .map_err(|error| error.to_string())?;
-        // One merged read: a remote's host resolves through its declared Forge.
-        let forges =
-            selected_definitions(&*self.kinds.forges, namespace, StoreQuery::default()).await.map_err(|error| error.to_string())?;
+        // A remote's host resolves through the Forge it names.
+        let remotes = repositories.iter().flat_map(|source| source.object.spec.remotes()).collect::<Vec<_>>();
+        let forges = flotilla_store::forge_definitions_named(&*self.kinds.forges, namespace, remotes.iter().map(|remote| remote.as_str()))
+            .await
+            .map_err(|error| error.to_string())?;
         let forge_specs = forges.iter().map(|forge| forge.spec.clone()).collect::<Vec<_>>();
         let mut names = BTreeSet::new();
         if let Ok(number) = id.parse::<u64>() {
@@ -1239,9 +1242,10 @@ impl ConvoyAdmission {
                 );
                 let project = spec.project_ref.as_str();
                 let address = flotilla_resources::crew_role_address(project, name, &requirement.name, &process.role);
-                let mut book = flotilla_messaging::crew_address_book(&reads.receivers(), &reads.cascade(), namespace, &address)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let mut book =
+                    flotilla_messaging::crew_address_book(&reads.receiver_catalog(), &reads.cascade_catalog(), namespace, &address)
+                        .await
+                        .map_err(|error| error.to_string())?;
                 for peer_vessel in &workflow.vessels {
                     for peer in &peer_vessel.crew {
                         let peer_address = flotilla_resources::crew_role_address(project, name, &peer_vessel.name, &peer.role);
@@ -1728,21 +1732,16 @@ pub async fn installation_image_defaults(
     namespace: &str,
     project_ref: Option<&str>,
 ) -> Result<Option<flotilla_resources::ImageSelection>, String> {
-    let defaults = flotilla_store::read_definition_catalog(&*sources.crew_defaults, namespace).await?;
-    let projects = flotilla_store::read_definition_catalog(&*sources.projects, namespace).await?;
-    if let Some(project) = project_ref.and_then(|name| projects.iter().find(|project| project.metadata.name == name)) {
-        let fleet = sources.fleet(namespace).await.map_err(|error| error.to_string())?;
-        let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
-            projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
-            fleet,
-        );
-        let specs = projects.iter().map(|project| (project.metadata.name.clone(), project.spec.clone())).collect();
-        let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
-        return flotilla_resources::ResolvedCascade::from_specs(&hierarchy, &specs, &layers, &project.metadata.name, &project.spec)
-            .map(|cascade| cascade.image_defaults)
-            .map_err(|error| error.to_string());
+    if let Some(name) = project_ref {
+        let declarations = sources.chain(namespace, name).await.map_err(|error| error.to_string())?;
+        if let Some(project) = declarations.projects().iter().find(|project| project.metadata.name == name) {
+            return declarations.resolve(name, &project.spec).map(|cascade| cascade.image_defaults).map_err(|error| error.to_string());
+        }
     }
-    Ok(defaults.into_iter().filter(|defaults| defaults.spec.project_ref.is_none()).find_map(|defaults| defaults.spec.image))
+    let fleet_root = StoreQuery { missing_fields: BTreeSet::from(["spec.project_ref".to_owned()]), ..Default::default() };
+    let defaults =
+        flotilla_store::selected_definitions(&*sources.crew_defaults, namespace, fleet_root).await.map_err(|error| error.to_string())?;
+    Ok(defaults.into_iter().find_map(|defaults| defaults.spec.image))
 }
 
 impl AdmissionRuntime<'_> {
@@ -4585,7 +4584,7 @@ pub fn required_workflow_agent_adapters(workflow: &WorkflowTemplateSpec) -> Resu
 }
 
 pub async fn placement_agent_adapters(
-    hosts: &dyn KindListed<ResourceHost>,
+    hosts: &dyn KindQueried<ResourceHost>,
     namespace: &str,
     placement: &ResourceObject<FulfilmentKind>,
     allow_unready: bool,
@@ -4598,7 +4597,7 @@ pub async fn placement_agent_adapters(
             None | Some(flotilla_resources::PlacementImageSource::Built { .. }) => Ok((BTreeSet::new(), "composed image".to_string())),
             Some(image) => {
                 let detail = format!("image `{}`", image.resolve()?);
-                let target_host = placement_target_host(hosts, namespace, placement).await?;
+                let target_host = named_placement_host(hosts, namespace, placement).await?;
                 let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
                 let probed = host
                     .status
@@ -4610,7 +4609,7 @@ pub async fn placement_agent_adapters(
             }
         }
     } else if placement.spec.realisation == FulfilmentRealisation::HostDirect {
-        let target_host = placement_target_host(hosts, namespace, placement).await?;
+        let target_host = named_placement_host(hosts, namespace, placement).await?;
         let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
         let host_label = target_host.display_name;
         let ssh_host = is_ssh_host(&host);

@@ -21,7 +21,7 @@ use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::{CheckoutVcsResolver, Vcs};
 use tokio::sync::RwLock;
 
-use crate::crew_ops::CrewService;
+use crate::crew_ops::{CrewCatalog, CrewService};
 use crate::leaf_engine::LeafSubscriptionTable;
 use crate::ports::WorkCredentialReconciler;
 use flotilla_observation::change_request_observer::ChangeRequestRefreshCadence;
@@ -219,6 +219,14 @@ async fn admit_crewed(engine: &EngineHome, crewed: &Crewed<'_>) -> (String, Stri
     let vessel = engine.vessel(&launch, crewed.work, "resume-env");
     let session = engine.session(&vessel, crewed.member, crewed.session, "resume-env");
     (launch, session)
+}
+
+/// Every receiver and cascade declaration `reads` serves, as the crew commands take them.
+fn catalog(reads: &ResourceReads) -> CrewCatalog {
+    CrewCatalog {
+        receivers: flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() },
+        cascade: flotilla_store::CascadeCatalog { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+    }
 }
 
 async fn fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {

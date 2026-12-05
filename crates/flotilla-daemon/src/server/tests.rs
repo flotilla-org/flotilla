@@ -537,8 +537,8 @@ fn vessel_planning_reads(reads: &flotilla_read_surface::ResourceReads) -> flotil
         repositories: reads.keyed(),
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
-        receivers: crate::kind_reads::receiver_reads(reads),
-        cascade: crate::kind_reads::cascade_sources(reads),
+        receivers: crate::kind_reads::receiver_catalog(reads),
+        cascade: crate::kind_reads::cascade_catalog(reads),
     }
 }
 

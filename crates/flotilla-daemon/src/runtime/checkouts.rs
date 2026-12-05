@@ -27,7 +27,7 @@ use flotilla_resources::{
     CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError, ResourceObject, Vessel,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
-use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use flotilla_store::kind_ports::{KindKeyed, KindQueried};
 use flotilla_vcs::{
     checkout_integration::RecordedAssociation,
     vcs::{CheckoutMaterialisationError, LocalCloneRequest},
@@ -154,7 +154,7 @@ pub(super) struct ConvoyHolderInputs {
     pub(super) daemon: Arc<InProcessDaemon>,
     pub(super) vessels: Arc<dyn KindKeyed<Vessel>>,
     pub(super) convoys: Arc<dyn KindKeyed<Convoy>>,
-    pub(super) forges: Arc<dyn KindListed<Forge>>,
+    pub(super) forges: Arc<dyn KindQueried<Forge>>,
     pub(super) namespace: String,
     pub(super) lifecycle_reads: Arc<dyn LifecycleReads>,
 }
@@ -203,14 +203,9 @@ impl HolderInputs for ConvoyHolderInputs {
             Err(ResourceError::NotFound { .. }) => return Ok(CheckoutInputs { owner, ..CheckoutInputs::default() }),
             Err(error) => return Err(format!("read convoy {launch}: {error}")),
         };
-        let forges: Vec<_> = self
-            .forges
-            .definitions(&self.namespace)
+        let forges = flotilla_store::forges_named_by(&*self.forges, &self.namespace, &convoy)
             .await
-            .map_err(|error| format!("read forges: {error}"))?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect();
+            .map_err(|error| format!("read forges: {error}"))?;
         let repo_ref = spec.repo_ref();
         let credentials = match spec {
             CheckoutSpec::FreshClone(fresh) => self.credentials(&convoy, &fresh.env_ref, spec).await?,

@@ -1,6 +1,7 @@
 //! One kind's engine records as a reader outside the generic read surface takes them: keyed reads
-//! and writes ([`KindKeyed`]) and, only where the composition root hands it over, whole-kind
-//! listing ([`KindListed`]). A controller is given keyed ports alone, so it cannot list a kind.
+//! and writes ([`KindKeyed`]), declared queries and watches ([`KindQueried`]) and, only where the
+//! composition root hands it over, whole-kind listing ([`KindListed`]). A controller is given keyed
+//! and queried ports alone, so it cannot list a kind.
 
 use std::collections::BTreeMap;
 
@@ -80,23 +81,10 @@ pub trait KindKeyed<R: Resource>: Send + Sync {
     async fn changes(&self) -> Result<BoxStream<'static, ()>, ResourceError>;
 }
 
-/// One kind's records read whole, as well as by name: for operator reads, never for a controller.
+/// One kind's records selected by a declared query or followed by a watch, as well as by name.
 #[async_trait::async_trait]
-pub trait KindListed<R: Resource>: KindKeyed<R> {
-    /// This home's own records: no built-in and no other home's.
-    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError>;
-
-    /// The reads a listing including other homes' holds: a definition once per name, any other
-    /// kind every home's copy.
-    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
-
-    /// One record of each name, as the port resolves the homes holding it, with the built-ins.
-    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
-
-    /// Every home's copy of every record, with the built-ins.
-    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
-
-    /// Each change to the records [`Self::listed`] reads, from now.
+pub trait KindQueried<R: Resource>: KindKeyed<R> {
+    /// Each change to the records [`KindListed::listed`] reads, from now.
     async fn watch(&self, namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, ResourceError>;
 
     /// [`Self::watch`], with a [`CatchUp`] that has it read every change committed before the call
@@ -119,6 +107,23 @@ pub trait KindListed<R: Resource>: KindKeyed<R> {
         namespace: &str,
         labels: &BTreeMap<String, String>,
     ) -> Result<Option<ReadResourceObject<R>>, ResourceError>;
+}
+
+/// One kind's records read whole, as well as by name: for operator reads, never for a controller.
+#[async_trait::async_trait]
+pub trait KindListed<R: Resource>: KindQueried<R> {
+    /// This home's own records: no built-in and no other home's.
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError>;
+
+    /// The reads a listing including other homes' holds: a definition once per name, any other
+    /// kind every home's copy.
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
+
+    /// One record of each name, as the port resolves the homes holding it, with the built-ins.
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
+
+    /// Every home's copy of every record, with the built-ins.
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
 
     /// A definition kind's records, one per name as the homes declaring them resolve it, with the
     /// built-ins.

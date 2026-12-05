@@ -38,9 +38,9 @@ use flotilla_resources::{
     VESSEL_LABEL, VESSEL_REF_LABEL,
 };
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindQueried},
     load_metrics::carry,
-    off_frame, CascadeSources, StoreQuery,
+    off_frame, StoreQuery,
 };
 use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
@@ -141,19 +141,18 @@ enum SupervisorRuling {
 /// resume, withdrawal, and observation-driven release share the same lock map.
 /// Leaf subscriptions retain their injected EventSink and delivery actuator;
 /// the actuator points weakly to this module so subscriptions cannot keep it alive.
-/// The records crew operations read and write. Listed kinds are listed only by operator and crew
-/// commands.
+/// The records crew operations read and write, each by its key or a declared query.
 #[derive(Clone)]
 pub struct CrewReads {
-    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
-    pub terminals: Arc<dyn KindListed<ResourceTerminalSession>>,
+    pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
+    pub terminals: Arc<dyn KindQueried<ResourceTerminalSession>>,
     pub vessels: Arc<dyn KindKeyed<Vessel>>,
-    pub projects: Arc<dyn KindListed<Project>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
     pub designations: Arc<dyn KindKeyed<flotilla_resources::FleetDesignation>>,
-    pub crew_defaults: Arc<dyn KindListed<flotilla_resources::CrewDefaults>>,
+    pub crew_defaults: Arc<dyn KindQueried<flotilla_resources::CrewDefaults>>,
     pub repositories: Arc<dyn KindKeyed<Repository>>,
-    pub forges: Arc<dyn KindListed<Forge>>,
-    pub change_requests: Arc<dyn KindListed<ResourceChangeRequest>>,
+    pub forges: Arc<dyn KindQueried<Forge>>,
+    pub change_requests: Arc<dyn KindQueried<ResourceChangeRequest>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<flotilla_resources::FulfilmentKind>>,
     pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
 }
@@ -161,14 +160,6 @@ pub struct CrewReads {
 impl CrewReads {
     fn receivers(&self) -> flotilla_messaging::ReceiverReads {
         flotilla_messaging::ReceiverReads { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
-    }
-
-    fn cascades(&self) -> CascadeSources {
-        CascadeSources {
-            projects: Arc::clone(&self.projects),
-            designations: Arc::clone(&self.designations),
-            crew_defaults: Arc::clone(&self.crew_defaults),
-        }
     }
 
     fn cards(&self) -> CardRecords {
@@ -179,6 +170,14 @@ impl CrewReads {
             terminals: Arc::clone(&self.terminals) as _,
         }
     }
+}
+
+/// Every receiver and cascade declaration, read whole: handed only to the operator and crew
+/// commands that resolve them all at once, the address book and supervision authority.
+#[derive(Clone)]
+pub struct CrewCatalog {
+    pub receivers: flotilla_messaging::ReceiverCatalog,
+    pub cascade: flotilla_store::CascadeCatalog,
 }
 
 #[derive(bon::Builder)]
@@ -801,11 +800,15 @@ impl CrewService {
         .await
     }
 
-    pub async fn message_contacts_internal(&self, requested: &CrewCommandContext) -> Result<flotilla_messaging::CrewAddressBook, String> {
+    pub async fn message_contacts_internal(
+        &self,
+        requested: &CrewCommandContext,
+        catalog: &CrewCatalog,
+    ) -> Result<flotilla_messaging::CrewAddressBook, String> {
         let context = self.resolve_crew_context(requested).await?;
         let convoy = self.reads.convoys.get(&context.namespace, &context.convoy).await.map_err(|error| error.to_string())?;
         let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, &context.caller_role);
-        flotilla_messaging::crew_address_book(&self.reads.receivers(), &self.reads.cascades(), &context.namespace, &address)
+        flotilla_messaging::crew_address_book(&catalog.receivers, &catalog.cascade, &context.namespace, &address)
             .await
             .map_err(|error| error.to_string())
     }
@@ -1039,16 +1042,11 @@ impl CrewService {
                 let mut metadata = metadata;
                 let mut forges = Vec::new();
                 if kind == PromiseKind::Pr {
-                    // URL parsing needs every declared forge endpoint; read this catalogue once.
-                    forges = self
-                        .reads
-                        .forges
-                        .definitions(namespace)
+                    // The reference and the convoy's own subjects resolve through the Forges they name.
+                    let named = serde_json::to_string(&convoy).map_err(|error| error.to_string())?;
+                    forges = flotilla_store::forges_named(&*self.reads.forges, namespace, [reference.as_str(), named.as_str()])
                         .await
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .map(|forge| forge.spec)
-                        .collect::<Vec<_>>();
+                        .map_err(|e| e.to_string())?;
                     let subjects = change_request_subjects_from_claim(&reference, &convoy.spec.repositories, &forges);
                     let [subject] = subjects.as_slice() else {
                         return Err("PR reference must name one change request in the convoy's repositories".into());
@@ -1243,7 +1241,7 @@ impl CrewService {
         .map_err(|error| error.to_string())
     }
 
-    pub async fn supervise(&self, request: CrewSupervisionRequest<'_>) -> Result<CommandValue, String> {
+    pub async fn supervise(&self, request: CrewSupervisionRequest<'_>, catalog: &CrewCatalog) -> Result<CommandValue, String> {
         let CrewSupervisionRequest { namespace, convoy_name, vessel, role, operation: action, message, actor_crew_id, principal } = request;
         if message.trim().is_empty() {
             return Err("crew supervision requires a non-empty message".to_string());
@@ -1269,7 +1267,7 @@ impl CrewService {
             return Ok(CommandValue::Ok);
         }
         let stalled = status.stalls.naming(vessel, role).ok_or_else(|| format!("crew `{vessel}/{role}` is not stalled"))?;
-        let actor = off_frame(|| self.authorize_supervision(namespace, &convoy, stalled, actor_crew_id, principal)).await?;
+        let actor = off_frame(|| self.authorize_supervision(catalog, namespace, &convoy, stalled, actor_crew_id, principal)).await?;
         if action == flotilla_protocol::CrewSupervisionAction::Escalate && stalled.rung == flotilla_resources::StallRung::Operator {
             return Ok(CommandValue::CrewEscalationRefused {
                 rung: flotilla_resources::StallRung::Operator,
@@ -1341,6 +1339,7 @@ impl CrewService {
     /// included. Without a crew, an operator principal rules.
     async fn authorize_supervision(
         &self,
+        catalog: &CrewCatalog,
         namespace: &str,
         convoy: &ResourceObject<ResourceConvoy>,
         stalled: &flotilla_resources::StalledCondition,
@@ -1412,10 +1411,9 @@ impl CrewService {
             .await
             .map_err(|error| error.to_string())?;
         let declarations =
-            flotilla_store::CascadeDeclarations::load(&self.reads.cascades(), namespace).await.map_err(|error| error.to_string())?;
-        let receivers = flotilla_messaging::MessageReceiverSnapshot::load(&self.reads.receivers(), namespace)
-            .await
-            .map_err(|error| error.to_string())?;
+            flotilla_store::CascadeDeclarations::load(&catalog.cascade, namespace).await.map_err(|error| error.to_string())?;
+        let receivers =
+            flotilla_messaging::MessageReceiverSnapshot::load(&catalog.receivers, namespace).await.map_err(|error| error.to_string())?;
         if crate::leaf_engine::supervises(&receivers, &declarations, project, &projects, &convoys, Some(convoy), &seat)? {
             return Ok(Some(seat));
         }
@@ -1697,16 +1695,8 @@ impl CrewService {
             ));
         }
 
-        // URL parsing needs every declared forge endpoint; read this catalogue once.
-        let forges = self
-            .reads
-            .forges
-            .definitions(namespace)
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|forge| forge.spec)
-            .collect::<Vec<_>>();
+        // The convoy's addresses resolve through the Forges it names.
+        let forges = flotilla_store::forges_named_by(&*self.reads.forges, namespace, convoy).await.map_err(|error| error.to_string())?;
         // What the forge observation found of each change request a checkout names, or the
         // convoy associates with a checkout that has no inspection.
         let names = checkout_list
@@ -1946,8 +1936,8 @@ impl CrewService {
         tracing::info!(%namespace, convoy = %name, %action, ?caller, "convoy lifecycle mutation");
     }
 
-    pub async fn handoff(&self, requested: &CrewCommandContext, target: &str, message: &str) -> Result<(), String> {
-        self.handoff_with(requested, target, message, Vec::new(), &[]).await
+    pub async fn handoff(&self, requested: &CrewCommandContext, target: &str, message: &str, catalog: &CrewCatalog) -> Result<(), String> {
+        self.handoff_with(requested, target, message, Vec::new(), &[], catalog).await
     }
 
     /// Hand work to `target` with `message`, referring to `carries`. The sender keeps its own
@@ -1961,6 +1951,7 @@ impl CrewService {
         message: &str,
         carries: Vec<flotilla_address::Reference>,
         reassign: &[String],
+        catalog: &CrewCatalog,
     ) -> Result<(), String> {
         let carries =
             carries.into_iter().map(|carry| flotilla_messaging::IntentReference::new(carry.address, carry.revision)).collect::<Vec<_>>();
@@ -2151,7 +2142,16 @@ impl CrewService {
                     .next()
                     .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
                 let brief = self
-                    .handoff_brief(&context, &convoy, target, (prompt.as_deref(), brief_template.as_deref()), task, &repository_refs, &cwd)
+                    .handoff_brief(
+                        catalog,
+                        &context,
+                        &convoy,
+                        target,
+                        (prompt.as_deref(), brief_template.as_deref()),
+                        task,
+                        &repository_refs,
+                        &cwd,
+                    )
                     .await?;
                 Some(FeederLaunchRequest {
                     process: name,
@@ -2347,6 +2347,7 @@ impl CrewService {
                         let anchor = anchor.ok_or_else(|| format!("crew target `{target}` disappeared during credential staging"))?;
                         let brief = self
                             .handoff_brief(
+                                catalog,
                                 &context,
                                 &convoy,
                                 target,
@@ -2410,6 +2411,7 @@ impl CrewService {
     #[allow(clippy::too_many_arguments)]
     async fn handoff_brief(
         &self,
+        catalog: &CrewCatalog,
         context: &ResolvedCrewContext,
         convoy: &ResourceObject<ResourceConvoy>,
         target: &str,
@@ -2436,7 +2438,7 @@ impl CrewService {
         render_options.has_credential_scope = !task.credential_scopes.is_empty();
         let mut brief = handoff_crew_brief(context, convoy, target, prompt, &current.members, task, &render_options, Some(cwd))?;
         let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, target);
-        let book = flotilla_messaging::crew_address_book(&self.reads.receivers(), &self.reads.cascades(), &context.namespace, &address)
+        let book = flotilla_messaging::crew_address_book(&catalog.receivers, &catalog.cascade, &context.namespace, &address)
             .await
             .map_err(|error| error.to_string())?;
         brief.content.push('\n');

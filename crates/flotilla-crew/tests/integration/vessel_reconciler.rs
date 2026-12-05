@@ -20,7 +20,7 @@ use flotilla_resources::{
     CONVOY_LABEL, CREW_ORDINAL_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
 };
 use flotilla_resources::{ResourceObject, BRIEF_ARTIFACTS_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION};
-use flotilla_store::{ensure_repository, CascadeSources};
+use flotilla_store::{ensure_repository, CascadeCatalog};
 use flotilla_vcs::vcs::WorktreeMetadata;
 use rstest::rstest;
 use tokio::time::Duration;
@@ -225,8 +225,8 @@ fn planning_reads(home: &EngineHome) -> VesselPlanningReads {
         repositories: home.keyed(),
         kinds: home.keyed(),
         artifacts: home.keyed(),
-        receivers: flotilla_messaging::ReceiverReads { convoys: home.listed(), terminals: home.listed() },
-        cascade: CascadeSources { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
+        receivers: flotilla_messaging::ReceiverCatalog { convoys: home.listed(), terminals: home.listed() },
+        cascade: CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
     }
 }
 

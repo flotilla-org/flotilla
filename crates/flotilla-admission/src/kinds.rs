@@ -2,16 +2,16 @@
 //! engine's records, and a request reads the same ports over its snapshot.
 use std::sync::Arc;
 
-use flotilla_messaging::ReceiverReads;
+use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
-    builtins::is_builtin, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge,
-    FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, WorkflowTemplate,
+    ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge, FulfilmentKind, Host,
+    ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession,
+    Vessel, WorkflowTemplate,
 };
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     occupancy::OccupancyReads,
-    CascadeSources, StoreQuery, ViewSnapshot,
+    CascadeCatalog, CascadeSources, ViewSnapshot,
 };
 
 use crate::account_access::AccountAccessReads;
@@ -20,7 +20,7 @@ use crate::account_access::AccountAccessReads;
 #[derive(Clone)]
 pub struct AdmissionKinds {
     pub projects: Arc<dyn KindListed<Project>>,
-    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub repositories: Arc<dyn KindQueried<Repository>>,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub hosts: Arc<dyn KindListed<Host>>,
     pub fulfilment_kinds: Arc<dyn KindListed<FulfilmentKind>>,
@@ -28,12 +28,12 @@ pub struct AdmissionKinds {
     pub convoys: Arc<dyn KindListed<Convoy>>,
     pub convoy_ensures: Arc<dyn KindListed<ConvoyEnsure>>,
     pub crew_defaults: Arc<dyn KindListed<CrewDefaults>>,
-    pub designations: Arc<dyn KindListed<FleetDesignation>>,
-    pub credential_grants: Arc<dyn KindListed<CredentialGrant>>,
-    pub credentials: Arc<dyn KindListed<CredentialSpec>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub credential_grants: Arc<dyn KindQueried<CredentialGrant>>,
+    pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub image_layers: Arc<dyn KindListed<ImageLayer>>,
     pub terminals: Arc<dyn KindListed<TerminalSession>>,
-    pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
+    pub change_requests: Arc<dyn KindQueried<ChangeRequest>>,
     pub vessels: Arc<dyn KindListed<Vessel>>,
 }
 
@@ -42,7 +42,7 @@ impl AdmissionKinds {
     pub fn of_snapshot(snapshot: &ViewSnapshot) -> Self {
         Self {
             projects: snapshot.listed(),
-            repositories: snapshot.listed(),
+            repositories: snapshot.queried(),
             forges: snapshot.listed(),
             hosts: snapshot.listed(),
             fulfilment_kinds: snapshot.listed(),
@@ -50,26 +50,30 @@ impl AdmissionKinds {
             convoys: snapshot.listed(),
             convoy_ensures: snapshot.listed(),
             crew_defaults: snapshot.listed(),
-            designations: snapshot.listed(),
-            credential_grants: snapshot.listed(),
-            credentials: snapshot.listed(),
+            designations: snapshot.keyed(),
+            credential_grants: snapshot.queried(),
+            credentials: snapshot.queried(),
             image_layers: snapshot.listed(),
             terminals: snapshot.listed(),
-            change_requests: snapshot.listed(),
+            change_requests: snapshot.queried(),
             vessels: snapshot.listed(),
         }
     }
 
     pub fn cascade(&self) -> CascadeSources {
-        CascadeSources {
+        self.cascade_catalog().sources()
+    }
+
+    pub fn cascade_catalog(&self) -> CascadeCatalog {
+        CascadeCatalog {
             projects: Arc::clone(&self.projects),
-            designations: Arc::clone(&self.designations) as Arc<dyn KindKeyed<FleetDesignation>>,
+            designations: Arc::clone(&self.designations),
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
     }
 
-    pub fn receivers(&self) -> ReceiverReads {
-        ReceiverReads { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
+    pub fn receiver_catalog(&self) -> ReceiverCatalog {
+        ReceiverCatalog { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
     }
 
     pub fn account_access(&self) -> AccountAccessReads {
@@ -91,6 +95,8 @@ impl AdmissionKinds {
     }
 }
 
+pub use flotilla_store::selected_definitions;
+
 /// This home's own record of definition `name`, when it holds one: a definition read by name is
 /// the homes' resolved record, which reads as this home's whenever this home holds a copy.
 pub async fn own_definition<R: Resource>(
@@ -103,21 +109,4 @@ pub async fn own_definition<R: Resource>(
         Ok(_) | Err(ResourceError::NotFound { .. }) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-/// The definitions `selection` selects among the stored ones, each merged across the homes
-/// declaring it; a built-in is never stored, so never selected.
-pub async fn selected_definitions<R: Resource>(
-    records: &dyn KindListed<R>,
-    namespace: &str,
-    selection: StoreQuery,
-) -> Result<Vec<ResourceObject<R>>, ResourceError> {
-    let stored: Vec<_> =
-        records.definitions(namespace).await?.into_iter().filter(|object| !is_builtin(R::API_PATHS.kind, &object.metadata.name)).collect();
-    let mut index = flotilla_store::QueryIndex::default();
-    for object in &stored {
-        index.update_object(&object.metadata.name, Some(object))?;
-    }
-    let selected = index.names(&selection);
-    Ok(stored.into_iter().filter(|object| selected.contains(&object.metadata.name)).collect())
 }

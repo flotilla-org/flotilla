@@ -1,6 +1,5 @@
 //! Standing-convoy reconciliation and its complete transaction guard.
 
-use flotilla_resources::canonical_placement_host_ref_from_sources;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex as StdMutex},
@@ -12,13 +11,14 @@ use crate::convoy_ensure::ConvoyEnsureReconciler;
 use crate::convoy_ensure::StandingConvoyBackingInspector;
 use crate::ports::ConvoyTeardown;
 use crate::standing::{self, Decision, Ending, GenerationEnd, HoldAttention, StandingHold, StandingReading, StandingRole};
+use crate::support::canonical_placement_host_ref;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_charter::ops_entry::{
     materialized_workflow_name, ENSURED_FROM_ANNOTATION, ENSURE_PROVENANCE_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
     PRESENTS_AS_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
 };
-use flotilla_protocol::{NodeId, PlacementTargetHost, PrincipalRef};
+use flotilla_protocol::{NodeId, PrincipalRef};
 use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention, Sender, Subject};
 use flotilla_resources::convoy::engine::{launch_of, standing_name};
 use flotilla_resources::definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_SOURCE_ANNOTATION};
@@ -29,8 +29,8 @@ use flotilla_resources::{
     ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
-    CascadeSources, StoreQuery,
+    kind_ports::{KindKeyed, KindQueried},
+    selected_definitions, CascadeSources, Followed, StoreQuery, WatchView,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -134,23 +134,45 @@ fn ensure_config_hash(spec: &ConvoyEnsureSpec) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(encoded)))
 }
 
-/// What standing-convoy reconciliation reads. Records a name selects are read by name; the
-/// listed kinds are those a pass cannot select by name.
+/// What standing-convoy reconciliation reads: each record by its key or a declared query, and the
+/// declared ensures whole only through the view a full pass follows them by.
 #[derive(Clone)]
 pub struct EnsureReads {
-    /// Every declared ensure, which a full pass visits; a driverless ensure's home is judged from
-    /// every home's copy of it.
-    pub ensures: Arc<dyn KindListed<ConvoyEnsure>>,
+    /// The declared ensures by name; a driverless ensure's home is judged from every home's copy
+    /// of it.
+    pub ensures: Arc<dyn KindQueried<ConvoyEnsure>>,
+    /// The declared ensures a full pass visits.
+    pub declared: Followed<ConvoyEnsure>,
     pub projects: Arc<dyn KindKeyed<Project>>,
     pub repositories: Arc<dyn KindKeyed<Repository>>,
     pub workflows: Arc<dyn KindKeyed<WorkflowTemplate>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
-    /// A driver's or placement's host reference resolves among every Host's names and aliases.
-    pub hosts: Arc<dyn KindListed<ResourceHost>>,
+    /// A driver's or placement's host reference resolves by a Host's name, else its display name.
+    pub hosts: Arc<dyn KindQueried<ResourceHost>>,
     /// A role's generations, selected through the launch index.
-    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
+    pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
     /// The cascade a role's workflow resolves through.
     pub cascade: CascadeSources,
+}
+
+/// The ensures a pass visits: every declared one, or those a change named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnsureSelection {
+    Every,
+    Named(BTreeSet<String>),
+}
+
+impl EnsureSelection {
+    /// The ensures either selection visits.
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Named(mut named), Self::Named(other)) => {
+                named.extend(other);
+                Self::Named(named)
+            }
+            _ => Self::Every,
+        }
+    }
 }
 
 /// Owns standing-convoy retries and serializes periodic, explicit and roll passes.
@@ -168,9 +190,12 @@ pub struct EnsureReconciler {
     /// status reads, backing inspection, admission, and status publication.
     #[builder(skip)]
     ensure_reconciliation: Mutex<()>,
-    /// Per namespace, the earliest time the last pass deferred an ensure to.
+    /// Per namespace, the time each ensure's last pass deferred it to.
     #[builder(skip)]
-    next_due: StdMutex<HashMap<String, DateTime<Utc>>>,
+    next_due: StdMutex<HashMap<String, BTreeMap<String, DateTime<Utc>>>>,
+    /// Per namespace, the declared ensures as a full pass reads them.
+    #[builder(skip)]
+    declared: Mutex<HashMap<String, Arc<WatchView<ConvoyEnsure>>>>,
     /// The daemon's ManifestRoots (#3824 layer 2c).
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     /// Each standing role's running values, which this home's passes fold its generations' ends into.
@@ -190,6 +215,7 @@ impl EnsureReconciler {
             .ensure_admission_retries(&self.ensure_admission_retries)
             .ensure_reconciliation(&self.ensure_reconciliation)
             .next_due(&self.next_due)
+            .declared(&self.declared)
             .admission(admission)
             .build()
     }
@@ -227,7 +253,8 @@ struct EnsurePass<'a> {
     clock: &'a Arc<dyn Clock>,
     ensure_admission_retries: &'a Mutex<HashMap<(String, String), EnsureAdmissionRetry>>,
     ensure_reconciliation: &'a Mutex<()>,
-    next_due: &'a StdMutex<HashMap<String, DateTime<Utc>>>,
+    next_due: &'a StdMutex<HashMap<String, BTreeMap<String, DateTime<Utc>>>>,
+    declared: &'a Mutex<HashMap<String, Arc<WatchView<ConvoyEnsure>>>>,
     admission: &'a dyn ConvoyEnsureAdmission,
 }
 
@@ -241,13 +268,14 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
     ) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String> {
         self.pass(admission).active_ensured_convoys(namespace, name, EnsureConvoyScope::IncludingReplicas).await
     }
-    async fn reconcile_convoy_ensures_once_with_backing_inspector(
+    async fn reconcile_convoy_ensures(
         &self,
         admission: &dyn ConvoyEnsureAdmission,
         namespace: &str,
+        selection: EnsureSelection,
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String> {
-        self.pass(admission).reconcile_convoy_ensures_once_with_backing_inspector(namespace, backing_inspector).await
+        self.pass(admission).reconcile_convoy_ensures(namespace, selection, backing_inspector).await
     }
     async fn reconcile_convoy_ensure_now(
         &self,
@@ -272,13 +300,19 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
         self.pass(admission).reap_ensured_convoy(namespace, ensure_name, convoy_name, force).await
     }
     fn next_due(&self, namespace: &str) -> Option<DateTime<Utc>> {
-        self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace).copied()
+        self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace)?.values().min().copied()
+    }
+    fn due_by(&self, namespace: &str, at: DateTime<Utc>) -> BTreeSet<String> {
+        let due = self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        due.get(namespace).into_iter().flatten().filter(|(_, due)| **due <= at).map(|(name, _)| name.clone()).collect()
     }
     async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<StandingRole>, String> {
-        let ensures = self.reads.ensures.definitions(namespace).await.map_err(|e| e.to_string())?;
-        let Some(ensure) = ensures.into_iter().find(|ensure| ensure.spec.project_ref == project && ensure.spec.role == role) else {
-            return Ok(None);
+        let declaring = StoreQuery {
+            fields: BTreeMap::from([("spec.project_ref".into(), project.to_owned()), ("spec.role".into(), role.to_owned())]),
+            ..Default::default()
         };
+        let ensures = selected_definitions(&*self.reads.ensures, namespace, declaring).await.map_err(|e| e.to_string())?;
+        let Some(ensure) = ensures.into_iter().next() else { return Ok(None) };
         self.role_of(namespace, &ensure).await.map(Some)
     }
 }
@@ -345,11 +379,28 @@ impl EnsureReconciler {
 const TERMINAL_FAILURE: &str = "ensured convoy entered a terminal failure phase";
 
 impl EnsurePass<'_> {
-    /// Records that an ensure deferred its work until `at`; the pass's caller wakes then.
-    fn due_at(&self, namespace: &str, at: DateTime<Utc>) {
+    /// Records that `ensure` deferred its work until `at`; the pass's caller wakes it then.
+    fn due_at(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>, at: DateTime<Utc>) {
         let mut due = self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let earliest = due.entry(namespace.to_owned()).or_insert(at);
+        let earliest = due.entry(namespace.to_owned()).or_default().entry(ensure.metadata.name.clone()).or_insert(at);
         *earliest = (*earliest).min(at);
+    }
+
+    /// The declared ensures, as the view a full pass follows them by holds them; the view starts
+    /// at the first full pass in `namespace`.
+    async fn declared_ensures(&self, namespace: &str) -> Result<Vec<ResourceObject<ConvoyEnsure>>, String> {
+        let view = {
+            let mut views = self.declared.lock().await;
+            match views.get(namespace) {
+                Some(view) => Arc::clone(view),
+                None => {
+                    let view = Arc::new(self.reads.declared.view(namespace, self.home.clone()).await.map_err(|e| e.to_string())?);
+                    views.insert(namespace.to_owned(), Arc::clone(&view));
+                    view
+                }
+            }
+        };
+        view.definitions().await.map_err(|e| e.to_string())
     }
 
     /// Definitions reads merge every host's copy, so local presence does not
@@ -402,20 +453,43 @@ impl EnsurePass<'_> {
         Ok(matching.next().is_none() && first.is_some_and(|root| root.local))
     }
 
-    pub async fn reconcile_convoy_ensures_once_with_backing_inspector(
+    pub async fn reconcile_convoy_ensures(
         &self,
         namespace: &str,
+        selection: EnsureSelection,
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
-        // Each full pass tells afresh when it next owes work.
-        self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(namespace);
-        let ensures = self.reads.ensures.definitions(namespace).await.map_err(|e| e.to_string())?;
-        let ensure_names = ensures.iter().map(|ensure| ensure.metadata.name.clone()).collect::<HashSet<_>>();
-        self.ensure_admission_retries
-            .lock()
-            .await
-            .retain(|(retry_namespace, retry_name), _| retry_namespace != namespace || ensure_names.contains(retry_name));
+        let ensures = match &selection {
+            EnsureSelection::Every => {
+                // Each full pass tells afresh when it next owes work.
+                self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(namespace);
+                let ensures = self.declared_ensures(namespace).await?;
+                let ensure_names = ensures.iter().map(|ensure| ensure.metadata.name.clone()).collect::<HashSet<_>>();
+                self.ensure_admission_retries
+                    .lock()
+                    .await
+                    .retain(|(retry_namespace, retry_name), _| retry_namespace != namespace || ensure_names.contains(retry_name));
+                ensures
+            }
+            EnsureSelection::Named(names) => {
+                let mut ensures = Vec::new();
+                for name in names {
+                    // Each ensure visited tells afresh when it next owes work.
+                    if let Some(due) = self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(namespace) {
+                        due.remove(name);
+                    }
+                    match self.reads.ensures.get(namespace, name).await {
+                        Ok(ensure) => ensures.push(ensure),
+                        Err(ResourceError::NotFound { .. }) => {
+                            self.ensure_admission_retries.lock().await.remove(&(namespace.to_owned(), name.clone()));
+                        }
+                        Err(error) => return Err(format!("ConvoyEnsure/{name}: {error}")),
+                    }
+                }
+                ensures
+            }
+        };
         let mut changes = Vec::new();
         let mut errors = Vec::new();
         for ensure in ensures {
@@ -727,7 +801,7 @@ impl EnsurePass<'_> {
                 if let Some(latest) = &latest {
                     backing_inspector.verify_backing_dead(latest).await?;
                 }
-                self.due_at(namespace, until);
+                self.due_at(namespace, ensure, until);
                 return Ok(None);
             }
             Decision::Admit => {}
@@ -814,7 +888,7 @@ impl EnsurePass<'_> {
         self.clear_ensure_attention(namespace, ensure).await?;
         self.clear_hold(namespace, &held_on).await?;
         if let Decision::BackOff { until } = reading.decision {
-            self.due_at(namespace, until);
+            self.due_at(namespace, ensure, until);
             return Ok(None);
         }
         if self.admission_waits(namespace, ensure, &retry_key, &config_hash, &dependency_hash, force_now, force_now).await? {
@@ -895,7 +969,7 @@ impl EnsurePass<'_> {
             self.attentions.raise(namespace, &Attention::new(fact, format!("AdmissionRefused: {error}"), now)).await?;
             return Err(format!("admission refused ({refusals} consecutive refusals); waiting for {ADMISSION_REFUSED_NEEDS}: {error}"));
         };
-        self.due_at(namespace, retry_at);
+        self.due_at(namespace, ensure, retry_at);
         Err(format!("admission refused ({refusals} consecutive refusals); retry at {retry_at}: {error}"))
     }
 
@@ -933,7 +1007,7 @@ impl EnsurePass<'_> {
             if retry_at <= self.clock.now() {
                 return Ok(false);
             }
-            self.due_at(namespace, retry_at);
+            self.due_at(namespace, ensure, retry_at);
             return Ok(true);
         }
         if forced {
@@ -1106,20 +1180,11 @@ impl EnsurePass<'_> {
         self.teardown.reap(namespace, convoy_name, force).await
     }
 }
-async fn canonical_placement_host_ref(
-    hosts: &dyn KindListed<ResourceHost>,
-    namespace: &str,
-    host_ref: &str,
-) -> Result<Option<PlacementTargetHost>, String> {
-    let hosts = hosts.listed(namespace).await.map_err(|error| error.to_string())?;
-    canonical_placement_host_ref_from_sources(&hosts, host_ref)
-}
-
 /// The role `ensure`'s newest generation homed here, or at every home with `everywhere`, that has
 /// not retired: the live one, or the last ended and still held. A retired generation's end is
 /// folded into the role's values, and it is read no more.
 async fn newest_generation(
-    convoys: &dyn KindListed<ResourceConvoy>,
+    convoys: &dyn KindQueried<ResourceConvoy>,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
     everywhere: bool,
@@ -1295,7 +1360,7 @@ mod tests {
         }
 
         /// The role's declarations at the home.
-        fn ensures(&self) -> Arc<dyn KindListed<ConvoyEnsure>> {
+        fn ensures(&self) -> Arc<dyn flotilla_store::kind_ports::KindListed<ConvoyEnsure>> {
             self.home.reads().listed()
         }
     }
@@ -1449,14 +1514,15 @@ mod tests {
         EnsureReconciler::builder()
             .teardown(Arc::new(admission.clone()))
             .reads(EnsureReads {
-                ensures: reads.listed(),
+                ensures: reads.queried(),
+                declared: Followed::new(reads.listed()),
                 projects: reads.keyed(),
                 repositories: reads.keyed(),
                 workflows: reads.keyed(),
                 fulfilment_kinds: reads.keyed(),
-                hosts: reads.listed(),
-                convoys: reads.listed(),
-                cascade: CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+                hosts: reads.queried(),
+                convoys: reads.queried(),
+                cascade: CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
             })
             .attentions(admission.home().messages.attentions())
             .home(NodeId::new("home"))
@@ -1490,22 +1556,59 @@ mod tests {
         path.fail(&convoy, "operator", "failed").await.expect("fixture operation succeeds");
     }
 
+    // A pass for the ensures a change named visits those alone: another role waits for a pass
+    // that names it.
+    #[tokio::test(start_paused = true)]
+    async fn a_named_pass_visits_only_the_ensures_named() {
+        let (controller, admission, _clock) = fixture().await;
+        admission
+            .home()
+            .reads()
+            .keyed::<ConvoyEnsure>()
+            .create(
+                "test",
+                &InputMeta::builder()
+                    .name("other".into())
+                    .annotations(BTreeMap::from([
+                        (MATERIALIZED_PROJECT_ANNOTATION.into(), "project".into()),
+                        (SOURCE_REPOSITORY_ANNOTATION.into(), "repository".into()),
+                        (SOURCE_COMMIT_ANNOTATION.into(), "commit".into()),
+                        (SOURCE_ENTRY_PATH_ANNOTATION.into(), "ops/other.md".into()),
+                    ]))
+                    .build(),
+                ConvoyEnsureSpec::builder()
+                    .project_ref("project".into())
+                    .role("other".into())
+                    .workflow_ref("standing".into())
+                    .repositories(Vec::new())
+                    .build(),
+            )
+            .await
+            .expect("declare another role");
+        let named = EnsureSelection::Named(BTreeSet::from(["standing".to_owned()]));
+        controller.reconcile_convoy_ensures(&admission, "test", named, &Backing::Dead).await.expect("named pass");
+        assert_eq!(admission.prepares.load(Ordering::SeqCst), 1, "only the named role is visited");
+        assert_eq!(admission.commits.load(Ordering::SeqCst), 1, "only the named role is admitted");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("full pass");
+        assert_eq!(admission.commits.load(Ordering::SeqCst), 2, "a full pass admits the other role");
+    }
+
     // Behaviour (#3108 retirement): a standing generation's end holds it until its role's pass
     // counts it; counted, it retires, and the role still backs off from its strike.
     #[tokio::test(start_paused = true)]
     async fn a_counted_generation_retires_and_its_strike_remains() {
         let (controller, admission, clock) = fixture().await;
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admit");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("admit");
         fail_current(&admission).await;
         let failed = current(&admission);
         let retire = || admission.home().convoys.convoys().retire(&failed, flotilla_schema::Timestamp::from_datetime(&clock.now()));
         let held = format!("{:?}", retire());
         assert!(held.contains("standing-role:standing"), "uncounted, the end holds its generation: {held}");
 
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("count");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("count");
         assert_eq!(format!("{:?}", retire()), "Ok(Retired)");
         let restarted = new_controller(&admission, &clock);
-        restarted.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("back off");
+        restarted.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("back off");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 1, "the retired generation's strike still backs the role off");
         assert_eq!(standing(&restarted).await.strikes, 1);
     }
@@ -1515,7 +1618,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn driver_readmission_backs_off_from_failure_time() {
         let (controller, admission, clock) = fixture().await;
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admit");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("admit");
         let ensures = admission.ensures();
         // The generation fails a day after it was admitted.
         let admitted = admission.home().convoy(&current(&admission)).await;
@@ -1543,25 +1646,25 @@ mod tests {
     async fn admission_backoff_obeys_its_deadline_and_resets_at_restart() {
         let (controller, admission, clock) = fixture().await;
         admission.refused.store(true, Ordering::SeqCst);
-        assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
+        assert!(controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.is_err());
         let role = standing(&controller).await;
         assert!(role.next_attempt.is_some_and(|at| at > clock.now()), "the admitting host shows its deadline");
         assert_eq!(role.last_failure.as_deref().map(|failure| failure.contains("admission unavailable")), Some(true));
         clock.advance(ChronoDuration::seconds(29));
         assert!(controller
-            .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+            .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
             .await
             .expect("fixture operation succeeds")
             .is_empty());
         assert_eq!(admission.prepares.load(Ordering::SeqCst), 1);
         let controller = new_controller(&admission, &clock);
-        assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
+        assert!(controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.is_err());
         assert_eq!(admission.prepares.load(Ordering::SeqCst), 2, "the note is in memory: a restarted controller retries");
         admission.refused.store(false, Ordering::SeqCst);
         clock.advance(ChronoDuration::seconds(30));
         assert_eq!(
             controller
-                .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+                .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
                 .await
                 .expect("fixture operation succeeds")
                 .len(),
@@ -1596,7 +1699,7 @@ mod tests {
             }
             count
         };
-        let pass = || controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead);
+        let pass = || controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead);
         admission.refused.store(true, Ordering::SeqCst);
         for _ in 0..LOCAL_RETRY_LIMIT {
             assert!(pass().await.is_err());
@@ -1664,37 +1767,37 @@ mod tests {
     async fn backing_attention_restart_and_strike_budget() {
         let (controller, admission, clock) = fixture().await;
         controller
-            .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+            .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
             .await
             .expect("fixture operation succeeds");
         fail_current(&admission).await;
         controller
-            .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Live)
+            .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Live)
             .await
             .expect("fixture operation succeeds");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 1);
         assert!(hold_open(&admission).await, "live backing holds it for a person");
         for expected_commits in 2..=3 {
             controller
-                .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+                .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
                 .await
                 .expect("fixture operation succeeds");
             assert!(!hold_open(&admission).await, "verified death clears the hold");
             clock.advance(ChronoDuration::minutes(3));
             controller
-                .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+                .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
                 .await
                 .expect("fixture operation succeeds");
             assert_eq!(admission.commits.load(Ordering::SeqCst), expected_commits);
             fail_current(&admission).await;
         }
         controller
-            .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+            .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
             .await
             .expect("fixture operation succeeds");
         clock.advance(ChronoDuration::hours(1));
         assert!(controller
-            .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+            .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
             .await
             .expect("fixture operation succeeds")
             .is_empty());
@@ -1708,13 +1811,13 @@ mod tests {
     async fn a_generation_whose_commit_failed_after_creation_still_counts() {
         let (controller, admission, clock) = fixture().await;
         admission.fails_after_create.store(true, Ordering::SeqCst);
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admitted");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("admitted");
         admission.fails_after_create.store(false, Ordering::SeqCst);
         fail_current(&admission).await;
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("failure counted");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("failure counted");
         assert_eq!(standing(&controller).await.strikes, 1, "the generation's failure is a strike");
         clock.advance(ChronoDuration::minutes(3));
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("restarted");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("restarted");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 2, "one successor, after the backoff");
     }
 
@@ -1773,14 +1876,14 @@ mod tests {
             .expect("pinned");
 
         admission.refused.store(true, Ordering::SeqCst);
-        assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
+        assert!(controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.is_err());
         admission.refused.store(false, Ordering::SeqCst);
 
         // An observation of something else: the refusal still waits for its deadline.
         let observed = hosts.get("test", "home").await.expect("host");
         let mut status = HostStatus { daemon_generation: Some("other".into()), ..HostStatus::default() };
         hosts.set_status("test", "home", &observed.metadata.resource_version, &status).await.expect("host observed");
-        assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_ok());
+        assert!(controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.is_ok());
         assert_eq!(admission.commits.load(Ordering::SeqCst), 0, "waits while the placement's harnesses are unchanged");
 
         // The host publishes the placement's harness: the next pass admits, the clock unmoved.
@@ -1793,7 +1896,7 @@ mod tests {
             },
         );
         hosts.set_status("test", "home", &observed.metadata.resource_version, &status).await.expect("harness published");
-        controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.expect("admitted");
+        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("admitted");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 1);
     }
 
@@ -1805,7 +1908,7 @@ mod tests {
         let ensure = admission.ensures().get("test", "standing").await.expect("ensure fixture");
         let absent = controller.ensure_admission_dependency_hash(&admission, "test", &ensure).await.expect("fixture operation succeeds");
         admission.refused.store(true, Ordering::SeqCst);
-        assert!(controller.reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead).await.is_err());
+        assert!(controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.is_err());
         admission
             .home()
             .reads()
@@ -1820,7 +1923,7 @@ mod tests {
         admission.refused.store(false, Ordering::SeqCst);
         assert_eq!(
             controller
-                .reconcile_convoy_ensures_once_with_backing_inspector(&admission, "test", &Backing::Dead)
+                .reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead)
                 .await
                 .expect("fixture operation succeeds")
                 .len(),
