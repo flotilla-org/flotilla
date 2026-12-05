@@ -100,14 +100,51 @@ pub fn home_copy_wins_by_name<T: Resource>(sources: impl IntoIterator<Item = Rea
     resolved.into_values().map(|source| source.object).collect()
 }
 
-/// The host a kind places on; a cloud sandbox's is its controller, found by its provider.
+/// The host a kind places on; a drydock kind's is the one driving its drydockd, found by its
+/// advertisements.
 pub fn placement_host_ref(kind: &ResourceObject<FulfilmentKind>) -> Option<&str> {
-    (!matches!(kind.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. })).then_some(kind.spec.host_ref.as_str())
+    (!is_drydock(kind)).then_some(kind.spec.host_ref.as_str())
 }
 
-/// The provider instance admission froze on `kind`'s placement.
+fn is_drydock(kind: &ResourceObject<FulfilmentKind>) -> bool {
+    matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox)
+}
+
+/// The provider instance `kind` places through: a drydock kind's own, else the one admission
+/// froze on its placement.
 pub fn provider_instance(kind: &ResourceObject<FulfilmentKind>) -> Option<&str> {
-    kind.metadata.labels.get(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL).map(String::as_str)
+    match &kind.spec.realisation {
+        FulfilmentRealisation::Drydock { provider, .. } => Some(provider),
+        _ => kind.metadata.labels.get(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL).map(String::as_str),
+    }
+}
+
+fn advertisements(host: &ResourceObject<ResourceHost>) -> Vec<flotilla_protocol::provider::ProviderAdvertisement> {
+    host.status
+        .as_ref()
+        .and_then(|s| s.capabilities.get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The one host whose flotillad drives `drydock`, by its advertisements; unmet when none or
+/// several do.
+pub fn drydock_driver<'a>(
+    hosts: impl IntoIterator<Item = &'a ResourceObject<ResourceHost>>,
+    drydock: &flotilla_protocol::provider::PublicationId,
+) -> Result<String, String> {
+    let mut drivers = hosts
+        .into_iter()
+        .filter(|host| advertisements(host).iter().any(|provider| provider.drydock.as_ref() == Some(drydock)))
+        .map(|host| host.metadata.name.clone())
+        .collect::<Vec<_>>();
+    drivers.sort();
+    drivers.dedup();
+    match drivers.as_slice() {
+        [driver] => Ok(driver.clone()),
+        [] => Err(format!("drydockd `{drydock}` is driven by no flotillad")),
+        _ => Err(format!("drydockd `{drydock}` is advertised by several hosts: {}", drivers.join(", "))),
+    }
 }
 
 pub async fn placement_target_host(
@@ -115,38 +152,20 @@ pub async fn placement_target_host(
     namespace: &str,
     policy: &ResourceObject<FulfilmentKind>,
 ) -> Result<PlacementTargetHost, String> {
-    if matches!(policy.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. }) {
-        let host_records = hosts.listed(namespace).await.map_err(|e| e.to_string())?;
-        let instance = provider_instance(policy);
-        let observed_hosts = host_records.iter().map(|h| h.object.metadata.name.as_str()).collect::<Vec<_>>().join(", ");
-        let mut controllers = Vec::new();
-        let account_classes = [flotilla_protocol::provider::EnvironmentClass::CloudSandbox];
-        for record in host_records {
-            let host = record.object;
-            let declarations: Vec<flotilla_protocol::provider::ProviderAdvertisement> = host
-                .status
-                .as_ref()
-                .and_then(|s| s.capabilities.get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY))
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            if declarations
-                .iter()
-                .any(|p| p.kind.as_ref().is_some_and(|k| account_classes.contains(&k.class)) && instance.is_none_or(|i| p.instance == i))
-            {
-                controllers.push(host.metadata.name);
-            }
+    match &policy.spec.realisation {
+        FulfilmentRealisation::RetiredCloudSandbox => {
+            Err(format!("placement `{}` is a retired cloud sandbox kind, never selected", policy.metadata.name))
         }
-        controllers.sort();
-        controllers.dedup();
-        let [controller] = controllers.as_slice() else {
-            return Err(format!("cloud provider controller is missing or ambiguous (observed hosts: {observed_hosts})"));
-        };
-        return canonical_placement_host_ref(hosts, namespace, controller).await?.ok_or("cloud controller host is missing".into());
+        FulfilmentRealisation::Drydock { drydock, .. } => {
+            let host_records = hosts.listed(namespace).await.map_err(|e| e.to_string())?;
+            let driver = drydock_driver(host_records.iter().map(|record| &record.object), drydock)?;
+            canonical_placement_host_ref(hosts, namespace, &driver).await?.ok_or("drydockd host is missing".into())
+        }
+        _ => named_placement_host(hosts, namespace, policy).await,
     }
-    named_placement_host(hosts, namespace, policy).await
 }
 
-/// The host a placement other than a cloud sandbox names, resolved as
+/// The host a placement other than a drydock kind names, resolved as
 /// [`canonical_placement_host_ref`] resolves it.
 pub async fn named_placement_host(
     hosts: &dyn KindQueried<ResourceHost>,
@@ -258,12 +277,13 @@ pub fn is_ssh_host(host: &ResourceObject<ResourceHost>) -> bool {
     matches!(host.spec.connection, flotilla_resources::HostConnection::SshHost { .. })
 }
 
-/// Validate and freeze one provider for this vessel's placement.
+/// Validate and freeze one provider for this vessel's placement: a drydock kind's guest root and
+/// its provider's storage host.
 pub async fn resolve_placement_provider(
     hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     policy: &mut ResourceObject<FulfilmentKind>,
-) -> Result<Option<String>, String> {
+) -> Result<FrozenProvider, String> {
     use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
     use flotilla_protocol::provider::ProviderAdvertisement;
     let target = placement_target_host(hosts, namespace, policy).await?;
@@ -281,26 +301,35 @@ pub async fn resolve_placement_provider(
         policy.metadata.labels.get(ENVIRONMENT_PROVIDER_INSTANCE_LABEL).map(String::as_str),
         &providers,
     )?;
-    // Held in memory only: the decision carries the instance, never the kind.
-    policy.metadata.labels.insert(ENVIRONMENT_PROVIDER_INSTANCE_LABEL.into(), selected.instance.clone());
-    if matches!(policy.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. }) {
-        // Cloud roots name the POSIX guest, independent of the admitting host OS.
-        if !selected.capabilities.workspace_root.to_string_lossy().starts_with('/') {
-            return Err("cloud provider workspace root must be absolute".into());
-        }
-        return Ok(Some(selected.capabilities.workspace_root.to_string_lossy().into_owned()));
+    if !is_drydock(policy) {
+        // Held in memory only: the decision carries the instance, never the kind.
+        policy.metadata.labels.insert(ENVIRONMENT_PROVIDER_INSTANCE_LABEL.into(), selected.instance.clone());
+        return Ok(FrozenProvider::default());
     }
-    Ok(None)
+    // Drydock roots name the POSIX guest, independent of the admitting host OS.
+    if !selected.capabilities.workspace_root.to_string_lossy().starts_with('/') {
+        return Err("drydock provider workspace root must be absolute".into());
+    }
+    Ok(FrozenProvider {
+        workspace_root: Some(selected.capabilities.workspace_root.to_string_lossy().into_owned()),
+        storage_host: selected.capabilities.storage_host.clone(),
+    })
 }
 
-/// Freeze only cloud guest roots in placement decisions, never metadata labels.
-pub async fn provider_workspace_root(
+/// What a placement decision freezes of a drydock kind's provider; nothing for any other kind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FrozenProvider {
+    pub workspace_root: Option<String>,
+    pub storage_host: Option<String>,
+}
+
+pub async fn frozen_provider(
     hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
     policy: &ResourceObject<FulfilmentKind>,
-) -> Result<Option<String>, String> {
-    if !matches!(policy.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. }) {
-        return Ok(None);
+) -> Result<FrozenProvider, String> {
+    if !is_drydock(policy) {
+        return Ok(FrozenProvider::default());
     }
     resolve_placement_provider(hosts, namespace, &mut policy.clone()).await
 }

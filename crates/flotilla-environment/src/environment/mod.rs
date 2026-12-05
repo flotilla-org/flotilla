@@ -503,6 +503,10 @@ pub trait EnvironmentProvider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     /// What the instance declares it can do; `None` until it has declared it.
     fn capabilities(&self) -> Option<ProviderCapabilities>;
+    /// The drydockd serving the instance, for a drydock provider.
+    fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
+        None
+    }
     /// Current local readiness. Cloud providers must verify their credential on
     /// this controlling host before returning Ready. Unknown fails closed.
     async fn detect_readiness(&self) -> ProviderReadiness {

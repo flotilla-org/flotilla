@@ -280,19 +280,36 @@ def adopt_guest_tools(generation, source):
 # Provider
 
 
+TRIAL_DRYDOCK = {'scope': 'drydock:trial', 'name': 'drydock/api'}
+
+
+def named_drydock(path, text, parsed):
+    """The drydock.toml text naming its drydockd's publication, and that publication: the
+    file's own `[flotilla] publication`, else the trial's."""
+    integration = parsed.get('flotilla')
+    if isinstance(integration, dict) and isinstance(integration.get('publication'), dict):
+        return text, integration['publication']
+    if integration is not None:
+        raise TrialFailure(f'{path}: its [flotilla] table names no publication = {{ scope = "...", name = "..." }}')
+    publication = f'flotilla.publication = {{ scope = "{TRIAL_DRYDOCK["scope"]}", name = "{TRIAL_DRYDOCK["name"]}" }}\n'
+    return publication + text, TRIAL_DRYDOCK
+
+
 def provider_config(path, root, instance=None, image=None, composed=False):
     """The drydock.toml the trial daemon reads, the trial's provider instance and
     the image its placement names (--image, else the provider table's own; None
-    for the composed image)."""
+    for the composed image), and the publication naming its drydockd."""
     if path is None:
         text = (f'[providers.local]\nmodule = "local"\nimage = "{LOCAL_IMAGE}"\n'
                 f'settings = {{ root = "{root / "vessels"}", agent = "{root / "generation/bin/drydock-agent"}" }}\n')
-        return text, 'local', image or LOCAL_IMAGE, root / 'vessels'
+        text, drydock = named_drydock('local', text, {})
+        return text, 'local', image or LOCAL_IMAGE, root / 'vessels', drydock
     text = Path(path).read_text()
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise TrialFailure(f'{path}: {error}') from error
+    text, drydock = named_drydock(path, text, parsed)
     providers = parsed.get('providers')
     if not isinstance(providers, dict) or not providers:
         raise TrialFailure(f'{path}: name at least one [providers.NAME] table')
@@ -311,7 +328,7 @@ def provider_config(path, root, instance=None, image=None, composed=False):
         local_root = Path(((table.get('settings') or {}).get('root')) or '')
         if not local_root.is_absolute():
             raise TrialFailure(f'{path}: a local provider needs an absolute settings.root to be checked at teardown')
-    return text, name, image, local_root
+    return text, name, image, local_root, drydock
 
 
 def image_cache_config(path):
@@ -585,7 +602,7 @@ class Trial:
         (config / 'run').mkdir(parents=True)
         for directory in ('state', 'home', 'cleat'):
             (self.root / directory).mkdir()
-        text, self.instance, self.image, self.local_root = provider_config(self.args.provider_config, self.root,
+        text, self.instance, self.image, self.local_root, self.drydock = provider_config(self.args.provider_config, self.root,
                                                                            self.args.provider, self.args.image,
                                                                            composed=self.cache is not None)
         (config / 'drydock.toml').write_text(text)
@@ -746,14 +763,14 @@ class Trial:
             'fragment': 'FROM ${BASE}\n', 'provides': [f'harness:{SCRIPTED_ADAPTER}'], 'probe': 'command -v bash\n'})
 
     def place(self):
-        # Placement as an operator gives it: a kind on this host naming the provider
-        # instance. Without an image the vessel runs its composed one.
+        # Placement as an operator gives it: a kind naming the trial's drydockd and its
+        # provider instance. Without an image the vessel runs its composed one.
         if self.cache is not None:
             self.declare_image_cache()
         self.apply('FulfilmentKind', 'trial', {
-            'host_ref': self.host, 'pool': 'cleat', 'grants': ['platform:linux', 'network:open'],
-            'realisation': 'cloud_sandbox_per_vessel', 'size': CLOUD_SIZE, **({'image': self.image} if self.image else {})},
-            labels={'flotilla.work/environment-provider-instance': self.instance})
+            'host_ref': '', 'pool': 'cleat', 'grants': ['platform:linux', 'network:open'],
+            'realisation': 'drydock', 'drydock': self.drydock, 'provider': self.instance, 'size': CLOUD_SIZE,
+            **({'image': self.image} if self.image else {})})
         self.apply('WorkflowTemplate', 'trial', workflow_spec(self.args.until))
 
     def start_convoy(self):

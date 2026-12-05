@@ -81,7 +81,7 @@ impl EnvironmentKind {
     /// A fulfilment kind's realisation, on a host that is or is not an SSH host.
     pub fn of_realisation(realisation: &FulfilmentRealisation, ssh_host: bool) -> Self {
         match realisation {
-            FulfilmentRealisation::CloudSandboxPerVessel { .. } => Self::CloudSandbox,
+            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => Self::CloudSandbox,
             FulfilmentRealisation::DockerPerVessel { .. } => Self::Docker,
             FulfilmentRealisation::HostDirect if ssh_host => Self::SshHost,
             FulfilmentRealisation::HostDirect => Self::HostDirect,

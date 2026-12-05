@@ -148,7 +148,8 @@ a convoy on a fixed trial issue and waits for the end point:
 number of `[providers.NAME]` tables; `--provider` names the trial's instance when
 there is more than one, and `--image` the image pinned by digest (else the
 provider table's `image`). Placement is set up as an operator does it: a
-FulfilmentKind on this host naming the instance and image. Without a config,
+drydock FulfilmentKind naming the drydockd (the config's `[flotilla]
+publication`, else `drydock:trial` / `drydock/api`), the instance and the image. Without a config,
 drydock's `local` module runs the vessel as a child process on this machine.
 
 Issues, pull requests and git come from the fake forge on this machine, which a

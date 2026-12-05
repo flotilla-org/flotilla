@@ -199,7 +199,7 @@ fn registry_builder(
 
 /// Why a cloud kind that runs the composed image cannot place without a fleet image cache.
 pub const CLOUD_IMAGE_CACHE_MISSING: &str =
-    "a cloud sandbox runs its vessel's composed image from the fleet image cache, and FleetDesignation declares no `image_cache`";
+    "a drydock kind runs its vessel's composed image from the fleet image cache, and FleetDesignation declares no `image_cache`";
 
 /// The image build a vessel's composed image uses on its placement: its name, and what to
 /// demand under it unless the build is already demanded or launched.

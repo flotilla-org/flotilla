@@ -1898,6 +1898,8 @@ mod tests {
                     image_build_ref: None,
                     size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
                     lifetime_cap_seconds: None,
+                    mounts: Vec::new(),
+                    user: None,
                     env: Default::default(),
                 }),
                 ..spec.clone()

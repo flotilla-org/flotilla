@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use flotilla_resources::{
-    CloudSandboxSize, FulfilmentCostClass, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource,
+    CloudSandboxSize, FulfilmentCostClass, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource, PublicationId,
 };
 use flotilla_schema::{KindRegistry, RegistryError, Stored};
 use serde::{Deserialize, Serialize};
@@ -13,20 +13,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KindRealisation {
-    CloudSandboxPerVessel {
-        sandbox_image: String,
-        /// Absent in rows written before the policy's size was carried; remove this default one roll later.
-        #[serde(default)]
-        size: Option<CloudSandboxSize>,
-    },
-    /// The vessel's composed image, frozen per vessel at admission.
-    CloudSandboxComposed {
-        size: Option<CloudSandboxSize>,
-    },
-    CloudSandboxBuilt {
-        identity: String,
-        image_build_ref: String,
-        size: Option<CloudSandboxSize>,
+    Drydock {
+        drydock: PublicationId,
+        provider: String,
+        image: DrydockImage,
+        size: CloudSandboxSize,
     },
     /// The vessel's composed image, frozen per vessel at admission.
     DockerComposed,
@@ -38,12 +29,31 @@ pub enum KindRealisation {
         image_build_ref: String,
     },
     HostDirect,
+    /// Rows of the three cloud sandbox realisations kinds held before they named their drydockd.
+    /// Read, never written or selected; remove one roll after the drydock realisation lands.
+    #[serde(alias = "cloud_sandbox_per_vessel", alias = "cloud_sandbox_composed", alias = "cloud_sandbox_built")]
+    RetiredCloudSandbox {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrydockImage {
+    /// The vessel's composed image, frozen per vessel at admission as a digest.
+    Composed,
+    /// `name@sha256:…`.
+    Literal {
+        reference: String,
+    },
+    Built {
+        identity: String,
+        image_build_ref: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "FulfilmentKind", code = "fk")]
 pub struct FulfilmentKindDefinition {
-    /// Empty for a kind bound to no host, such as a cloud sandbox.
+    /// Empty for a kind bound to no host, such as a drydock kind.
     pub host_ref: String,
     pub pool: String,
     pub cost_class: FulfilmentCostClass,
@@ -57,18 +67,22 @@ pub struct FulfilmentKindDefinition {
 impl FulfilmentKindDefinition {
     pub fn new(spec: &FulfilmentKindSpec) -> Result<Self, String> {
         let realisation = match &spec.realisation {
-            FulfilmentRealisation::CloudSandboxPerVessel { image, size } => {
-                let size = size.clone();
-                match image {
-                    None => KindRealisation::CloudSandboxComposed { size },
-                    Some(PlacementImageSource::Literal(image)) => {
-                        KindRealisation::CloudSandboxPerVessel { sandbox_image: image.clone(), size }
-                    }
-                    Some(PlacementImageSource::Built { identity, image_build_ref }) => {
-                        KindRealisation::CloudSandboxBuilt { identity: identity.clone(), image_build_ref: image_build_ref.clone(), size }
-                    }
-                }
+            FulfilmentRealisation::Drydock { .. } if !spec.host_ref.is_empty() => {
+                return Err("a drydock kind names its drydockd, never a host".into())
             }
+            FulfilmentRealisation::Drydock { drydock, provider, image, size } => KindRealisation::Drydock {
+                drydock: drydock.clone(),
+                provider: provider.clone(),
+                image: match image {
+                    None => DrydockImage::Composed,
+                    Some(PlacementImageSource::Literal(reference)) => DrydockImage::Literal { reference: reference.clone() },
+                    Some(PlacementImageSource::Built { identity, image_build_ref }) => {
+                        DrydockImage::Built { identity: identity.clone(), image_build_ref: image_build_ref.clone() }
+                    }
+                },
+                size: size.clone(),
+            },
+            FulfilmentRealisation::RetiredCloudSandbox => return Err("a retired cloud sandbox kind is never written".into()),
             FulfilmentRealisation::HostDirect => KindRealisation::HostDirect,
             FulfilmentRealisation::DockerPerVessel { image } => match image {
                 None => KindRealisation::DockerComposed,
@@ -89,17 +103,19 @@ impl FulfilmentKindDefinition {
 
     pub fn spec(&self) -> FulfilmentKindSpec {
         let realisation = match &self.realisation {
-            KindRealisation::CloudSandboxPerVessel { sandbox_image, size } => FulfilmentRealisation::CloudSandboxPerVessel {
-                image: Some(PlacementImageSource::Literal(sandbox_image.clone())),
+            KindRealisation::Drydock { drydock, provider, image, size } => FulfilmentRealisation::Drydock {
+                drydock: drydock.clone(),
+                provider: provider.clone(),
+                image: match image {
+                    DrydockImage::Composed => None,
+                    DrydockImage::Literal { reference } => Some(PlacementImageSource::Literal(reference.clone())),
+                    DrydockImage::Built { identity, image_build_ref } => {
+                        Some(PlacementImageSource::Built { identity: identity.clone(), image_build_ref: image_build_ref.clone() })
+                    }
+                },
                 size: size.clone(),
             },
-            KindRealisation::CloudSandboxComposed { size } => {
-                FulfilmentRealisation::CloudSandboxPerVessel { image: None, size: size.clone() }
-            }
-            KindRealisation::CloudSandboxBuilt { identity, image_build_ref, size } => FulfilmentRealisation::CloudSandboxPerVessel {
-                image: Some(PlacementImageSource::Built { identity: identity.clone(), image_build_ref: image_build_ref.clone() }),
-                size: size.clone(),
-            },
+            KindRealisation::RetiredCloudSandbox {} => FulfilmentRealisation::RetiredCloudSandbox,
             KindRealisation::HostDirect => FulfilmentRealisation::HostDirect,
             KindRealisation::DockerComposed => FulfilmentRealisation::DockerPerVessel { image: None },
             KindRealisation::DockerLiteral { image } => {
@@ -128,4 +144,63 @@ pub fn registry() -> Result<KindRegistry, RegistryError> {
     let mut registry = KindRegistry::new();
     register(&mut registry)?;
     Ok(registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use flotilla_resources::{CloudSandboxSize, FulfilmentCostClass, FulfilmentRealisation};
+    use flotilla_schema::{Decoder, Encoder, Stored};
+    use serde::{Deserialize, Serialize};
+
+    use super::{FulfilmentKindDefinition, KindRealisation};
+
+    /// The realisation as the previous generation stored it, under its stored names.
+    #[allow(clippy::enum_variant_names)]
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum PreviousRealisation {
+        CloudSandboxPerVessel { sandbox_image: String, size: Option<CloudSandboxSize> },
+        CloudSandboxComposed { size: Option<CloudSandboxSize> },
+        CloudSandboxBuilt { identity: String, image_build_ref: String, size: Option<CloudSandboxSize> },
+    }
+
+    #[derive(Stored)]
+    #[store(kind = "FulfilmentKind", code = "fk")]
+    struct PreviousDefinition {
+        host_ref: String,
+        pool: String,
+        cost_class: FulfilmentCostClass,
+        #[store(child)]
+        grants: BTreeSet<String>,
+        #[store(cbor)]
+        realisation: PreviousRealisation,
+    }
+
+    // A cloud sandbox kind's row the previous generation stored decodes as the retired
+    // realisation, which reads back as one and is never written again.
+    #[test]
+    fn a_previous_cloud_sandbox_row_decodes_as_retired() {
+        let size = Some(CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) });
+        for realisation in [
+            PreviousRealisation::CloudSandboxPerVessel { sandbox_image: "image@sha256:digest".into(), size: size.clone() },
+            PreviousRealisation::CloudSandboxComposed { size: None },
+            PreviousRealisation::CloudSandboxBuilt { identity: "identity".into(), image_build_ref: "image-identity-amd64".into(), size },
+        ] {
+            let previous = PreviousDefinition {
+                host_ref: "kiwi".into(),
+                pool: "cleat".into(),
+                cost_class: FulfilmentCostClass::Metered,
+                grants: BTreeSet::from(["platform:linux".to_string()]),
+                realisation,
+            };
+            let decoded: FulfilmentKindDefinition = Decoder::decode(Encoder::encode(&previous).expect("encode")).expect("decode");
+            assert_eq!(decoded.realisation, KindRealisation::RetiredCloudSandbox {});
+            assert_eq!(decoded.host_ref, "kiwi");
+            let spec = decoded.spec();
+            assert_eq!(spec.realisation, FulfilmentRealisation::RetiredCloudSandbox);
+            assert!(FulfilmentKindDefinition::new(&spec).is_err(), "a retired kind is never written");
+        }
+    }
 }

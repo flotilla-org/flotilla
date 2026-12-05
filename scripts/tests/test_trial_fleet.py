@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'trial-fleet'
@@ -33,14 +34,24 @@ class ProviderConfigTest(unittest.TestCase):
         return path
 
     def test_the_default_is_the_local_module_below_the_trial_root(self):
-        text, instance, image, local_root = trial.provider_config(None, self.root)
-        self.assertEqual((instance, image, local_root), ('local', trial.LOCAL_IMAGE, self.root / 'vessels'))
+        text, instance, image, local_root, drydock = trial.provider_config(None, self.root)
+        self.assertEqual((instance, image, local_root, drydock), ('local', trial.LOCAL_IMAGE, self.root / 'vessels', trial.TRIAL_DRYDOCK))
         self.assertIn('module = "local"', text)
 
     def test_any_one_provider_is_taken_as_written_without_naming_its_module(self):
         text = '[providers.anything]\nmodule = "some-module"\nimage = "base@sha256:' + 'a' * 64 + '"\n'
-        written, instance, image, local_root = trial.provider_config(self.config(text), self.root)
-        self.assertEqual((written, instance, image, local_root), (text, 'anything', 'base@sha256:' + 'a' * 64, None))
+        written, instance, image, local_root, drydock = trial.provider_config(self.config(text), self.root)
+        self.assertEqual((instance, image, local_root, drydock), ('anything', 'base@sha256:' + 'a' * 64, None, trial.TRIAL_DRYDOCK))
+        self.assertTrue(written.endswith(text), written)
+        self.assertEqual(tomllib.loads(written)['flotilla']['publication'], trial.TRIAL_DRYDOCK)
+
+    def test_a_configuration_naming_its_drydockd_keeps_its_publication(self):
+        publication = '[flotilla]\npublication = { scope = "drydock:lab", name = "drydock/feta" }\n'
+        text = publication + '[providers.anything]\nmodule = "m"\nimage = "base@sha256:' + 'a' * 64 + '"\n'
+        written, _, _, _, drydock = trial.provider_config(self.config(text), self.root)
+        self.assertEqual((written, drydock), (text, {'scope': 'drydock:lab', 'name': 'drydock/feta'}))
+        with self.assertRaises(trial.TrialFailure):
+            trial.provider_config(self.config('[flotilla]\n[providers.a]\nmodule = "m"\nimage = "b@sha256:' + 'a' * 64 + '"\n'), self.root)
 
     def test_a_configuration_must_name_one_provider_or_select_one_with_a_pinned_image(self):
         pinned = 'image = "base@sha256:' + 'a' * 64 + '"\n'
@@ -54,20 +65,21 @@ class ProviderConfigTest(unittest.TestCase):
     def test_an_operators_config_with_several_providers_runs_the_selected_one_with_the_given_image(self):
         image = 'rust@sha256:' + 'b' * 64
         text = '[providers.daytona]\nmodule = "daytona"\n[providers.namespace]\nmodule = "namespace"\n'
-        written, instance, chosen, local_root = trial.provider_config(self.config(text), self.root, 'daytona', image)
-        self.assertEqual((written, instance, chosen, local_root), (text, 'daytona', image, None))
+        written, instance, chosen, local_root, _ = trial.provider_config(self.config(text), self.root, 'daytona', image)
+        self.assertEqual((instance, chosen, local_root), ('daytona', image, None))
+        self.assertTrue(written.endswith(text), written)
 
     def test_a_local_provider_needs_an_absolute_root_to_be_checked_at_teardown(self):
         pinned = 'image = "base@sha256:' + 'a' * 64 + '"\n'
         with self.assertRaises(trial.TrialFailure):
             trial.provider_config(self.config('[providers.l]\nmodule = "local"\n' + pinned), self.root)
-        _, _, _, local_root = trial.provider_config(
+        _, _, _, local_root, _ = trial.provider_config(
             self.config(f'[providers.l]\nmodule = "local"\n{pinned}settings = {{ root = "{self.root}/v" }}\n'), self.root)
         self.assertEqual(local_root, self.root / 'v')
 
     def test_a_composed_image_needs_no_named_image(self):
         text = '[providers.daytona]\nmodule = "daytona"\n'
-        _, instance, image, _ = trial.provider_config(self.config(text), self.root, composed=True)
+        _, instance, image, _, _ = trial.provider_config(self.config(text), self.root, composed=True)
         self.assertEqual((instance, image), ('daytona', None))
 
 

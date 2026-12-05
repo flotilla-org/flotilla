@@ -145,6 +145,7 @@ pub struct AgentRunner {
     layer: Mutex<Option<PublishedLayer>>,
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
+    user: Option<flotilla_resources::EnvironmentUser>,
 }
 struct PublishedLayer {
     sources: String,
@@ -249,7 +250,22 @@ impl AgentRunner {
             layer: Mutex::new(None),
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
+            user: None,
         }
+    }
+
+    /// Run every process as `user`, and give it what this runner creates.
+    pub fn with_user(mut self, user: Option<flotilla_resources::EnvironmentUser>) -> Self {
+        self.user = user;
+        self
+    }
+
+    fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, String> {
+        Ok(Exec { cwd: Some(absolute_cwd(cwd)?), user: self.user, ..Exec::new(cmd, args.iter().copied()) })
+    }
+
+    fn options(&self, options: FileOptions) -> FileOptions {
+        FileOptions { owner: self.user, ..options }
     }
 
     /// A runner whose vessel's sockets are carried by something else, as a
@@ -406,7 +422,7 @@ impl AgentRunner {
     }
 
     async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
-        let exec = Exec { cwd: Some(absolute_cwd(cwd)?), ..Exec::new(cmd, args.iter().copied()) };
+        let exec = self.exec(cmd, args, cwd)?;
         self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(|e| e.to_string())
     }
 
@@ -416,7 +432,7 @@ impl AgentRunner {
         self.run("sh", &words, Path::new("/"), &ChannelLabel::Default).await
     }
 
-    fn file_options(path: &Path, mode: Option<u32>) -> Result<FileOptions, String> {
+    fn file_options(&self, path: &Path, mode: Option<u32>) -> Result<FileOptions, String> {
         if !path.is_absolute() {
             return Err("agent file path must be absolute".into());
         }
@@ -425,11 +441,11 @@ impl AgentRunner {
         }
         // Without a mode, a new file takes the agent's private default (0600), so
         // a credential written through a runner is never world-readable.
-        Ok(FileOptions { mode, parents: true, ..FileOptions::default() })
+        Ok(self.options(FileOptions { mode, parents: true, ..FileOptions::default() }))
     }
 
     async fn publish(&self, path: &Path, bytes: Vec<u8>, mode: Option<u32>) -> Result<(), String> {
-        let options = Self::file_options(path, mode)?;
+        let options = self.file_options(path, mode)?;
         self.client().await?.write_bytes(path, bytes, &options).await.map_err(|e| e.to_string())
     }
 
@@ -475,7 +491,7 @@ impl AgentRunner {
         // Flip current last, after every file and every stable entry point exists.
         links.sort_by_key(|(_, destination)| destination.file_name().is_some_and(|n| n == "current"));
         let client = self.client().await?;
-        let options = FileOptions { parents: true, ..FileOptions::default() };
+        let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
         for (target, destination) in links {
             client.symlink(&destination, &target, &options).await.map_err(|e| e.to_string())?;
         }
@@ -570,7 +586,7 @@ impl VesselAgent for Arc<AgentRunner> {
     async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
         // The agent applies exactly `mode`, keeps an existing directory's contents
         // and refuses anything else, a symbolic link included, at `path`.
-        let options = FileOptions { mode: Some(mode), parents: true, ..FileOptions::default() };
+        let options = self.options(FileOptions { mode: Some(mode), parents: true, ..FileOptions::default() });
         self.client().await?.create_dir(path, &options).await.map_err(|error| format!("create {}: {error}", path.display()))
     }
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
@@ -597,7 +613,7 @@ impl VesselAgent for Arc<AgentRunner> {
         self.publish(path, bytes, Some(mode)).await
     }
     async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
-        let options = FileOptions { parents: true, ..FileOptions::default() };
+        let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
         self.client()
             .await?
             .symlink(path, target, &options)
@@ -628,7 +644,7 @@ impl VesselAgent for Arc<AgentRunner> {
             .map_err(|error| format!("push artifact {sha256}: {error}"))
     }
     async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
-        let options = FileOptions { parents: true, ..FileOptions::default() };
+        let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
         self.client()
             .await?
             .link_artifact(path, sha256, member, &options)
@@ -751,13 +767,13 @@ impl CommandRunner for AgentRunner {
         client.read_to(source, &mut file).await.map(drop).map_err(|e| e.to_string())
     }
     async fn write_file_from(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        let options = Self::file_options(destination, None)?;
+        let options = self.file_options(destination, None)?;
         let file = tokio::fs::File::open(source).await.map_err(|e| e.to_string())?;
         self.client().await?.write(destination, Box::new(file), &options).await.map_err(|e| e.to_string())
     }
     async fn run_to_file(&self, cmd: &str, args: &[&str], cwd: &Path, destination: &Path) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
-        let exec = Exec { cwd: Some(absolute_cwd(cwd)?), ..Exec::new(cmd, args.iter().copied()) };
+        let exec = self.exec(cmd, args, cwd)?;
         let mut stream = self.client().await?.exec(exec).await.map_err(|e| e.to_string())?;
         let mut file = tokio::fs::File::create(destination).await.map_err(|e| e.to_string())?;
         let mut stderr = Vec::new();
@@ -777,7 +793,7 @@ impl CommandRunner for AgentRunner {
             .map(|_| ())
     }
     async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let exec = Exec { cwd: Some(absolute_cwd(cwd)?), ..Exec::new(cmd, args.iter().copied()) };
+        let exec = self.exec(cmd, args, cwd)?;
         let (stdout, stderr, status) =
             self.client().await?.run_with_input(exec, input.to_vec(), OUTPUT_LIMIT).await.map_err(|e| e.to_string())?;
         if status.success() {
@@ -802,7 +818,7 @@ impl CommandRunner for AgentRunner {
         Ok(super::runner::CONTAINED_WRITABLE_CONFIG_BASE.into())
     }
     async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
-        let options = FileOptions { exclusive: true, ..Self::file_options(path, None)? };
+        let options = FileOptions { exclusive: true, ..self.file_options(path, None)? };
         let client = self.client().await?;
         match client.write_bytes(path, content.as_bytes().to_vec(), &options).await {
             Ok(()) => Ok(content.into()),

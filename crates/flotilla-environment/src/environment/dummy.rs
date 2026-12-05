@@ -67,6 +67,11 @@ pub const DUMMY_ENVIRONMENT_INSTANCE: &str = "dummy";
 /// Registry key of the dummy cloud-sandbox provider instance.
 pub const DUMMY_CLOUD_ENVIRONMENT_INSTANCE: &str = "dummy-cloud";
 
+/// The drydockd the cloud-sandbox vendor stands in for.
+pub fn dummy_drydock() -> flotilla_protocol::provider::PublicationId {
+    flotilla_protocol::provider::PublicationId { scope: "drydock:dummy".into(), name: "drydock/api".into() }
+}
+
 /// The vendor class a dummy instance stands in for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum DummyEnvironmentClass {
@@ -390,6 +395,7 @@ impl DummyEnvironmentProvider {
             module_version: Some("dummy".into()),
             capabilities: Self::capability_declaration(),
             agent_connection: None,
+            mounted: Vec::new(),
         })
     }
 }
@@ -417,6 +423,9 @@ fn dummy_image_id(image: &str) -> String {
 impl EnvironmentProvider for DummyEnvironmentProvider {
     async fn detect_readiness(&self) -> super::ProviderReadiness {
         super::ProviderReadiness::Ready
+    }
+    fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
+        (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
     }
     fn kind(&self) -> super::ProviderKind {
         let class = match self.class {
@@ -1139,6 +1148,8 @@ mod tests {
                 image_build_ref: None,
                 size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1, disk_bytes: Some(1) },
                 lifetime_cap_seconds: None,
+                mounts: Vec::new(),
+                user: None,
                 probe_needs: Default::default(),
                 env: Default::default(),
             }),

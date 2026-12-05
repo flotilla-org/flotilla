@@ -21,9 +21,9 @@ use flotilla_resources::{
     terminal_records::{TerminalRecord, TerminalRecords},
     Artifact, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, Convoy, CrewSource, DockerEnvironmentSpec, EnvironmentMount,
     EnvironmentMountMode, EnvironmentSpec, FreshCloneCheckoutSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
-    PlacementImageSource, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel,
-    VesselImage, ACTUATOR_SOURCE_ROOT_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV,
-    PLACEMENT_SNAPSHOT_KIND,
+    ObservedCheckoutSpec, PlacementImageSource, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance,
+    TerminalSession, Vessel, VesselImage, ACTUATOR_SOURCE_ROOT_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV,
+    CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_resources::{
     checkout_path::{checkout_name, checkout_placement_scope, vessel_launch_slug},
@@ -68,6 +68,8 @@ fn git_mounts_match(existing: &[EnvironmentMount], desired: &[EnvironmentMount])
 #[async_trait::async_trait]
 pub trait WorktreeMetadataResolver: Send + Sync {
     async fn worktree_metadata(&self, env_ref: &str, target: &str) -> Result<flotilla_vcs::vcs::WorktreeMetadata, String>;
+    /// Who owns `target` in environment `env_ref`.
+    async fn owner(&self, env_ref: &str, target: &str) -> Result<flotilla_resources::EnvironmentUser, String>;
 }
 
 /// The records the Vessel controller reads and writes by name, and what a crew's brief reads.
@@ -290,6 +292,27 @@ impl VesselPlanning {
         Ok(mounts)
     }
 
+    /// A host worktree and its main repository's Git directory, each at its own path, and the
+    /// worktree's owner, whom the vessel's processes run as.
+    async fn host_worktree_mounts(
+        &self,
+        worktree: &ObservedCheckoutSpec,
+    ) -> Result<(Vec<EnvironmentMount>, flotilla_resources::EnvironmentUser), ResourceError> {
+        let resolver = self.worktree_metadata.as_ref().ok_or_else(|| ResourceError::other("worktree metadata resolver unavailable"))?;
+        let env_ref = host_direct_environment_name(&worktree.host_ref);
+        let metadata = resolver.worktree_metadata(&env_ref, &worktree.path).await.map_err(ResourceError::other)?;
+        if !metadata.common_dir.is_absolute() {
+            return Err(ResourceError::invalid(format!("host worktree {} has a relative Git directory", worktree.path)));
+        }
+        let owner = resolver.owner(&env_ref, &worktree.path).await.map_err(ResourceError::other)?;
+        let mount = |path: String| EnvironmentMount { source_path: path.clone(), target_path: path, mode: EnvironmentMountMode::Rw };
+        let mut mounts = vec![mount(worktree.path.clone())];
+        if !metadata.common_dir.starts_with(&worktree.path) {
+            mounts.push(mount(metadata.common_dir.to_string_lossy().into_owned()));
+        }
+        Ok((mounts, owner))
+    }
+
     pub fn with_federated_dependencies(mut self, local_host_ref: CanonicalHostId) -> Self {
         self.local_host_ref = Some(local_host_ref);
         self
@@ -417,9 +440,28 @@ struct Placement {
 
 #[derive(Debug, Clone)]
 enum PlacementStrategy {
-    HostDirect { host_ref: String, pool: String },
-    DockerHostCheckoutAndMount { host_ref: String, pool: String, image: Option<PlacementImageSource> },
-    CloneInVessel { host_ref: String, pool: String, image: Option<PlacementImageSource>, clone_path: String },
+    HostDirect {
+        host_ref: String,
+        pool: String,
+    },
+    DockerHostCheckoutAndMount {
+        host_ref: String,
+        pool: String,
+        image: Option<PlacementImageSource>,
+    },
+    CloneInVessel {
+        host_ref: String,
+        pool: String,
+        image: Option<PlacementImageSource>,
+        clone_path: String,
+    },
+    /// A drydock vessel working in its adopted host worktree, mounted from its provider's storage host.
+    DrydockHostWorktree {
+        host_ref: String,
+        pool: String,
+        image: Option<PlacementImageSource>,
+        worktree: ObservedCheckoutSpec,
+    },
 }
 
 impl PlacementStrategy {
@@ -427,7 +469,8 @@ impl PlacementStrategy {
         match self {
             Self::HostDirect { host_ref: strategy_host_ref, .. }
             | Self::DockerHostCheckoutAndMount { host_ref: strategy_host_ref, .. }
-            | Self::CloneInVessel { host_ref: strategy_host_ref, .. } => host_ref.clone_into(strategy_host_ref),
+            | Self::CloneInVessel { host_ref: strategy_host_ref, .. }
+            | Self::DrydockHostWorktree { host_ref: strategy_host_ref, .. } => host_ref.clone_into(strategy_host_ref),
         }
     }
 }
@@ -461,7 +504,7 @@ enum PlannedPatch {
 fn composed_image(placement: &Placement, digest: Option<String>) -> Option<VesselImage> {
     match &placement.kind.spec.realisation {
         FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Built { identity, .. }) }
-        | FulfilmentRealisation::CloudSandboxPerVessel { image: Some(PlacementImageSource::Built { identity, .. }), .. } => {
+        | FulfilmentRealisation::Drydock { image: Some(PlacementImageSource::Built { identity, .. }), .. } => {
             Some(VesselImage { identity: identity.clone(), digest })
         }
         _ => None,
@@ -600,6 +643,25 @@ impl VesselPlanning {
             Err(err) => return Err(err),
         };
         let mut strategy = placement_strategy(&placement.kind.spec);
+        // A drydock vessel works in its adopted host worktree where its provider mounts that
+        // worktree's host; otherwise it clones.
+        let storage_host = placement_decision.as_ref().and_then(|decision| decision.provider_storage_host.as_ref());
+        if let (PlacementStrategy::CloneInVessel { pool, image, .. }, Some(storage_host)) = (&strategy, storage_host) {
+            if !obj.spec.adopted_checkout_refs.is_empty() {
+                match flotilla_resources::convoy::adopted_checkout(&convoy) {
+                    Ok(Some(CheckoutSpec::Observed(worktree))) if &worktree.host_ref == storage_host => {
+                        strategy = PlacementStrategy::DrydockHostWorktree {
+                            host_ref: String::new(),
+                            pool: pool.clone(),
+                            image: image.clone(),
+                            worktree,
+                        };
+                    }
+                    Ok(_) => {}
+                    Err(message) => return Ok(VesselPrepared::failed(message)),
+                }
+            }
+        }
         if let PlacementStrategy::CloneInVessel { clone_path, .. } = &mut strategy {
             let Some(root) = placement_decision.as_ref().and_then(|decision| decision.provider_workspace_root.as_ref()) else {
                 return Ok(VesselPrepared::failed("cloud provider workspace root missing from frozen placement"));
@@ -704,7 +766,7 @@ impl VesselPlanning {
         };
 
         let precreated_environment = match &strategy {
-            PlacementStrategy::CloneInVessel { image, .. } => {
+            PlacementStrategy::CloneInVessel { image, .. } | PlacementStrategy::DrydockHostWorktree { image, .. } => {
                 let env_name = self.own_environment_name(obj)?;
                 match self.environment(&env_name)? {
                     Some(existing) => {
@@ -729,10 +791,21 @@ impl VesselPlanning {
                             .filter(|need| need.requires_guest_probe())
                             .cloned()
                             .collect();
-                        let spec = match cloud_environment_spec(&placement, image, probe_needs, &required_adapters) {
+                        let mut spec = match cloud_environment_spec(&placement, image, probe_needs, &required_adapters) {
                             Ok(spec) => spec,
                             Err(message) => return Ok(VesselPrepared::failed(message)),
                         };
+                        if let PlacementStrategy::DrydockHostWorktree { worktree, .. } = &strategy {
+                            let (mounts, user) = match self.host_worktree_mounts(worktree).await {
+                                Ok(storage) => storage,
+                                Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
+                                Err(error) => return Err(error),
+                            };
+                            if let Some(drydock) = spec.cloud_sandbox.as_mut() {
+                                drydock.mounts = mounts;
+                                drydock.user = Some(user);
+                            }
+                        }
                         let waiting_for = self
                             .request_environment(obj, &env_name, &spec)?
                             .unwrap_or_else(|| format!("environment {env_name} to become ready"));
@@ -757,6 +830,7 @@ impl VesselPlanning {
                     )
                 }
                 PlacementStrategy::CloneInVessel { clone_path, .. } => clone_path.clone(),
+                PlacementStrategy::DrydockHostWorktree { worktree, .. } => worktree.path.clone(),
             }
         } else {
             String::new()
@@ -858,7 +932,7 @@ impl VesselPlanning {
                     multi_repository,
                     checkout_placement_scope(&convoy, self.local_host_ref.as_ref().map(|_| strategy.host_ref())).as_deref(),
                 ),
-                PlacementStrategy::CloneInVessel { .. } => checkout_name(
+                PlacementStrategy::CloneInVessel { .. } | PlacementStrategy::DrydockHostWorktree { .. } => checkout_name(
                     &vessel_launch_slug(&obj.metadata.name),
                     &convoy_repository.workspace_slug,
                     multi_repository,
@@ -885,6 +959,7 @@ impl VesselPlanning {
                         clone_path.clone()
                     }
                 }
+                PlacementStrategy::DrydockHostWorktree { worktree, .. } => worktree.path.clone(),
             };
             // The checkout's latest launch here, if any: a live one is the checkout, whatever this
             // pass would request; an ended one is followed by the next launch a request starts.
@@ -966,6 +1041,9 @@ impl VesselPlanning {
                             target_path: checkout_target_path,
                             clone_ref: clone_launch,
                         })
+                    }
+                    PlacementStrategy::DrydockHostWorktree { .. } => {
+                        return Ok(VesselPrepared::failed(format!("host worktree checkout {checkout_name} is not adopted")))
                     }
                     PlacementStrategy::CloneInVessel { .. } => CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
                         source_clone_ref: None,
@@ -1146,8 +1224,8 @@ impl VesselPlanning {
                 };
                 env_name
             }
-            PlacementStrategy::CloneInVessel { .. } => {
-                precreated_environment.expect("fresh-clone strategy should resolve environment first")
+            PlacementStrategy::CloneInVessel { .. } | PlacementStrategy::DrydockHostWorktree { .. } => {
+                precreated_environment.expect("a drydock strategy resolves its environment first")
             }
         };
         let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
@@ -1169,7 +1247,9 @@ impl VesselPlanning {
                         mount_path.to_owned()
                     }
                 }
-                PlacementStrategy::HostDirect { .. } | PlacementStrategy::CloneInVessel { .. } => path.clone(),
+                PlacementStrategy::HostDirect { .. }
+                | PlacementStrategy::CloneInVessel { .. }
+                | PlacementStrategy::DrydockHostWorktree { .. } => path.clone(),
             })
             .collect::<Vec<_>>();
 
@@ -1365,9 +1445,13 @@ fn placement_strategy(spec: &FulfilmentKindSpec) -> PlacementStrategy {
         FulfilmentRealisation::DockerPerVessel { image } => {
             PlacementStrategy::DockerHostCheckoutAndMount { host_ref, pool, image: image.clone() }
         }
-        // The guest's root comes from the frozen decision.
-        FulfilmentRealisation::CloudSandboxPerVessel { image, .. } => {
+        // The guest's root comes from the frozen decision. A retired kind's vessel fails on its
+        // missing provider instead.
+        FulfilmentRealisation::Drydock { image, .. } => {
             PlacementStrategy::CloneInVessel { host_ref: String::new(), pool, image: image.clone(), clone_path: String::new() }
+        }
+        FulfilmentRealisation::RetiredCloudSandbox => {
+            PlacementStrategy::CloneInVessel { host_ref: String::new(), pool, image: None, clone_path: String::new() }
         }
     }
 }
@@ -1702,14 +1786,14 @@ fn cloud_environment_spec(
     let instance = placement
         .instance
         .as_ref()
-        .ok_or_else(|| format!("cloud placement {} names no provider instance", placement.kind.metadata.name))?;
+        .ok_or_else(|| format!("drydock placement {} names no provider instance", placement.kind.metadata.name))?;
     let address = flotilla_address::Address::root(flotilla_address::Kind::Account, instance)
         .and_then(|account| account.child(flotilla_address::Kind::Provider, instance))
         .map_err(|error| error.to_string())?;
-    let size = match &placement.kind.spec.realisation {
-        FulfilmentRealisation::CloudSandboxPerVessel { size: Some(size), .. } => size.clone(),
-        _ => realisation_settings::CLOUD_SANDBOX_SIZE,
+    let FulfilmentRealisation::Drydock { size, .. } = &placement.kind.spec.realisation else {
+        return Err(format!("placement {} is not a drydock kind", placement.kind.metadata.name));
     };
+    let size = size.clone();
     let (image, image_build_ref) = environment_image(image)?;
     Ok(EnvironmentSpec {
         provider_address: Some(address),
@@ -1720,6 +1804,8 @@ fn cloud_environment_spec(
             lifetime_cap_seconds: None,
             probe_needs,
             env: enabling_env(required_adapters),
+            mounts: Vec::new(),
+            user: None,
         }),
         ..EnvironmentSpec::default()
     })
@@ -1749,23 +1835,27 @@ impl PlacementStrategy {
         match self {
             Self::HostDirect { host_ref, .. }
             | Self::DockerHostCheckoutAndMount { host_ref, .. }
-            | Self::CloneInVessel { host_ref, .. } => host_ref,
+            | Self::CloneInVessel { host_ref, .. }
+            | Self::DrydockHostWorktree { host_ref, .. } => host_ref,
         }
     }
 
     fn pool(&self) -> &str {
         match self {
-            Self::HostDirect { pool, .. } | Self::DockerHostCheckoutAndMount { pool, .. } | Self::CloneInVessel { pool, .. } => pool,
+            Self::HostDirect { pool, .. }
+            | Self::DockerHostCheckoutAndMount { pool, .. }
+            | Self::CloneInVessel { pool, .. }
+            | Self::DrydockHostWorktree { pool, .. } => pool,
         }
     }
 
     fn needs_shared_clone(&self) -> bool {
-        !matches!(self, Self::CloneInVessel { .. })
+        !matches!(self, Self::CloneInVessel { .. } | Self::DrydockHostWorktree { .. })
     }
 
     fn terminal_cwd(&self, workspace_root: &str, has_repositories: bool) -> String {
         match self {
-            Self::HostDirect { .. } => workspace_root.to_string(),
+            Self::HostDirect { .. } | Self::DrydockHostWorktree { .. } => workspace_root.to_string(),
             Self::DockerHostCheckoutAndMount { .. } => realisation_settings::DOCKER_WORKSPACE.to_string(),
             // Where the vessel's checkouts are recorded: one checkout's path, or several's parent.
             Self::CloneInVessel { .. } if has_repositories => workspace_root.to_string(),
@@ -1825,6 +1915,9 @@ mod tests {
         impl super::WorktreeMetadataResolver for Metadata {
             async fn worktree_metadata(&self, _env_ref: &str, _target: &str) -> Result<WorktreeMetadata, String> {
                 self.0.clone()
+            }
+            async fn owner(&self, _env_ref: &str, _target: &str) -> Result<flotilla_resources::EnvironmentUser, String> {
+                Err("contained mounts read no owner".into())
             }
         }
         let namespace = "test-mounts";
@@ -1926,6 +2019,7 @@ mod tests {
         PlacementDecision {
             provider_instance: provider_instance.map(str::to_owned),
             provider_workspace_root: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "kind".to_string(),
@@ -2009,16 +2103,24 @@ mod tests {
         );
     }
 
-    // #3981: a cloud vessel's Environment names its frozen provider instance and carries
-    // typed inputs only: no Docker spec, nothing in its env, and the policy's size.
+    const IMAGE: &str = "image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn size() -> flotilla_resources::CloudSandboxSize {
+        flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: None }
+    }
+
+    fn drydock(image: Option<flotilla_resources::PlacementImageSource>) -> FulfilmentRealisation {
+        let drydock = flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() };
+        FulfilmentRealisation::Drydock { drydock, provider: "daytona".into(), image, size: size() }
+    }
+
+    // #3981: a drydock vessel's Environment names its frozen provider instance and carries
+    // typed inputs only: no Docker spec, nothing in its env, and the kind's size.
     #[test]
     fn cloud_environment_is_typed_provider_input() {
         use super::{cloud_environment_spec, Placement};
-        let spec = FulfilmentKindSpec::builder()
-            .host_ref(String::new())
-            .pool("cleat".into())
-            .realisation(FulfilmentRealisation::CloudSandboxPerVessel { image: Some("image@sha256:digest".into()), size: None })
-            .build();
+        let spec =
+            FulfilmentKindSpec::builder().host_ref(String::new()).pool("cleat".into()).realisation(drydock(Some(IMAGE.into()))).build();
         let kind: flotilla_resources::ResourceObject<FulfilmentKind> = serde_json::from_value(serde_json::json!({
             "metadata": { "name": "cloud", "namespace": "flotilla", "resource_version": "1", "annotations": {}, "labels": {},
                 "creation_timestamp": "2026-10-23T00:00:00Z" },
@@ -2027,12 +2129,11 @@ mod tests {
         .unwrap();
         let needs: BTreeSet<flotilla_resources::CapabilityNeed> = ["toolchain:rust".parse().unwrap()].into_iter().collect();
         let unfrozen = Placement { kind: kind.clone(), instance: None };
-        assert!(cloud_environment_spec(&unfrozen, &Some("image@sha256:digest".into()), needs.clone(), &BTreeSet::new())
+        assert!(cloud_environment_spec(&unfrozen, &Some(IMAGE.into()), needs.clone(), &BTreeSet::new())
             .unwrap_err()
             .contains("names no provider instance"));
         let placement = Placement { kind, instance: Some("daytona".into()) };
-        let spec =
-            cloud_environment_spec(&placement, &Some("image@sha256:digest".into()), needs.clone(), &BTreeSet::new()).expect("a typed spec");
+        let spec = cloud_environment_spec(&placement, &Some(IMAGE.into()), needs.clone(), &BTreeSet::new()).expect("a typed spec");
         assert!(spec.docker.is_none() && spec.host_direct.is_none());
         assert_eq!(spec.provider_address.unwrap().to_string(), "account:daytona/provider:daytona");
         assert_eq!(
@@ -2041,19 +2142,9 @@ mod tests {
         );
         let cloud = spec.cloud_sandbox.unwrap();
         assert_eq!(cloud.probe_needs, needs);
-        assert_eq!(cloud.size, flotilla_resources::realisation_settings::CLOUD_SANDBOX_SIZE, "no policy size falls back to the default");
+        assert_eq!(cloud.size, size(), "the kind's size, as given");
         assert!(cloud.env.is_empty());
-
-        let policy_size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) };
-        let mut sized_kind = placement.kind;
-        sized_kind.spec.realisation =
-            FulfilmentRealisation::CloudSandboxPerVessel { image: Some("image@sha256:digest".into()), size: Some(policy_size.clone()) };
-        let sized = Placement { kind: sized_kind, instance: Some("daytona".into()) };
-        let spec =
-            cloud_environment_spec(&sized, &Some("image@sha256:digest".into()), needs.clone(), &BTreeSet::new()).expect("a typed spec");
-        let cloud = spec.cloud_sandbox.unwrap();
-        assert_eq!(cloud.size, policy_size);
-        assert_eq!((cloud.image.as_str(), cloud.image_build_ref), ("image@sha256:digest", None), "a literal resolves now");
+        assert_eq!((cloud.image.as_str(), cloud.image_build_ref), (IMAGE, None), "a literal resolves now");
     }
 
     // A composed cloud image names its ImageBuild and leaves the digest to the Environment
@@ -2065,11 +2156,8 @@ mod tests {
             identity: "identity".into(),
             image_build_ref: "image-identity-amd64-registry".into(),
         };
-        let spec = FulfilmentKindSpec::builder()
-            .host_ref(String::new())
-            .pool("cleat".into())
-            .realisation(FulfilmentRealisation::CloudSandboxPerVessel { image: Some(built.clone()), size: None })
-            .build();
+        let spec =
+            FulfilmentKindSpec::builder().host_ref(String::new()).pool("cleat".into()).realisation(drydock(Some(built.clone()))).build();
         let kind: flotilla_resources::ResourceObject<FulfilmentKind> = serde_json::from_value(serde_json::json!({
             "metadata": { "name": "cloud", "namespace": "flotilla", "resource_version": "1", "annotations": {}, "labels": {},
                 "creation_timestamp": "2026-10-23T00:00:00Z" },
@@ -2091,11 +2179,8 @@ mod tests {
     #[test]
     fn cloud_environment_declares_the_crews_adapter_enabling_env() {
         use super::{cloud_environment_spec, Placement};
-        let spec = FulfilmentKindSpec::builder()
-            .host_ref(String::new())
-            .pool("cleat".into())
-            .realisation(FulfilmentRealisation::CloudSandboxPerVessel { image: Some("image@sha256:digest".into()), size: None })
-            .build();
+        let spec =
+            FulfilmentKindSpec::builder().host_ref(String::new()).pool("cleat".into()).realisation(drydock(Some(IMAGE.into()))).build();
         let kind: flotilla_resources::ResourceObject<FulfilmentKind> = serde_json::from_value(serde_json::json!({
             "metadata": { "name": "cloud", "namespace": "flotilla", "resource_version": "1", "annotations": {}, "labels": {},
                 "creation_timestamp": "2026-10-23T00:00:00Z" },
@@ -2105,11 +2190,7 @@ mod tests {
         let placement = Placement { kind, instance: Some("daytona".into()) };
         let env = |adapters: &[&str]| {
             let adapters = adapters.iter().map(|adapter| adapter.to_string()).collect();
-            cloud_environment_spec(&placement, &Some("image@sha256:digest".into()), BTreeSet::new(), &adapters)
-                .unwrap()
-                .cloud_sandbox
-                .unwrap()
-                .env
+            cloud_environment_spec(&placement, &Some(IMAGE.into()), BTreeSet::new(), &adapters).unwrap().cloud_sandbox.unwrap().env
         };
         assert_eq!(env(&["fleet-canary"]), BTreeMap::from([("FLOTILLA_FLEET_CANARY".to_string(), "1".to_string())]));
         assert!(env(&["claude"]).is_empty());
@@ -2152,6 +2233,7 @@ mod tests {
         let decision = PlacementDecision {
             provider_instance: None,
             provider_workspace_root: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "host-direct-test".to_string(),
@@ -2185,6 +2267,7 @@ mod tests {
         let decision = PlacementDecision {
             provider_instance: None,
             provider_workspace_root: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "host-direct-udder".to_string(),

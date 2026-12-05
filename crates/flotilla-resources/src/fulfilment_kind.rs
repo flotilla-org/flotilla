@@ -322,14 +322,16 @@ impl fmt::Display for FulfilmentCostClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "realisation", rename_all = "snake_case")]
 pub enum FulfilmentRealisation {
-    CloudSandboxPerVessel {
-        /// `None` is the vessel's composed image. A stored plain string decodes as a literal.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A vessel per launch, made by a drydockd's provider instance.
+    Drydock {
+        drydock: flotilla_protocol::provider::PublicationId,
+        /// The instance as the drydockd's `GET /v1/providers` names it.
+        provider: String,
+        /// `None` is the vessel's composed image; a literal is pinned by digest.
+        #[serde(default, deserialize_with = "decode_drydock_image", skip_serializing_if = "Option::is_none")]
         image: Option<crate::PlacementImageSource>,
-        /// The sandbox's size; `None` provisions at `realisation_settings::CLOUD_SANDBOX_SIZE`.
-        /// Kinds stored before the size was carried decode with `None`; remove this default one roll later.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<crate::CloudSandboxSize>,
+        /// Passed to the provider as given.
+        size: crate::CloudSandboxSize,
     },
     DockerPerVessel {
         /// `None` is the vessel's composed image.
@@ -337,6 +339,20 @@ pub enum FulfilmentRealisation {
         image: Option<crate::PlacementImageSource>,
     },
     HostDirect,
+    /// A cloud sandbox kind from before kinds named their drydockd. It is read, never written
+    /// or selected. Remove one roll after the drydock realisation lands.
+    #[serde(alias = "cloud_sandbox_per_vessel")]
+    RetiredCloudSandbox,
+}
+
+fn decode_drydock_image<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<crate::PlacementImageSource>, D::Error> {
+    let image = Option::<crate::PlacementImageSource>::deserialize(deserializer)?;
+    if let Some(crate::PlacementImageSource::Literal(reference)) = &image {
+        if !crate::is_digest_pinned_reference(reference) {
+            return Err(serde::de::Error::custom(format!("drydock image `{reference}` must be pinned by digest (name@sha256:…)")));
+        }
+    }
+    Ok(image)
 }
 
 impl FulfilmentKindSpec {
@@ -357,13 +373,24 @@ impl FulfilmentKindSpec {
 }
 
 #[cfg(test)]
-mod size_tests {
-    use super::FulfilmentRealisation;
+mod drydock_tests {
+    use super::{FulfilmentKindSpec, FulfilmentRealisation};
 
+    // A drydock kind's literal image is refused when the manifest is read unless it is pinned
+    // by digest; a pinned one reads as written.
     #[test]
-    fn cloud_realisation_without_a_size_decodes_to_none() {
-        let legacy: FulfilmentRealisation =
-            serde_json::from_value(serde_json::json!({"realisation": "cloud_sandbox_per_vessel", "image": "i@sha256:d"})).unwrap();
-        assert_eq!(legacy, FulfilmentRealisation::CloudSandboxPerVessel { image: Some("i@sha256:d".into()), size: None });
+    fn a_drydock_kind_refuses_a_tag_where_a_digest_is_required() {
+        let manifest = |image: &str| {
+            serde_json::json!({
+                "host_ref": "", "pool": "cleat", "realisation": "drydock",
+                "drydock": {"scope": "drydock:lab", "name": "drydock/api"}, "provider": "feta-docker",
+                "image": image, "size": {"cpus": 2, "memory_bytes": 4294967296u64}
+            })
+        };
+        let tagged = serde_json::from_value::<FulfilmentKindSpec>(manifest("ghcr.io/flotilla-org/crew:latest")).unwrap_err();
+        assert!(tagged.to_string().contains("must be pinned by digest"), "{tagged}");
+        let pinned = format!("ghcr.io/flotilla-org/crew@sha256:{}", "a".repeat(64));
+        let spec = serde_json::from_value::<FulfilmentKindSpec>(manifest(&pinned)).expect("a pinned image reads");
+        assert!(matches!(spec.realisation, FulfilmentRealisation::Drydock { image: Some(image), .. } if image == pinned.as_str().into()));
     }
 }

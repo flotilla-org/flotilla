@@ -840,6 +840,7 @@ fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
         };
         let candidate = KindCandidate {
             kind,
+            host_ref: "host".into(),
             placement: PlacementResolution {
                 selected: None,
                 refused_candidates: Vec::new(),

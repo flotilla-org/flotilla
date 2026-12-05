@@ -445,7 +445,7 @@ impl ImageLayerSpec {
             return Err(format!("image layer `{layer}`: the project tier is exactly the project-source layers"));
         }
         match (self.tier, &self.from) {
-            (ImageLayerTier::Base, Some(from)) if is_digest_pinned_reference(from) => {}
+            (ImageLayerTier::Base, Some(from)) if crate::is_digest_pinned_reference(from) => {}
             (ImageLayerTier::Base, _) => {
                 return Err(format!("image layer `{layer}`: base layers declare `from` pinned by a sha256 digest"));
             }
@@ -563,10 +563,6 @@ fn is_kebab_token(value: &str) -> bool {
 
 fn is_lower_hex_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn is_digest_pinned_reference(reference: &str) -> bool {
-    reference.rsplit_once('@').is_some_and(|(image, digest)| !image.is_empty() && crate::is_image_digest(digest))
 }
 
 fn validate_pin(name: &str, pin: &ImageLayerPin) -> Result<(), String> {

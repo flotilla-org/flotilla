@@ -665,7 +665,7 @@ pub(super) async fn observe_fulfilment_facts(
         let provider_kind = match kind.spec.realisation {
             FulfilmentRealisation::HostDirect => EnvironmentInput::HostDirect,
             FulfilmentRealisation::DockerPerVessel { .. } => EnvironmentInput::Docker,
-            FulfilmentRealisation::CloudSandboxPerVessel { .. } => continue,
+            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
         let provider = probe.providers.environment_providers.for_legacy_input(provider_kind).map(|(_, provider)| provider);
         let pool_available = crew_pool_available(
@@ -703,7 +703,7 @@ pub(super) async fn observe_fulfilment_facts(
                 continue;
             }
             FulfilmentRealisation::HostDirect => None,
-            FulfilmentRealisation::CloudSandboxPerVessel { .. } => continue,
+            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
         let Some(provider) = provider else {
             debug!(kind = %kind.metadata.name, ?provider_kind, "cannot observe fulfilment facts without an unambiguous environment provider");

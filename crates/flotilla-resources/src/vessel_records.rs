@@ -550,6 +550,7 @@ impl VesselRecord {
                 local_image_id: launch.and_then(|launch| launch.local_image_id.clone()),
                 registry_digest: launch.and_then(|launch| launch.registry_digest.clone()),
                 image: None,
+                storage: launch.and_then(|launch| launch.provider_descriptor.as_ref()).map(crate::VesselStorage::of),
                 checkout_refs,
                 terminal_session_refs: terminals.iter().map(|terminal| terminal.session_name().to_owned()).collect(),
                 interrupted_roles: interrupted.into_keys().collect(),

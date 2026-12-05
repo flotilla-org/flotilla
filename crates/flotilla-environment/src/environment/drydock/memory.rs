@@ -32,8 +32,14 @@ impl MemoryApi {
         let api = Self {
             declaration: Mutex::new(ProviderDeclaration {
                 module: provider.into(),
-                capabilities: Capabilities { workspace_root: "/workspace".into(), fallback_runner: false, host_filesystem: false },
+                capabilities: Capabilities {
+                    workspace_root: "/workspace".into(),
+                    fallback_runner: false,
+                    host_filesystem: false,
+                    storage: Vec::new(),
+                },
                 readiness: Readiness::Ready,
+                storage_host: None,
             }),
             environments: Default::default(),
             inwards: Default::default(),
