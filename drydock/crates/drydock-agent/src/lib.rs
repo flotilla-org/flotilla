@@ -178,6 +178,9 @@ pub struct Exec {
     /// Kill the process group this many milliseconds after start.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Who the process runs as, `uid:gid`; absent, as the agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<drydock_protocol::User>,
 }
 impl Exec {
     pub fn new(program: impl Into<String>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {

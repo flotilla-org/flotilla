@@ -129,6 +129,27 @@ async fn exit_code_is_reported() {
     assert_eq!((info.stdout, info.stderr, info.buffered), (4, 0, 0));
 }
 
+// A process runs as its user, with no supplementary groups of the agent's
+// where the agent drops privilege, and is refused a user the agent may not become.
+#[tokio::test]
+async fn a_process_runs_as_its_user() {
+    let h = harness(false, "test-build").await;
+    let root = rustix::process::getuid().is_root();
+    let (uid, gid) = if root { (65534, 65534) } else { (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw()) };
+    let user = Some(drydock_protocol::User { uid, gid });
+    let process = h.client.spawn(Exec { user, ..shell("echo \"$(id -u):$(id -g):$(id -G)\"") }).await.unwrap();
+    let (stdout, _, exit) = output(process.output().await.unwrap()).await;
+    assert!(exit.success());
+    let ran = String::from_utf8(stdout).unwrap();
+    assert!(ran.starts_with(&format!("{uid}:{gid}:")), "{ran}");
+    if root {
+        assert_eq!(ran, "65534:65534:65534\n");
+    } else {
+        let user = Some(drydock_protocol::User { uid: 0, gid: 0 });
+        assert!(h.client.spawn(Exec { user, ..shell("true") }).await.is_err());
+    }
+}
+
 // Kill reaches the whole process group the process leads: the shell dies by
 // SIGKILL, reported as a signal with no exit code, and so does a background
 // grandchild that would otherwise outlive it.

@@ -431,7 +431,9 @@ group, with no terminal; stdin is `/dev/null` unless `stdin: true` gives it a pi
 `PUT /processes/{id}/stdin`, written once and then closed (a second write, or
 a retry after the body broke off, is a 409). `timeout_ms` kills the process
 group when it
-expires. Every process inherits the configured environment, then fixed
+expires. `user` (`uid:gid`) runs it as that user, without the agent's
+supplementary groups where the agent drops privilege; absent, it runs as the
+agent does. Every process inherits the configured environment, then fixed
 pipeline defaults (`CI=1`, `TERM=dumb`, pagers set to `cat`, no Git terminal
 prompt), then the request's own `environment`.
 
