@@ -50,6 +50,14 @@ pub enum Checks {
     Pending,
 }
 
+/// One check the forge reports failed: its name, and the URL of its run when the forge gives one.
+/// A re-run is a new run at a new URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+pub struct FailingCheck {
+    pub name: String,
+    pub url: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum Mergeability {
     #[store(code = "me")]
@@ -198,6 +206,10 @@ pub struct ChangeRequestRecord {
     /// matches `by_branch`. Written only by the forge observer.
     pub head_branch: Option<String>,
     pub checks: Option<Checks>,
+    /// The checks the forge reports failed at `head_sha`, in the forge's order. None while
+    /// `checks` is not `Fail`, and none while `checks` is unobserved.
+    #[store(child)]
+    pub failing_checks: Vec<FailingCheck>,
     pub actionable_at_head: Option<bool>,
     pub mergeable: Option<Mergeability>,
     /// Since when the observer's reads of this subject have failed; the values were last confirmed then.
@@ -220,6 +232,7 @@ impl ChangeRequestRecord {
             head_sha: status.head_sha.value.clone(),
             head_branch: None,
             checks: status.checks.value.map(Into::into),
+            failing_checks: Vec::new(),
             actionable_at_head: status.review.actionable_at_head.value,
             mergeable: status.mergeable.value.map(Into::into),
             failing_since: None,
@@ -241,6 +254,7 @@ impl ChangeRequestRecord {
             head_sha: None,
             head_branch: None,
             checks: None,
+            failing_checks: Vec::new(),
             actionable_at_head: None,
             mergeable: None,
             failing_since: None,

@@ -800,6 +800,7 @@ impl ChangeRequestBranches for EngineObservations {
             head_sha: None,
             head_branch: None,
             checks: None,
+            failing_checks: Vec::new(),
             actionable_at_head: None,
             mergeable: None,
             failing_since: None,
