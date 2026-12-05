@@ -414,7 +414,10 @@ impl TerminalControllerRuntime {
         } else {
             // The daemon host's own session is never contained, whatever a
             // declared or delivered environment claims.
-            credential_env.retain(|(key, _)| key != FLOTILLA_ENVIRONMENT_ID_ENV);
+            credential_env.retain(|(key, _)| key != FLOTILLA_ENVIRONMENT_ID_ENV && key != "DISABLE_AUTOUPDATER");
+            // Its Claude Code is the login user's own install, which a crew never updates;
+            // a vessel's base layer sets this already.
+            credential_env.push(("DISABLE_AUTOUPDATER".to_string(), "1".to_string()));
         }
         let (command, mut env, crew) = match &spec.source {
             TerminalSessionSource::Tool { command } => (command.clone(), credential_env.clone(), None),

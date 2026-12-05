@@ -736,10 +736,12 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         // it names no flotilla environment, leaves the host user's harness
         // configuration unwritten, keeps attribution, and takes no image
         // harness environment. #3907: its harness home is its bound home, under the daemon's
-        // durable state directory, with the token in its material directory (#4012).
-        for name in ["FLOTILLA_ENVIRONMENT_ID", "DISABLE_AUTOUPDATER", "LANG", "CLAUDE_CODE_OAUTH_TOKEN"] {
+        // durable state directory, with the token in its material directory (#4012). Its
+        // Claude Code, the host user's own install, never updates itself.
+        for name in ["FLOTILLA_ENVIRONMENT_ID", "LANG", "CLAUDE_CODE_OAUTH_TOKEN"] {
             assert_eq!(value(name), None, "{name}");
         }
+        assert_eq!(value("DISABLE_AUTOUPDATER").as_deref(), Some("1"));
         let bound_home = state_dir.join("agent-homes/requesters/demo/coder/claude");
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(bound_home.display().to_string()));
         assert!(bound_home.is_dir());
