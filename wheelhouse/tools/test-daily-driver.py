@@ -241,18 +241,26 @@ class DailyDriverTests(unittest.TestCase):
         self.assertIn('git watcher not found', process.stdout.read())
         self.assertFalse((self.state / 'logs/wheelhouse.log').exists())
 
-    def test_explicit_remote_endpoint_is_subscribed_and_inherited_by_ui(self):
+    def test_explicit_publication_is_subscribed(self):
+        publication = 'tender/ab12:flotilla/http'
+        process = self.start(['--publication', publication])
+        self.ready(process)
+        self.assertIn(repr('--flotilla_subscription:' + publication), self.log('wheelhouse'))
+
+    def test_inherited_publication_is_subscribed(self):
+        publication = 'tender/ab12:flotilla/http'
+        process = self.start(WHEELHOUSE_PUBLICATION=publication)
+        self.ready(process)
+        self.assertIn(repr('--flotilla_subscription:' + publication), self.log('wheelhouse'))
+
+    def test_a_daemon_over_ssh_is_inherited_by_ui_and_not_subscribed(self):
+        # Wheelhouse doesn't read a daemon over ssh; the launcher says so and
+        # subscribes to nothing in its place.
         endpoint = 'ssh://udder/opt/flotilla tools/flotilla'
         process = self.start(['--daemon', endpoint])
         self.ready(process)
         self.assertIn('daemon=' + endpoint, self.log('wheelhouse'))
-        self.assertIn(repr('--flotilla_subscription:' + endpoint), self.log('wheelhouse'))
-
-    def test_inherited_endpoint_is_subscribed(self):
-        endpoint = 'ssh://udder'
-        process = self.start(FLOTILLA_DAEMON=endpoint)
-        self.ready(process)
-        self.assertIn(repr('--flotilla_subscription:' + endpoint), self.log('wheelhouse'))
+        self.assertNotIn('--flotilla_subscription', self.log('wheelhouse'))
 
     def test_no_git_does_not_require_watcher(self):
         self.command = self.command[:1]

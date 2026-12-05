@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Launch Wheelhouse with live git facts and a Flotilla subscription.
 
-Wheelhouse reads each of its Dashboard's subscriptions: Flotilla's own
-daemon's described tables. The launcher makes sure the Dashboard subscribes
-to the configured daemon (--daemon, else FLOTILLA_DAEMON, else Flotilla's
-own) by passing --flotilla_subscription.
+Wheelhouse reads each of its Dashboard's subscriptions: a flotillad's
+described tables. The launcher makes sure the Dashboard subscribes to the
+configured one by passing --flotilla_subscription: another host's Tender
+publication (--publication, else WHEELHOUSE_PUBLICATION), else Flotilla's
+own on this machine. A daemon over ssh (--daemon, FLOTILLA_DAEMON) is only
+what the UI's processes inherit; Wheelhouse doesn't read one.
 """
 import argparse
 import contextlib
@@ -147,11 +149,17 @@ def run(args, binary, template, state):
             recording_args = ['--ingress_record', '--ingress_record_bytes:' + str(args.ingress_record_bytes),
                               '--ingress_record_files:' + str(args.ingress_record_files)]
         # The Dashboard keeps its subscriptions; this adds one for the configured
-        # daemon unless it has one.
+        # publication, else Flotilla's own, unless it has one.
         subscription_args = []
         if not args.git_only:
-            daemon = env.get('FLOTILLA_DAEMON', '')
-            subscription_args.append('--flotilla_subscription' + (':' + daemon if daemon else ''))
+            if args.publication:
+                subscription_args.append('--flotilla_subscription:' + args.publication)
+            elif env.get('FLOTILLA_DAEMON'):
+                print('daily-driver: a daemon over ssh (' + env['FLOTILLA_DAEMON'] + ') no longer subscribes the Dashboard; '
+                      'name its host\'s Tender publication with --publication tender/<fingerprint>:flotilla/http',
+                      file=sys.stderr, flush=True)
+            else:
+                subscription_args.append('--flotilla_subscription')
         app = launch('wheelhouse', [str(binary), '--user:' + str(state / 'user'),
                                    '--project:' + str(state / 'project'), '--dashboard:' + str(dashboard),
                                    '--andamento_socket:' + path, '--andamento_config:' + str(template)] +
@@ -193,7 +201,10 @@ def main():
     parser.add_argument('--no-git', action='store_true', help='omit local git discovery; use provider facts only')
     parser.add_argument('--git-only', action='store_true',
                         help='add no Flotilla subscription; publish local git facts (the Dashboard\'s own subscriptions still connect)')
-    parser.add_argument('--daemon', help='daemon endpoint the Dashboard subscribes to; overrides FLOTILLA_DAEMON and is inherited by the UI')
+    parser.add_argument('--publication', default=os.environ.get('WHEELHOUSE_PUBLICATION') or None,
+                        help='Tender publication of the flotillad the Dashboard subscribes to, tender/<fingerprint>:flotilla/http '
+                             '(default: $WHEELHOUSE_PUBLICATION, else Flotilla\'s own on this machine)')
+    parser.add_argument('--daemon', help='daemon endpoint the UI\'s processes inherit as FLOTILLA_DAEMON; overrides it')
     parser.add_argument('--dashboard', default=os.environ.get('WHEELHOUSE_DASHBOARD', 'daily'),
                         help='Dashboard to open: a name under the settings folder\'s dashboards/, or a directory '
                              '(default: $WHEELHOUSE_DASHBOARD or "daily")')
@@ -207,8 +218,9 @@ def main():
         parser.error('--no-git cannot be combined with --git-only or --repo')
     if WINDOWS and (args.repo or args.git_only):
         parser.error('local git discovery on Windows awaits andamento#123; omit --repo/--git-only')
-    if WINDOWS and not (args.daemon or os.environ.get('FLOTILLA_DAEMON')):
-        parser.error('Windows requires --daemon ssh://host[/path/to/flotilla] or FLOTILLA_DAEMON; no local daemon is hosted')
+    if WINDOWS and not args.publication:
+        parser.error('Windows requires --publication tender/<fingerprint>:flotilla/http or WHEELHOUSE_PUBLICATION; '
+                     'no local flotillad runs')
     args.repo = [] if args.no_git or WINDOWS else [repo.resolve() for repo in (args.repo or [Path.cwd()])]
     binary = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / ('build/wheelhouse' + EXE))).resolve()
     template = Path(os.environ.get('WHEELHOUSE_SIDEBAR_CONFIG', ROOT / 'data/sidebar/daily-driver.kdl')).resolve()

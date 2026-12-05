@@ -4351,17 +4351,21 @@ void wheelhouse_table_remove_chip(WheelhouseTable *table, size_t index);
 
 void wheelhouse_table_free(WheelhouseTable *table);
 
-// Starts the provider on the tables of a subscription's daemon (`daemon`,
-// empty for Flotilla's own on this machine). It calls wake (if not NULL)
-// from another thread whenever something comes. Returns NULL where the
-// daemon's tables can't be read from here, writing what the subscription
-// shows instead to `status_out` (if not NULL; free it with
+// Starts the provider on the tables of a subscription's flotillad: the
+// Tender publication `publication` (`<scope>:<name>`), read through its
+// Binding, or with none Flotilla's own on this machine. A `daemon` (an
+// ssh endpoint a saved subscription may still name) is never read. It
+// calls wake (if not NULL) from another thread whenever something comes.
+// Returns NULL where the tables can't be read from here, writing what the
+// subscription shows instead to `status_out` (if not NULL; free it with
 // wheelhouse_string_free). Free the provider with
 // wheelhouse_tables_provider_stop.
 //
 // # Safety
-// `daemon` is valid text for the call; `status_out` is NULL or writable.
+// `daemon` and `publication` are valid text for the call; `status_out` is
+// NULL or writable.
 WheelhouseTablesProvider *wheelhouse_tables_provider_start(WheelhouseText daemon,
+                                                           WheelhouseText publication,
                                                            void (*wake)(void),
                                                            char **status_out);
 
@@ -4393,6 +4397,23 @@ size_t wheelhouse_tables_provider_snapshot(const WheelhouseTablesProvider *provi
 // # Safety
 // `provider` is NULL or a live handle.
 uint32_t wheelhouse_tables_provider_connected(const WheelhouseTablesProvider *provider);
+
+// What the subscription shows, if anything needs saying (wheelhouse-tables'
+// `Provider::status`): how its Binding stands while it isn't following,
+// or a table flotillad refused. NULL when nothing does; free it with
+// wheelhouse_string_free.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+char *wheelhouse_tables_provider_status(const WheelhouseTablesProvider *provider);
+
+// Opens again every table flotillad refused, and reads its listing again
+// (wheelhouse-tables' `Provider::retry`), without starting the provider
+// again.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+void wheelhouse_tables_provider_retry(WheelhouseTablesProvider *provider);
 
 // # Safety
 // `provider` is NULL or a live handle, never used again.

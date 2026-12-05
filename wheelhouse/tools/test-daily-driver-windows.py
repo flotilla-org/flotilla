@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Native Windows pipe, profile-lock and owned-process lifecycle contracts.
 
-The launcher asks for a subscription to the configured daemon; Wheelhouse
-reads it, or says its tables can't be read from here.
+The launcher asks for a subscription to the configured Tender publication;
+Wheelhouse reads it through the publication's Binding.
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -95,6 +95,7 @@ class WindowsDailyDriverTests(unittest.TestCase):
         self.app = self.wrapper('fake wheelhouse', APP)
         self.env = {**os.environ, 'PYTHONUTF8': '1', 'WHEELHOUSE_BIN': str(self.app),
                     'FLOTILLA_DAEMON': 'ssh://inherited',
+                    'WHEELHOUSE_PUBLICATION': 'tender/inherited:flotilla/http',
                     'WHEELHOUSE_DAILY_DIR': str(self.state), 'CLOSE_APP': str(self.close_app),
                     'WHEELHOUSE_SIDEBAR_CONFIG': str(ROOT / 'data/sidebar/fixture.kdl'),
                     'WHEELHOUSE_PYTHON_BIN': sys.executable,
@@ -155,8 +156,8 @@ class WindowsDailyDriverTests(unittest.TestCase):
         process = self.start(['--daemon', endpoint])
         self.ready(process)
         self.assertIn('daemon=' + endpoint, self.log('wheelhouse'))
-        # The Dashboard subscribes to it.
-        self.assertIn(repr('--flotilla_subscription:' + endpoint), self.log('wheelhouse'))
+        # The Dashboard subscribes to the publication, not the daemon.
+        self.assertIn(repr('--flotilla_subscription:tender/inherited:flotilla/http'), self.log('wheelhouse'))
         # #316: the daily driver opens a Dashboard of its profile.
         # resolve() expands the runner's 8.3 temp name (RUNNER~1), as the driver's path does.
         self.assertIn(repr('--dashboard:' + str(self.state.resolve() / 'dashboards' / 'daily')), self.log('wheelhouse'))
@@ -237,10 +238,10 @@ os._exit(0)
         self.assertIn('before startup', process.stdout.read())
 
     def test_missing_endpoint_fails_before_launch(self):
-        self.env.pop('FLOTILLA_DAEMON')
+        self.env.pop('WHEELHOUSE_PUBLICATION')
         process = self.start()
         self.assertEqual(process.wait(timeout=10), 2)
-        self.assertIn('Windows requires --daemon', process.stdout.read())
+        self.assertIn('Windows requires --publication', process.stdout.read())
         self.assertFalse(self.state.exists())
 
     def test_helper_eof_starts_no_unowned_command(self):
@@ -264,6 +265,7 @@ os._exit(0)
     def test_powershell_entrypoint_preserves_arguments(self):
         self.command = ['powershell', '-NoProfile', '-File', str(ROOT / 'scripts/run-daily-driver.ps1'), '--no-build']
         endpoint = 'ssh://udder/opt/flotilla tools/flotilla'
+        publication = 'tender/udder:flotilla/http'
         for explicit_python in [True, False]:
             with self.subTest(explicit_python=explicit_python):
                 self.state = self.directory / ('explicit Python' if explicit_python else 'automatic Python')
@@ -271,10 +273,11 @@ os._exit(0)
                 if not explicit_python:
                     self.env.pop('WHEELHOUSE_PYTHON_BIN')
                     self.close_app.unlink()
-                process = self.start(['--daemon', endpoint])
+                process = self.start(['--daemon', endpoint, '--publication', publication])
                 try:
                     self.ready(process)
-                    self.assertIn(repr('--flotilla_subscription:' + endpoint), self.log('wheelhouse'))
+                    self.assertIn('daemon=' + endpoint, self.log('wheelhouse'))
+                    self.assertIn(repr('--flotilla_subscription:' + publication), self.log('wheelhouse'))
                     pids = self.pids()
                 finally:
                     # Let the Python launcher unwind even when the wrapper test fails.

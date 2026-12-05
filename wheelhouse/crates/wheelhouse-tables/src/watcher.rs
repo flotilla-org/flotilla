@@ -1,7 +1,7 @@
 //! binnacle's transport on a thread of its own, for a described table and
-//! for the Content Provider. It serves watches and reads, each in a slot
-//! of its own, and wakes the host once for all that comes before it next
-//! looks. A request to a slot replaces what the slot served before, and
+//! for the Content Provider. It serves watches, reads and followed feeds,
+//! each in a slot of its own, and wakes the host once for all that comes
+//! before it next looks. A request to a slot replaces what the slot served before, and
 //! what that brought still queued is dropped, so a slot's taker never sees
 //! two streams.
 
@@ -15,6 +15,17 @@ use std::time::Duration;
 
 use binnacle_described::HostRequest;
 use binnacle_described_http::{Endpoint, Event, Options, Transport};
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::client::conn::http1;
+use hyper::{header, Request, Response};
+use hyper_util::rt::TokioIo;
+use tender_types::api;
+use tokio::io::{AsyncRead, AsyncWrite};
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::ClientOptions;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::task::{spawn_local, JoinHandle, LocalSet};
 
@@ -25,17 +36,36 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 const MOST_WAIT: Duration = Duration::from_secs(30);
 /// How long one read may take, from connecting to its body's end.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a followed feed waits before connecting again, doubling to the
+/// most: Tender restarting is back within a second or two.
+const FIRST_FOLLOW_WAIT: Duration = Duration::from_millis(250);
+const MOST_FOLLOW_WAIT: Duration = Duration::from_secs(5);
+/// How long a followed feed stays up before its wait starts over, so one
+/// that keeps closing soon after it opens is redialled ever more slowly.
+const FOLLOW_SETTLE: Duration = Duration::from_secs(10);
+/// The largest body a read takes: a listing is far smaller.
+const MOST_READ: usize = 16 << 20;
+/// The longest line a followed feed may send: a Tender event is far
+/// shorter, so a longer one is a feed gone wrong, and it is read again.
+const MOST_LINE: usize = 256 << 10;
 
 /// What came for a slot.
 pub(crate) enum Came {
     Event(Event),
     /// A read's body, once it was served.
     Read(Vec<u8>),
+    /// A line of a followed feed.
+    Line(Vec<u8>),
+    /// A followed feed couldn't be read, or ended, and why; it is read
+    /// again from its start.
+    Lost(String),
 }
 
 enum Ask {
     Watch(HostRequest),
-    Read(String),
+    /// After a wait.
+    Read(String, Duration),
+    Follow(Endpoint, String),
     Close,
 }
 
@@ -77,9 +107,13 @@ impl Watcher {
                         Ask::Watch(request) => spawn_local(async move {
                             transport.watch(&request, |event| send(slot, number, Came::Event(event))).await;
                         }),
-                        Ask::Read(path) => spawn_local(async move {
+                        Ask::Read(path, wait) => spawn_local(async move {
+                            tokio::time::sleep(wait).await;
                             let body = read_until_served(&endpoint, &path).await;
                             send(slot, number, Came::Read(body));
+                        }),
+                        Ask::Follow(feed, path) => spawn_local(async move {
+                            follow(&feed, &path, |came| send(slot, number, came)).await;
                         }),
                         Ask::Close => continue,
                     };
@@ -110,7 +144,19 @@ impl Watcher {
     /// Reads `path` in `slot` until the server serves it, waiting 1s and
     /// doubling to 30s after each failure.
     pub(crate) fn read(&self, slot: u64, path: &str) {
-        self.ask(slot, Ask::Read(path.to_owned()));
+        self.read_after(slot, path, Duration::ZERO);
+    }
+
+    /// As [`Watcher::read`], after `wait`.
+    pub(crate) fn read_after(&self, slot: u64, path: &str, wait: Duration) {
+        self.ask(slot, Ask::Read(path.to_owned(), wait));
+    }
+
+    /// Follows the feed `GET path` at `endpoint` in `slot`: each line, as it
+    /// comes, and when it is lost, connecting again from 250ms doubling to
+    /// 5s.
+    pub(crate) fn follow(&self, slot: u64, endpoint: Endpoint, path: &str) {
+        self.ask(slot, Ask::Follow(endpoint, path.to_owned()));
     }
 
     /// Stops what `slot` serves.
@@ -151,44 +197,163 @@ async fn read_until_served(endpoint: &Endpoint, path: &str) -> Vec<u8> {
 
 /// `GET path`'s body, if the server answers 2xx. binnacle's transport asks
 /// only for watches.
-#[cfg(unix)]
 async fn read(endpoint: &Endpoint, path: &str) -> Result<Vec<u8>, String> {
-    use http_body_util::{BodyExt, Empty};
-    use hyper::body::Bytes;
-    use hyper::client::conn::http1;
-    use hyper::{header, Request};
-    use hyper_util::rt::TokioIo;
-    use tokio::net::UnixStream;
+    let (response, _connection) = get(endpoint, path).await?;
+    let body = Limited::new(response.into_body(), MOST_READ).collect().await.map_err(|e| e.to_string())?.to_bytes();
+    Ok(body.to_vec())
+}
 
-    let Endpoint::Unix(socket) = endpoint else {
-        return Err("reads only over a Unix socket".into());
-    };
-    let stream = UnixStream::connect(socket).await.map_err(|e| e.to_string())?;
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
-    let connection = spawn_local(connection);
+/// Reads the feed at `path` line by line until it ends, then again after a
+/// wait, for as long as the slot serves it.
+async fn follow(endpoint: &Endpoint, path: &str, came: impl Fn(Came)) {
+    let mut wait = FIRST_FOLLOW_WAIT;
+    loop {
+        // The headers are bounded, so a feed that never answers is lost;
+        // its body, which may be quiet for hours, is not.
+        let why = match tokio::time::timeout(READ_TIMEOUT, get(endpoint, path)).await {
+            Ok(Ok((response, _connection))) => {
+                let opened = tokio::time::Instant::now();
+                let mut body = response.into_body();
+                let mut lines = Lines::default();
+                let why = loop {
+                    match body.frame().await {
+                        Some(Ok(frame)) => {
+                            // Trailers, which a feed doesn't use, carry no lines.
+                            let Ok(data) = frame.into_data() else { continue };
+                            match lines.feed(&data) {
+                                Ok(whole) => whole.into_iter().for_each(|line| came(Came::Line(line))),
+                                Err(why) => break why,
+                            }
+                        }
+                        Some(Err(error)) => break error.to_string(),
+                        None => break "it ended".to_owned(),
+                    }
+                };
+                if opened.elapsed() >= FOLLOW_SETTLE {
+                    wait = FIRST_FOLLOW_WAIT;
+                }
+                why
+            }
+            Ok(Err(why)) => why,
+            Err(_) => format!("no answer within {READ_TIMEOUT:?}"),
+        };
+        came(Came::Lost(why));
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(MOST_FOLLOW_WAIT);
+    }
+}
+
+/// A feed's bytes as lines, each at most [`MOST_LINE`] long.
+#[derive(Default)]
+struct Lines {
+    partial: Vec<u8>,
+}
+
+impl Lines {
+    /// The lines `data` completes, or why the feed can't be read on.
+    fn feed(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        let mut whole = Vec::new();
+        let mut pieces = data.split(|&byte| byte == b'\n').peekable();
+        while let Some(piece) = pieces.next() {
+            if self.partial.len() + piece.len() > MOST_LINE {
+                return Err(format!("a line longer than {MOST_LINE} bytes"));
+            }
+            self.partial.extend_from_slice(piece);
+            // Every piece but the last ended at a newline.
+            if pieces.peek().is_some() {
+                whole.push(std::mem::take(&mut self.partial));
+            }
+        }
+        Ok(whole)
+    }
+}
+
+/// A connection's task, which ends when this is dropped: with the slot's
+/// task that read it, when the slot is asked again.
+struct Connection(JoinHandle<()>);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// `GET path` at a local endpoint, asked with `Host: localhost` as binnacle
+/// asks it; the response, if the server answers 2xx, and its connection.
+async fn get(endpoint: &Endpoint, path: &str) -> Result<(Response<Incoming>, Connection), String> {
     let request = Request::get(path)
         .header(header::HOST, "localhost")
         .header(header::ACCEPT, "application/json")
         .body(Empty::<Bytes>::new())
         .map_err(|e| e.to_string())?;
-    let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
-    let status = response.status();
-    let body = response.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
-    connection.abort();
-    match status.is_success() {
-        true => Ok(body.to_vec()),
-        false => Err(format!("HTTP {status}")),
+    let response = match endpoint {
+        #[cfg(unix)]
+        Endpoint::Unix(socket) => send(UnixStream::connect(socket).await, request).await?,
+        #[cfg(windows)]
+        Endpoint::Pipe(pipe) => send(open_pipe(pipe).await, request).await?,
+        _ => return Err("reads only a Local Endpoint: a Unix socket, or a named pipe on Windows".into()),
+    };
+    match response.0.status() {
+        status if status.is_success() => Ok(response),
+        status => {
+            let (response, _connection) = response;
+            let body = Limited::new(response.into_body(), 4 << 10).collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+            Err(refusal(Some(status.as_u16()), &body))
+        }
     }
 }
 
-#[cfg(not(unix))]
-async fn read(_: &Endpoint, _: &str) -> Result<Vec<u8>, String> {
-    Err("reads only over a Unix socket".into())
+/// Why a watch was refused: the error body's message, else its status.
+pub(crate) fn refusal(status: Option<u16>, body: &[u8]) -> String {
+    let message = serde_json::from_slice::<api::ErrorBody>(body).ok().map(|e| e.message).filter(|m| !m.is_empty());
+    match (status, message) {
+        (Some(status), Some(message)) => format!("HTTP {status}: {message}"),
+        (Some(status), None) => format!("HTTP {status}"),
+        (None, Some(message)) => message,
+        (None, None) => String::from_utf8_lossy(body).into_owned(),
+    }
+}
+
+/// A named pipe, waiting out a moment when every instance is busy, as one
+/// is while its server makes the next.
+#[cfg(windows)]
+async fn open_pipe(pipe: &std::path::Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut tries = 0;
+    loop {
+        match ClientOptions::new().open(pipe) {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 20 => tries += 1,
+            opened => return opened,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn send<S>(stream: std::io::Result<S>, request: Request<Empty<Bytes>>) -> Result<(Response<Incoming>, Connection), String>
+where
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
+{
+    let stream = stream.map_err(|e| e.to_string())?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
+    let connection = Connection(spawn_local(async move {
+        let _ = connection.await;
+    }));
+    let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
+    Ok((response, connection))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feed_splits_into_lines_and_gives_up_on_one_too_long() {
+        let mut lines = Lines::default();
+        assert_eq!(lines.feed(b"a\nb").unwrap(), [b"a".to_vec()]);
+        assert_eq!(lines.feed(b"c\n\n").unwrap(), [b"bc".to_vec(), Vec::new()]);
+        assert!(lines.feed(&vec![b'x'; MOST_LINE]).is_ok());
+        assert!(lines.feed(b"x").unwrap_err().contains("longer than"));
+    }
 
     #[test]
     fn a_slot_asked_again_gives_nothing_of_its_earlier_request() {
@@ -205,5 +370,12 @@ mod tests {
         came.send((1, 1, Came::Event(Event::Ended))).unwrap();
         let slots: Vec<u64> = watcher.take().into_iter().map(|(slot, _)| slot).collect();
         assert_eq!(slots, [0, 1], "slot 0's latest end and slot 1's");
+    }
+
+    #[test]
+    fn a_refusal_says_the_servers_message_or_its_status() {
+        assert_eq!(refusal(Some(403), br#"{"code":"denied","message":"not for host callers"}"#), "HTTP 403: not for host callers");
+        assert_eq!(refusal(Some(404), b"no"), "HTTP 404");
+        assert_eq!(refusal(None, b"no named pipes here"), "no named pipes here");
     }
 }

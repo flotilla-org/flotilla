@@ -1949,19 +1949,29 @@ fn a_null_tables_provider_gives_nothing() {
         assert_eq!(wheelhouse_tables_provider_poll(ptr::null_mut(), Some(apply), ptr::null_mut()), 0);
         assert_eq!(wheelhouse_tables_provider_snapshot(ptr::null(), Some(apply), ptr::null_mut()), 0);
         assert_eq!(wheelhouse_tables_provider_connected(ptr::null()), 0);
+        assert!(wheelhouse_tables_provider_status(ptr::null()).is_null());
+        wheelhouse_tables_provider_retry(ptr::null_mut());
         wheelhouse_tables_provider_stop(ptr::null_mut());
     }
 }
 
-/// A daemon reached over ssh starts no provider: its subscription shows
-/// that its tables can't be read from here.
+/// A daemon reached over ssh, which a saved subscription may still name,
+/// starts no provider, and nor does a publication that isn't one: the
+/// subscription says why.
 #[test]
-fn a_daemon_not_on_this_machine_starts_no_provider_and_says_why() {
+fn a_daemon_over_ssh_or_a_malformed_publication_starts_no_provider_and_says_why() {
     use crate::tables_provider::*;
-    let mut status: *mut c_char = ptr::null_mut();
-    unsafe {
-        assert!(wheelhouse_tables_provider_start(Text::borrowed("ssh://feta"), None, &mut status).is_null());
-        assert_eq!(std::ffi::CStr::from_ptr(status).to_str().unwrap(), wheelhouse_tables::UNREACHABLE);
+    unsafe fn refused(daemon: &str, publication: &str) -> String {
+        let mut status: *mut c_char = ptr::null_mut();
+        assert!(wheelhouse_tables_provider_start(Text::borrowed(daemon), Text::borrowed(publication), None, &mut status).is_null());
+        let said = std::ffi::CStr::from_ptr(status).to_str().unwrap().to_owned();
         wheelhouse_string_free(status);
+        said
+    }
+    unsafe {
+        assert_eq!(refused("ssh://feta", ""), wheelhouse_tables::OVER_SSH);
+        // A publication wins over a daemon, so a malformed one says why, not OVER_SSH.
+        assert!(refused("", "flotilla/http").starts_with("failed: "));
+        assert!(refused("ssh://feta", "flotilla/http").starts_with("failed: "));
     }
 }

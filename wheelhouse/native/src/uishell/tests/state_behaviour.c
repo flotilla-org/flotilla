@@ -2808,8 +2808,9 @@ entry_point(CmdLine *cmdline)
 
   //- Subscriptions. A Dashboard without any has only local facts. Adding
   // one saves it in the Dashboard and starts its Content Provider: the one
-  // to Flotilla's own daemon reads flotillad's tables, and one to a daemon
-  // reached over ssh starts nothing and says so.
+  // to Flotilla's own daemon reads flotillad's tables, and one to another
+  // host's Tender publication, with no Tender here, waits for it and says
+  // so. A daemon reached over ssh is no subscription any more.
   {
     StateCheck(uishell_subscriptions.first == 0);
     String8 local = cmd_line_string(cmdline, str8_lit("andamento_socket"));
@@ -2817,27 +2818,33 @@ entry_point(CmdLine *cmdline)
     String8 flotillad = cmd_line_string(cmdline, str8_lit("fake_flotillad"));
     String8 socket = push_str8f(scratch.arena, "%S/flotilla.sock", str8_chop_last_slash(local));
     setenv("FLOTILLA_DAEMON_SOCKET", (char *)socket.str, 1);
+    setenv("TENDER_ROOT", (char *)push_str8f(scratch.arena, "%S/tender", str8_chop_last_slash(local)).str, 1);
     uishell_subscriptions_go_live();
     window = cfg_node_from_id(ws->cfg_id);
+    String8 beta_publication = str8_lit("tender/beta:flotilla/http");
     uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("default"));
-    uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("ssh://beta"));
-    // The same daemon again adds nothing.
+    uishell_cmd("add_flotilla_subscription", .window = window->id, .string = beta_publication);
+    // The same publication again adds nothing, nor does a daemon over ssh.
+    uishell_cmd("add_flotilla_subscription", .window = window->id, .string = beta_publication);
     uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("ssh://beta"));
     state_pump();
     StateCheck(uishell_subscriptions.count == 2);
     UIShell_Subscription *own = uishell_subscription_from_text(str8_lit("default"));
-    UIShell_Subscription *beta = uishell_subscription_from_text(str8_lit("ssh://beta"));
+    UIShell_Subscription *beta = uishell_subscription_from_text(beta_publication);
     StateCheck(own && beta && own != beta);
     String8 own_id = push_str8_copy(scratch.arena, own->id), beta_id = push_str8_copy(scratch.arena, beta->id);
     UIShell_WorkspaceId parsed = {0};
     StateCheck(uishell_workspace_id_from_string(own_id, &parsed) && (parsed.v[6] >> 4) == 7);
     String8 saved = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir));
-    StateCheck(str8_find_needle(saved, 0, push_str8f(scratch.arena, "subscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  daemon: \"ssh://beta\"\n}", beta_id), 0) < saved.size);
+    StateCheck(str8_find_needle(saved, 0, push_str8f(scratch.arena, "subscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  publication: \"%S\"\n}", beta_id, beta_publication), 0) < saved.size);
     StateCheck(str8_find_needle(saved, 0, own_id, 0) < saved.size);
-    StateCheck(own->tables != 0 && beta->tables == 0 && str8_match(beta->status, str8_lit("flotillad's tables aren't reachable from here yet"), 0));
-    // The sidebar's footer says so, and beta, which has nothing of the fleet's, is stale.
-    StateCheck(str8_match(uishell_sidebar_notice(scratch.arena, ws->sidebar), str8_lit("ssh://beta: flotillad's tables aren't reachable from here yet"), 0));
-    StateCheck(beta->stale);
+    // Beta reads through its Binding, waiting while no Tender answers here;
+    // the sidebar's footer says so, and beta, which has nothing of the
+    // fleet's, is stale.
+    String8 no_tender = str8_lit("waiting: Tender isn't answering here");
+    StateCheck(own->tables != 0 && beta->tables != 0);
+    StateWaitFor(ws, str8_match(str8_prefix(beta->status, no_tender.size), no_tender, 0) && beta->stale);
+    StateCheck(str8_match(uishell_sidebar_notice(scratch.arena, ws->sidebar), push_str8f(scratch.arena, "%S: %S", beta_publication, beta->status), 0));
     String8 project = str8_lit("project"), fleet = str8_lit("project:fleet"), session = str8_lit("session");
     String8 s1 = str8_lit("host:feta/convoy:c1/role:coder/session:s1");
     // Until flotillad serves its listing, what the provider gives isn't the
@@ -2914,11 +2921,25 @@ entry_point(CmdLine *cmdline)
       StateCheck(state_find(ws->sidebar, str8_lit(".ref"), fleet_pin, &ghost));
     }
 
-    //- A restart opens the Dashboard's subscriptions again and reconnects them.
+    //- A restart opens the Dashboard's subscriptions again and reconnects
+    // them. One an older Dashboard saved with a daemon over ssh is kept, and
+    // says it isn't read, rather than falling back to anything.
+    String8 legacy_id = str8_lit("01900000-0000-7000-8000-000000000001");
+    {
+      String8 path = push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir);
+      String8 legacy = push_str8f(scratch.arena, "%Ssubscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  daemon: \"ssh://gamma\"\n}\n",
+        data_from_file_path(scratch.arena, path), legacy_id);
+      StateCheck(write_data_to_file_path(path, legacy));
+    }
     ws = state_restart(ws, &theme, push_str8_copy(scratch.arena, dashboard->dir));
-    StateCheck(uishell_subscriptions.count == 2);
+    StateCheck(uishell_subscriptions.count == 3);
     own = uishell_subscription_from_text(own_id);
-    StateCheck(own && str8_match(uishell_subscription_from_text(beta_id)->status, str8_lit("flotillad's tables aren't reachable from here yet"), 0));
+    beta = uishell_subscription_from_text(beta_id);
+    UIShell_Subscription *gamma = uishell_subscription_from_text(str8_lit("ssh://gamma"));
+    StateCheck(gamma && str8_match(gamma->id, legacy_id, StringMatchFlag_CaseInsensitive) && gamma->tables == 0 && gamma->stale &&
+               str8_find_needle(gamma->status, 0, str8_lit("tender/<fingerprint>:flotilla/http"), 0) < gamma->status.size);
+    StateCheck(own && beta);
+    StateWaitFor(ws, beta && str8_match(str8_prefix(beta->status, no_tender.size), no_tender, 0));
     StateWaitFor(ws, !own->stale && state_count_from(ws->sidebar, project, fleet, own_id, 0) == 1);
     state_write(dir, "subscriptions_restarted.txt");
     // The pin of the project survives the restart with its provider, and
@@ -2958,7 +2979,7 @@ entry_point(CmdLine *cmdline)
     uishell_cmd("remove_subscription", .window = window->id, .string = own_id);
     state_pump();
     state_frame(ws);
-    StateCheck(uishell_subscriptions.count == 1 && uishell_subscription_from_text(own_id) == 0);
+    StateCheck(uishell_subscriptions.count == 2 && uishell_subscription_from_text(own_id) == 0);
     StateCheck(state_count_from(ws->sidebar, session, s1, own_id, 0) >= 1);
     saved = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/subscriptions.wheelhouse", dashboard->dir));
     StateCheck(str8_find_needle(saved, 0, own_id, 0) == saved.size && str8_find_needle(saved, 0, beta_id, 0) < saved.size);

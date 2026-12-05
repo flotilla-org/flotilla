@@ -5,40 +5,83 @@
 //! with [`Provider::poll`], as the patches [`Subjects`] gives. The listing
 //! is read again when a watch comes back after losing its connection, as a
 //! daemon that restarted may list other tables.
+//!
+//! The flotillad is this machine's, at its socket, or another host's,
+//! reached through the Tender Binding of its HTTP front door's publication
+//! ([`Binding`]). Then the provider follows Tender's change feed for the
+//! Binding's state, which its status says while it isn't following.
+//!
+//! A table flotillad refused is opened again when the listing changes,
+//! when the Binding comes back, and when the host asks ([`Provider::retry`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use binnacle_described::Listing;
 use binnacle_described_http::{Endpoint, Event, Options};
+use tender_types::api::{self, Event as TenderEvent};
+use tender_types::{paths, BindingState, PublicationId, UnavailableReason};
 use wheelhouse_core::MetadataPatch;
 
 use crate::subjects::{Subjects, TableId};
-use crate::watcher::{Came, Watcher};
+use crate::watcher::{refusal, Came, Watcher};
 use crate::Wake;
 
-/// What a subscription shows when its daemon's tables can't be read here.
-pub const UNREACHABLE: &str = "flotillad's tables aren't reachable from here yet";
+/// What a subscription to a daemon reached over ssh shows: Wheelhouse no
+/// longer reads one.
+pub const OVER_SSH: &str =
+    "a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead";
+/// What a subscription to Flotilla's own daemon shows where none runs.
+pub const NO_LOCAL: &str =
+    "no flotillad runs on this machine: subscribe to a host's Tender publication, tender/<fingerprint>:flotilla/http, instead";
 /// What it shows when there is no home to find the local flotillad's socket in.
 pub const NO_HOME: &str = "no home to find the local flotillad's socket in";
 
-/// The slot the listing is read in; each table's watch has its own.
+/// The slot the listing is read in, the one Tender's feed is followed in,
+/// and each table's watch has its own after them.
 const LISTING: u64 = 0;
+const FEED: u64 = 1;
 
 fn slot(table: TableId) -> u64 {
-    table.0 + 1
+    table.0 + FEED + 1
 }
 
-/// Where the tables of a subscription's daemon are read: `daemon` empty
-/// is Flotilla's own on this machine, at its socket as Flotilla's clients
-/// find it. The provider reads only an endpoint that is local; any other
-/// is [`UNREACHABLE`].
-pub fn tables_endpoint(daemon: &str, env: impl Fn(&str) -> Option<OsString>) -> Result<Endpoint, &'static str> {
-    if !daemon.is_empty() || !cfg!(unix) {
-        return Err(UNREACHABLE);
+/// How often the listing is read again while flotillad refuses a table, to
+/// open it again when the listing changes.
+const RELIST: Duration = Duration::from_secs(60);
+
+/// Where a subscription's flotillad is read from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Flotilla's own on this machine, at its socket.
+    Local(Endpoint),
+    Binding(Binding),
+}
+
+/// The one place that decides where a subscription's tables are read: its
+/// `publication` through Tender, whatever else it names; Flotilla's own
+/// daemon with neither; and never a `daemon` (an ssh endpoint), which
+/// saved subscriptions may still name. `env` finds the local socket;
+/// `tender` gives Tender's runtime directory, asked only for a publication.
+pub fn route(
+    daemon: &str,
+    publication: &str,
+    env: impl Fn(&str) -> Option<OsString>,
+    tender: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Route, String> {
+    if !publication.is_empty() {
+        let runtime = tender().map_err(|e| format!("failed: no Tender runtime directory here ({e})"))?;
+        return Binding::new(publication, &runtime).map(Route::Binding);
     }
-    local_daemon_socket(env).map(Endpoint::Unix).ok_or(NO_HOME)
+    if !daemon.is_empty() {
+        return Err(OVER_SSH.to_owned());
+    }
+    if !cfg!(unix) {
+        return Err(NO_LOCAL.to_owned());
+    }
+    local_daemon_socket(env).map(|socket| Route::Local(Endpoint::Unix(socket))).ok_or_else(|| NO_HOME.to_owned())
 }
 
 /// The local flotillad's socket: `FLOTILLA_DAEMON_SOCKET`, else
@@ -57,25 +100,120 @@ fn local_daemon_socket(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf
     Some(config.join("run/flotilla.sock"))
 }
 
+/// A flotillad's HTTP front door as a Tender publication, and where this
+/// machine reaches it: its Binding's Local Endpoint, and Tender's control
+/// API, whose change feed says how the Binding stands. Both are Unix
+/// sockets, or named pipes on Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub publication: PublicationId,
+    pub endpoint: Endpoint,
+    pub control: Endpoint,
+}
+
+impl Binding {
+    /// The Binding of `publication`, written `<scope>:<name>` as `tender
+    /// bindings` prints it (`tender/<fingerprint>:flotilla/http`), under
+    /// Tender's runtime directory `runtime`.
+    pub fn new(publication: &str, runtime: &Path) -> Result<Binding, String> {
+        let publication = match publication.split_once(':') {
+            Some((scope, name)) if !scope.is_empty() && !name.is_empty() => PublicationId::new(scope, name),
+            _ => return Err(format!("failed: {publication:?} isn't a Tender publication, <scope>:<name>")),
+        };
+        let endpoint = local(paths::binding_path(runtime, &publication));
+        Ok(Binding { publication, endpoint, control: local(paths::control_socket(runtime)) })
+    }
+}
+
+/// A Local Endpoint: a Unix socket, or a named pipe on Windows.
+fn local(path: PathBuf) -> Endpoint {
+    match cfg!(windows) {
+        true => Endpoint::Pipe(path),
+        false => Endpoint::Unix(path),
+    }
+}
+
 /// How a table's watch stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Watch {
     /// Asked for, and nothing has come yet.
     Opening,
     Open,
     /// Ended, or failing to open, and being opened again.
     Retrying,
-    /// Refused, and not opened again.
-    Failed,
+    /// Refused, and why; opened again only by a retry.
+    Failed(String),
+}
+
+/// How the provider's Binding stands, as Tender's change feed says.
+struct Following {
+    publication: PublicationId,
+    /// Why the feed was lost, while it is.
+    lost: Option<String>,
+    /// The feed gave its current state.
+    current: bool,
+    /// The Binding, while this machine has one.
+    state: Option<BindingState>,
+}
+
+impl Following {
+    fn following(&self) -> bool {
+        self.lost.is_none() && matches!(self.state, Some(BindingState::Available { .. }))
+    }
+
+    /// What the subscription shows while the Binding isn't following.
+    fn status(&self) -> Option<String> {
+        if let Some(why) = &self.lost {
+            return Some(format!("waiting: Tender isn't answering here ({why})"));
+        }
+        Some(match &self.state {
+            Some(BindingState::Available { .. }) => return None,
+            None if !self.current => "waiting: reading Tender's Bindings".to_owned(),
+            None => "waiting: Tender has no Binding of it yet".to_owned(),
+            Some(BindingState::Unavailable { reason: UnavailableReason::RouteUnavailable, .. }) => {
+                "waiting: no route to its host".to_owned()
+            }
+            Some(BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, .. }) => {
+                "waiting: its flotillad isn't answering Tender".to_owned()
+            }
+            Some(BindingState::Unavailable { reason: UnavailableReason::Withdrawn, .. }) => {
+                "failed: its flotillad withdrew the publication".to_owned()
+            }
+            Some(BindingState::Revoked) => "failed: the publication no longer admits this machine".to_owned(),
+        })
+    }
+
+    /// Takes one event of the feed.
+    fn heard(&mut self, event: TenderEvent) {
+        self.lost = None;
+        match event {
+            // A Tender that started again gives its state again, from scratch.
+            TenderEvent::Epoch { .. } => {
+                self.current = false;
+                self.state = None;
+            }
+            TenderEvent::Binding { binding } if binding.publication == self.publication => self.state = Some(binding.state),
+            TenderEvent::BindingRemoved { publication } if publication == self.publication => self.state = None,
+            TenderEvent::Current => self.current = true,
+            _ => {}
+        }
+    }
 }
 
 pub struct Provider {
     watcher: Watcher,
     subjects: Subjects,
-    listed: bool,
+    /// The listing last read.
+    listing: Option<Listing>,
     watches: BTreeMap<TableId, Watch>,
     /// A watch lost its connection since the listing was last read.
     lost: bool,
+    /// The listing is to be read again, while a table is refused. `retry()`
+    /// reads it now instead, which replaces the read waiting in its slot.
+    relisting: bool,
+    binding: Option<Following>,
+    /// A line of Tender's feed couldn't be read, and was said so once.
+    unread: bool,
 }
 
 impl Provider {
@@ -85,7 +223,33 @@ impl Provider {
         let watcher = Watcher::start(Options::new(endpoint), wake)?;
         watcher.read(LISTING, "/tables");
         let subjects = Subjects::new(&Listing::default());
-        Ok(Provider { watcher, subjects, listed: false, watches: BTreeMap::new(), lost: false })
+        Ok(Provider {
+            watcher,
+            subjects,
+            listing: None,
+            watches: BTreeMap::new(),
+            lost: false,
+            relisting: false,
+            binding: None,
+            unread: false,
+        })
+    }
+
+    /// Reads the flotillad behind `binding`'s Local Endpoint, following
+    /// Tender's change feed for how the Binding stands.
+    pub fn through(binding: Binding, wake: Wake) -> std::io::Result<Provider> {
+        let mut provider = Provider::start(binding.endpoint, wake)?;
+        provider.watcher.follow(FEED, binding.control, api::EVENTS);
+        provider.binding = Some(Following { publication: binding.publication, lost: None, current: false, state: None });
+        Ok(provider)
+    }
+
+    /// Reads the flotillad `route` names.
+    pub fn on(route: Route, wake: Wake) -> std::io::Result<Provider> {
+        match route {
+            Route::Local(endpoint) => Provider::start(endpoint, wake),
+            Route::Binding(binding) => Provider::through(binding, wake),
+        }
     }
 
     /// Takes what came since the host last looked, opens the watches the
@@ -93,12 +257,27 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         for (slot, came) in self.watcher.take() {
-            match came {
-                Came::Read(body) => match Listing::from_json_bytes(&body) {
-                    Ok(listing) => self.relist(&listing),
-                    Err(error) => eprintln!("flotillad's listing isn't one ({error}); its tables aren't read"),
-                },
-                Came::Event(event) => {
+            match (slot, came) {
+                (LISTING, Came::Read(body)) => {
+                    // Even a listing that doesn't parse ends this read, so a
+                    // refused table still has it read again later.
+                    self.relisting = false;
+                    match Listing::from_json_bytes(&body) {
+                        Ok(listing) => self.relist(listing),
+                        Err(error) => eprintln!("flotillad's listing isn't one ({error}); its tables aren't read"),
+                    }
+                }
+                (FEED, Came::Line(line)) => self.heard(&line),
+                (FEED, Came::Lost(why)) => {
+                    // Each connection to the feed gives Tender's whole state
+                    // again, up to `Current`, so none of it is kept between.
+                    if let Some(binding) = &mut self.binding {
+                        binding.lost = Some(why);
+                        binding.current = false;
+                        binding.state = None;
+                    }
+                }
+                (slot, Came::Event(event)) => {
                     let Some((&table, watch)) = self.watches.iter_mut().find(|(&table, _)| self::slot(table) == slot) else { continue };
                     match event {
                         Event::Message(message) => {
@@ -117,24 +296,75 @@ impl Provider {
                             *watch = Watch::Retrying;
                             self.lost = true;
                         }
-                        Event::Failed { .. } | Event::Unserved(_) => *watch = Watch::Failed,
+                        Event::Failed { status, body } => *watch = Watch::Failed(refusal(status, &body)),
+                        Event::Unserved(why) => *watch = Watch::Failed(why.to_string()),
                         _ => {}
                     }
                 }
+                _ => {}
             }
         }
         for (table, request) in self.subjects.requests() {
             self.watcher.watch(slot(table), request);
             self.watches.insert(table, Watch::Opening);
         }
+        if !self.relisting && self.watches.values().any(|w| matches!(w, Watch::Failed(_))) {
+            self.relisting = true;
+            self.watcher.read_after(LISTING, "/tables", RELIST);
+        }
         self.subjects.changes()
     }
 
-    fn relist(&mut self, listing: &Listing) {
-        self.listed = true;
-        for table in self.subjects.relist(listing) {
+    fn heard(&mut self, line: &[u8]) {
+        let Some(binding) = &mut self.binding else { return };
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        let event = match serde_json::from_slice::<TenderEvent>(line) {
+            Ok(event) => event,
+            // One Tender added since, or a line gone wrong; the rest of the
+            // feed still counts.
+            Err(error) => {
+                if !std::mem::replace(&mut self.unread, true) {
+                    eprintln!("Tender's feed sent an event this Wheelhouse doesn't read ({error}); it is skipped, as others will be");
+                }
+                return;
+            }
+        };
+        let was = binding.following();
+        binding.heard(event);
+        if !was && binding.following() {
+            self.retry();
+        }
+    }
+
+    fn relist(&mut self, listing: Listing) {
+        let changed = self.listing.as_ref().is_some_and(|before| *before != listing);
+        for table in self.subjects.relist(&listing) {
             self.watcher.close(slot(table));
             self.watches.remove(&table);
+        }
+        self.listing = Some(listing);
+        if changed {
+            self.reopen(|watch| matches!(watch, Watch::Failed(_)));
+        }
+    }
+
+    /// Opens again every table flotillad refused, and any waiting out its
+    /// backoff, and reads the listing again: the palette's Retry, and what
+    /// the Binding coming back does.
+    pub fn retry(&mut self) {
+        self.relisting = false;
+        self.watcher.read(LISTING, "/tables");
+        self.reopen(|watch| matches!(watch, Watch::Failed(_) | Watch::Retrying));
+    }
+
+    fn reopen(&mut self, which: impl Fn(&Watch) -> bool) {
+        for (&table, watch) in &mut self.watches {
+            if which(watch) {
+                *watch = Watch::Retrying;
+                self.subjects.ended(table);
+            }
         }
     }
 
@@ -143,11 +373,29 @@ impl Provider {
         self.subjects.snapshot()
     }
 
-    /// The listing came and every listed table's watch is open. Until
-    /// then what the provider gives isn't the whole fleet: a table not yet
-    /// read, or one the server refused, is missing.
+    /// The listing came, every listed table's watch is open, and the
+    /// Binding, if read through one, is following. Until then what the
+    /// provider gives isn't the whole fleet: a table not yet read, or one
+    /// the server refused, is missing, and a Binding not following has
+    /// nothing new to give.
     pub fn connected(&self) -> bool {
-        self.listed && self.watches.len() == self.subjects.tables().count() && self.watches.values().all(|w| *w == Watch::Open)
+        self.binding.as_ref().is_none_or(Following::following)
+            && self.listing.is_some()
+            && self.watches.len() == self.subjects.tables().count()
+            && self.watches.values().all(|w| *w == Watch::Open)
+    }
+
+    /// What the subscription shows, if anything needs saying: how its
+    /// Binding stands while it isn't following (waiting, or failed, and
+    /// why), else the first table flotillad refused.
+    pub fn status(&self) -> Option<String> {
+        if let Some(status) = self.binding.as_ref().and_then(Following::status) {
+            return Some(status);
+        }
+        self.subjects.tables().find_map(|(table, name)| match self.watches.get(&table) {
+            Some(Watch::Failed(why)) => Some(format!("flotillad refused its {name} table ({why})")),
+            _ => None,
+        })
     }
 }
 
@@ -170,12 +418,91 @@ mod tests {
         assert_eq!(local_daemon_socket(env(&[])), None);
     }
 
-    #[cfg(unix)]
+    fn runtime() -> Result<PathBuf, String> {
+        Ok(PathBuf::from("/run/user/1000/tender"))
+    }
+
+    fn unused() -> Result<PathBuf, String> {
+        unreachable!("only a publication asks for Tender's runtime directory")
+    }
+
+    /// A publication is read through its Binding; Flotilla's own daemon at
+    /// its socket on Unix, and nowhere else; a daemon over ssh never.
     #[test]
-    fn only_flotillas_own_daemon_is_read_and_any_other_is_unreachable() {
+    fn a_subscription_routes_to_its_binding_its_own_daemon_or_nowhere() {
         let home = [("HOME", "/h")];
-        assert_eq!(tables_endpoint("", env(&home)), Ok(Endpoint::Unix("/h/.config/flotilla/run/flotilla.sock".into())));
-        assert_eq!(tables_endpoint("ssh://feta", env(&home)), Err(UNREACHABLE));
-        assert_eq!(tables_endpoint("", env(&[])), Err(NO_HOME));
+        let id = PublicationId::new("tender/ab12", "flotilla/http");
+        let route = route("", "tender/ab12:flotilla/http", env(&home), runtime).unwrap();
+        let Route::Binding(binding) = route else { panic!("{route:?}") };
+        assert_eq!(binding.publication, id);
+        assert_eq!(binding.endpoint, local(paths::binding_path(Path::new("/run/user/1000/tender"), &id)));
+        assert_eq!(binding.control, local("/run/user/1000/tender/control".into()));
+        assert_eq!(super::route("ssh://feta", "", env(&home), unused), Err(OVER_SSH.to_owned()));
+        let both = super::route("ssh://feta", "tender/ab12:flotilla/http", env(&home), runtime);
+        assert!(matches!(both, Ok(Route::Binding(ref b)) if b.publication == id), "a publication wins: {both:?}");
+        let own = super::route("", "", env(&home), unused);
+        match cfg!(unix) {
+            true => {
+                assert_eq!(own, Ok(Route::Local(Endpoint::Unix("/h/.config/flotilla/run/flotilla.sock".into()))));
+                assert_eq!(super::route("", "", env(&[]), unused), Err(NO_HOME.to_owned()));
+            }
+            false => assert_eq!(own, Err(NO_LOCAL.to_owned())),
+        }
+        let none = || Err("no runtime".to_owned());
+        assert_eq!(
+            super::route("", "tender/ab12:flotilla/http", env(&home), none),
+            Err("failed: no Tender runtime directory here (no runtime)".to_owned())
+        );
+        for bad in ["tender/ab12", ":flotilla/http", "tender/ab12:"] {
+            assert!(super::route("", bad, env(&home), runtime).unwrap_err().starts_with("failed: "), "{bad}");
+        }
+    }
+
+    fn following(state: Option<BindingState>) -> Following {
+        Following { publication: PublicationId::new("tender/ab12", "flotilla/http"), lost: None, current: true, state }
+    }
+
+    /// The feed's events for this Binding, and for no other, set its state;
+    /// a new epoch starts it over.
+    #[test]
+    fn the_feed_sets_the_bindings_state() {
+        let available =
+            BindingState::Available { route: tender_types::Route { instance: tender_types::Fingerprint("ab12".into()), via: None } };
+        let entry = |scope: &str, state: BindingState| api::BindingEntry {
+            publication: PublicationId::new(scope, "flotilla/http"),
+            label: tender_types::Label("http".into()),
+            display: String::new(),
+            local_endpoint: PathBuf::new(),
+            state,
+        };
+        let mut binding = following(None);
+        binding.current = false;
+        assert_eq!(binding.status().as_deref(), Some("waiting: reading Tender's Bindings"));
+        binding.heard(TenderEvent::Current);
+        assert_eq!(binding.status().as_deref(), Some("waiting: Tender has no Binding of it yet"));
+        binding.heard(TenderEvent::Binding { binding: entry("tender/other", available.clone()) });
+        assert!(!binding.following());
+        binding.heard(TenderEvent::Binding { binding: entry("tender/ab12", available) });
+        assert!(binding.following() && binding.status().is_none());
+        binding.heard(TenderEvent::BindingRemoved { publication: PublicationId::new("tender/ab12", "flotilla/http") });
+        assert!(!binding.following());
+        binding.heard(TenderEvent::Epoch { epoch: "2".into() });
+        assert!(!binding.current && binding.state.is_none());
+    }
+
+    #[test]
+    fn a_binding_not_following_says_how_it_stands() {
+        let unavailable = |reason| Some(BindingState::Unavailable { reason, route: None });
+        let status = |state| following(state).status();
+        assert_eq!(status(unavailable(UnavailableReason::RouteUnavailable)).as_deref(), Some("waiting: no route to its host"));
+        assert_eq!(
+            status(unavailable(UnavailableReason::PublisherUnavailable)).as_deref(),
+            Some("waiting: its flotillad isn't answering Tender")
+        );
+        assert_eq!(status(unavailable(UnavailableReason::Withdrawn)).as_deref(), Some("failed: its flotillad withdrew the publication"));
+        assert_eq!(status(Some(BindingState::Revoked)).as_deref(), Some("failed: the publication no longer admits this machine"));
+        let mut lost = following(None);
+        lost.lost = Some("connection refused".into());
+        assert_eq!(lost.status().as_deref(), Some("waiting: Tender isn't answering here (connection refused)"));
     }
 }

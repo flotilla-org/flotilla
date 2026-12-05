@@ -577,11 +577,11 @@ uishell_sidebar_notice(Arena *arena, UIShell_SidebarState *state)
     WheelhouseActivationError e = m->errors[0];
     return push_str8f(arena, "%S:%S: %S", uishell_sidebar_string(e.entity.kind), uishell_sidebar_string(e.entity.id), uishell_sidebar_string(e.message));
   }
-  // A subscription that can't be read from here says why, as its rows
-  // would otherwise be missing without a word.
+  // A subscription that can't be read, or whose Binding isn't following,
+  // says why, as its rows would otherwise be missing without a word.
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
-    if(s->status.size) { return push_str8f(arena, "%S: %S", s->daemon.size ? s->daemon : str8_lit("Flotilla"), s->status); }
+    if(s->status.size) { return push_str8f(arena, "%S: %S", uishell_subscription_name(s), s->status); }
   }
   return str8_zero();
 }

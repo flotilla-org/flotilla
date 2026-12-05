@@ -72,11 +72,17 @@ uishell_dispatch_config_command(String8 name)
   }
   else if(str8_match(name, str8_lit("add_flotilla_subscription"), 0))
   {
-    String8 daemon = str8_skip_chop_whitespace(uishell_regs()->string);
-    if(str8_match(daemon, str8_lit("default"), 0)) { daemon = str8_zero(); }
-    if(uishell_subscription_from_text(daemon.size ? daemon : str8_lit("default")))
-    { log_user_errorf("The Dashboard already subscribes to %S.", daemon.size ? daemon : str8_lit("Flotilla's default daemon")); }
-    else { uishell_subscription_add(str8_lit("flotilla"), daemon); }
+    String8 publication = str8_skip_chop_whitespace(uishell_regs()->string);
+    if(str8_match(publication, str8_lit("default"), 0)) { publication = str8_zero(); }
+    if(str8_find_needle(publication, 0, str8_lit("://"), 0) < publication.size)
+    { log_user_errorf("Wheelhouse no longer reads a daemon over ssh: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead."); }
+    else if(uishell_subscription_from_text(publication.size ? publication : str8_lit("default")))
+    { log_user_errorf("The Dashboard already subscribes to %S.", publication.size ? publication : str8_lit("Flotilla's own daemon")); }
+    else { uishell_subscription_add(str8_lit("flotilla"), publication); }
+  }
+  else if(str8_match(name, str8_lit("retry_subscriptions"), 0))
+  {
+    uishell_subscriptions_retry();
   }
   else if(str8_match(name, str8_lit("remove_subscription"), 0))
   {

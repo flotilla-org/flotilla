@@ -11,14 +11,21 @@ struct UIShell_Subscription
   Arena *arena;
   // Saved in the Dashboard: its subscription ID (a UUIDv7, made when it is
   // added), the provider its facts are stamped with; its kind; and how to
-  // connect: the Flotilla daemon endpoint, empty for Flotilla's default.
+  // connect: the Tender publication of a host's flotillad
+  // (tender/<fingerprint>:flotilla/http), empty for Flotilla's own on this
+  // machine. A daemon endpoint (ssh://...) is what older Dashboards saved;
+  // such a subscription is kept, and says it isn't read.
   String8 id;
   String8 kind;
+  String8 publication;
   String8 daemon;
-  // While live: the Content Provider reading its daemon's tables, or what
-  // it shows where they can't be read from here; and whether its provider
-  // is stale: the tables aren't all read, or their connection is down.
+  // While live: the Content Provider reading its flotillad's tables, and
+  // what it shows: where they can't be read from here, how its Binding
+  // stands while it isn't following, or a table flotillad refused (in
+  // status_arena); and whether its provider is stale: the tables aren't all
+  // read, or their connection is down.
   WheelhouseTablesProvider *tables;
+  Arena *status_arena;
   String8 status;
   B32 stale;
 };
@@ -45,12 +52,15 @@ read_only global String8 uishell_sidebar_local_provider = str8_lit_comp("local")
 internal void uishell_subscriptions_load(void);
 internal void uishell_subscriptions_go_live(void);
 internal void uishell_subscriptions_close(void);
-internal UIShell_Subscription *uishell_subscription_add(String8 kind, String8 daemon);
-internal UIShell_Subscription *uishell_subscription_ensure(String8 kind, String8 daemon);
+internal UIShell_Subscription *uishell_subscription_add(String8 kind, String8 publication);
+internal UIShell_Subscription *uishell_subscription_ensure(String8 kind, String8 publication);
+internal String8 uishell_subscription_name(UIShell_Subscription *subscription);
+internal void uishell_subscriptions_retry(void);
 internal UIShell_Subscription *uishell_subscription_from_text(String8 text);
 internal void uishell_subscription_remove(UIShell_Subscription *subscription);
 internal void uishell_subscriptions_poll(void);
 internal void uishell_subscription_set_stale(UIShell_Subscription *subscription, B32 stale);
+internal void uishell_subscription_set_status(UIShell_Subscription *subscription, String8 status);
 internal void uishell_subscriptions_prepare_core(WheelhouseCore *core);
 internal String8 uishell_subscription_label(Arena *arena, String8 provider);
 

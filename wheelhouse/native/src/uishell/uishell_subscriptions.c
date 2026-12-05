@@ -2,8 +2,9 @@
 // Each names a Content Provider the Dashboard subscribes to: a subscription
 // ID (UUIDv7), made when it is added, which is the provider the core stamps
 // on every fact it publishes; its kind (only "flotilla" so far); and how to
-// connect (the Flotilla daemon endpoint, empty for Flotilla's default, as
-// `--daemon` / FLOTILLA_DAEMON chose it for the daily driver).
+// connect: the Tender publication of a host's flotillad, empty for
+// Flotilla's own on this machine, as the daily driver's --publication chose
+// it.
 //
 // They are kept in the Dashboard directory, in a file of Wheelhouse's own,
 // in its config syntax:
@@ -13,7 +14,7 @@
 //     {
 //       id: "<subscription ID>"
 //       kind: "flotilla"
-//       daemon: "ssh://host/path"
+//       publication: "tender/<fingerprint>:flotilla/http"
 //     }
 //
 // not in the core's dashboard record, which is the core's alone: each
@@ -22,10 +23,14 @@
 // a host-side crate, not the core (wheelhouse#305).
 //
 // Live (with --andamento_socket), each subscription's Content Provider
-// reads its daemon's described tables (wheelhouse-tables' provider.rs):
-// Flotilla's own on this machine. A daemon elsewhere starts nothing; the
-// subscription keeps the provider's status saying so, which the sidebar's
-// footer shows, and is stale, with no entities.
+// reads its flotillad's described tables (wheelhouse-tables' provider.rs):
+// Flotilla's own on this machine, or another host's through the Tender
+// Binding of its publication. While the Binding isn't following, the
+// provider's status says how it stands, and a table flotillad refused says
+// so too; the sidebar's footer shows it. Retry Subscriptions opens refused
+// tables again. A subscription saved with a daemon endpoint (ssh://...),
+// as older Dashboards have, starts nothing: its status says to subscribe to
+// the host's publication instead, and it is stale, with no entities.
 // Its facts are stamped with the subscription as their provider; the local
 // endpoint's (one-off scripts, the git watcher) are the host's own
 // ("wheelhouse"). Until its listing and every table's watch are up, and
@@ -89,15 +94,35 @@ uishell_subscription_connect(UIShell_Subscription *s)
 {
   if(!uishell_subscriptions.live || s->tables || s->status.size || !str8_match(s->kind, str8_lit("flotilla"), 0)) { return; }
   char *status = 0;
-  s->tables = wheelhouse_tables_provider_start(uishell_sidebar_text(s->daemon), wm_send_wakeup_event, &status);
+  s->tables = wheelhouse_tables_provider_start(uishell_sidebar_text(s->daemon), uishell_sidebar_text(s->publication),
+    wm_send_wakeup_event, &status);
   if(status)
   {
-    s->status = push_str8_copy(s->arena, str8_cstring(status));
+    uishell_subscription_set_status(s, str8_cstring(status));
     wheelhouse_string_free(status);
-    fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status));
     // Nothing it has is the fleet's.
     uishell_subscription_set_stale(s, 1);
   }
+}
+
+// What the subscription shows now (empty when nothing needs saying), noted
+// on stderr as it changes.
+internal void
+uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
+{
+  if(str8_match(s->status, status, 0)) { return; }
+  arena_clear(s->status_arena);
+  s->status = push_str8_copy(s->status_arena, status);
+  if(status.size) { fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status)); }
+  rd_request_frame();
+}
+
+// How the footer and the logical state name it: its publication, its
+// daemon endpoint, or Flotilla for Flotilla's own.
+internal String8
+uishell_subscription_name(UIShell_Subscription *s)
+{
+  return s->publication.size ? s->publication : s->daemon.size ? s->daemon : str8_lit("Flotilla");
 }
 
 internal void
@@ -105,11 +130,12 @@ uishell_subscription_disconnect(UIShell_Subscription *s)
 {
   wheelhouse_tables_provider_stop(s->tables);
   s->tables = 0;
+  arena_clear(s->status_arena);
   s->status = str8_zero();
 }
 
 internal UIShell_Subscription *
-uishell_subscription_push(String8 id, String8 kind, String8 daemon)
+uishell_subscription_push(String8 id, String8 kind, String8 publication, String8 daemon)
 {
   UIShell_Subscriptions *subs = &uishell_subscriptions;
   Arena *arena = arena_alloc();
@@ -117,7 +143,9 @@ uishell_subscription_push(String8 id, String8 kind, String8 daemon)
   s->arena = arena;
   s->id = push_str8_copy(arena, id);
   s->kind = push_str8_copy(arena, kind);
+  s->publication = push_str8_copy(arena, publication);
   s->daemon = push_str8_copy(arena, daemon);
+  s->status_arena = arena_alloc();
   SLLQueuePush(subs->first, subs->last, s);
   subs->count++;
   return s;
@@ -132,6 +160,7 @@ uishell_subscriptions_close(void)
   {
     next = s->next;
     uishell_subscription_disconnect(s);
+    arena_release(s->status_arena);
     arena_release(s->arena);
   }
   subs->first = subs->last = 0;
@@ -156,12 +185,12 @@ uishell_subscriptions_load(void)
   MD_Node *root = text.size ? md_tree_from_string(scratch.arena, text) : &md_nil_node;
   for MD_EachNode(n, root->first)
   {
-    String8 fields[3] = {0};
-    String8 names[3] = {str8_lit("id"), str8_lit("kind"), str8_lit("daemon")};
+    String8 fields[4] = {0};
+    String8 names[4] = {str8_lit("id"), str8_lit("kind"), str8_lit("publication"), str8_lit("daemon")};
     for(U64 i = 0; i < ArrayCount(names); i++)
     { fields[i] = raw_from_escaped_str8(scratch.arena, md_child_from_string(n, names[i], 0)->first->string); }
     if(!str8_match(n->string, str8_lit("subscription"), 0) || !uishell_dashboard_id_is_valid(fields[0])) { continue; }
-    uishell_subscription_push(fields[0], fields[1].size ? fields[1] : str8_lit("flotilla"), fields[2]);
+    uishell_subscription_push(fields[0], fields[1].size ? fields[1] : str8_lit("flotilla"), fields[2], fields[3]);
   }
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { uishell_subscription_connect(s); }
   scratch_end(scratch);
@@ -178,6 +207,8 @@ uishell_subscriptions_save(void)
   {
     str8_list_pushf(scratch.arena, &lines, "subscription:\n{\n  id: \"%S\"\n  kind: \"%S\"\n", escaped_from_raw_str8(scratch.arena, s->id),
       escaped_from_raw_str8(scratch.arena, s->kind));
+    if(s->publication.size)
+    { str8_list_pushf(scratch.arena, &lines, "  publication: \"%S\"\n", escaped_from_raw_str8(scratch.arena, s->publication)); }
     if(s->daemon.size) { str8_list_pushf(scratch.arena, &lines, "  daemon: \"%S\"\n", escaped_from_raw_str8(scratch.arena, s->daemon)); }
     str8_list_push(scratch.arena, &lines, str8_lit("}\n"));
   }
@@ -196,35 +227,47 @@ uishell_subscriptions_go_live(void)
 }
 
 internal UIShell_Subscription *
-uishell_subscription_add(String8 kind, String8 daemon)
+uishell_subscription_add(String8 kind, String8 publication)
 {
   Temp scratch = scratch_begin(0, 0);
-  UIShell_Subscription *s = uishell_subscription_push(uishell_string_from_workspace_id(scratch.arena, uishell_workspace_id_make()), kind, daemon);
+  UIShell_Subscription *s =
+    uishell_subscription_push(uishell_string_from_workspace_id(scratch.arena, uishell_workspace_id_make()), kind, publication, str8_zero());
   scratch_end(scratch);
   uishell_subscriptions_save();
   uishell_subscription_connect(s);
   return s;
 }
 
-// The subscription of `kind` with `daemon`, added if the Dashboard has none.
+// The subscription of `kind` to `publication`, added if the Dashboard has none.
 internal UIShell_Subscription *
-uishell_subscription_ensure(String8 kind, String8 daemon)
+uishell_subscription_ensure(String8 kind, String8 publication)
 {
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
-  { if(str8_match(s->kind, kind, 0) && str8_match(s->daemon, daemon, 0)) { return s; } }
-  return uishell_subscription_add(kind, daemon);
+  { if(str8_match(s->kind, kind, 0) && !s->daemon.size && str8_match(s->publication, publication, 0)) { return s; } }
+  return uishell_subscription_add(kind, publication);
 }
 
-// The subscription a person named: its ID, or its daemon endpoint
-// ("default" for Flotilla's own).
+// The subscription a person named: its ID, its publication or daemon
+// endpoint, or "default" for Flotilla's own.
 internal UIShell_Subscription *
 uishell_subscription_from_text(String8 text)
 {
   text = str8_skip_chop_whitespace(text);
-  String8 daemon = str8_match(text, str8_lit("default"), 0) ? str8_zero() : text;
+  B32 own = str8_match(text, str8_lit("default"), 0);
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
-  { if(str8_match(s->id, text, StringMatchFlag_CaseInsensitive) || str8_match(s->daemon, daemon, 0)) { return s; } }
+  {
+    if(str8_match(s->id, text, StringMatchFlag_CaseInsensitive)) { return s; }
+    if(own ? (!s->publication.size && !s->daemon.size) : (str8_match(s->publication, text, 0) || str8_match(s->daemon, text, 0))) { return s; }
+  }
   return 0;
+}
+
+// Retry Subscriptions: every provider opens the tables flotillad refused
+// again, and reads its listing again.
+internal void
+uishell_subscriptions_retry(void)
+{
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { wheelhouse_tables_provider_retry(s->tables); }
 }
 
 // Stops its provider, retracts its facts from every window's core (a
@@ -247,13 +290,15 @@ uishell_subscription_remove(UIShell_Subscription *s)
   if(prev) { prev->next = s->next; } else { subs->first = s->next; }
   if(subs->last == s) { subs->last = prev; }
   subs->count--;
+  arena_release(s->status_arena);
   arena_release(s->arena);
   uishell_subscriptions_save();
   rd_request_frame();
 }
 
 // Between frames: each Content Provider's patches applied as its
-// subscription's, and its provider stale while its tables aren't all read.
+// subscription's, its status as it says, and its provider stale while its
+// tables aren't all read.
 internal void
 uishell_subscriptions_poll(void)
 {
@@ -261,6 +306,9 @@ uishell_subscriptions_poll(void)
   {
     if(!s->tables) { continue; }
     wheelhouse_tables_provider_poll(s->tables, uishell_sidebar_apply_provided, s);
+    char *status = wheelhouse_tables_provider_status(s->tables);
+    uishell_subscription_set_status(s, status ? str8_cstring(status) : str8_zero());
+    wheelhouse_string_free(status);
     B32 stale = !wheelhouse_tables_provider_connected(s->tables);
     if(stale != s->stale) { uishell_subscription_set_stale(s, stale); }
   }

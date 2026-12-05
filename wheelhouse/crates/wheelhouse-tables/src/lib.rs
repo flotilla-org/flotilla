@@ -15,7 +15,7 @@ mod watcher;
 
 pub use described::{Link, Wake};
 pub use menu::{Chip, MenuValue, MenuView};
-pub use provider::{tables_endpoint, Provider, NO_HOME, UNREACHABLE};
+pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
 

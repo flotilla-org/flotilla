@@ -266,6 +266,7 @@ fn written(endpoint: &Endpoint, table: &str, namespace: Option<&str>, wheres: &[
     let base = match endpoint {
         Endpoint::Tcp(base) => base.clone(),
         Endpoint::Unix(path) => format!("http+unix://{}", encode(&path.to_string_lossy())),
+        Endpoint::Pipe(_) => unreachable!("a link names no pipe"),
     };
     let mut query: Vec<String> = namespace.map(|n| format!("namespace={}", encode(n))).into_iter().collect();
     query.extend(wheres.iter().map(|w| format!("where={}", encode(w))));

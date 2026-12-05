@@ -13,7 +13,10 @@ binnacle-layout.workspace = true
 binnacle-memory.workspace = true
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 wheelhouse-core.workspace = true
-# The listing, which binnacle's transport doesn't ask for.
+# A Binding's state, from Tender's change feed, and its Local Endpoint.
+tender-types.workspace = true
+serde_json.workspace = true
+# The listing and Tender's feed, which binnacle's transport doesn't ask for.
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
@@ -21,4 +24,5 @@ http-body-util = "0.1"
 [dev-dependencies]
 binnacle-testkit = { workspace = true, features = ["fake-tables"] }
 hegeltest = "0.49.2"
-serde_json.workspace = true
+# A fake Tender serving its feed and carrying a Binding's connections.
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }

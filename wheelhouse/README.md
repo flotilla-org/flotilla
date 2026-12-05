@@ -314,10 +314,18 @@ producer's shell recipe opens a terminal in its root. It does not use the legacy
 grouping tree in Andamento's Zellij template, which native snapshots deliberately
 omit.
 
-The launcher asks for a subscription to `--daemon`, else `FLOTILLA_DAEMON`, else
-Flotilla's own daemon (`--flotilla_subscription[:<daemon>]`), which Wheelhouse adds to
-the Dashboard unless it has one. It starts no Flotilla, and doesn't rebuild one; a
-subject's Attach runs `flotilla` from its terminal's `PATH`.
+The launcher asks Wheelhouse for one Flotilla subscription
+(`--flotilla_subscription[:<publication>]`), which Wheelhouse adds to the Dashboard
+unless it has one:
+
+| Flag | Else | Effect |
+|---|---|---|
+| `--publication` | `WHEELHOUSE_PUBLICATION` | Subscribes to another host's flotillad, `tender/<fingerprint>:flotilla/http`. Required on Windows. |
+| neither, nor a daemon | | Subscribes to Flotilla's own daemon on this machine. |
+| `--daemon` | `FLOTILLA_DAEMON` | Only what the UI's processes inherit. With no publication, the launcher says a daemon over ssh no longer subscribes the Dashboard, and adds no subscription. |
+
+It starts no Flotilla, and doesn't rebuild one; a subject's Attach runs `flotilla`
+from its terminal's `PATH`.
 
 ```sh
 # Git facts only; adds no Flotilla subscription (ones the Dashboard has still connect).
@@ -360,22 +368,22 @@ fake tables standing in for flotillad, by the behaviour harness
 ### Daily driver (Windows)
 
 Use CPython 3 (other Python interpreters are unsupported). flotillad doesn't run on
-Windows, and Wheelhouse reads only the tables of a daemon on its own machine, so the
-Dashboard's subscription to a daemon reached over ssh shows that its tables aren't
-reachable from here, and has no Flotilla entities; terminals and workspaces work as
-ever.
+Windows, so the Dashboard subscribes to another host's flotillad through Tender: the
+publication of its HTTP front door, `tender/<fingerprint>:flotilla/http`, as
+`tender bindings` lists it. Wheelhouse reads it at its Binding's named pipe; Tender
+must run on this machine, paired with that host.
 
 ```powershell
 # From a Developer PowerShell with the native build dependencies configured:
-scripts/run-daily-driver.ps1 --daemon ssh://udder
+scripts/run-daily-driver.ps1 --publication tender/<fingerprint>:flotilla/http --daemon ssh://udder
 # Reuse an existing Wheelhouse build:
 $env:WHEELHOUSE_BIN = 'C:\dev\wheelhouse\build\wheelhouse.exe'
-scripts/run-daily-driver.ps1 --no-build --daemon ssh://udder
+scripts/run-daily-driver.ps1 --no-build --publication tender/<fingerprint>:flotilla/http
 ```
 
-`--daemon` overrides `FLOTILLA_DAEMON`; the selected endpoint is the daemon the
-Dashboard subscribes to, and is inherited by the UI and its terminals. Without either, the Windows launcher fails
-before starting Wheelhouse. The default binaries have an `.exe` suffix. Without
+`--publication` overrides `WHEELHOUSE_PUBLICATION`; without either, the Windows
+launcher fails before starting Wheelhouse. `--daemon` overrides `FLOTILLA_DAEMON`,
+which the UI and its terminals inherit for `flotilla` commands. The default binaries have an `.exe` suffix. Without
 `WHEELHOUSE_BIN` or `--no-build`, the launcher runs `native/build.bat wheelhouse`.
 The PowerShell entrypoint uses `py -3` to select an interpreter, then runs that
 Python executable directly. It falls back to `python` when `py` is absent; set
@@ -444,9 +452,16 @@ pins it keeps).
 With `--andamento_socket`, a subscription to Flotilla's own daemon (`default`) reads
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
-`crates/wheelhouse-tables/src/provider.rs`). Wheelhouse reads only a daemon on its own
-machine: a subscription to one reached over ssh starts nothing, and shows that
-flotillad's tables aren't reachable from here yet. Every row of a table the listing
+`crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's
+flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http`, and is
+read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
+named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed
+(`/v1/events`), and while the Binding isn't following the sidebar's footer says how
+it stands: waiting (no Binding yet, no route to its host, its flotillad not answering
+Tender, or Tender not answering here) or failed (the publication withdrawn, or no
+longer admitting this machine). A subscription an older Dashboard saved with a daemon
+reached over ssh starts nothing, and says to subscribe to the host's publication
+instead. Every row of a table the listing
 marks as a subject table is an entity named by its subject address: its kind is the
 table's, or, where the table names none, its address's last segment's. Rows with
 the same subject are one entity, under every row their `parent` keys name, labelled
@@ -459,11 +474,18 @@ table's watch are up, and while their connection is down, the subscription is st
 its rows stay, marked. When a watch comes back after losing its connection the
 listing is read again.
 
-The command palette's **Add Flotilla Subscription** takes a daemon endpoint
-(`default` for Flotilla's own) and starts reading it; **Remove Subscription** takes
-a subscription ID or daemon endpoint, stops reading it and retracts its facts.
-Workspaces open on them stay, retained. `--flotilla_subscription[:<daemon>]` adds one
-at launch unless the Dashboard has it.
+A table flotillad refuses (a 4xx) leaves the subscription stale, and the footer
+names it. It is opened again when the listing changes (read again each minute while
+a table is refused, and when watches come back), when the Binding follows again, and
+by the palette's **Retry Subscriptions**, without removing the subscription or
+restarting Wheelhouse.
+
+The command palette's **Add Flotilla Subscription** takes a Tender publication
+(`default` for Flotilla's own; an ssh endpoint is refused) and starts reading it;
+**Remove Subscription** takes a subscription ID, publication or daemon endpoint, stops
+reading it and retracts its facts. Workspaces open on them stay, retained.
+`--flotilla_subscription[:<publication>]` adds one at launch unless the Dashboard has
+it.
 
 To capture lifecycle bugs, add `--ingress_record` to Wheelhouse or run the daily
 driver with `scripts/run-daily-driver.sh --ingress-record`. Recording is off by

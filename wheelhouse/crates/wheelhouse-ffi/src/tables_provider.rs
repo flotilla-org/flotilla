@@ -3,7 +3,7 @@
 //! gives each patch to its cores as it gives a subscription's.
 use super::*;
 use std::ffi::c_void;
-use wheelhouse_tables::{tables_endpoint, Provider};
+use wheelhouse_tables::{route, Provider};
 
 /// A host's patch callback: one MetadataPatch as JSON, for `context`.
 /// Returns what the host's ingress apply returns.
@@ -13,26 +13,30 @@ pub struct WheelhouseTablesProvider {
     provider: Provider,
 }
 
-/// Starts the provider on the tables of a subscription's daemon (`daemon`,
-/// empty for Flotilla's own on this machine). It calls wake (if not NULL)
-/// from another thread whenever something comes. Returns NULL where the
-/// daemon's tables can't be read from here, writing what the subscription
-/// shows instead to `status_out` (if not NULL; free it with
+/// Starts the provider on the tables of a subscription's flotillad: the
+/// Tender publication `publication` (`<scope>:<name>`), read through its
+/// Binding, or with none Flotilla's own on this machine. A `daemon` (an
+/// ssh endpoint a saved subscription may still name) is never read. It
+/// calls wake (if not NULL) from another thread whenever something comes.
+/// Returns NULL where the tables can't be read from here, writing what the
+/// subscription shows instead to `status_out` (if not NULL; free it with
 /// wheelhouse_string_free). Free the provider with
 /// wheelhouse_tables_provider_stop.
 ///
 /// # Safety
-/// `daemon` is valid text for the call; `status_out` is NULL or writable.
+/// `daemon` and `publication` are valid text for the call; `status_out` is
+/// NULL or writable.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_tables_provider_start(
     daemon: Text,
+    publication: Text,
     wake: Option<extern "C" fn()>,
     status_out: *mut *mut c_char,
 ) -> *mut WheelhouseTablesProvider {
     // SAFETY: the caller's contract.
-    let started = unsafe { daemon.read() }.and_then(|daemon| {
-        let endpoint = tables_endpoint(&daemon, |name| std::env::var_os(name)).map_err(str::to_owned)?;
-        Provider::start(endpoint, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
+    let started = unsafe { daemon.read().and_then(|daemon| Ok((daemon, publication.read()?))) }.and_then(|(daemon, publication)| {
+        let route = route(&daemon, &publication, |name| std::env::var_os(name), tender_types::paths::runtime_dir_from_env)?;
+        Provider::on(route, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
     });
     match started {
         Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider })),
@@ -122,6 +126,36 @@ unsafe fn give(patches: &[MetadataPatch], apply: WheelhouseTablesProviderApply, 
 pub unsafe extern "C" fn wheelhouse_tables_provider_connected(provider: *const WheelhouseTablesProvider) -> u32 {
     // SAFETY: the caller's contract.
     unsafe { provider.as_ref() }.is_some_and(|p| p.provider.connected()) as u32
+}
+
+/// What the subscription shows, if anything needs saying (wheelhouse-tables'
+/// `Provider::status`): how its Binding stands while it isn't following,
+/// or a table flotillad refused. NULL when nothing does; free it with
+/// wheelhouse_string_free.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_status(provider: *const WheelhouseTablesProvider) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    match unsafe { provider.as_ref() }.and_then(|p| p.provider.status()) {
+        Some(status) => string(status),
+        None => ptr::null_mut(),
+    }
+}
+
+/// Opens again every table flotillad refused, and reads its listing again
+/// (wheelhouse-tables' `Provider::retry`), without starting the provider
+/// again.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_retry(provider: *mut WheelhouseTablesProvider) {
+    // SAFETY: the caller's contract.
+    if let Some(provider) = unsafe { provider.as_mut() } {
+        provider.provider.retry();
+    }
 }
 
 /// # Safety
