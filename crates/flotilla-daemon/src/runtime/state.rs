@@ -15,7 +15,7 @@ use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_environment::environment::{vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
+use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
@@ -275,13 +275,16 @@ impl ControllerRuntimeState {
             .values()
             .find(|active| active.handle.id() == &id)
             .map(|active| active.handle.clone());
+        let runner = |env_ref: &str| {
+            self.daemon
+                .command_runner_for_environment_ref(env_ref)
+                .ok_or_else(|| format!("command runner unavailable for environment {env_ref}"))
+        };
         Ok(match handle {
             Some(handle) => handle.agent(),
-            None => Arc::new(RunnerVesselAgent(
-                self.daemon
-                    .command_runner_for_environment_ref(env_ref)
-                    .ok_or_else(|| format!("command runner unavailable for environment {env_ref}"))?,
-            )),
+            // The host's own environment is this host: its agent reads its files here.
+            None if env_ref == self.host_direct_environment_name => Arc::new(HostVesselAgent::new(runner(env_ref)?)),
+            None => Arc::new(RunnerVesselAgent(runner(env_ref)?)),
         })
     }
 

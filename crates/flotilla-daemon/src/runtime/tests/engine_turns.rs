@@ -504,12 +504,12 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
     passes(&mut delivery, 5).await;
 
     let (_, launch) = launch_crew(&crew.daemon, &crew.profile, "claude-code", "brief", "brief-agent").await;
-    crate::agent_attention::record_agent_activity(
+    crate::agent_attention::record_agent_session(
         crew.daemon.lifecycle_reads(),
         &crew.primitives,
         "brief-agent",
-        Activity::Working,
-        "UserPromptSubmit",
+        Some((Activity::Working, "UserPromptSubmit")),
+        None,
     )
     .await
     .expect("the hook records the agent's activity");

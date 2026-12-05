@@ -205,20 +205,22 @@ fn retire_needs_an_ended_session_that_nothing_holds() {
     assert_eq!(h.apply("s", Receive { message: "m".into(), transport: Transport::Turn }, &channel(None), at(5)).err(), already);
 }
 
-// The harness and its thread are set once, kept through later edges and the end, and refused
-// once set or once ended.
+// The harness and its thread are what was last observed: the same again is refused, another
+// thread replaces it, and it is kept through later edges and the end, which refuses another.
 #[test]
-fn the_harness_and_thread_are_identified_once() {
+fn the_harness_and_thread_are_those_last_identified() {
     let mut h = home();
     let identify = |thread: &str| Identify { harness: "claude-code".into(), thread_id: thread.into() };
     assert_eq!(state(&h).identity(), None);
     h.apply("s", identify("t1"), &channel(None), at(1)).expect("identified");
-    assert_eq!(h.apply("s", identify("t2"), &channel(None), at(2)).err(), refused(AgentSessionRefusal::AlreadyIdentified));
+    assert_eq!(h.apply("s", identify("t1"), &channel(None), at(2)).err(), refused(AgentSessionRefusal::AlreadyIdentified));
+    h.apply("s", identify("t2"), &channel(None), at(2)).expect("a new thread");
+    assert_eq!(state(&h).identity(), Some(("claude-code", "t2")));
     h.apply("s", attach(), &channel(Some(true)), at(3)).expect("attached");
     h.apply("s", Observe { activity: Activity::Working, cause: "run".into() }, &channel(None), at(4)).expect("observed");
     h.apply("s", end(EndReason::Completed), &ended_with(Some(EndReason::Completed)), at(5)).expect("ended");
-    assert_eq!(state(&h).identity(), Some(("claude-code", "t1")));
-    assert_eq!(h.apply("s", identify("t1"), &channel(None), at(6)).err(), refused(AgentSessionRefusal::AlreadyEnded));
+    assert_eq!(state(&h).identity(), Some(("claude-code", "t2")));
+    assert_eq!(h.apply("s", identify("t3"), &channel(None), at(6)).err(), refused(AgentSessionRefusal::AlreadyEnded));
 }
 
 // Owner ruling #3625: only changes write the observation and the home log;

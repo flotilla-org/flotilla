@@ -33,15 +33,16 @@ pub(crate) fn observe_hook_attention(
     Ok(())
 }
 
-/// Record a hook's activity on the crew's AgentSession, the one session `session_name`'s newest
-/// launch here declares, only when it changes: duplicate hooks stay off the store's writer. The
-/// machine's gate remains authoritative across races.
-pub(crate) async fn record_agent_activity(
+/// Record what a hook reports of the crew's AgentSession, the one session `session_name`'s newest
+/// launch here declares: its activity, and the harness and thread the harness names. Each is
+/// written only when it changes: duplicate hooks stay off the store's writer. The machine's gate
+/// remains authoritative across races.
+pub(crate) async fn record_agent_session(
     reads: Arc<dyn LifecycleReads>,
     primitives: &flotilla_engine_messages::MessagePrimitives,
     session_name: &str,
-    activity: flotilla_state_machines::machines::agent_session::Activity,
-    cause: &str,
+    activity: Option<(flotilla_state_machines::machines::agent_session::Activity, &str)>,
+    identity: Option<(&str, &str)>,
 ) -> Result<(), String> {
     // A hook token can outlive its launch, so the launch is read rather than assumed: an
     // observation never creates an orphan record for a session with no launch here.
@@ -55,15 +56,32 @@ pub(crate) async fn record_agent_activity(
     .map_err(|error| error.to_string())??
     .ok_or_else(|| format!("terminal session {session_name} has no launch here"))?;
     let name = launch.crew_id().ok_or_else(|| format!("terminal launch {} is no agent's", launch.name))?.to_owned();
-    if !primitives.sessions().needs_observation(&name, activity)? {
+    let sessions = Arc::clone(primitives.sessions());
+    let mut observe = None;
+    if let Some((activity, cause)) = activity {
+        if sessions.needs_observation(&name, activity)? {
+            observe = Some((activity, cause.to_owned()));
+        }
+    }
+    let mut identify = None;
+    if let Some((harness, thread)) = identity {
+        if sessions.needs_identity(&name, harness, thread)? {
+            identify = Some((harness.to_owned(), thread.to_owned()));
+        }
+    }
+    if observe.is_none() && identify.is_none() {
         return Ok(());
     }
-    let sessions = Arc::clone(primitives.sessions());
-    let cause = cause.to_owned();
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         sessions.ensure_crew(&name, reads.vessels()?, launch.vessel.as_deref(), &launch.role, now)?;
-        sessions.observe(&name, activity, cause, now)
+        if let Some((harness, thread)) = identify {
+            sessions.identify(&name, &harness, &thread, now)?;
+        }
+        if let Some((activity, cause)) = observe {
+            sessions.observe(&name, activity, cause, now)?;
+        }
+        Ok::<_, String>(())
     }))
     .await
     .map_err(|error| error.to_string())??;

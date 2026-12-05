@@ -323,7 +323,8 @@ pub struct Observe {
 }
 
 /// The session's harness and its thread id were observed (spec `Identify`): from a hook on a
-/// terminal, from the feeder for a feeder's session. Set once.
+/// terminal, from the feeder for a feeder's session. A thread the harness moves to within the
+/// session (a clear, a resume) replaces the one before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identify {
     pub harness: String,
@@ -444,9 +445,14 @@ impl Machine for AgentSession {
                     .from([Live])
                     .to([Live])
                     .changes(["harness", "thread_id"])
-                    .gate("the session's harness and thread are not yet observed", |h, _| match h.state() {
-                        AgentSessionState::Live { harness: None, thread_id: None, .. } => Ok(()),
-                        _ => Err(AgentSessionRefusal::AlreadyIdentified),
+                    .gate("the session's harness and thread are not those observed", |h, edge| match h.state() {
+                        AgentSessionState::Live { harness, thread_id, .. }
+                            if harness.as_deref() == Some(edge.harness.as_str())
+                                && thread_id.as_deref() == Some(edge.thread_id.as_str()) =>
+                        {
+                            Err(AgentSessionRefusal::AlreadyIdentified)
+                        }
+                        _ => Ok(()),
                     })
                     .effect(|_, state, edge| match state {
                         AgentSessionState::Live { channel, activity, activity_since, activity_cause, .. } => AgentSessionState::Live {

@@ -391,6 +391,25 @@ async fn derived_build_uses_a_registry_digest_reference_unchanged() {
     assert!(dockerfiles[0].ends_with(&format!("\nFROM --platform=linux/amd64 {reference}\nCOPY --from=tools /opt/drydock /opt/drydock\n")));
 }
 
+// Only a vessel that is this host follows its files here: the adopted host's agent does, and an
+// agent over some other environment's runner, whose files this process cannot see, does not.
+#[tokio::test]
+async fn only_this_hosts_vessel_follows_its_files_here() {
+    use super::{host_direct::HostDirectEnvironmentProvider, vessel_ops::RunnerVesselAgent, VesselAgent};
+    let runner = Arc::new(RecordingRunner::new_ok(""));
+    let provider = HostDirectEnvironmentProvider::new(runner.clone(), Default::default());
+    let spec = flotilla_resources::EnvironmentSpec {
+        cloud_sandbox: None,
+        provider_address: None,
+        host_direct: Some(flotilla_resources::HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/".into() }),
+        docker: None,
+    };
+    let prepared = provider.prepare(&spec, &Default::default()).await.expect("prepare host");
+    let host = provider.provision(EnvironmentId::new("host"), &prepared, Default::default()).await.expect("adopt");
+    assert!(host.agent().follows_files());
+    assert!(!RunnerVesselAgent(runner).follows_files());
+}
+
 // Host adoption returns the injected runner and never starts or stops the host.
 // A preparation cannot cross instances, even when they implement the same kind.
 #[tokio::test]
