@@ -347,37 +347,51 @@ async fn logout(State(RouterState(state)): State<RouterState>, Extension(caller)
     response
 }
 
-/// A peer-issued cursor authenticates HTTP replication before the user resource routes.
+/// The replication routes, a round of this home's log and a point read of one of its records, are
+/// the calls another host's flotillad makes of this one, and the main socket's; the rest of the
+/// resource API is the user's.
 async fn resource_api(
     State(RouterState(state)): State<RouterState>,
     Extension(caller): Extension<CallerAuth>,
     request: Request,
 ) -> Response {
-    if request.uri().path() == flotilla_schema_sqlite::stream::PATH {
+    let path = request.uri().path();
+    let replication = path == flotilla_schema_sqlite::stream::PATH || path == flotilla_schema_sqlite::stream::RECORD_PATH;
+    if replication {
+        if let Some(refused) = caller.refusal_unless_authenticated() {
+            return refused;
+        }
+        if !matches!(caller, CallerAuth::Socket(_) | CallerAuth::Host(_)) {
+            return auth::refusal(StatusCode::FORBIDDEN, "replication reads are made by another host's flotillad");
+        }
+    } else if let Some(refused) = caller.refusal_unless_user() {
+        return refused;
+    }
+    if path == flotilla_schema_sqlite::stream::PATH {
         if request.method() != axum::http::Method::GET {
             return auth::refusal(StatusCode::METHOD_NOT_ALLOWED, "resource API is read-only");
         }
-        // A replication read is one of the calls one host makes of another.
-        if !matches!(caller, CallerAuth::Socket(_) | CallerAuth::Host(_)) {
-            return auth::refusal(StatusCode::FORBIDDEN, "change-stream requires peer replication transport");
-        }
-        let Some(session) = request.headers().get(super::change_stream::SESSION_HEADER).and_then(|value| value.to_str().ok()) else {
-            return auth::refusal(StatusCode::FORBIDDEN, "change-stream requires peer replication transport");
-        };
         let Some(daemon) = &state.daemon else {
             return auth::refusal(StatusCode::SERVICE_UNAVAILABLE, "decided store unavailable");
         };
-        let peer = match daemon.change_stream_peer(session).await {
-            Ok(peer) => peer,
-            Err(error) => return auth::refusal(StatusCode::FORBIDDEN, &error),
+        let query = request.uri().query().unwrap_or_default();
+        let after =
+            match url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "after").map(|(_, after)| after.parse::<u64>()) {
+                None => None,
+                Some(Ok(after)) => Some(after),
+                Some(Err(_)) => return auth::refusal(StatusCode::BAD_REQUEST, "after is a home sequence"),
+            };
+        return match daemon.open_change_stream(after) {
+            Ok(round) => streaming(super::change_stream::CONTENT_TYPE, Body::from_stream(super::change_stream::body(round))),
+            Err(error) => {
+                let mut busy = auth::refusal(StatusCode::SERVICE_UNAVAILABLE, &error);
+                busy.headers_mut().insert(
+                    axum::http::header::RETRY_AFTER,
+                    axum::http::HeaderValue::from(flotilla_core::in_process::CHANGE_STREAM_HOLD.as_secs()),
+                );
+                busy
+            }
         };
-        return streaming(
-            super::change_stream::CONTENT_TYPE,
-            Body::from_stream(super::change_stream::body(Arc::clone(daemon), peer, session.to_owned())),
-        );
-    }
-    if let Some(refused) = caller.refusal_unless_user() {
-        return refused;
     }
     let target = request.uri().path_and_query().map_or_else(|| request.uri().path().to_owned(), |target| target.as_str().to_owned());
     let reply = resource_api::respond(request.method().as_str(), &target, &state.reads, state.daemon.as_ref()).await;
@@ -401,6 +415,15 @@ async fn render(reply: Reply) -> Response {
             Err(error) => auth::refusal(StatusCode::INTERNAL_SERVER_ERROR, &error),
         },
     }
+}
+
+/// A router refusing every request with 403 and `reason`, closing the connection after it.
+pub(in crate::server) fn refusing(reason: String) -> Router {
+    Router::new().fallback(move || {
+        let mut refused = auth::refusal(StatusCode::FORBIDDEN, &reason);
+        refused.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+        std::future::ready(refused)
+    })
 }
 
 fn streaming(content_type: &'static str, body: Body) -> Response {

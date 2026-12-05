@@ -264,20 +264,16 @@ fn service_at(dir: &tempfile::TempDir, home: &str) -> Arc<Service> {
     service
 }
 
-/// One round of `home`'s stream, as `from` serves it after `after`, received into `to`.
-fn round(from: &Service, home: &str, after: Option<u64>, to: &Service) -> Received {
+/// One round of `from`'s own stream after `after`, received into `to`.
+fn round(from: &Service, after: Option<u64>, to: &Service) -> Received {
     let mut frames = Vec::new();
-    from.serve_home(home, after, Timestamp(9_000_000), |frame| {
+    from.serve(after, Timestamp(9_000_000), |frame| {
         frames.push(frame.to_vec());
         Ok(())
     })
     .expect("serve");
-    let relayed = from.home() != home;
-    to.with_store(|store| {
-        let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
-        follower.receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
-    })
-    .expect("follow")
+    to.with_store(|store| Follower::new(store).receive(from.home(), |sink| frames.iter().try_for_each(|frame| sink(frame))))
+        .expect("follow")
 }
 
 /// A launch of `fix-it` admitted at `convoys`' home.
@@ -314,7 +310,7 @@ fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
     let ended = failed_and_retired(&convoys, &launch);
 
     let home_a = service_at(&dir_a, HOME);
-    assert!(round(&home_b, "home-b", None, &home_a).snapshot);
+    assert!(round(&home_b, None, &home_a).snapshot);
     let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"));
     let record = records.get(&launch, Some("home-b")).expect("read").expect("the replica");
     assert!(record.retired);
@@ -350,7 +346,7 @@ fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
     let launch = admitted(&convoys);
     let ended = failed_and_retired(&convoys, &launch);
     let home_a = service_at(&dir_a, HOME);
-    assert!(round(&home_b, "home-b", None, &home_a).snapshot);
+    assert!(round(&home_b, None, &home_a).snapshot);
 
     // At its home, the retired launch is deleted; the replica resumes with the delete.
     let id = home_b
@@ -366,7 +362,7 @@ fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
         .expect("deleted at its home");
     let resume = |label: &str| {
         let cursor = home_a.watermark("home-b").expect("cursor").home_seq;
-        let resumed = round(&home_b, "home-b", Some(cursor), &home_a);
+        let resumed = round(&home_b, Some(cursor), &home_a);
         assert!(!resumed.snapshot, "a resume from the replica's watermark is a tail: {label}");
         assert_eq!(resumed.applied, 1, "{label}");
     };
@@ -386,32 +382,6 @@ fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
     assert!(held.iter().all(|event| event.home_seq != ended), "the carried end goes with the launch: {held:?}");
 }
 
-// Behaviour (#3108): a follower whose cursor at a home is before the cut of the snapshot a relay
-// holds of it is sent a snapshot through the relay, never a tail through the end entries the relay
-// holds only as its snapshot carried them, and reads the retired launch's end as its home does.
-#[test]
-fn a_relay_holding_a_retired_launch_by_snapshot_snapshots_a_follower_behind_its_cut() {
-    let dirs = [(); 3].map(|_| tempfile::tempdir().expect("tempdir"));
-    let home_b = service_at(&dirs[0], "home-b");
-    let convoys = Convoys::open("home-b", &home_b).expect("open");
-    let launch = admitted(&convoys);
-    let home_c = service_at(&dirs[2], "home-c");
-    round(&home_b, "home-b", None, &home_c);
-    let cursor = home_c.watermark("home-b").expect("cursor").home_seq;
-    failed_and_retired(&convoys, &launch);
-
-    // The relay's store declares what a Convoy snapshot carries as it opens: it relays them
-    // without its own convoys opened.
-    let relay = service_at(&dirs[1], HOME);
-    assert!(round(&home_b, "home-b", None, &relay).snapshot);
-    assert!(round(&relay, "home-b", Some(cursor), &home_c).snapshot, "a follower behind the relay's cut is snapshotted");
-    let records =
-        EngineConvoyRecords::new("home-c", Arc::clone(&home_c), Arc::default(), OpenAwaiting::open(&home_c).expect("open records"));
-    let record = records.get(&launch, Some("home-b")).expect("read").expect("the replica");
-    assert!(record.retired);
-    assert_eq!(record.ended, Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, time(2))));
-}
-
 // Behaviour (#3108): a replica restored from a snapshot that carries no end entry (one an earlier
 // generation served) holds a retired launch without the entry saying how it ended. Retired is
 // ended: the launch reads as ended, how not held here, in a read by name and in its old-shape
@@ -427,7 +397,7 @@ fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
     failed_and_retired(&convoys, &launch);
 
     let home_a = service_at(&dir_a, HOME);
-    assert!(round(&home_b, "home-b", None, &home_a).snapshot);
+    assert!(round(&home_b, None, &home_a).snapshot);
     let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"));
     let record = records.get(&launch, Some("home-b")).expect("a retired launch reads").expect("the replica");
     assert!(record.retired);

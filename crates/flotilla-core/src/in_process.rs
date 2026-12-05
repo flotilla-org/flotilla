@@ -50,6 +50,7 @@ use flotilla_executor::executor_actions;
 use flotilla_projections::projections_actions;
 
 mod change_stream;
+pub use change_stream::HOLD as CHANGE_STREAM_HOLD;
 mod generation_turnover;
 use flotilla_crew::crew_actions;
 use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewRoutingContext, CrewService, CrewTurnDeliveryActuator, MessageAttribution};
@@ -2661,27 +2662,15 @@ impl InProcessDaemon {
         Arc::clone(&self.messages)
     }
 
-    /// Peer replication entry point; the router supplies the originating node from
-    /// the trusted peer transport envelope.
-    pub async fn next_change_stream_frame(
-        &self,
-        peer: &str,
-        home: Option<String>,
-        after: Option<u64>,
-        session: Option<String>,
-    ) -> Result<CommandValue, String> {
-        self.change_stream_rounds
-            .next(peer, home, self.decided_store(), after, session, {
-                let clock = Arc::clone(&self.clock);
-                Arc::new(move || flotilla_schema::Timestamp::from_datetime(&clock.now()))
-            })
-            .await
-    }
-
-    /// Resolve an opaque cursor issued only through peer replication dispatch.
-    /// HTTP uses this capability to continue the same bounded producer.
-    pub async fn change_stream_peer(&self, session: &str) -> Result<String, String> {
-        self.change_stream_rounds.peer(session).await
+    /// A round of this home's own log after `after`, for another host's follower: its encoded
+    /// frames, ending with a keepalive or a failure. Dropping the receiver ends the round.
+    pub fn open_change_stream(&self, after: Option<u64>) -> Result<tokio::sync::mpsc::Receiver<Vec<u8>>, String> {
+        let clock = Arc::clone(&self.clock);
+        self.change_stream_rounds.open(
+            self.decided_store(),
+            after,
+            Arc::new(move || flotilla_schema::Timestamp::from_datetime(&clock.now())),
+        )
     }
 
     /// The decided store's load metrics: each write it commits, local or applied from another
@@ -2922,8 +2911,8 @@ impl InProcessDaemon {
             .await;
     }
 
-    pub fn report_change_stream(&self, home: &NodeId, via: Option<&NodeId>, update: flotilla_projections::fleet::ChangeStreamUpdate) {
-        self.fleet.report_change_stream(home, via, update);
+    pub fn report_change_stream(&self, home: &NodeId, update: flotilla_projections::fleet::ChangeStreamUpdate) {
+        self.fleet.report_change_stream(home, update);
     }
 
     /// Legacy presentation fixtures; production descriptions come from Host status.
@@ -6292,9 +6281,6 @@ impl DaemonHandle for InProcessDaemon {
     }
 
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<CommandValue, String> {
-        if matches!(command.action, CommandAction::QueryChangeStream { .. }) {
-            return Err("change-stream queries require peer replication transport".into());
-        }
         self.projections_actions().execute_query(command).await
     }
 

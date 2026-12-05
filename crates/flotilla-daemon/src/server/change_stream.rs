@@ -1,23 +1,38 @@
-//! HTTP adapter for the listener-independent ADR 0064 stream. Paths and framed CBOR bodies
-//! are independent of Unix sockets and SSH forwarding; the router serves them.
+//! Replication over each home's HTTP front door (ADR 0064 stream). The router serves this home's
+//! rounds and point reads to another host's flotillad; [`Replication`] follows every other home
+//! through the local endpoint of its front door, as this host's Tender binds it, and reads a
+//! record missing here there.
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
+use bytes::Bytes;
+use flotilla_core::in_process::InProcessDaemon;
 use flotilla_schema::{Code, KindCode, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
     StoreError,
 };
 use flotilla_store::load_metrics::ReplicationLoadMetrics;
-use futures::StreamExt;
+use http_body_util::BodyExt;
 use tokio::io::AsyncWriteExt;
+use tokio_util::task::AbortOnDropHandle;
+use tracing::{debug, info, warn};
 
-/// Rounds failing one after another before a follower gives the home up until its link reconnects.
-const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+/// The wait before asking a door again after its first failed round in a row; each further one
+/// doubles it, up to [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+/// The longest a follower waits before asking a home's door again, whatever the home asked for.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long a request waits for the door to answer.
 const IO_DEADLINE: Duration = Duration::from_secs(15);
-// The producer waits 15 seconds for a frame. Allow another five seconds for the
-// routed request and response so its specific failure reaches the follower.
-const ROUTED_PULL_DEADLINE: Duration = Duration::from_secs(20);
+// The producer holds a quiet round for ten seconds and waits fifteen for each frame to be taken.
+// Allow another five seconds for the frame to cross, so its specific failure reaches the follower.
+const FRAME_DEADLINE: Duration = Duration::from_secs(20);
 
 fn transport(error: impl std::fmt::Display) -> StoreError {
     StoreError::Stream(error.to_string())
@@ -25,32 +40,11 @@ fn transport(error: impl std::fmt::Display) -> StoreError {
 
 pub(super) const CONTENT_TYPE: &str = "application/vnd.flotilla.log+cbor";
 
-/// The cursor is issued by peer-only routed dispatch; HTTP continues that same
-/// worker. No HTTP request can spawn an additional blocking producer.
-pub(super) use flotilla_protocol::peer::CHANGE_STREAM_SESSION_HEADER as SESSION_HEADER;
-
+/// The body of one round of this home's log: the producer's frames as they come.
 pub(super) fn body(
-    daemon: Arc<flotilla_core::in_process::InProcessDaemon>,
-    peer: String,
-    session: String,
-) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static {
-    futures::stream::try_unfold((daemon, peer, session, false), |(daemon, peer, session, done)| async move {
-        if done {
-            return Ok(None);
-        }
-        let value = match daemon.next_change_stream_frame(&peer, None, None, Some(session.clone())).await {
-            Ok(value) => value,
-            Err(message) => {
-                let frame = Frame::Failure { message }.encode().map_err(std::io::Error::other)?;
-                return Ok(Some((bytes::Bytes::from(frame), (daemon, peer, session, true))));
-            }
-        };
-        let flotilla_protocol::CommandValue::ChangeStreamFrame { frame, .. } = value else {
-            return Err(std::io::Error::other("unexpected stream response"));
-        };
-        let done = matches!(Frame::decode(&frame).map_err(std::io::Error::other)?, Frame::Keepalive { .. });
-        Ok(Some((bytes::Bytes::from(frame), (daemon, peer, session, done))))
-    })
+    round: tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    futures::stream::unfold(round, |mut round| async move { round.recv().await.map(|frame| (Ok(Bytes::from(frame)), round)) })
 }
 
 /// One encoded point read, as the record route's body.
@@ -60,12 +54,82 @@ pub(super) async fn query_record(service: Arc<Service>, kind: &str, name: &str, 
     tokio::task::spawn_blocking(move || service.query(kind, &name, now)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
-/// Surface point read: one local lookup, then one query through the home's forwarded HTTP
-/// socket when absent. Gate callers use the service's local watermark and never call this API.
+/// Why a request at a front door failed, and how long the home asked to be left before the next.
+#[derive(Debug)]
+pub(super) struct Unanswered {
+    pub(super) message: String,
+    pub(super) retry_after: Option<Duration>,
+}
+
+impl From<String> for Unanswered {
+    fn from(message: String) -> Self {
+        Self { message, retry_after: None }
+    }
+}
+
+impl From<&str> for Unanswered {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+/// A GET of `target` at the front door whose local endpoint is `door`, once its head is answered
+/// with success; a refusal is the door's message, with the wait it asks for.
+async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::Incoming>, Unanswered> {
+    let request = async {
+        let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| format!("its front door: {error}"))?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
+        tokio::spawn(connection);
+        let request = hyper::Request::get(target)
+            .header(hyper::header::HOST, "flotilla.local")
+            .body(http_body_util::Empty::<Bytes>::new())
+            .map_err(|error| error.to_string())?;
+        sender.send_request(request).await.map_err(|error| error.to_string())
+    };
+    let response = tokio::time::timeout(IO_DEADLINE, request).await.map_err(|_| "its front door did not answer".to_owned())??;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(hyper::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .map(Duration::from_secs);
+    let body = tokio::time::timeout(IO_DEADLINE, response.into_body().collect()).await;
+    let message = body
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body.to_bytes()).ok())
+        .and_then(|body| body.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    Err(Unanswered { message: format!("its front door answered {status}: {message}"), retry_after })
+}
+
+/// The next chunk of a response body, or why there is none.
+async fn chunk(body: &mut hyper::body::Incoming) -> Result<Option<Bytes>, String> {
+    loop {
+        let frame = tokio::time::timeout(FRAME_DEADLINE, body.frame()).await.map_err(|_| "its front door stopped sending".to_owned())?;
+        match frame {
+            None => return Ok(None),
+            Some(Err(error)) => return Err(error.to_string()),
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    return Ok(Some(data));
+                }
+            }
+        }
+    }
+}
+
+/// Surface point read: one local lookup, then one query at the home's front door, through `door`,
+/// when absent. Gate callers use the service's local watermark and never call this API.
 pub async fn read_record(
     service: Arc<Service>,
     identity: flotilla_schema::Identity,
-    client: &reqwest::Client,
+    door: &Path,
     now: impl Fn() -> Timestamp,
 ) -> Result<stream::ReadResult, String> {
     let lookup = identity.clone();
@@ -81,20 +145,19 @@ pub async fn read_record(
     if let Some(value) = local {
         return Ok(stream::ReadResult { value: Some(value), remote: false, age_micros: 0 });
     }
-    let mut url = reqwest::Url::parse(&format!("http://flotilla.local{}", stream::RECORD_PATH)).map_err(|error| error.to_string())?;
-    url.query_pairs_mut().append_pair("kind", identity.kind.as_str()).append_pair("name", &identity.name);
-    let response = client
-        .get(url)
-        .timeout(IO_DEADLINE)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
-    let mut body = response.bytes_stream();
+    let target = format!(
+        "{}?{}",
+        stream::RECORD_PATH,
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("kind", identity.kind.as_str())
+            .append_pair("name", &identity.name)
+            .finish()
+    );
+    // The home may answer through another process (Tender): its answer is the runtime's own work.
+    let _busy = rigging_process::busy::busy();
+    let mut body = get(door, &target).await.map_err(|unanswered| unanswered.message)?.into_body();
     let mut bytes = Vec::new();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|error| error.to_string())?;
+    while let Some(chunk) = chunk(&mut body).await? {
         if bytes.len().saturating_add(chunk.len()) > HEADER_LEN + FRAMING.limits.max_message {
             return Err("record response exceeds frame limit".into());
         }
@@ -115,44 +178,35 @@ pub async fn read_record(
     }
 }
 
-/// Connected homes are searched until one holds the record. A failed or missing
-/// socket makes absence unknown, so an unsuccessful search reports unreachable.
-pub(super) struct DecidedHomeReads {
-    pub(super) service: Arc<Service>,
-    pub(super) peers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Option<PathBuf>>>>,
-    pub(super) clients: std::sync::Mutex<std::collections::BTreeMap<PathBuf, reqwest::Client>>,
-    pub(super) clock: Arc<dyn flotilla_resources::Clock>,
+/// The homes followed, each through its front door, and the task following it.
+type Followed = BTreeMap<String, Following>;
+
+struct Following {
+    door: PathBuf,
+    // Dropping it stops following.
+    _task: AbortOnDropHandle<()>,
+}
+
+/// Followed homes are searched until one holds the record. A failed read makes absence unknown,
+/// so an unsuccessful search reports unreachable.
+struct DoorReads {
+    service: Arc<Service>,
+    followed: Weak<Mutex<Followed>>,
+    clock: Arc<dyn flotilla_resources::Clock>,
 }
 
 #[async_trait::async_trait]
-impl flotilla_engine_messages::ports::HomeReads for DecidedHomeReads {
+impl flotilla_engine_messages::ports::HomeReads for DoorReads {
     async fn find(&self, kind: KindCode, name: &str) -> Result<Option<stream::ReadResult>, String> {
-        let peers = self.peers.lock().expect("decided peers").clone();
-        self.clients.lock().expect("home clients").retain(|socket, _| peers.values().any(|live| live.as_ref() == Some(socket)));
+        let doors: Vec<(String, PathBuf)> = match self.followed.upgrade() {
+            Some(followed) => followed.lock().expect("followed homes").iter().map(|(home, f)| (home.clone(), f.door.clone())).collect(),
+            None => Vec::new(),
+        };
         let mut unreachable = Vec::new();
-        for (home, socket) in peers {
-            let Some(socket) = socket else {
-                unreachable.push(format!("{home}: no forwarded record socket"));
-                continue;
-            };
+        for (home, door) in doors {
             let identity = flotilla_schema::Identity { kind, name: name.to_owned(), home: home.clone() };
             let clock = Arc::clone(&self.clock);
-            let client = {
-                let mut clients = self.clients.lock().expect("home clients");
-                if !clients.contains_key(&socket) {
-                    match http_client(&socket) {
-                        Ok(client) => {
-                            clients.insert(socket.clone(), client);
-                        }
-                        Err(error) => {
-                            unreachable.push(format!("{home}: {error}"));
-                            continue;
-                        }
-                    }
-                }
-                clients[&socket].clone()
-            };
-            match read_record(Arc::clone(&self.service), identity, &client, move || Timestamp::from_datetime(&clock.now())).await {
+            match read_record(Arc::clone(&self.service), identity, &door, move || Timestamp::from_datetime(&clock.now())).await {
                 Ok(read) if read.value.is_some() => return Ok(Some(read)),
                 Ok(_) => {}
                 Err(error) => unreachable.push(format!("{home}: {error}")),
@@ -165,15 +219,63 @@ impl flotilla_engine_messages::ports::HomeReads for DecidedHomeReads {
     }
 }
 
-/// One installed round: the homes its keepalive says its server holds, and what it installed.
+/// This host's following of every other home's log through the home's front door. Which homes,
+/// and where their doors are, is told from outside: from the Bindings this account's Tender holds.
+pub struct Replication {
+    daemon: Arc<InProcessDaemon>,
+    holds: StreamHolds,
+    metrics: Arc<ReplicationLoadMetrics>,
+    followed: Arc<Mutex<Followed>>,
+}
+
+impl Replication {
+    /// Following nothing yet; a record missing here is read at the homes it comes to follow.
+    pub fn new(daemon: Arc<InProcessDaemon>, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) -> Self {
+        let followed = Arc::new(Mutex::new(Followed::new()));
+        let reads = DoorReads { service: daemon.decided_store(), followed: Arc::downgrade(&followed), clock: daemon.clock_for_scenarios() };
+        if let Err(error) = daemon.message_primitives().install_home_reads(Arc::new(reads)) {
+            debug!(%error, "engine home reads already installed");
+        }
+        Self { daemon, holds, metrics, followed }
+    }
+
+    /// Follows `home` through the front door whose local endpoint is `door`, unless it is followed
+    /// there already.
+    pub fn follow(&self, home: &str, door: PathBuf) {
+        if home == self.daemon.node_id().as_str() {
+            return;
+        }
+        let mut followed = self.followed.lock().expect("followed homes");
+        if followed.get(home).is_some_and(|following| following.door == door) {
+            return;
+        }
+        info!(%home, door = %door.display(), "following a home through its front door");
+        let task =
+            tokio::spawn(follow(Arc::clone(&self.daemon), home.to_owned(), door.clone(), self.holds.clone(), Arc::clone(&self.metrics)));
+        followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
+    }
+
+    /// Stops following `home`: its front door is withdrawn or unreachable.
+    pub fn unfollow(&self, home: &str) {
+        if self.followed.lock().expect("followed homes").remove(home).is_some() {
+            info!(%home, "stopped following a home: its front door is gone");
+        }
+    }
+
+    /// The homes followed.
+    pub fn followed(&self) -> BTreeSet<String> {
+        self.followed.lock().expect("followed homes").keys().cloned().collect()
+    }
+}
+
+/// What one installed round installed.
 #[derive(Debug, Default)]
 pub(super) struct Round {
-    homes: Vec<String>,
     received: stream::Received,
 }
 
 /// Counts a round into the replication load metrics: a failure, or what it installed.
-fn count(metrics: &ReplicationLoadMetrics, result: &Result<Round, String>) {
+fn count(metrics: &ReplicationLoadMetrics, result: &Result<Round, Unanswered>) {
     match result {
         Ok(round) => {
             if round.received.snapshot {
@@ -226,275 +328,91 @@ impl StreamHolds {
     }
 }
 
-/// The stream query for one round of `home`'s log through `peer`: the peer's own log, or another
-/// home's the peer passes on.
-fn stream_query(peer: &str, home: &str, after: Option<u64>, session: Option<String>) -> flotilla_protocol::Command {
-    use flotilla_protocol::{Command, CommandAction, NodeId};
-    let home = (home != peer).then(|| home.to_owned());
-    Command::builder().node_id(NodeId::new(peer)).action(CommandAction::QueryChangeStream { home, after, session }).build()
-}
-
-/// One round of `home`'s log through `peer`, which is `home` itself or a peer passing it on.
-/// It selects the socket transport when available, otherwise command routing.
-pub(super) async fn follow_round(
-    service: Arc<Service>,
-    peer: &str,
-    home: &str,
-    client: Option<&reqwest::Client>,
-    router: &super::remote_commands::RemoteCommandRouter,
-    holds: &StreamHolds,
-) -> Result<Round, String> {
-    match client {
-        Some(client) => {
-            use flotilla_protocol::CommandValue;
-            let after = service
-                .has_watermark(home)
-                .then(|| service.watermark(home))
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .map(|mark| mark.home_seq);
-            let command = stream_query(peer, home, after, None);
-            let value = tokio::time::timeout(ROUTED_PULL_DEADLINE, router.dispatch_replication_query(command))
-                .await
-                .map_err(|_| "routed stream timed out")??;
-            let CommandValue::ChangeStreamFrame { session, frame } = value else {
-                return Err(format!("unexpected routed stream response: {value:?}"));
-            };
-            match follow_connection(Arc::clone(&service), home, peer != home, client, &session, &frame, holds).await {
-                Ok(round) => Ok(round),
-                Err(HttpRoundError::RouteUnavailable(error)) => {
-                    tracing::debug!(%peer, %home, %error, "peer socket unavailable; using peer route for this round");
-                    routed_round(service, peer, home, router, holds).await
-                }
-                Err(HttpRoundError::Failed(error)) => Err(error),
-            }
-        }
-        None => routed_round(service, peer, home, router, holds).await,
-    }
-}
-
-async fn routed_round(
-    service: Arc<Service>,
-    peer: &str,
-    home: &str,
-    router: &super::remote_commands::RemoteCommandRouter,
-    holds: &StreamHolds,
-) -> Result<Round, String> {
-    use flotilla_protocol::CommandValue;
-    let after =
-        service.has_watermark(home).then(|| service.watermark(home)).transpose().map_err(|e| e.to_string())?.map(|mark| mark.home_seq);
-    let mut session = None;
-    let mut spool = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
-    loop {
-        let command = stream_query(peer, home, after, session);
-        let value = tokio::time::timeout(ROUTED_PULL_DEADLINE, router.dispatch_replication_query(command))
-            .await
-            .map_err(|_| "routed stream timed out")??;
-        let CommandValue::ChangeStreamFrame { session: next, frame } = value else {
-            return Err(format!("unexpected routed stream response: {value:?}"));
-        };
-        let end = matches!(Frame::decode(&frame).map_err(|e| e.to_string())?, Frame::Keepalive { .. });
-        spool.write_all(&frame).await.map_err(|e| e.to_string())?;
-        if end {
-            break;
-        }
-        session = Some(next);
-    }
-    spool.flush().await.map_err(|e| e.to_string())?;
-    install_spool(service, home, peer != home, spool.into_std().await, holds).await
-}
-
-/// Records a round of `home`'s log, followed directly or through `via`, in the host's fleet health.
-fn report(
-    daemon: &flotilla_core::in_process::InProcessDaemon,
-    service: &Service,
-    home: &str,
-    via: Option<&flotilla_protocol::NodeId>,
-    result: &Result<Round, String>,
-) {
+/// Records a round of `home`'s log in the host's fleet health: a failed one says why, and when its
+/// door is asked again.
+fn report(daemon: &InProcessDaemon, service: &Service, home: &str, result: &Result<Round, Unanswered>, wait: Duration) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let watermark = service.watermark(home).expect("cached watermark").home_seq;
     let update = match result {
         Ok(_) => ChangeStreamUpdate::Healthy { watermark, at: daemon.clock().now() },
-        Err(error) => ChangeStreamUpdate::Failure { watermark: Some(watermark), message: error.clone() },
+        Err(error) => ChangeStreamUpdate::Failure {
+            watermark: Some(watermark),
+            message: format!("{}; asking its front door again in {}s", error.message, wait.as_secs()),
+        },
     };
-    daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), via, update);
+    daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), update);
 }
 
-/// Every reachable home is followed over its socket or command route. Dropping the
-/// returned task cancels this generation; failures retry from the last committed prefix.
-pub(super) fn follow(
-    daemon: Arc<flotilla_core::in_process::InProcessDaemon>,
-    home: String,
-    socket: Option<PathBuf>,
-    router: super::remote_commands::RemoteCommandRouter,
-    holds: StreamHolds,
-    metrics: Arc<ReplicationLoadMetrics>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        use flotilla_projections::fleet::ChangeStreamUpdate;
-        let service = daemon.decided_store();
-        let peer = flotilla_protocol::NodeId::new(&home);
-        daemon.report_change_stream(
-            &peer,
-            None,
-            ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq),
-        );
-        let client = match socket.as_deref().map(http_client).transpose() {
-            Ok(client) => client,
-            Err(error) => {
-                daemon.report_change_stream(&peer, None, ChangeStreamUpdate::Failure { watermark: None, message: error.clone() });
-                tracing::warn!(%home, %error, "home client unavailable");
-                return;
-            }
-        };
-        let mut failures: u32 = 0;
-        // The other homes this peer passes on, each followed through it while its link lasts:
-        // the set ends with this task.
-        let own = service.home().to_owned();
-        let mut relayed = std::collections::BTreeSet::new();
-        let mut relays = tokio::task::JoinSet::new();
-        loop {
-            holds.released(&home).await;
-            let result = follow_round(Arc::clone(&service), &home, &home, client.as_ref(), &router, &holds).await;
-            count(&metrics, &result);
-            report(&daemon, &service, &home, None, &result);
-            // The home holds each round open until its log advances, so the next round starts at
-            // once. A failed round is retried at once from the committed prefix; a home that fails
-            // every round in a row is given up until its link reconnects, which starts a new
-            // follower.
-            match result {
-                Ok(round) => {
-                    failures = 0;
-                    for other in round.homes {
-                        if other != own && other != home && relayed.insert(other.clone()) {
-                            relays.spawn(relay(
-                                Arc::clone(&daemon),
-                                Arc::clone(&service),
-                                home.clone(),
-                                other,
-                                client.clone(),
-                                router.clone(),
-                                holds.clone(),
-                                Arc::clone(&metrics),
-                            ));
-                        }
-                    }
-                }
-                Err(error) => {
-                    failures += 1;
-                    if failures >= MAX_CONSECUTIVE_FAILURES {
-                        tracing::warn!(%home, %error, failures, "decided stream keeps failing; following again when the link reconnects");
-                        return;
-                    }
-                    tracing::debug!(%home, %error, "decided stream disconnected; resuming");
-                }
-            }
-        }
-    })
+/// The wait before asking a door again after `failures` failed rounds in a row, or as long as the
+/// home asked, within [`MAX_BACKOFF`] either way.
+fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
+    retry_after.unwrap_or_else(|| FIRST_BACKOFF.saturating_mul(1_u32 << failures.saturating_sub(1).min(5))).min(MAX_BACKOFF)
 }
 
-/// Follows `home`'s log through `peer`, which passes it on, until the peer's link ends (the
-/// caller drops this task) or every round fails in a row. Applying another home's entries is
-/// idempotent, so the same home followed through two peers converges.
-#[allow(clippy::too_many_arguments)]
-async fn relay(
-    daemon: Arc<flotilla_core::in_process::InProcessDaemon>,
-    service: Arc<Service>,
-    peer: String,
-    home: String,
-    client: Option<reqwest::Client>,
-    router: super::remote_commands::RemoteCommandRouter,
-    holds: StreamHolds,
-    metrics: Arc<ReplicationLoadMetrics>,
-) {
+/// Follows `home` through `door` until the task is dropped, which happens once Tender holds no
+/// available Binding of the door. After a round succeeds the next starts at once from the last
+/// committed prefix, since the home holds a round open until its log advances. After a failure,
+/// the door is asked again after a backoff, because a door that stays published may have an
+/// unhealthy home behind it.
+async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) {
+    use flotilla_projections::fleet::ChangeStreamUpdate;
+    let service = daemon.decided_store();
+    let node = flotilla_protocol::NodeId::new(&home);
+    daemon.report_change_stream(&node, ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq));
     let mut failures: u32 = 0;
-    let via = flotilla_protocol::NodeId::new(&peer);
     loop {
         holds.released(&home).await;
-        let result = follow_round(Arc::clone(&service), &peer, &home, client.as_ref(), &router, &holds).await;
+        let result = round(Arc::clone(&service), &home, &door, &holds).await;
         count(&metrics, &result);
-        report(&daemon, &service, &home, Some(&via), &result);
+        let wait = match &result {
+            Ok(_) => Duration::ZERO,
+            Err(error) => backoff(failures.saturating_add(1), error.retry_after),
+        };
+        report(&daemon, &service, &home, &result, wait);
         match result {
-            Ok(_) => failures = 0,
-            Err(error) => {
-                failures += 1;
-                if failures >= MAX_CONSECUTIVE_FAILURES {
-                    tracing::warn!(%peer, %home, %error, failures, "relayed stream keeps failing; following again when the link reconnects");
-                    return;
+            Ok(_) => {
+                if failures > 0 {
+                    info!(%home, failures, "change stream resumed");
                 }
-                tracing::debug!(%peer, %home, %error, "relayed stream disconnected; resuming");
+                failures = 0;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                warn!(%home, error = %error.message, failures, wait_secs = wait.as_secs(), "change stream round failed; asking its front door again");
+                tokio::time::sleep(wait).await;
             }
         }
     }
 }
 
-fn http_client(socket: &std::path::Path) -> Result<reqwest::Client, String> {
-    rigging_tls::client_builder()
-        .unix_socket(socket)
-        .connect_timeout(IO_DEADLINE)
-        .read_timeout(ROUTED_PULL_DEADLINE)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-#[derive(Debug)]
-enum HttpRoundError {
-    RouteUnavailable(reqwest::Error),
-    Failed(String),
-}
-
-impl From<String> for HttpRoundError {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
-    }
-}
-
-async fn follow_connection(
-    service: Arc<Service>,
-    home: &str,
-    relayed: bool,
-    client: &reqwest::Client,
-    session: &str,
-    first: &[u8],
-    holds: &StreamHolds,
-) -> Result<Round, HttpRoundError> {
-    // The peer-issued session fixes the cursor; HTTP only continues that round.
-    let target = format!("http://flotilla.local{}", stream::PATH);
-    let mut spool = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
-    spool.write_all(first).await.map_err(|e| e.to_string())?;
-    if matches!(Frame::decode(first).map_err(|e| e.to_string())?, Frame::Keepalive { .. }) {
-        spool.flush().await.map_err(|e| e.to_string())?;
-        return install_spool(service, home, relayed, spool.into_std().await, holds).await.map_err(Into::into);
-    }
-    let response = client
-        .get(target)
-        .header(SESSION_HEADER, session)
-        .send()
-        .await
-        .map_err(
-            |error| if error.is_connect() { HttpRoundError::RouteUnavailable(error) } else { HttpRoundError::Failed(error.to_string()) },
-        )?
-        .error_for_status()
-        .map_err(|error| {
-            if error.status() == Some(reqwest::StatusCode::NOT_FOUND) {
-                HttpRoundError::RouteUnavailable(error)
-            } else {
-                HttpRoundError::Failed(error.to_string())
-            }
-        })?;
+/// One round of `home`'s log through its front door at `door`, staged on disk and installed.
+pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds: &StreamHolds) -> Result<Round, Unanswered> {
+    let after =
+        service.has_watermark(home).then(|| service.watermark(home)).transpose().map_err(|e| e.to_string())?.map(|mark| mark.home_seq);
+    let target = match after {
+        Some(after) => format!("{}?after={after}", stream::PATH),
+        None => stream::PATH.to_owned(),
+    };
+    let response = {
+        // The home may answer through another process (Tender): its answer is the runtime's own work.
+        let _busy = rigging_process::busy::busy();
+        get(door, &target).await?
+    };
     // Stage a complete round on disk before acquiring the writer. This keeps frame memory
     // bounded and preserves atomic snapshot install without holding a lock over network waits.
-    let mut body = response.bytes_stream();
+    let mut spool = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
+    let mut body = response.into_body();
     let mut pending = Vec::new();
     let mut expected = HEADER_LEN;
     let mut complete = false;
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
+    // A tail round waits on the home's log before its first frame; the rest follows at once.
+    let mut busy = None;
+    while let Some(chunk) = chunk(&mut body).await? {
+        busy.get_or_insert_with(rigging_process::busy::busy);
         let mut remaining = chunk.as_ref();
         while !remaining.is_empty() {
             if complete {
-                return Err("frames after round keepalive".to_owned().into());
+                return Err("frames after round keepalive".into());
             }
             let take = (expected - pending.len()).min(remaining.len());
             pending.extend_from_slice(&remaining[..take]);
@@ -503,7 +421,7 @@ async fn follow_connection(
                 let header: &[u8; HEADER_LEN] = pending.as_slice().try_into().map_err(|_| "invalid header length".to_owned())?;
                 expected = HEADER_LEN + FRAMING.body_len(header).map_err(|e| e.to_string())?;
                 if expected == HEADER_LEN {
-                    return Err("empty CBOR frame".to_owned().into());
+                    return Err("empty CBOR frame".into());
                 }
             }
             if pending.len() == expected {
@@ -518,49 +436,35 @@ async fn follow_connection(
             }
         }
     }
+    drop(busy);
     if !pending.is_empty() || !complete {
-        return Err("truncated home stream".to_owned().into());
+        return Err("truncated home stream".into());
     }
     spool.flush().await.map_err(|e| e.to_string())?;
-    install_spool(service, home, relayed, spool.into_std().await, holds).await.map_err(Into::into)
+    install_spool(service, home, spool.into_std().await, holds).await.map_err(Unanswered::from)
 }
 
-/// Installs a staged round, `relayed` when a peer passed it on; the homes its keepalive says the
-/// server holds. A held home's round is dropped: the spool was complete before the hold is read,
-/// so nothing the home committed after the hold is installed.
-async fn install_spool(
-    service: Arc<Service>,
-    home: &str,
-    relayed: bool,
-    mut spool: std::fs::File,
-    holds: &StreamHolds,
-) -> Result<Round, String> {
+/// Installs a staged round. A held home's round is dropped: the spool was complete before the
+/// hold is read, so nothing the home committed after the hold is installed.
+async fn install_spool(service: Arc<Service>, home: &str, mut spool: std::fs::File, holds: &StreamHolds) -> Result<Round, String> {
     if holds.is_held(home) {
-        tracing::debug!(%home, "change stream held; dropping round");
+        debug!(%home, "change stream held; dropping round");
         return Ok(Round::default());
     }
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Seek};
         spool.rewind().map_err(transport)?;
-        let mut held = Vec::new();
         let received = flotilla_schema::reads::within(&flotilla_schema::reads::caller("replication follower"), || {
             service.with_store(|store| {
-                let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
-                follower.receive(&home, |sink| loop {
+                Follower::new(store).receive(&home, |sink| loop {
                     let mut header = [0; HEADER_LEN];
                     spool.read_exact(&mut header).map_err(transport)?;
                     let length = FRAMING.body_len(&header).map_err(transport)?;
                     let mut frame = header.to_vec();
                     frame.resize(HEADER_LEN + length, 0);
                     spool.read_exact(&mut frame[HEADER_LEN..]).map_err(transport)?;
-                    let end = match Frame::decode(&frame)? {
-                        Frame::Keepalive { homes, .. } => {
-                            held = homes;
-                            true
-                        }
-                        _ => false,
-                    };
+                    let end = matches!(Frame::decode(&frame)?, Frame::Keepalive { .. });
                     sink(&frame)?;
                     if end {
                         return Ok(());
@@ -568,288 +472,9 @@ async fn install_spool(
                 })
             })
         })?;
-        Ok::<_, StoreError>(Round { homes: held, received })
+        Ok::<_, StoreError>(Round { received })
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use flotilla_schema::KindRegistry;
-    use flotilla_schema_sqlite::stream::Watermark;
-    use flotilla_test_support::TestSocketDir;
-    use tokio::io::AsyncReadExt;
-
-    // The real Unix HTTP client talks to an in-process stand-in that enforces its method/path
-    // and delivers deliberately fragmented ADR 0063 frames. No TCP listener or external daemon.
-    #[tokio::test]
-    async fn http_client_obeys_route_and_applies_fragmented_frames() {
-        for (known, failed) in [(false, false), (true, false), (true, true)] {
-            let dir = TestSocketDir::new();
-            let socket = dir.socket_path("stream.sock");
-            let listener = match tokio::net::UnixListener::bind(&socket) {
-                Ok(listener) => listener,
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
-                Err(error) => panic!("bind: {error}"),
-            };
-            let store_dir = tempfile::tempdir().expect("dir");
-            let service = Arc::new(Service::open(&store_dir.path().join("store.sqlite"), "replica", KindRegistry::new()).expect("store"));
-            if known {
-                service
-                    .with_store(|store| {
-                        Follower::new(store).receive("home", |sink| {
-                            sink(&Frame::Keepalive { home: "home".into(), watermark: Watermark::ZERO, homes: Vec::new() }.encode()?)
-                        })
-                    })
-                    .expect("baseline");
-            }
-            // A persisted zero watermark proves an empty baseline after restart too.
-            drop(service);
-            let service = Arc::new(Service::open(&store_dir.path().join("store.sqlite"), "replica", KindRegistry::new()).expect("restart"));
-            let peer = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    socket.read_exact(&mut byte).await.expect("request");
-                    request.push(byte[0]);
-                }
-                let request = String::from_utf8(request).expect("UTF-8");
-                assert_eq!(request.lines().next(), Some("GET /apis/flotilla.work/v1/change-stream HTTP/1.1"));
-                assert!(request.contains("x-flotilla-change-stream-session: peer-session"));
-                let frames = if failed {
-                    vec![Frame::Failure { message: "home/rs/large: resource exceeds assembly limit".into() }]
-                } else {
-                    vec![
-                        Frame::End { home: "home".into(), home_seq: 0 },
-                        Frame::Keepalive {
-                            home: "home".into(),
-                            watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) },
-                            homes: Vec::new(),
-                        },
-                    ]
-                };
-                let bytes: Vec<u8> = frames.iter().flat_map(|frame| frame.encode().expect("encode")).collect();
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.flotilla.log+cbor\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).as_bytes()).await.expect("headers");
-                for chunk in bytes.chunks(3) {
-                    socket.write_all(chunk).await.expect("chunk");
-                    tokio::task::yield_now().await;
-                }
-            });
-            let result = follow_connection(
-                Arc::clone(&service),
-                "home",
-                false,
-                &http_client(&socket).unwrap(),
-                "peer-session",
-                &Frame::Begin { home: "home".into(), home_seq: 0 }.encode().unwrap(),
-                &StreamHolds::default(),
-            )
-            .await;
-            if failed {
-                assert!(
-                    matches!(result, Err(HttpRoundError::Failed(ref message)) if message == "home/rs/large: resource exceeds assembly limit")
-                );
-            } else {
-                result.expect("HTTP continuation");
-            }
-            peer.await.expect("stand-in");
-            assert_eq!(
-                service.with_store(|store| store.read()?.watermark("home")).expect("mark").applied_through,
-                if failed { Timestamp::ZERO } else { Timestamp(7) }
-            );
-        }
-    }
-
-    // A peer pauses after Begin. Its incomplete download must not lock out gates, another
-    // home's apply transaction, or this host's own serving. The old implementation held
-    // with_store across this pause; the timeout would fail until the peer was released.
-    #[tokio::test(start_paused = true)]
-    async fn stalled_download_leaves_store_and_watermark_available() {
-        let dir = TestSocketDir::new();
-        let socket = dir.socket_path("stall.sock");
-        let listener = match tokio::net::UnixListener::bind(&socket) {
-            Ok(listener) => listener,
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
-            Err(error) => panic!("bind: {error}"),
-        };
-        let store_dir = tempfile::tempdir().expect("dir");
-        let service = Arc::new(Service::open(&store_dir.path().join("store.sqlite"), "replica", KindRegistry::new()).expect("store"));
-        let (sent, first) = tokio::sync::oneshot::channel();
-        let (release, wait) = tokio::sync::oneshot::channel();
-        let peer = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).await.expect("request");
-                request.push(byte[0]);
-            }
-            let rest: Vec<u8> = [
-                Frame::End { home: "home".into(), home_seq: 0 },
-                Frame::Keepalive {
-                    home: "home".into(),
-                    watermark: Watermark { home_seq: 0, applied_through: Timestamp(7) },
-                    homes: Vec::new(),
-                },
-            ]
-            .iter()
-            .flat_map(|frame| frame.encode().expect("frame"))
-            .collect();
-            socket
-                .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len()).as_bytes())
-                .await
-                .expect("headers");
-            sent.send(()).expect("sent");
-            wait.await.expect("release");
-            socket.write_all(&rest).await.expect("rest");
-        });
-        let target = Arc::clone(&service);
-        let follow = tokio::spawn(async move {
-            follow_connection(
-                target,
-                "home",
-                false,
-                &http_client(&socket).unwrap(),
-                "peer-session",
-                &Frame::Begin { home: "home".into(), home_seq: 0 }.encode().unwrap(),
-                &StreamHolds::default(),
-            )
-            .await
-        });
-        first.await.expect("first frame sent");
-        // Let the client consume Begin and block on the deliberately withheld next frame.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let other = Arc::clone(&service);
-        let concurrent = tokio::task::spawn_blocking(move || {
-            assert_eq!(other.watermark("home")?, Watermark::ZERO);
-            other.with_store(|store| {
-                Follower::new(store).receive("other", |sink| {
-                    sink(
-                        &Frame::Keepalive {
-                            home: "other".into(),
-                            watermark: Watermark { home_seq: 0, applied_through: Timestamp(3) },
-                            homes: Vec::new(),
-                        }
-                        .encode()?,
-                    )
-                })
-            })?;
-            other.serve(Some(0), Timestamp(4), |_| Ok(()))?;
-            Ok::<_, StoreError>(())
-        });
-        let progress = tokio::time::timeout(Duration::from_secs(2), concurrent).await;
-        release.send(()).expect("release peer");
-        peer.await.expect("peer");
-        follow.await.expect("follow task").expect("complete round");
-        progress.expect("network wait must not hold writer").expect("concurrent task").expect("local operations");
-        assert_eq!(service.watermark("home").expect("mark").applied_through, Timestamp(7));
-        assert_eq!(service.watermark("other").expect("other mark").applied_through, Timestamp(3));
-    }
-
-    // A routed miss is exactly one encoded point query to the home. Even an absent result
-    // retains remote provenance and the age of the home time that served it.
-    #[tokio::test]
-    async fn routed_record_miss_uses_one_home_query_with_age() {
-        for exists in [false, true] {
-            let dir = TestSocketDir::new();
-            let socket = dir.socket_path("read.sock");
-            let listener = match tokio::net::UnixListener::bind(&socket) {
-                Ok(listener) => listener,
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
-                Err(error) => panic!("bind: {error}"),
-            };
-            let store_dir = tempfile::tempdir().expect("dir");
-
-            let mut kinds = KindRegistry::new();
-            kinds
-                .register_table_set(flotilla_schema::TableSet {
-                    mode: flotilla_schema::SchemaMode::Stored,
-                    kind: "TestRecord".into(),
-                    code: KindCode::new("ms"),
-                    indexes: vec![],
-                    edges: vec![],
-                    edge_names: vec![],
-                    tables: vec![flotilla_schema::Table {
-                        name: "test_record".into(),
-                        role: flotilla_schema::TableRole::Root,
-                        parent: None,
-                        field: String::new(),
-                        key: vec![],
-                        own_key: 0,
-                        columns: vec![],
-                        guards: vec![],
-                        enums: vec![],
-                        generated: vec![],
-                        fields: vec![],
-                        field_aliases: vec![],
-                        subject: None,
-                        described: vec![],
-                        aliases: vec![],
-                        retired: vec![],
-                    }],
-                })
-                .expect("test descriptor");
-            let service = Arc::new(Service::open(&store_dir.path().join("registered.sqlite"), "replica", kinds).expect("registered store"));
-            let value = exists.then(|| flotilla_schema_sqlite::Snapshot {
-                kind: KindCode::new("ms"),
-                name: "a&b".into(),
-                home: "home".into(),
-                version: 1,
-                rows: flotilla_schema::Rows {
-                    tables: vec![vec![flotilla_schema::Row { key: vec![], values: vec![] }]],
-                    ..Default::default()
-                },
-                cause: None,
-                created_at: None,
-                entries: Vec::new(),
-            });
-            let remote = value.clone();
-            let peer = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    socket.read_exact(&mut byte).await.expect("request");
-                    request.push(byte[0]);
-                }
-                assert_eq!(
-                    String::from_utf8(request).expect("UTF-8").lines().next(),
-                    Some("GET /apis/flotilla.work/v1/record?kind=ms&name=a%26b HTTP/1.1")
-                );
-                let bytes = Frame::Read { home: "home".into(), value: remote, served_at: Timestamp(9) }.encode().expect("frame");
-                socket
-                    .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).as_bytes())
-                    .await
-                    .expect("headers");
-                socket.write_all(&bytes).await.expect("body");
-            });
-            let identity = flotilla_schema::Identity { kind: KindCode::new("ms"), name: "a&b".into(), home: "home".into() };
-            let result = read_record(Arc::clone(&service), identity.clone(), &http_client(&socket).unwrap(), || Timestamp(12))
-                .await
-                .expect("routed read");
-            peer.await.expect("strict stand-in");
-            assert!(result.remote);
-            assert_eq!(result.age_micros, 3);
-            assert_eq!(result.value, value);
-            if let Some(value) = value {
-                service
-                    .with_store(|store| {
-                        let mut write = store.write()?;
-                        write.restore(&value)?;
-                        write.commit()
-                    })
-                    .expect("seed local replica");
-                // The listener is gone: a local hit must not attempt a home query.
-                let local =
-                    read_record(Arc::clone(&service), identity, &http_client(&socket).unwrap(), || Timestamp(15)).await.expect("local hit");
-                assert!(!local.remote);
-                assert_eq!(local.age_micros, 0);
-                assert_eq!(local.value, Some(value));
-            }
-        }
-    }
 }

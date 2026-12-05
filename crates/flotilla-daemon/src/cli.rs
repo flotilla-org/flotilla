@@ -107,6 +107,7 @@ pub async fn run(
                 environment_sockets: Some(server.environment_socket_service()),
                 hook_endpoint: Some(server.hook_endpoint()),
                 tender_runtime: Some(tender_runtime),
+                replication_metrics: server.replication_metrics(),
                 ..RuntimeOptions::default()
             },
         )

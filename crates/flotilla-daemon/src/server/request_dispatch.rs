@@ -56,15 +56,11 @@ fn is_interactive_request(request: &Request) -> bool {
 
 /// Why `caller`, when it is another host's flotillad, may not make `request`: a host reaches only
 /// the calls one host makes of another, which are commands about a record run at its home (among
-/// them a Message's admission and a request intent, both applies of a record) and replication reads.
-fn host_refusal(caller: &CommandCaller, request: &Request) -> Option<String> {
+/// them a Message's admission and a request intent, both applies of a record).
+pub(super) fn host_refusal(caller: &CommandCaller, request: &Request) -> Option<String> {
     caller.host.as_ref()?;
     let what = match request {
-        Request::Execute { command, .. }
-            if command.about_record().is_some() || matches!(command.action, CommandAction::QueryChangeStream { .. }) =>
-        {
-            return None
-        }
+        Request::Execute { command, .. } if command.about_record().is_some() => return None,
         Request::Execute { command, .. } => command.description().trim_end_matches("...").to_owned(),
         _ => "make this request".to_owned(),
     };

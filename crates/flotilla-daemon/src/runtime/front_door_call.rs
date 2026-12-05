@@ -91,6 +91,7 @@ impl TenderDoors {
 
     /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
     async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
+        let door = door_of(named, home);
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
@@ -104,15 +105,15 @@ impl TenderDoors {
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
             Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(
-                "{named}'s front door: {}",
+                "{door}: {}",
                 match reason {
                     UnavailableReason::PublisherUnavailable => "its publisher is unavailable",
                     UnavailableReason::RouteUnavailable => "no route reaches it",
                     UnavailableReason::Withdrawn => "it is withdrawn",
                 }
             )),
-            Some((BindingState::Revoked, _)) => Err(format!("{named}'s front door: its audience no longer admits this machine")),
-            None => Err(format!("{named}'s front door: this host holds no Binding of it")),
+            Some((BindingState::Revoked, _)) => Err(format!("{door}: its audience no longer admits this machine")),
+            None => Err(format!("{door}: this host holds no Binding of it")),
         }
     }
 }
@@ -127,7 +128,18 @@ impl FrontDoors for TenderDoors {
         let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
         let named = daemon.home_named(home).await;
         let socket = self.front_door(&named, home).await?;
-        let client = flotilla_client::SocketDaemon::connect(&socket).await.map_err(|error| format!("{named}'s front door: {error}"))?;
+        let client =
+            flotilla_client::SocketDaemon::connect(&socket).await.map_err(|error| format!("{}: {error}", door_of(&named, home)))?;
         Ok(client)
+    }
+}
+
+/// `home`'s front door as a refusal names it: by the host behind it, and by the home too when the
+/// host is named otherwise, since one host's Tender can carry several homes' doors.
+fn door_of(named: &str, home: &str) -> String {
+    if named == home {
+        format!("{home}'s front door")
+    } else {
+        format!("{named}'s front door for home {home}")
     }
 }

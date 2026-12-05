@@ -171,7 +171,7 @@ mod tests {
         let home_a = open(dir_a.path(), identity("home-a")).expect("open").service;
         let mut frames = Vec::new();
         home_b
-            .serve_home("home-b", None, flotilla_schema::Timestamp(10_000_000), |frame| {
+            .serve(None, flotilla_schema::Timestamp(10_000_000), |frame| {
                 frames.push(frame.to_vec());
                 Ok(())
             })

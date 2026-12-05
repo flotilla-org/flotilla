@@ -62,13 +62,10 @@ pub enum Frame {
     /// next of the home's advances the cursor as an entry does; one before the cursor (opened
     /// before a snapshot cut, and written into after it) is recorded and moves nothing.
     Reason(Box<ChangeHeader>),
-    /// The round's end. `homes` lists every home the serving store holds, its own among them,
-    /// so a follower finds the other homes it can follow through this one (relay).
+    /// The round's end.
     Keepalive {
         home: String,
         watermark: Watermark,
-        #[serde(default)]
-        homes: Vec<String>,
     },
 }
 
@@ -91,18 +88,7 @@ pub fn serve(
     now: Timestamp,
     send: impl FnMut(&[u8]) -> Result<(), StoreError>,
 ) -> Result<u64, StoreError> {
-    let home = source.home().to_owned();
-    let round = Round { home: &home, heard: now, homes: vec![home.clone()] };
-    serve_round(source, &round, after, send).map(|round| round.watermark)
-}
-
-/// Which home's log a round serves, and what its keepalive says.
-struct Round<'a> {
-    home: &'a str,
-    /// When the serving store last heard the home: now for its own, its watermark's time for a
-    /// home it holds from another (relay), so a relayed home is never heard fresher than it was.
-    heard: Timestamp,
-    homes: Vec<String>,
+    serve_round(source, now, after, send).map(|round| round.watermark)
 }
 
 /// Whether `home`'s sequence continues right after `after` in this store: its next entry or
@@ -119,30 +105,20 @@ pub fn continues(read: &mut impl crate::LogReads, home: &str, after: u64, last: 
     Ok(!read.change_seqs(home, after, next.saturating_add(1))?.is_empty())
 }
 
+/// One round of `source`'s own log, its keepalive saying the home was heard at `now`.
 fn serve_round(
     source: &mut Store,
-    round: &Round<'_>,
+    now: Timestamp,
     after: Option<u64>,
     mut send: impl FnMut(&[u8]) -> Result<(), StoreError>,
 ) -> Result<ServedRound, StoreError> {
-    let home = round.home.to_owned();
-    let relayed = home != source.home();
+    let home = source.home().to_owned();
     let kinds: Vec<_> = source.kinds().iter().map(|set| set.code).collect();
     let mut read = source.read()?;
     let floor = read.resume_floor(&home)?;
     let last = read.last_sequence(&home)?;
     let emit = |frame: Frame, send: &mut dyn FnMut(&[u8]) -> Result<(), StoreError>| send(&frame.encode()?);
-    let keepalive = |home_seq: u64| Frame::Keepalive {
-        home: home.clone(),
-        watermark: Watermark { home_seq, applied_through: round.heard },
-        homes: round.homes.clone(),
-    };
-    // A follower ahead of this store's copy of another home has nothing to hear from it: the
-    // round ends at the follower's cursor with this store's time for the home.
-    if let Some(ahead) = after.filter(|seq| relayed && *seq > last) {
-        emit(keepalive(ahead), &mut send)?;
-        return Ok(ServedRound { watermark: ahead, snapshot: false });
-    }
+    let keepalive = |home_seq: u64| Frame::Keepalive { home: home.clone(), watermark: Watermark { home_seq, applied_through: now } };
     let after = match after.filter(|seq| *seq >= floor && *seq <= last) {
         Some(seq) if continues(&mut read, &home, seq, last)? => Some(seq),
         _ => None,
@@ -295,27 +271,18 @@ pub struct Received {
 /// only with a round that writes, so after a restart a home reads as heard no later than it was.
 pub struct Follower<'a> {
     store: &'a mut Store,
-    relayed: bool,
 }
 
 impl<'a> Follower<'a> {
     /// Follows a home from the home itself.
     pub fn new(store: &'a mut Store) -> Self {
-        Self { store, relayed: false }
-    }
-
-    /// Follows a home through a peer that passes it on (relay). Such a round may race this store's
-    /// own round with the home, so a snapshot cut behind what this store holds is refused rather
-    /// than taking it back; a home's own snapshot behind the cursor is its reset, and installs.
-    pub fn relayed(store: &'a mut Store) -> Self {
-        Self { store, relayed: true }
+        Self { store }
     }
     pub fn receive(
         &mut self,
         home: &str,
         deliver: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<(), StoreError>) -> Result<(), StoreError>,
     ) -> Result<Received, StoreError> {
-        let relayed = self.relayed;
         let mut cursor = self.store.applied_watermark(home);
         let mut round = Some(RoundWrite::Idle(&mut *self.store));
         let mut received = Received::default();
@@ -327,11 +294,6 @@ impl<'a> Follower<'a> {
             match Frame::decode(bytes)? {
                 Frame::Failure { message } => return Err(StoreError::Stream(message)),
                 Frame::Begin { home: from, home_seq } if from == home && snapshot.is_none() => {
-                    // A relayed snapshot behind what this store holds would take it back; the
-                    // follower asks again from its cursor.
-                    if relayed && home_seq < cursor.home_seq {
-                        return Err(StoreError::Stream("snapshot cut is behind this store".into()));
-                    }
                     writing(&mut round)?.reset_replica(home)?;
                     snapshot = Some(home_seq);
                     cursor.home_seq = 0;
@@ -407,7 +369,7 @@ impl<'a> Follower<'a> {
                 }
                 // At or behind the cursor: another round may have gone further meanwhile. It
                 // moves only the heard time, settled once the round is in.
-                Frame::Keepalive { home: from, watermark, .. }
+                Frame::Keepalive { home: from, watermark }
                     if from == home && snapshot.is_none() && watermark.home_seq <= cursor.home_seq =>
                 {
                     cursor.applied_through = cursor.applied_through.max(watermark.applied_through);
@@ -747,33 +709,19 @@ impl Service {
     pub fn last_sequence(&self, home: &str) -> Result<u64, StoreError> {
         self.with_reader(|store| store.read()?.last_sequence(home))
     }
+    /// One round of this store's own log after `after`, heard at `now`.
     pub fn serve(&self, after: Option<u64>, now: Timestamp, sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<u64, StoreError> {
-        let home = self.source.home.clone();
-        self.serve_home(&home, after, now, sink)
-    }
-    /// One round of `home`'s log as this store holds it: its own, or another home's it passes on
-    /// (relay), so a record crosses hosts that are not directly connected. Another home's
-    /// entries go out as they were applied here, and its keepalive carries this store's time
-    /// for it.
-    pub fn serve_home(
-        &self,
-        home: &str,
-        after: Option<u64>,
-        now: Timestamp,
-        sink: impl FnMut(&[u8]) -> Result<(), StoreError>,
-    ) -> Result<u64, StoreError> {
+        let home = &self.source.home;
         // Wait for any writer currently holding the mutex before taking the read snapshot;
         // this is not a FIFO guarantee for queued writers. Release the writer lock
         // before delivery: a slow peer holds only this round's read-only connection.
         self.with_store(|_| Ok(()))?;
-        let heard = if home == self.source.home { now } else { watermark(&self.watermarks, home).applied_through };
-        let round = Round { home, heard, homes: self.homes() };
         let mut reader = self.reader()?;
         // The round holds one read transaction until its consumer has taken every frame, so a
         // slow consumer keeps the writer's checkpoints from completing: registered to be named.
         let from = after.map_or_else(|| "a snapshot".to_owned(), |seq| format!("sequence {seq}"));
         let hold = self.readers.hold(format!("serving round of `{home}` from {from}"));
-        let result = serve_round(&mut reader, &round, after, sink);
+        let result = serve_round(&mut reader, now, after, sink);
         drop((reader, hold));
         if let Some(observer) = self.serve_observer.get() {
             observer(&result);

@@ -4632,6 +4632,56 @@ async fn a_producers_send_is_admitted_at_its_home_without_a_local_command() {
     }
 }
 
+// A follower follows its peer home through the home's front door, and a record its replica does
+// not yet hold is read at its home through that door, marked remote; once the home's log is
+// installed, the same read is the replica's.
+#[tokio::test]
+async fn a_record_missing_from_the_replica_is_read_through_its_homes_front_door() {
+    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec};
+    let topology =
+        spawn_in_memory_request_topology_stateful(empty_daemon_named("message-caller").await, empty_daemon_named("role-home").await)
+            .await
+            .expect("role Message topology");
+    topology
+        .follower
+        .resource_reads()
+        .keyed::<ConvoyEnsure>()
+        .create(
+            "flotilla",
+            &InputMeta::builder().name("waiting-governor".into()).build(),
+            ConvoyEnsureSpec::builder().project_ref("flotilla".into()).role("governor".into()).repositories(Vec::new()).build(),
+        )
+        .await
+        .expect("declared standing role");
+    let caller = topology.leader.resource_reads().listed::<ConvoyEnsure>();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while caller.get("flotilla", "waiting-governor").await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the caller follows the declaration through its home's front door");
+    topology.hold_follower_stream_at_leader().await;
+    let intent: flotilla_messaging::Intent = serde_json::from_value(serde_json::json!({
+        "sender": "fleet:lab/role:turn-rules", "inbox": "project:flotilla/role:governor", "relation": "system", "body": "settled checks"
+    }))
+    .expect("intent");
+    topology.leader.publish_message("flotilla", "request", &intent).await.expect("producer send");
+    let inbox = intent.inbox.clone();
+    let home = topology.follower.node_id().to_string();
+    let read = topology.leader.message_primitives().read_message("request", inbox.clone()).await.expect("read at its home");
+    assert!(read.remote && read.home == home, "{read:?}");
+
+    topology.leader_stream_holds.release(&home);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while topology.leader.message_primitives().read_message("request", inbox.clone()).await.is_ok_and(|read| read.remote) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replica installs the home's message");
+}
+
 #[tokio::test]
 async fn message_role_waiting_home_pinned_rows() {
     for remote in [false, true] {
@@ -4833,54 +4883,6 @@ fn messages_are_homed_at_the_receiver_and_replies_route_by_subject(tc: hegel::Te
         .build()
         .expect("runtime")
         .block_on(message_homes::messages_are_homed_at_the_receiver_and_replies_route_by_subject(&operations));
-}
-
-// Pinned routing/admission rows: an interactive user or crew cannot acquire replication
-// cursors from either its local daemon or a routed home, though every daemon holds a decided store.
-#[tokio::test]
-async fn router_change_stream_admission_scenario_rows() {
-    for (name, remote, crew) in
-        [("local-user", false, false), ("remote-user", true, false), ("local-crew", false, true), ("remote-crew", true, true)]
-    {
-        let leader = empty_daemon_named("desk").await;
-        let follower = empty_daemon_named("home").await;
-        let principal_ref = PrincipalRef::implicit_for_namespace("flotilla");
-        let caller = CommandCaller {
-            principal_ref: principal_ref.clone(),
-            process: None,
-            crew: crew.then(|| {
-                CallerCrew::builder()
-                    .namespace("flotilla".to_string())
-                    .convoy("work".to_string())
-                    .vessel("work".to_string())
-                    .role("coder".to_string())
-                    .crew_id("test-crew".to_string())
-                    .build()
-            }),
-            host: None,
-        };
-        let topology = spawn_in_memory_request_topology_stateful_with_caller(
-            leader,
-            follower,
-            SurfaceDeclaration { principal_ref, character: SurfaceCharacter::Focal },
-            caller,
-        )
-        .await
-        .unwrap();
-        let target = if remote { topology.follower.node_id() } else { topology.leader.node_id() };
-        let error = topology
-            .client
-            .execute_query(
-                Command::builder()
-                    .node_id(target.clone())
-                    .action(CommandAction::QueryChangeStream { home: None, after: None, session: None })
-                    .build(),
-                uuid::Uuid::nil(),
-            )
-            .await
-            .unwrap_err();
-        assert!(error.contains("peer replication transport"), "{name}: {error}");
-    }
 }
 
 /// Passes each convoy `convoys` holds through `reconciler`, again and again, as the daemon's Convoy

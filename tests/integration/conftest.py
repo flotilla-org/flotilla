@@ -141,6 +141,40 @@ def start_daemon(service: str, compose_file: str = COMPOSE_FILE):
     )
 
 
+def start_tender(service: str, compose_file: str = COMPOSE_FILE):
+    """Start the account's Tender, as it runs beside flotillad, once its control API answers."""
+    result = docker_exec(
+        service,
+        "mkdir -p ~/.config/flotilla; "
+        "nohup tender serve >~/.config/flotilla/tender.log 2>&1 &",
+        compose_file=compose_file,
+    )
+    assert result.returncode == 0, f"tender start failed on {service}: {result.stderr}"
+    wait_for(
+        lambda: docker_exec(service, "tender --json identity", compose_file=compose_file).returncode == 0,
+        f"Tender answers on {service}",
+        timeout=30,
+        interval=0.5,
+    )
+
+
+def pair_tender(service: str, other: str, compose_file: str = COMPOSE_FILE):
+    """Pair `service`'s Tender with `other`'s over SSH, as an operator joins two hosts: each
+    trusts the other, and `service` holds the link both follow."""
+    identity = docker_exec(other, "tender --json identity", compose_file=compose_file)
+    assert identity.returncode == 0, f"tender identity failed on {other}: {identity.stderr}"
+    fingerprint = json.loads(identity.stdout)["fingerprint"]
+    result = docker_exec(
+        service,
+        f"tender trust pair {shlex.quote(other)} --name {shlex.quote(other)} "
+        f"--as-name {shlex.quote(service)} --expect-fingerprint {shlex.quote(fingerprint)}",
+        compose_file=compose_file,
+    )
+    assert result.returncode == 0, (
+        f"tender pairing {service} with {other} failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    )
+
+
 def stop_daemon(service: str, compose_file: str = COMPOSE_FILE):
     """Gracefully stop the recorded flotillad process, if it is still running."""
     result = docker_exec(
@@ -237,6 +271,12 @@ def topology():
             ),
         )
         assert result.returncode == 0, f"daemon.toml write failed: {result.stderr}"
+
+        # Each node's records reach the other through its front door, which the
+        # nodes' paired Tenders bind.
+        for node in ("node-a", "node-b"):
+            start_tender(node)
+        pair_tender("node-a", "node-b")
 
         # Topology tests exercise daemon routing without a presentation manager.
         for node in ("node-a", "node-b"):
