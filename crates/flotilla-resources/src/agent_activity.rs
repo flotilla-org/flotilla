@@ -107,7 +107,7 @@ impl ProgressFacts {
         Self { watched_from: now, sessions: Default::default(), listeners: Default::default() }
     }
 
-    /// Calls `listener` at each tool call or prompt submit seen from here on, while it lives.
+    /// Calls `listener` at each tool call, prompt submit or hook seen from here on, while it lives.
     pub fn on_turn_evidence(&self, listener: std::sync::Weak<ProgressListener>) {
         let mut listeners = self.listeners.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         listeners.retain(|listener| listener.strong_count() > 0);
@@ -152,9 +152,12 @@ impl ProgressFacts {
         }
     }
 
-    /// The harness's hook reported at `at`.
+    /// The harness's hook reported at `at`: a notify-only harness reports its turn's end so, which
+    /// confirms a turn held for it.
     pub fn hook(&self, session: &str, at: DateTime<Utc>) {
-        self.record(session, "hook", at, |progress| &mut progress.hook_at);
+        if self.record(session, "hook", at, |progress| &mut progress.hook_at) {
+            self.turn_evidence(session);
+        }
     }
 
     /// The session's progress so far; empty when none has been seen since this daemon started.

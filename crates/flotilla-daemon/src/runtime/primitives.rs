@@ -22,7 +22,11 @@
 //! turn finishing; and one deadline wake at the earliest of a held turn's
 //! hold, an open message's deadline or unbound threshold, and an awaiting
 //! reply's deadline. A failed pass retries at a backoff, a finite number of
-//! times, then waits for the next event.
+//! times, then waits for the next event. A pass runs only the steps whose
+//! inputs its wake changed: the kinds the commits wrote, a home heard from, a
+//! held turn's evidence, a settled turn or a passed deadline. The fleet roles,
+//! person inboxes and service registration are read again only when the
+//! records they come from change.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -121,7 +125,7 @@ pub(super) struct MessageDelivery {
     held: TurnHolds,
     /// The turns those messages were typed in, until the agent's record confirms one (#3108).
     held_turns: Vec<InFlight>,
-    /// Whether any turn is held: only then does a tool call or prompt submit wake a pass.
+    /// Whether any turn is held: only then does a tool call, prompt submit or hook wake a pass.
     holding: Arc<std::sync::atomic::AtomicBool>,
     /// The launches whose observation shows a held turn.
     showing_held: BTreeSet<String>,
@@ -131,6 +135,50 @@ pub(super) struct MessageDelivery {
     wake: Arc<tokio::sync::Notify>,
     /// The homes the last sweep's expiries wait to hear from: only hearing from one wakes a pass.
     awaiting_heard: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    /// What woke delivery since the last pass took it.
+    causes: Arc<std::sync::Mutex<Causes>>,
+    /// The kinds each step reads, by step.
+    kinds: DeliveryKinds,
+    /// The store and the crew's progress hold these weakly: they live as long as delivery.
+    _listeners: Listeners,
+    /// The fleet roles as the FleetDesignation last read; none while delivery waits for it.
+    roles: Option<flotilla_engine_messages::roles::FleetRoles>,
+    /// Whether delivery waited for the fleet roles: once they are read, every step runs.
+    waited: bool,
+    /// The person and service consumers' bindings, as the fleet roles and Projects last read.
+    wanted: Option<BTreeSet<(Address, Receiver)>>,
+    /// When the last sweep found an open message's deadline or unbound threshold next passes.
+    sweep_due: Option<Timestamp>,
+    /// When the next awaiting reply's deadline passes, as last read.
+    awaiting_due: Option<Timestamp>,
+    /// The earliest deadline the last pass found: once it passes, what waits on time runs.
+    deadline: Option<tokio::time::Instant>,
+}
+
+/// What woke delivery: a pass runs only the steps whose inputs these name.
+#[derive(Debug)]
+struct Causes {
+    /// Every step runs: the first pass, a pass after a failed one, or a store rescan.
+    all: bool,
+    /// The kinds the commits since the last pass wrote.
+    kinds: BTreeSet<flotilla_schema::KindCode>,
+    /// A home an expiry waits on was heard from.
+    heard: bool,
+    /// A held turn's agent showed it took a turn up.
+    evidence: bool,
+}
+
+impl Default for Causes {
+    fn default() -> Self {
+        Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false }
+    }
+}
+
+/// The listeners delivery is woken through.
+struct Listeners {
+    _commit: Arc<flotilla_schema_sqlite::stream::CommitListener>,
+    _heard: Arc<flotilla_schema_sqlite::stream::HeardListener>,
+    _evidence: Arc<flotilla_resources::agent_activity::ProgressListener>,
 }
 
 /// A graceful stop's request to message delivery, and delivery's answer once it has settled its
@@ -175,6 +223,49 @@ impl MessageDelivery {
     ) -> Self {
         let wake = Arc::new(tokio::sync::Notify::new());
         let routing = HeldRoles::new(&namespace, RoutingChanges::new(Arc::clone(&wake)));
+        let causes = Arc::new(std::sync::Mutex::new(Causes::default()));
+        let awaiting_heard: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::default();
+        let holding: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let kinds = DeliveryKinds::of(state.daemon.lifecycle_reads().as_ref());
+        let commit: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
+            let (wake, causes, awaiting, read) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard), kinds.read());
+            Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
+                let heard = committed.heard.iter().any(|home| awaited(&awaiting, home));
+                if !committed.touches(&read) && !heard {
+                    return;
+                }
+                let mut causes = causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                causes.all |= committed.rescan;
+                causes.kinds.extend(committed.kinds.intersection(&read).copied());
+                causes.heard |= heard;
+                drop(causes);
+                wake.notify_one();
+            })
+        };
+        // A home heard from without a write wakes a pass only while an expiry waits on it.
+        let heard: Arc<flotilla_schema_sqlite::stream::HeardListener> = {
+            let (wake, causes, awaiting) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard));
+            Arc::new(move |home: &str| {
+                if awaited(&awaiting, home) {
+                    causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).heard = true;
+                    wake.notify_one();
+                }
+            })
+        };
+        primitives.service().on_commit(Arc::downgrade(&commit));
+        primitives.service().on_heard(Arc::downgrade(&heard));
+        // A held turn is confirmed by a tool call, prompt submit or hook, which only this daemon's memory
+        // holds: they wake a pass while a turn is held.
+        let evidence: Arc<flotilla_resources::agent_activity::ProgressListener> = {
+            let (wake, causes, holding) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&holding));
+            Arc::new(move |_: &str| {
+                if holding.load(std::sync::atomic::Ordering::SeqCst) {
+                    causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).evidence = true;
+                    wake.notify_one();
+                }
+            })
+        };
+        state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
         Self {
             state,
             primitives,
@@ -191,11 +282,20 @@ impl MessageDelivery {
             inflight: BTreeMap::new(),
             held: TurnHolds::default(),
             held_turns: Vec::new(),
-            holding: Arc::default(),
+            holding,
             showing_held: BTreeSet::new(),
             open: OpenMessages::default(),
             wake,
-            awaiting_heard: Arc::default(),
+            awaiting_heard,
+            causes,
+            kinds,
+            _listeners: Listeners { _commit: commit, _heard: heard, _evidence: evidence },
+            roles: None,
+            waited: false,
+            wanted: None,
+            sweep_due: None,
+            awaiting_due: None,
+            deadline: None,
         }
     }
 
@@ -203,38 +303,6 @@ impl MessageDelivery {
     /// `metrics`, as a controller's reconcile is, for load drivers (#3206).
     pub(super) async fn run(mut self, metrics: Arc<flotilla_store::load_metrics::ControllerLoadMetrics>) {
         let wake = Arc::clone(&self.wake);
-        let listener: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
-            let (wake, awaiting) = (Arc::clone(&wake), Arc::clone(&self.awaiting_heard));
-            let kinds = delivery_kinds(self.state.daemon.lifecycle_reads().as_ref());
-            Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
-                if committed.touches(&kinds) || committed.heard.iter().any(|home| awaited(&awaiting, home)) {
-                    wake.notify_one();
-                }
-            })
-        };
-        // A home heard from without a write wakes a pass only while an expiry waits on it.
-        let heard: Arc<flotilla_schema_sqlite::stream::HeardListener> = {
-            let (wake, awaiting) = (Arc::clone(&wake), Arc::clone(&self.awaiting_heard));
-            Arc::new(move |home: &str| {
-                if awaited(&awaiting, home) {
-                    wake.notify_one();
-                }
-            })
-        };
-        // The store holds the listeners weakly; they live as long as this loop.
-        self.primitives.service().on_commit(Arc::downgrade(&listener));
-        self.primitives.service().on_heard(Arc::downgrade(&heard));
-        // A held turn is confirmed by a tool call or prompt submit, which only this daemon's memory
-        // holds: they wake a pass while a turn is held.
-        let evidence: Arc<flotilla_resources::agent_activity::ProgressListener> = {
-            let (wake, holding) = (Arc::clone(&wake), Arc::clone(&self.holding));
-            Arc::new(move |_: &str| {
-                if holding.load(std::sync::atomic::Ordering::SeqCst) {
-                    wake.notify_one();
-                }
-            })
-        };
-        self.state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
         let stops = Arc::clone(&self.state.delivery_stop);
         stops.running.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut stop = stops.requested.subscribe();
@@ -324,66 +392,132 @@ impl MessageDelivery {
         }
     }
 
-    /// One pass; how long until the next deadline it found, if any.
+    /// One pass, of the steps whose inputs changed since the last; how long until the next
+    /// deadline it found, if any.
     pub(super) async fn pass(&mut self) -> Result<Option<Duration>, String> {
-        let wait = self.primitives.delivery_wait(&self.namespace).instrument(info_span!("message_delivery.delivery_wait")).await?;
-        self.health.report_delivery_wait(wait.clone());
-        if wait.is_some() {
-            return Ok(None);
+        let causes = std::mem::replace(
+            &mut *self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            Causes { all: false, ..Causes::default() },
+        );
+        let timed = self.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now());
+        let result = self.pass_for(causes, timed).await;
+        match &result {
+            Ok(next) => self.deadline = next.map(|wait| tokio::time::Instant::now() + wait),
+            Err(_) => self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).all = true,
         }
+        result
+    }
+
+    /// The steps `causes` and a passed deadline (`timed`) give work to.
+    async fn pass_for(&mut self, mut causes: Causes, timed: bool) -> Result<Option<Duration>, String> {
+        if causes.all || !causes.kinds.is_disjoint(&self.kinds.roles) {
+            let roles = self.primitives.roles_or_wait(&self.namespace).instrument(info_span!("message_delivery.delivery_wait")).await?;
+            self.health.report_delivery_wait(roles.as_ref().err().cloned());
+            self.roles = roles.ok();
+        }
+        let Some(roles) = self.roles.clone() else {
+            self.waited = true;
+            return Ok(None);
+        };
+        causes.all |= std::mem::take(&mut self.waited);
+        let all = causes.all;
+        let touched = |kinds: &BTreeSet<flotilla_schema::KindCode>| all || !causes.kinds.is_disjoint(kinds);
         let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
         // Receipts first: a turn confirmed before its session's teardown records
         // its receipt before rebind unbinds and ends that session (#3894).
         let collected = self.collect_turns(false).instrument(info_span!("message_delivery.collect_turns")).await;
-        self.confirm_held_turns().instrument(info_span!("message_delivery.confirm_held_turns")).await;
+        if !self.held_turns.is_empty()
+            && (all || timed || collected || causes.evidence || touched(&self.kinds.agents) || touched(&self.kinds.terminals))
+        {
+            self.confirm_held_turns().instrument(info_span!("message_delivery.confirm_held_turns")).await;
+        }
         // A message admitted to an inbox whose holder is known has its turn started now, before
         // routing reads what changed: only a holder new since the last pass waits on routing.
-        self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
-        self.start_turns().await?;
-        let changed = self.holders(now).instrument(info_span!("message_delivery.holders")).await?;
-        let person = self.primitives.register_person(now).instrument(info_span!("message_delivery.register_person")).await?;
-        let mut consumers: BTreeSet<_> = self
-            .primitives
-            .person_inboxes(&self.namespace)
-            .instrument(info_span!("message_delivery.person_inboxes"))
-            .await?
-            .into_iter()
-            .map(|inbox| (inbox, person.clone()))
-            .collect();
-        consumers.insert(self.inspector().instrument(info_span!("message_delivery.inspector")).await?);
+        let admitted = touched(&self.kinds.open);
+        if admitted {
+            self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
+        }
+        // A turn is due on an admission, a settled turn, or a hold that ran out.
+        let due = admitted || collected || timed;
+        if due {
+            self.start_turns().await?;
+        }
+        if touched(&self.kinds.routing) {
+            self.follow_routing().await;
+        }
+        let changed = self.holders(now, &roles).instrument(info_span!("message_delivery.holders")).await?;
+        if self.wanted.is_none() || touched(&self.kinds.roles) || touched(&self.kinds.people) {
+            let person = self.primitives.register_person(now).instrument(info_span!("message_delivery.register_person")).await?;
+            let mut consumers: BTreeSet<_> = self
+                .primitives
+                .person_inboxes(&self.namespace)
+                .instrument(info_span!("message_delivery.person_inboxes"))
+                .await?
+                .into_iter()
+                .map(|inbox| (inbox, person.clone()))
+                .collect();
+            consumers.insert(self.inspector().instrument(info_span!("message_delivery.inspector")).await?);
+            self.wanted = Some(consumers);
+        }
+        let consumers = self.wanted.clone().unwrap_or_default();
         // Rebinding follows what changed: a holding, the person's or service's inboxes, a turn
         // settled (its session may wait on it to end), a session record created since the last
         // rebind (its terminal may already have ended), or a bind or end left for a later pass.
         let created = Some(self.primitives.sessions().created());
-        if changed || collected || self.rebind_due || consumers != self.consumers || created != self.sessions_seen {
+        let rebinding = changed || collected || self.rebind_due || consumers != self.consumers || created != self.sessions_seen;
+        if rebinding {
             let span = info_span!("message_delivery.rebind", holders = self.holders.len());
             self.rebind(consumers, now).instrument(span).await?;
         }
         // The pending messages here, as of now: the holders routing found since, or whose turn
         // settled, have a turn to start.
-        self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
-        self.start_turns().await?;
-        let report = self.primitives.sweep(&self.namespace, now, &mut self.open).instrument(info_span!("message_delivery.sweep")).await?;
-        self.awaiting_heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&report.awaiting_heard);
-        if report.acted() {
-            debug!(namespace = %self.namespace, ?report, "engine message sweep");
+        if admitted {
+            self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
+        }
+        if due || changed {
+            self.start_turns().await?;
+        }
+        if self.open.open().next().is_none() {
+            self.sweep_due = None;
+            self.awaiting_heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        } else if all
+            || timed
+            || collected
+            || rebinding
+            || causes.heard
+            || admitted
+            || touched(&self.kinds.receipts)
+            || touched(&self.kinds.conditions)
+        {
+            let report =
+                self.primitives.sweep(&self.namespace, now, &mut self.open).instrument(info_span!("message_delivery.sweep")).await?;
+            self.awaiting_heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&report.awaiting_heard);
+            if report.acted() {
+                debug!(namespace = %self.namespace, ?report, "engine message sweep");
+            }
+            self.sweep_due = report.next_due;
         }
         // The senders' records past their deadlines with no reply present (#3587 layer 7).
-        let awaiting = Arc::clone(self.primitives.awaiting());
-        let (expired, awaiting_next) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            let expired = awaiting.expire_due(now)?;
-            Ok::<_, String>((expired, awaiting.next_deadline_after(now)?))
-        }))
-        .instrument(info_span!("message_delivery.expire_due"))
-        .await
-        .map_err(|error| error.to_string())??;
-        if !expired.is_empty() {
-            debug!(namespace = %self.namespace, ?expired, "awaiting-reply records expired");
+        if all || timed || touched(&self.kinds.awaiting) {
+            let awaiting = Arc::clone(self.primitives.awaiting());
+            let (expired, awaiting_next) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+                let expired = awaiting.expire_due(now)?;
+                Ok::<_, String>((expired, awaiting.next_deadline_after(now)?))
+            }))
+            .instrument(info_span!("message_delivery.expire_due"))
+            .await
+            .map_err(|error| error.to_string())??;
+            if !expired.is_empty() {
+                debug!(namespace = %self.namespace, ?expired, "awaiting-reply records expired");
+            }
+            self.awaiting_due = awaiting_next;
         }
-        self.show_held_turns();
+        if !self.held_turns.is_empty() || !self.showing_held.is_empty() {
+            self.show_held_turns();
+        }
         let until = |at: Timestamp| Duration::from_micros(u64::try_from(at.since(now)).unwrap_or(0));
         let held = self.held.next_expiry().map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
-        Ok([report.next_due.map(until), awaiting_next.map(until), held].into_iter().flatten().min())
+        Ok([self.sweep_due.map(until), self.awaiting_due.map(until), held].into_iter().flatten().min())
     }
 
     /// This host's checkout inspector (#3108), registered as a service, and its inbox:
@@ -405,11 +539,9 @@ impl MessageDelivery {
     /// role, and so which inboxes its record is bound to. Only the sessions a change touched are
     /// routed again (`HeldRoles`), and only those whose holding changed are registered again:
     /// whether any did.
-    async fn holders(&mut self, now: Timestamp) -> Result<bool, String> {
-        let roles = self.primitives.roles(&self.namespace).instrument(info_span!("message_delivery.roles")).await?;
-        self.follow_routing().await;
+    async fn holders(&mut self, now: Timestamp, roles: &flotilla_engine_messages::roles::FleetRoles) -> Result<bool, String> {
         let refreshed =
-            self.routing.refresh(self.primitives.bindings().as_ref(), &roles).instrument(info_span!("message_delivery.bindings")).await?;
+            self.routing.refresh(self.primitives.bindings().as_ref(), roles).instrument(info_span!("message_delivery.bindings")).await?;
         let changed: Vec<_> = refreshed.changed.into_iter().collect();
         for (index, name) in changed.iter().enumerate() {
             if let Some(gone) = self.holders.remove(name) {
@@ -1106,39 +1238,69 @@ fn awaited(awaiting: &std::sync::Mutex<BTreeSet<String>>, home: &str) -> bool {
     awaiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(home)
 }
 
-/// The engine kinds whose commits delivery reads: messages, the consumer
-/// records that hold receipts, the senders' awaiting records, and convoys,
-/// whose ends withdraw the messages pending to their seats.
-fn delivery_kinds(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> BTreeSet<flotilla_schema::KindCode> {
-    use flotilla_provisioning::stored::{
-        artifact::ArtifactRecord, definition::FleetDesignationDefinition, forge_observation, project::ProjectDefinition,
-    };
-    use flotilla_schema::Kind;
-    use flotilla_state_machines::{
-        machines::{
-            agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, service::Service,
-        },
-        Resource,
-    };
-    let mut kinds = BTreeSet::from([
-        Resource::<Convoy>::CODE,
-        Resource::<Message>::CODE,
-        Resource::<AgentSession>::CODE,
-        Resource::<Person>::CODE,
-        Resource::<Service>::CODE,
-        Resource::<AwaitingReply>::CODE,
-        // The fleet roles, the person roles projects declare, and the records the conditions read.
-        FleetDesignationDefinition::CODE,
-        ProjectDefinition::CODE,
-        forge_observation::ChangeRequestRecord::CODE,
-        forge_observation::IssueRecord::CODE,
-        ArtifactRecord::CODE,
-    ]);
-    // The session, feeder and vessel launches role routing reads.
-    kinds.extend(reads.terminals().map(|terminals| terminals.codes()).unwrap_or_default());
-    kinds.extend(reads.feeders().map(|feeders| feeders.codes()).unwrap_or_default());
-    kinds.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
-    kinds
+/// The engine kinds whose commits delivery reads, by the steps that read them.
+struct DeliveryKinds {
+    /// The fleet roles: who delivery waits for, routes to and binds.
+    roles: BTreeSet<flotilla_schema::KindCode>,
+    /// The person roles projects declare.
+    people: BTreeSet<flotilla_schema::KindCode>,
+    /// Messages and the senders' awaiting records: what is open and pending.
+    open: BTreeSet<flotilla_schema::KindCode>,
+    /// The senders' awaiting records, whose deadlines expire them.
+    awaiting: BTreeSet<flotilla_schema::KindCode>,
+    /// The consumer records that hold receipts.
+    receipts: BTreeSet<flotilla_schema::KindCode>,
+    /// The AgentSessions, whose work confirms a held turn.
+    agents: BTreeSet<flotilla_schema::KindCode>,
+    /// The session launches, whose completion confirms a held Codex turn.
+    terminals: BTreeSet<flotilla_schema::KindCode>,
+    /// The session, feeder, vessel and convoy launches role routing reads.
+    routing: BTreeSet<flotilla_schema::KindCode>,
+    /// The convoys whose ends withdraw messages pending to their seats, and the records the
+    /// conditions read.
+    conditions: BTreeSet<flotilla_schema::KindCode>,
+}
+
+impl DeliveryKinds {
+    fn of(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads) -> Self {
+        use flotilla_provisioning::stored::{
+            artifact::ArtifactRecord, definition::FleetDesignationDefinition, forge_observation, project::ProjectDefinition,
+        };
+        use flotilla_schema::Kind;
+        use flotilla_state_machines::{
+            machines::{
+                agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person,
+                service::Service,
+            },
+            Resource,
+        };
+        let terminals: BTreeSet<_> = reads.terminals().map(|terminals| terminals.codes()).unwrap_or_default().into_iter().collect();
+        let mut routing = terminals.clone();
+        routing.insert(Resource::<Convoy>::CODE);
+        routing.extend(reads.feeders().map(|feeders| feeders.codes()).unwrap_or_default());
+        routing.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
+        Self {
+            roles: BTreeSet::from([FleetDesignationDefinition::CODE]),
+            people: BTreeSet::from([ProjectDefinition::CODE]),
+            open: BTreeSet::from([Resource::<Message>::CODE, Resource::<AwaitingReply>::CODE]),
+            awaiting: BTreeSet::from([Resource::<AwaitingReply>::CODE]),
+            receipts: BTreeSet::from([Resource::<AgentSession>::CODE, Resource::<Person>::CODE, Resource::<Service>::CODE]),
+            agents: BTreeSet::from([Resource::<AgentSession>::CODE]),
+            terminals,
+            routing,
+            conditions: BTreeSet::from([
+                Resource::<Convoy>::CODE,
+                forge_observation::ChangeRequestRecord::CODE,
+                forge_observation::IssueRecord::CODE,
+                ArtifactRecord::CODE,
+            ]),
+        }
+    }
+
+    /// Every kind delivery reads.
+    fn read(&self) -> BTreeSet<flotilla_schema::KindCode> {
+        [&self.roles, &self.people, &self.open, &self.receipts, &self.routing, &self.conditions].into_iter().flatten().copied().collect()
+    }
 }
 
 /// The engine's cursors over the records role routing reads, each read at a pass.
