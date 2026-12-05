@@ -7,7 +7,7 @@ use flotilla_resources::*;
 use flotilla_store::{kind_ports::ApplyMeta, CascadeSources};
 
 fn sources(engine: &EngineReads) -> CascadeSources {
-    CascadeSources { projects: engine.listed(), designations: engine.keyed(), crew_defaults: engine.listed() }
+    CascadeSources { projects: engine.keyed(), designations: engine.keyed(), crew_defaults: engine.queried() }
 }
 
 #[cfg(test)]

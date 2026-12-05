@@ -2,16 +2,16 @@
 //! engine's records, and a request reads the same ports over its snapshot.
 use std::sync::Arc;
 
-use flotilla_messaging::ReceiverReads;
+use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
-    builtins::is_builtin, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge,
-    FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, WorkflowTemplate,
+    ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge, FulfilmentKind, Host,
+    ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession,
+    Vessel, WorkflowTemplate,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
     occupancy::OccupancyReads,
-    CascadeSources, StoreQuery, ViewSnapshot,
+    CascadeCatalog, CascadeSources, ViewSnapshot,
 };
 
 use crate::account_access::AccountAccessReads;
@@ -61,15 +61,19 @@ impl AdmissionKinds {
     }
 
     pub fn cascade(&self) -> CascadeSources {
-        CascadeSources {
+        self.cascade_catalog().sources()
+    }
+
+    pub fn cascade_catalog(&self) -> CascadeCatalog {
+        CascadeCatalog {
             projects: Arc::clone(&self.projects),
             designations: Arc::clone(&self.designations) as Arc<dyn KindKeyed<FleetDesignation>>,
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
     }
 
-    pub fn receivers(&self) -> ReceiverReads {
-        ReceiverReads { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
+    pub fn receiver_catalog(&self) -> ReceiverCatalog {
+        ReceiverCatalog { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
     }
 
     pub fn account_access(&self) -> AccountAccessReads {
@@ -91,6 +95,8 @@ impl AdmissionKinds {
     }
 }
 
+pub use flotilla_store::selected_definitions;
+
 /// This home's own record of definition `name`, when it holds one: a definition read by name is
 /// the homes' resolved record, which reads as this home's whenever this home holds a copy.
 pub async fn own_definition<R: Resource>(
@@ -103,21 +109,4 @@ pub async fn own_definition<R: Resource>(
         Ok(_) | Err(ResourceError::NotFound { .. }) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-/// The definitions `selection` selects among the stored ones, each merged across the homes
-/// declaring it; a built-in is never stored, so never selected.
-pub async fn selected_definitions<R: Resource>(
-    records: &dyn KindListed<R>,
-    namespace: &str,
-    selection: StoreQuery,
-) -> Result<Vec<ResourceObject<R>>, ResourceError> {
-    let stored: Vec<_> =
-        records.definitions(namespace).await?.into_iter().filter(|object| !is_builtin(R::API_PATHS.kind, &object.metadata.name)).collect();
-    let mut index = flotilla_store::QueryIndex::default();
-    for object in &stored {
-        index.update_object(&object.metadata.name, Some(object))?;
-    }
-    let selected = index.names(&selection);
-    Ok(stored.into_iter().filter(|object| selected.contains(&object.metadata.name)).collect())
 }

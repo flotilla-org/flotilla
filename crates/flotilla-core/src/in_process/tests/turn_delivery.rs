@@ -796,6 +796,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
                 .message("Leave the PR as it is for now.")
                 .principal(&principal)
                 .build(),
+            &super::super::crew_catalog(&daemon.resource_reads),
         )
         .await
         .expect("operator resume");

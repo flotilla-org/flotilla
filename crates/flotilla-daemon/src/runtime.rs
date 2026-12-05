@@ -83,7 +83,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::environment_sockets::EnvironmentSocketService;
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_sources, credential_reads, ensure_reads, occupancy_reads, receiver_reads},
+    kind_reads::{cascade_catalog, credential_reads, ensure_reads, occupancy_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -1375,8 +1375,8 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, n
         repositories: reads.keyed(),
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
-        receivers: receiver_reads(reads),
-        cascade: cascade_sources(reads),
+        receivers: receiver_catalog(reads),
+        cascade: cascade_catalog(reads),
     };
     VesselPlanning::new_with_config_dir(
         planning,

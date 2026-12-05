@@ -30,7 +30,7 @@ use flotilla_resources::{
     clone_records::CloneRecords,
     realisation_settings,
 };
-use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeSources};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeCatalog};
 use tracing::{debug, error, warn};
 
 /// A vessel older than this still waiting for its convoy's snapshot is stuck, not racing admission.
@@ -82,8 +82,8 @@ pub struct VesselPlanningReads {
     pub artifacts: Arc<dyn KindKeyed<Artifact>>,
     /// A seated agent's brief carries its crew's address book, which lists every convoy and
     /// terminal session.
-    pub receivers: flotilla_messaging::ReceiverReads,
-    pub cascade: CascadeSources,
+    pub receivers: flotilla_messaging::ReceiverCatalog,
+    pub cascade: CascadeCatalog,
 }
 
 pub struct VesselPlanning {
@@ -1803,8 +1803,8 @@ mod tests {
             repositories: engine.keyed(),
             kinds: engine.keyed(),
             artifacts: engine.keyed(),
-            receivers: flotilla_messaging::ReceiverReads { convoys: engine.listed(), terminals: engine.listed() },
-            cascade: flotilla_store::CascadeSources {
+            receivers: flotilla_messaging::ReceiverCatalog { convoys: engine.listed(), terminals: engine.listed() },
+            cascade: flotilla_store::CascadeCatalog {
                 projects: engine.listed(),
                 designations: engine.keyed(),
                 crew_defaults: engine.listed(),

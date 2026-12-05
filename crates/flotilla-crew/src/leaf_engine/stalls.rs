@@ -1073,7 +1073,7 @@ impl ReconcilerWake {
         // The cascade reads come from the same request snapshot of the watched kinds.
         views.defaults.insert_snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         views.fleet.insert_snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
-        let cascade = flotilla_store::CascadeSources {
+        let cascade = flotilla_store::CascadeCatalog {
             projects: snapshot.listed::<flotilla_resources::Project>(),
             designations: snapshot.keyed::<flotilla_resources::FleetDesignation>(),
             crew_defaults: snapshot.listed::<flotilla_resources::CrewDefaults>(),
@@ -1086,7 +1086,7 @@ impl ReconcilerWake {
             flotilla_messaging::reconcile_charter_notifications_with_receivers(
                 notices.as_ref(),
                 self.subscriptions.inner.charter_brief_renderer.as_ref(),
-                &cascade,
+                &cascade.sources(),
                 &receivers,
                 &projects,
             )

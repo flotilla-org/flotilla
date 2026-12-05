@@ -9,7 +9,7 @@ use flotilla_engine_messages::{EngineCharterNotices, MessagePrimitives};
 use flotilla_engine_messages_testkit::{designate_fleet, intent};
 use flotilla_messaging::{
     reconcile_charter_notifications_with_receivers, CharterBriefInput, CharterBriefRenderer, CharterProseRenderer, MessageReceiverSnapshot,
-    ReceiverReads,
+    ReceiverCatalog,
 };
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_provisioning_testkit::TerminalsFixture;
@@ -89,10 +89,10 @@ async fn apply_revision(home: &EngineHome, revision: &str) {
 
 /// One notification pass over what `home` holds, rendered by `renderer`.
 async fn pass(home: &EngineHome, notices: &EngineCharterNotices, renderer: &dyn CharterBriefRenderer) -> Result<(), ResourceError> {
-    let receivers = ReceiverReads { convoys: home.listed(), terminals: home.listed() };
+    let receivers = ReceiverCatalog { convoys: home.listed(), terminals: home.listed() };
     let receivers = MessageReceiverSnapshot::load(&receivers, NAMESPACE).await.expect("receivers");
     let projects = ReadResourceList { items: home.listed::<Project>().listed(NAMESPACE).await.expect("projects") };
-    let sources = CascadeSources { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() };
+    let sources = CascadeSources { projects: home.keyed(), designations: home.keyed(), crew_defaults: home.queried() };
     reconcile_charter_notifications_with_receivers(notices, renderer, &sources, &receivers, &projects).await
 }
 

@@ -1239,9 +1239,10 @@ impl ConvoyAdmission {
                 );
                 let project = spec.project_ref.as_str();
                 let address = flotilla_resources::crew_role_address(project, name, &requirement.name, &process.role);
-                let mut book = flotilla_messaging::crew_address_book(&reads.receivers(), &reads.cascade(), namespace, &address)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let mut book =
+                    flotilla_messaging::crew_address_book(&reads.receiver_catalog(), &reads.cascade_catalog(), namespace, &address)
+                        .await
+                        .map_err(|error| error.to_string())?;
                 for peer_vessel in &workflow.vessels {
                     for peer in &peer_vessel.crew {
                         let peer_address = flotilla_resources::crew_role_address(project, name, &peer_vessel.name, &peer.role);
@@ -1728,21 +1729,16 @@ pub async fn installation_image_defaults(
     namespace: &str,
     project_ref: Option<&str>,
 ) -> Result<Option<flotilla_resources::ImageSelection>, String> {
-    let defaults = flotilla_store::read_definition_catalog(&*sources.crew_defaults, namespace).await?;
-    let projects = flotilla_store::read_definition_catalog(&*sources.projects, namespace).await?;
-    if let Some(project) = project_ref.and_then(|name| projects.iter().find(|project| project.metadata.name == name)) {
-        let fleet = sources.fleet(namespace).await.map_err(|error| error.to_string())?;
-        let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
-            projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
-            fleet,
-        );
-        let specs = projects.iter().map(|project| (project.metadata.name.clone(), project.spec.clone())).collect();
-        let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
-        return flotilla_resources::ResolvedCascade::from_specs(&hierarchy, &specs, &layers, &project.metadata.name, &project.spec)
-            .map(|cascade| cascade.image_defaults)
-            .map_err(|error| error.to_string());
+    if let Some(name) = project_ref {
+        let declarations = sources.chain(namespace, name).await.map_err(|error| error.to_string())?;
+        if let Some(project) = declarations.projects().iter().find(|project| project.metadata.name == name) {
+            return declarations.resolve(name, &project.spec).map(|cascade| cascade.image_defaults).map_err(|error| error.to_string());
+        }
     }
-    Ok(defaults.into_iter().filter(|defaults| defaults.spec.project_ref.is_none()).find_map(|defaults| defaults.spec.image))
+    let fleet_root = StoreQuery { missing_fields: BTreeSet::from(["spec.project_ref".to_owned()]), ..Default::default() };
+    let defaults =
+        flotilla_store::selected_definitions(&*sources.crew_defaults, namespace, fleet_root).await.map_err(|error| error.to_string())?;
+    Ok(defaults.into_iter().find_map(|defaults| defaults.spec.image))
 }
 
 impl AdmissionRuntime<'_> {

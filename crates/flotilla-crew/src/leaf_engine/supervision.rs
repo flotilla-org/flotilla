@@ -1,11 +1,15 @@
 use super::stalls::{crew_role_address, stalled_source_actor};
 use flotilla_messaging::MessageReceiverSnapshot;
+use flotilla_resources::ResourceError;
 use flotilla_resources::{
     Convoy, Project, ReadResourceObject, ResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
     ENSURED_FROM_ANNOTATION,
 };
-use flotilla_store::CascadeDeclarations;
-use std::borrow::Borrow;
+use flotilla_store::{CascadeDeclarations, StoreQuery};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// What supervision routing reads, read once for a pass over many convoys: the declared
 /// cascades and the current receivers.
@@ -42,17 +46,7 @@ fn ladder(
     workflow_policy: Option<Vec<SupervisionTarget>>,
     sender: Option<&str>,
 ) -> Result<Vec<SupervisionTarget>, String> {
-    let project_policy = projects
-        .iter()
-        .map(|source| source.borrow())
-        .find(|source| source.object.metadata.name == project)
-        .and_then(|source| source.object.spec.supervision.clone());
-    let mut policy = workflow_policy.or(project_policy).unwrap_or_else(|| {
-        vec![
-            SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
-            SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
-        ]
-    });
+    let mut policy = declared_policy(project, projects, workflow_policy);
     let path =
         flotilla_messaging::supervision_path(routes.declarations, routes.receivers, project, sender).map_err(|error| error.to_string())?;
     if !path.is_empty() {
@@ -62,6 +56,26 @@ fn ladder(
         policy.extend(path.into_iter().map(|contact| SupervisionTarget::Address { address: contact.address }));
     }
     Ok(policy)
+}
+
+/// A Project's ladder as declared, before subscriptions route it: the workflow's policy, else the
+/// Project's, else the bosun then the project's governor.
+fn declared_policy(
+    project: &str,
+    projects: &[impl Borrow<ReadResourceObject<Project>>],
+    workflow_policy: Option<Vec<SupervisionTarget>>,
+) -> Vec<SupervisionTarget> {
+    let project_policy = projects
+        .iter()
+        .map(|source| source.borrow())
+        .find(|source| source.object.metadata.name == project)
+        .and_then(|source| source.object.spec.supervision.clone());
+    workflow_policy.or(project_policy).unwrap_or_else(|| {
+        vec![
+            SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
+            SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
+        ]
+    })
 }
 
 // One resolution seam for command-time escalation and asynchronous stall judgment.
@@ -221,10 +235,50 @@ impl super::LeafSubscriptionTable {
         use flotilla_protocol::CommandValue;
         use flotilla_resources::{LeafMaker, StallSupervisor};
         let reads = &self.inner.reads;
-        let projects = reads.projects.listed(namespace).await.map_err(|error| error.to_string())?;
-        let convoys = reads.convoys.listed(namespace).await.map_err(|error| error.to_string())?;
-        let declarations = CascadeDeclarations::load(&reads.cascade_sources(), namespace).await.map_err(|error| error.to_string())?;
-        let receivers = MessageReceiverSnapshot::load(&reads.receiver_reads(), namespace).await.map_err(|error| error.to_string())?;
+        let project = convoy.spec.project_ref.as_str();
+        let projects = match reads.projects.get_read(namespace, project).await {
+            Ok(found) => vec![found],
+            Err(ResourceError::NotFound { .. }) => Vec::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        let declarations = reads.cascade_sources().chain(namespace, project).await.map_err(|error| error.to_string())?;
+        let workflow_policy =
+            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).and_then(|workflow| workflow.supervision.clone());
+        let declared = declared_policy(project, &projects, workflow_policy);
+        // The Project's convoys of each role its ladder names, through the launch index.
+        let roles: BTreeSet<_> = declared
+            .iter()
+            .filter_map(|target| match target {
+                SupervisionTarget::ProjectCrew { convoy_role, .. } => Some(convoy_role.clone()),
+                _ => None,
+            })
+            .collect();
+        let convoys = if roles.is_empty() {
+            Vec::new()
+        } else {
+            let of_role = |role: String| StoreQuery {
+                fields: BTreeMap::from([("spec.project_ref".into(), project.to_owned()), ("spec.role".into(), role)]),
+                ..Default::default()
+            };
+            let query = StoreQuery { any_of: Some(roles.into_iter().map(of_role).collect()), include_replicas: true, ..Default::default() };
+            reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?
+        };
+        // The receivers the ladder can reach: its subscribed and declared addresses, and the seats
+        // of the convoys that can hold a rung.
+        let mut addresses = flotilla_messaging::supervision_addresses(&declarations, project).map_err(|error| error.to_string())?;
+        addresses.extend(declared.iter().filter_map(|target| match target {
+            SupervisionTarget::Address { address } if !address.starts_with("principal:") => Some(address.clone()),
+            _ => None,
+        }));
+        for candidate in std::iter::once(convoy).chain(convoys.iter().map(|source| &source.object)) {
+            for (vessel, crew) in candidate.status.iter().flat_map(|status| &status.crew_work) {
+                addresses
+                    .extend(crew.keys().map(|role| crew_role_address(&candidate.spec.project_ref, &candidate.metadata.name, vessel, role)));
+            }
+        }
+        let receivers = MessageReceiverSnapshot::load_for_addresses(&reads.receiver_reads(), namespace, &addresses)
+            .await
+            .map_err(|error| error.to_string())?;
         let stalled = convoy
             .status
             .as_ref()
