@@ -480,7 +480,8 @@ async fn a_killed_vessels_session_log_stays_open() {
 
 // A terminal crew's transcript is shipped once its harness's hooks name its thread, as a feeder's
 // is: nothing before. A thread its harness moves to within the session (a clear) is another
-// stream, and the one before it is closed with all its lines.
+// stream, and the one before it is closed with all its lines, the one Claude Code writes there
+// after naming the new thread included, once the session is next active.
 #[tokio::test(start_paused = true)]
 async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
@@ -490,6 +491,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         TerminalBrief,
     };
     use flotilla_session_log_shipper::{read, Settings, StreamKey};
+    use flotilla_state_machines::machines::agent_session::Activity;
     const CLEARED: &str = "5f0c2a9e-1b7d-4c3a-9e8f-0a1b2c3d4e5f";
 
     let stand_in = stand_in(None, true).await;
@@ -551,7 +553,11 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     append_to(&transcript(CLEARED), b"{\"type\":\"user\",\"n\":2}\n");
     sessions.identify(&session, "claude-code", CLEARED, now()).expect("a cleared session's new thread");
     held(logs.follow(vec![launch])).await;
-    logs.turn_ended(&session).await;
+    // Whatever the shipper does meanwhile, the line lands later than the new thread is named.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    append_to(&transcript(THREAD), b"{\"type\":\"cost-state\"}\n");
+    logs.observed(&session, Activity::Working).await;
+    logs.observed(&session, Activity::Idle).await;
     settled("the first thread's stream closed", || async {
         read(store.as_ref(), &key(THREAD)).await.is_ok_and(|shipped| shipped.len() == 1 && shipped[0].closed)
     })

@@ -6,8 +6,10 @@
 //! enters the vessel; a host-direct vessel's own agent follows its files on this host. A vessel
 //! whose agent cannot follow a file (a dummy one) is not shipped. A crew is shipped once its
 //! AgentSession has named its harness and thread: one stream per thread and store, written by
-//! this AgentSession's launch, and a thread the session moves to is another stream. A turn's end
-//! flushes it; the launch stopping closes its generation, and so does its vessel's teardown,
+//! this AgentSession's launch, and a thread the session moves to is another stream. The thread it
+//! left is closed at the session's next activity: its harness writes that thread's last line just
+//! after naming the new one, and acts again only once that is done. A turn's end flushes a
+//! stream; the launch stopping closes its generation, and so does its vessel's teardown,
 //! which waits for the close before the vessel's agent goes; the daemon stopping leaves it open,
 //! and the next daemon carries it on from the store.
 
@@ -109,10 +111,7 @@ async fn ship(mut logs: Shippers) {
             Ok(()) = registered.changed() => logs.follow_live().await,
             session = observed.recv() => match session {
                 Ok(SessionObserved::Identified) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
-                Ok(SessionObserved::Activity(session, Activity::Idle | Activity::Interrupted | Activity::NeedsInput)) => {
-                    logs.turn_ended(&session).await
-                }
-                Ok(SessionObserved::Activity(..)) => {}
+                Ok(SessionObserved::Activity(session, activity)) => logs.observed(&session, activity).await,
                 Err(RecvError::Closed) => return,
             },
         }
@@ -165,6 +164,8 @@ struct Shipped {
     environment: String,
     thread: ThreadId,
     shipping: BTreeMap<String, Shipping>,
+    /// The streams of threads the session has left, closed at its next activity.
+    left: Vec<Shipping>,
 }
 
 /// The logs being shipped and being closed, shared by the shipping task and the teardowns that
@@ -208,14 +209,28 @@ impl Shipments {
         join_all(closing.into_iter().map(|mut close| async move { while close.changed().await.is_ok() {} })).await;
     }
 
-    /// Ships the rest of launch `name`'s log and closes its generation in each store. Closing
-    /// reads the transcript's last lines and writes the close marker: not on the caller's task.
+    /// Ships the rest of launch `name`'s log and closes its generation in each store, with those
+    /// of the threads it left.
     fn close(&self, streams: &mut Streams, name: String) {
         let Some(stopped) = streams.shipped.remove(&name) else { return };
+        let shipping = stopped.left.into_iter().chain(stopped.shipping.into_values()).collect();
+        self.close_streams(stopped.environment, name, shipping);
+    }
+
+    /// Closes the streams of the threads launch `name`'s session has left.
+    fn close_left(&self, streams: &mut Streams, name: &str) {
+        let Some(shipped) = streams.shipped.get_mut(name).filter(|shipped| !shipped.left.is_empty()) else { return };
+        let left = std::mem::take(&mut shipped.left);
+        self.close_streams(shipped.environment.clone(), name.to_owned(), left);
+    }
+
+    /// Closing reads the transcripts' last lines and writes the close markers: not on the
+    /// caller's task.
+    fn close_streams(&self, environment: String, name: String, shipping: Vec<Shipping>) {
         let (ending, ended) = watch::channel(());
         tokio::spawn(async move {
             let _ending = ending;
-            for shipping in stopped.shipping.into_values() {
+            for shipping in shipping {
                 if let Err(error) = shipping.close().await {
                     warn!(launch = %name, %error, "session log: the generation was not closed");
                 }
@@ -223,7 +238,7 @@ impl Shipments {
         });
         let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         closing.retain(|(_, close)| close.has_changed().is_ok());
-        closing.push((stopped.environment, ended));
+        closing.push((environment, ended));
     }
 }
 
@@ -301,9 +316,9 @@ impl Shippers {
         }
     }
 
-    /// Opens `launch`'s stream in each store it is not open in, closing the one of a thread its
-    /// session has since left. A crew left with a store unopened is kept, so its turn's end tries
-    /// again.
+    /// Opens `launch`'s stream in each store it is not open in, keeping the one of a thread its
+    /// session has since left until the session's next activity. A crew left with a store
+    /// unopened is kept, so its turn's end tries again.
     async fn open(&mut self, launch: CrewLaunch) {
         let crew = match self.crew(&launch) {
             Ok(Some(crew)) => crew,
@@ -316,8 +331,10 @@ impl Shippers {
                 self.unopened.remove(&launch.name);
                 return;
             }
-            if streams.shipped.get(&launch.name).is_some_and(|shipped| shipped.thread != crew.thread) {
-                self.shipments.close(&mut streams, launch.name.clone());
+            if let Some(shipped) = streams.shipped.get_mut(&launch.name).filter(|shipped| shipped.thread != crew.thread) {
+                let current = std::mem::take(&mut shipped.shipping);
+                shipped.left.extend(current.into_values());
+                shipped.thread = crew.thread.clone();
             }
             let shipped = streams.shipped.get(&launch.name);
             self.stores.iter().filter(|(store, _)| !shipped.is_some_and(|shipped| shipped.shipping.contains_key(store))).cloned().collect()
@@ -360,10 +377,11 @@ impl Shippers {
             environment: launch.environment.clone(),
             thread: crew.thread.clone(),
             shipping: BTreeMap::new(),
+            left: Vec::new(),
         });
         shipped.shipping.extend(opened);
         let shipping = shipped.shipping.len();
-        if shipping == 0 {
+        if shipping == 0 && shipped.left.is_empty() {
             streams.shipped.remove(&launch.name);
         } else if streams.closed.contains(&launch.name) {
             // Its vessel's teardown closed its log while these opened.
@@ -373,6 +391,22 @@ impl Shippers {
             self.unopened.insert(launch.name.clone(), (crew.session, launch));
         } else {
             self.unopened.remove(&launch.name);
+        }
+    }
+
+    /// `session` was seen at `activity`: the threads it left are closed, and a turn's end ships
+    /// every finished line.
+    pub(super) async fn observed(&mut self, session: &str, activity: Activity) {
+        {
+            let mut streams = self.shipments.streams.lock().await;
+            let names: Vec<String> =
+                streams.shipped.iter().filter(|(_, shipped)| shipped.session == session).map(|(name, _)| name.clone()).collect();
+            for name in names {
+                self.shipments.close_left(&mut streams, &name);
+            }
+        }
+        if matches!(activity, Activity::Idle | Activity::Interrupted | Activity::NeedsInput) {
+            self.turn_ended(session).await;
         }
     }
 
