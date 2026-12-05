@@ -17,8 +17,10 @@ use crate::{
 };
 
 /// When chunks are written: once `chunk_bytes` are waiting, once `flush_interval` has passed
-/// with any waiting, or at a turn's end ([`Shipping::flush`]), whichever comes first. The
-/// transcript is looked at every `poll_interval`. `now` dates each flush in [`Progress`].
+/// with any waiting, or at a turn's end ([`Shipping::flush`]), whichever comes first. A harness
+/// can write a turn's last lines just after reporting its end, so the first look after a turn's
+/// end that finds lines waiting ships them too. The transcript is looked at every
+/// `poll_interval`. `now` dates each flush in [`Progress`].
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub chunk_bytes: usize,
@@ -98,6 +100,7 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
     let (progress, watched) = watch::channel(Progress::of(&stream));
     let task = tokio::spawn(async move {
         let mut flushed = Instant::now();
+        let mut turn_ended = false;
         let mut poll = tokio::time::interval(settings.poll_interval);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -107,6 +110,7 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     Some(Command::Flush(reply)) => {
                         let result = stream.flush(source.as_ref()).await;
                         flushed = Instant::now();
+                        turn_ended = true;
                         progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
                         let _ = reply.send(result);
                     }
@@ -124,7 +128,8 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     let due = match source.transcript().await {
                         Ok(Some(file)) => {
                             let pending = stream.pending(&file);
-                            pending >= settings.chunk_bytes as u64 || (pending > 0 && flushed.elapsed() >= settings.flush_interval)
+                            pending >= settings.chunk_bytes as u64
+                                || (pending > 0 && (turn_ended || flushed.elapsed() >= settings.flush_interval))
                         }
                         Ok(None) => false,
                         Err(error) => {
@@ -144,7 +149,7 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         // A failed flush moved nothing on; the next poll tries again.
                         let result = stream.flush(source.as_ref()).await;
                         match &result {
-                            Ok(_) => flushed = Instant::now(),
+                            Ok(_) => (flushed, turn_ended) = (Instant::now(), false),
                             Err(error) => tracing::warn!(stream = %stream.key().prefix(), %error, "session log: flush failed"),
                         }
                         progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
