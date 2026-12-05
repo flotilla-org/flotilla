@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{
     result_set::{ConvoyRow, ResultSet, Rows},
-    CanonicalHostId, ChangeStreamPathStatus, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, FleetListRow,
-    FleetObservationAgreement, FleetStaleness, HostName, NodeId, PeerConnectionState,
+    CanonicalHostId, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, FleetListRow, FleetObservationAgreement,
+    FleetStaleness, HostName, NodeId, PeerConnectionState,
 };
 use flotilla_resources::canonical_placement_host_ref_from_sources;
 use flotilla_resources::checkout_records::latest_launches;
@@ -106,47 +106,29 @@ pub enum ChangeStreamUpdate {
     },
 }
 
-/// One home's committed watermark here and each path following it, keyed by the peer passing
-/// it on (`None` for the home itself).
+/// One home's committed watermark here and how its rounds go.
 #[derive(Default)]
-struct HomeStreams {
+struct HomeStream {
     watermark: u64,
-    paths: BTreeMap<Option<NodeId>, ChangeStreamPathStatus>,
+    followed_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    consecutive_failures: u64,
 }
 
-impl HomeStreams {
-    /// A path fails when its last round failed, or when its rounds stopped: a path whose follower
-    /// ended ages out. A path still on its first round is neither followed nor failing. The home
-    /// is failing only when every path is, and then reports why each one is.
+impl HomeStream {
+    /// The home fails when its last round failed, or when its rounds stopped: a home whose
+    /// follower ended ages out. A home still on its first round is neither followed nor failing.
     fn status(&self, now: DateTime<Utc>) -> ChangeStreamStatus {
-        let paths = self.paths.values().cloned().collect::<Vec<_>>();
-        let why = |path: &ChangeStreamPathStatus| match (&path.last_error, path.followed_at) {
+        let last_error = match (&self.last_error, self.followed_at) {
             (Some(error), _) => Some(error.clone()),
             (None, Some(at)) if !replica_sync_is_fresh(at, now) => Some(format!("no round since {}", at.format("%Y-%m-%d %H:%M:%S UTC"))),
             (None, _) => None,
         };
-        let (last_error, consecutive_failures) = if paths.is_empty() || paths.iter().any(|path| why(path).is_none()) {
-            (None, 0)
-        } else {
-            let error = match paths.as_slice() {
-                [only] => why(only).unwrap_or_default(),
-                _ => paths
-                    .iter()
-                    .map(|path| {
-                        let route = path.via.as_ref().map_or_else(|| "direct".to_owned(), |via| format!("via {via}"));
-                        format!("{route}: {}", why(path).unwrap_or_default())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            };
-            (Some(error), paths.iter().map(|path| path.consecutive_failures).min().unwrap_or_default())
-        };
         ChangeStreamStatus {
             watermark: self.watermark,
-            followed_at: paths.iter().filter_map(|path| path.followed_at).max(),
+            followed_at: self.followed_at,
+            consecutive_failures: if last_error.is_some() { self.consecutive_failures } else { 0 },
             last_error,
-            consecutive_failures,
-            paths,
         }
     }
 }
@@ -155,7 +137,7 @@ pub struct FleetService {
     aggregator_projection_state: AggregatorProjectionState,
     host_name: HostName,
     canonical_local_host_id: Option<CanonicalHostId>,
-    change_streams: std::sync::RwLock<HashMap<NodeId, HomeStreams>>,
+    change_streams: std::sync::RwLock<HashMap<NodeId, HomeStream>>,
     /// This host's own log as its followers are served it.
     serving: std::sync::RwLock<Option<ChangeStreamStatus>>,
 }
@@ -177,14 +159,16 @@ impl FleetService {
 
     pub fn replication_failures(&self, now: DateTime<Utc>) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut failures = HashMap::<NodeId, BTreeMap<String, String>>::new();
-        for (peer, state) in self.change_streams(now) {
+        let streams = self.change_streams.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (peer, stream) in streams.iter() {
             // A home whose rounds only aged is stale, which its last round already says; a failure
-            // is a round that errored on every path.
-            if state.paths.iter().any(|path| path.last_error.is_none()) {
+            // is a round that errored.
+            if stream.last_error.is_none() {
                 continue;
             }
+            let state = stream.status(now);
             if let Some(error) = state.last_error {
-                failures.entry(peer).or_default().insert(
+                failures.entry(peer.clone()).or_default().insert(
                     "change-stream".into(),
                     format!("watermark {}, {} consecutive failures: {error}", state.watermark, state.consecutive_failures),
                 );
@@ -226,28 +210,24 @@ impl FleetService {
         }
     }
 
-    /// Records a round of `home`'s log followed directly, or through `via` when a peer passes it on.
-    pub fn report_change_stream(&self, home: &NodeId, via: Option<&NodeId>, update: ChangeStreamUpdate) {
+    /// Records a round of `home`'s log.
+    pub fn report_change_stream(&self, home: &NodeId, update: ChangeStreamUpdate) {
         let mut streams = self.change_streams.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = streams.entry(home.clone()).or_default();
-        let path = state
-            .paths
-            .entry(via.cloned())
-            .or_insert_with(|| ChangeStreamPathStatus { via: via.cloned(), ..ChangeStreamPathStatus::default() });
         match update {
             ChangeStreamUpdate::Progress(watermark) => state.watermark = watermark,
             ChangeStreamUpdate::Healthy { watermark, at } => {
                 state.watermark = watermark;
-                path.followed_at = Some(at);
-                path.last_error = None;
-                path.consecutive_failures = 0;
+                state.followed_at = Some(at);
+                state.last_error = None;
+                state.consecutive_failures = 0;
             }
             ChangeStreamUpdate::Failure { watermark, message } => {
                 if let Some(watermark) = watermark {
                     state.watermark = watermark;
                 }
-                path.last_error = Some(message);
-                path.consecutive_failures = path.consecutive_failures.saturating_add(1);
+                state.last_error = Some(message);
+                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
             }
         }
     }

@@ -111,6 +111,6 @@ impl Drop for StoppedStore {
 /// serves the operator's process.
 pub async fn serve_resource_socket(listener: UnixListener, daemon: Arc<InProcessDaemon>) {
     while let Ok((stream, _)) = listener.accept().await {
-        tokio::spawn(serve_local_http(stream, Arc::clone(&daemon)));
+        tokio::spawn(serve_local_http(stream, Arc::clone(&daemon), None));
     }
 }

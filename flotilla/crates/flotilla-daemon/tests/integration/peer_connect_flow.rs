@@ -108,9 +108,7 @@ async fn peer_connect_triggers_local_state_send() {
     let (_handle, peer_connected_tx) =
         flotilla_daemon_testkit::server::spawn_test_peer_networking(Arc::clone(&daemon), Arc::clone(&peer_manager));
 
-    peer_connected_tx
-        .send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation, resource_socket_path: None }))
-        .expect("send notice");
+    peer_connected_tx.send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation })).expect("send notice");
 
     wait_for_local_state(&sent, &notify, &node_a).await;
 
@@ -155,7 +153,7 @@ async fn peer_reconnect_resends_local_state() {
 
     // First connection
     peer_connected_tx
-        .send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation: gen1, resource_socket_path: None }))
+        .send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation: gen1 }))
         .expect("send notice 1");
     wait_for_local_state(&sent, &notify, &node_a).await;
 
@@ -171,7 +169,7 @@ async fn peer_reconnect_resends_local_state() {
     };
 
     peer_connected_tx
-        .send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation: gen2, resource_socket_path: None }))
+        .send(PeerConnectionEvent::Connected(PeerConnectedNotice { peer: node_b.clone(), generation: gen2 }))
         .expect("send notice 2");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

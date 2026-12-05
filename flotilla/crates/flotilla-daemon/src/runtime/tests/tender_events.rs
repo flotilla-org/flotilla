@@ -13,7 +13,10 @@ use tender_types::{
 use tokio::{net::UnixListener, sync::mpsc};
 
 use super::{cleat_publications::TestTender, *};
-use crate::runtime::{tender_events::spawn_door_changes, tender_link::TenderControl};
+use crate::{
+    runtime::{tender_events::spawn_door_changes, tender_link::TenderControl},
+    server::change_stream::Replication,
+};
 
 /// `body` sent to `path` of `tender`'s control API, and its JSON answer.
 async fn control(tender: &TestTender, method: reqwest::Method, path: &str, body: Option<Vec<u8>>) -> serde_json::Value {
@@ -25,9 +28,9 @@ async fn control(tender: &TestTender, method: reqwest::Method, path: &str, body:
     serde_json::from_slice(response.body()).expect("a control API answer")
 }
 
-// A Binding of another home's front door appearing tells that home's waiters: here's and there's
-// Tenders come to trust each other, here's binds the door there publishes, and the feed names
-// there's home.
+// A Binding of another home's front door appearing tells that home's waiters and follows that
+// home: here's and there's Tenders come to trust each other, here's binds the door there
+// publishes, and the feed names there's home.
 #[tokio::test]
 async fn a_binding_of_another_homes_front_door_tells_that_home() {
     let dir = TestSocketDir::new();
@@ -50,7 +53,18 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
         let _ = told.send(home.to_owned());
     });
     doors.listen(Arc::downgrade(&listener));
-    let following = spawn_door_changes(here.paths.runtime.clone(), doors);
+    fs::create_dir_all(dir.path().join("config")).expect("config directory");
+    fs::write(dir.path().join("config/daemon.toml"), "machine_id = \"here\"\n").expect("daemon config");
+    let daemon = InProcessDaemon::new(
+        Vec::new(),
+        Arc::new(ConfigStore::with_base(dir.path().join("config"))),
+        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
+        HostName::new("here"),
+        Arc::new(crate::peer::HostPeerOverlay::default()),
+    )
+    .await;
+    let replication = Arc::new(Replication::new(daemon, Default::default(), Arc::default()));
+    let following = spawn_door_changes(here.paths.runtime.clone(), doors, Arc::clone(&replication));
 
     // Each trusts the other, as an operator joins two hosts: there's door admits its Trusted Group.
     for (truster, trusted, name) in [(&here, &there, "there"), (&there, &here, "here")] {
@@ -73,4 +87,5 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
     .await;
     following.abort();
     assert!(told.is_ok(), "there's home was not told");
+    assert!(replication.followed().contains("there-node"), "there's home is followed through its door");
 }

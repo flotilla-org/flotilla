@@ -13,7 +13,7 @@ use flotilla_resources::{
     Clock, DeclarationRefusedCondition, DispatchQueueEntry, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch,
     RepositoryKey, ResourceError,
 };
-use flotilla_schema_sqlite::stream::{Follower, Service};
+use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{apply_status_patch, kind_ports::ApplyMeta, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
@@ -139,10 +139,7 @@ fn surface(service: &Arc<Service>) -> ResourceReads {
 }
 
 fn engine(directory: &std::path::Path) -> (Arc<Service>, ResourceReads) {
-    engine_at(directory, "alpha")
-}
-
-fn engine_at(directory: &std::path::Path, home: &str) -> (Arc<Service>, ResourceReads) {
+    let home = "alpha";
     let kinds = flotilla_provisioning::stored::decided_registry().expect("decided kinds");
     let service = Arc::new(Service::open(&directory.join(format!("{home}.sqlite")), home, kinds).expect("store"));
     let reads = surface(&service);
@@ -217,47 +214,4 @@ async fn the_engine_stores_project_operations_but_not_the_queue() {
     let status = reopened.keyed::<Project>().get(NS, "widgets").await.expect("read").status.expect("status");
     assert_eq!(status.operational_entries.map(|entries| entries.ready), Some(true));
     assert!(status.dispatch_queue.is_empty());
-}
-
-/// One round of `home`'s log as `from` holds it, received by `to`; `relayed` when `from` is not
-/// the home and passes it on.
-fn round(from: &Service, home: &str, to: &Service, relayed: bool) {
-    let mut frames = Vec::new();
-    from.serve_home(home, None, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
-        frames.push(frame.to_vec());
-        Ok(())
-    })
-    .expect("serve");
-    to.with_store(|store| {
-        let mut follower = if relayed { Follower::relayed(store) } else { Follower::new(store) };
-        follower.receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
-    })
-    .expect("receive");
-}
-
-// Behaviour (look-over A): a Project declared at alpha reaches gamma only through beta. Each hop
-// installs it from a snapshot, which carries the change that wrote it, so gamma still reads it as
-// declared, with its declaration's provenance.
-#[tokio::test(start_paused = true)]
-async fn a_project_relayed_through_another_host_keeps_its_declaration_origin() {
-    let directory = tempfile::tempdir().expect("temp dir");
-    let (alpha, alpha_reads) = engine_at(directory.path(), "alpha");
-    let (beta, _) = engine_at(directory.path(), "beta");
-    let (gamma, gamma_reads) = engine_at(directory.path(), "gamma");
-    let stamps = BTreeMap::from([
-        (BOOTSTRAP_REPOSITORY_ANNOTATION.to_owned(), REPOSITORY.to_owned()),
-        (BOOTSTRAP_COMMIT_ANNOTATION.to_owned(), "abc".to_owned()),
-        (DECLARATION_FILE_ANNOTATION.to_owned(), DECLARATION_FILE.to_owned()),
-    ]);
-    alpha_reads
-        .keyed::<Project>()
-        .apply(NS, ApplyMeta::of(&InputMeta::builder().name("widgets".into()).annotations(stamps.clone()).build()), spec("widgets", None))
-        .await
-        .expect("declare at alpha");
-
-    round(&alpha, "alpha", &beta, false);
-    round(&beta, "alpha", &gamma, true);
-
-    let read = gamma_reads.keyed::<Project>().get(NS, "widgets").await.expect("read at gamma");
-    assert_eq!(read.metadata.annotations, stamps);
 }

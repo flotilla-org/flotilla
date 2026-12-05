@@ -59,12 +59,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build flotilla binaries
         run: cargo build --locked --bin flotilla --bin flotillad
+      # Each node runs the account's Tender beside flotillad; replication follows its Bindings.
+      - name: Build tender from the locked Rigging commit
+        run: cargo build --locked -p tender --bin tender
       - uses: actions/upload-artifact@v4
         with:
           name: flotilla-binaries
           path: |
             target/debug/flotilla
             target/debug/flotillad
+            target/debug/tender
           if-no-files-found: error
           retention-days: 1
 
@@ -104,7 +108,7 @@ jobs:
           name: flotilla-binaries
           path: ${{ env.FLOTILLA_BIN_DIR }}
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad"
+        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |
@@ -172,7 +176,7 @@ jobs:
           name: flotilla-binaries
           path: ${{ env.FLOTILLA_BIN_DIR }}
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad"
+        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |

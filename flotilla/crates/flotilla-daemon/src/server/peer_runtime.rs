@@ -1,16 +1,9 @@
-use std::{
-    collections::HashMap,
-    future::Future,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_executor::step::RemoteStepBatchRequest;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::{ConfigLabel, NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, RepoIdentity};
-use flotilla_store::load_metrics::ReplicationLoadMetrics;
+use flotilla_protocol::{NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, RepoIdentity};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinSet,
@@ -19,7 +12,7 @@ use tokio::{
 use tracing::{debug, info, warn, Instrument};
 
 use super::{remote_commands::RemoteCommandRouter, shared::sync_peer_query_state, PeerConnectedNotice, PeerConnectionEvent, SshTransport};
-use crate::peer::{dispatch_pending_sends, peer_resource_socket_path, HandleResult, InboundPeerEnvelope, PeerManager, PeerSender};
+use crate::peer::{dispatch_pending_sends, HandleResult, InboundPeerEnvelope, PeerManager, PeerSender};
 
 async fn handle_peer_envelope(
     mut env: InboundPeerEnvelope,
@@ -281,14 +274,6 @@ where
     retry_with_backoff(before_attempt, dial, on_failure).await
 }
 
-fn resource_socket_path_for(resource_socket_dir: Option<&Path>, target_label: &ConfigLabel) -> Option<PathBuf> {
-    resource_socket_dir.and_then(|directory| {
-        peer_resource_socket_path(directory, target_label)
-            .inspect_err(|error| warn!(target = %target_label.0, %error, "invalid peer resource socket path"))
-            .ok()
-    })
-}
-
 #[derive(bon::Builder)]
 #[builder(builder_type(vis = "pub(super)"))]
 pub struct PeerRuntime {
@@ -297,9 +282,6 @@ pub struct PeerRuntime {
     inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
     inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
     remote_command_router: RemoteCommandRouter,
-    resource_socket_dir: Option<PathBuf>,
-    replication_metrics: Arc<ReplicationLoadMetrics>,
-    stream_holds: super::change_stream::StreamHolds,
 }
 
 impl PeerRuntime {
@@ -309,30 +291,8 @@ impl PeerRuntime {
         inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
         inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
         remote_command_router: RemoteCommandRouter,
-        resource_socket_dir: Option<PathBuf>,
     ) -> Self {
-        Self {
-            daemon,
-            peer_manager,
-            inbound_peer_rx,
-            inbound_peer_tx,
-            remote_command_router,
-            resource_socket_dir,
-            replication_metrics: Arc::default(),
-            stream_holds: Default::default(),
-        }
-    }
-
-    /// Share this daemon's replication load metrics (#3206).
-    pub fn with_replication_metrics(mut self, metrics: Arc<ReplicationLoadMetrics>) -> Self {
-        self.replication_metrics = metrics;
-        self
-    }
-
-    /// Share the homes whose change streams this host holds back.
-    pub fn with_stream_holds(mut self, holds: super::change_stream::StreamHolds) -> Self {
-        self.stream_holds = holds;
-        self
+        Self { daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router }
     }
 
     pub fn spawn(self) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) {
@@ -343,7 +303,6 @@ impl PeerRuntime {
         let peer_connected_tx_for_ssh = peer_connected_tx.clone();
         let peer_daemon = Arc::clone(&self.daemon);
         let remote_command_router_task = self.remote_command_router.clone();
-        let resource_socket_dir = self.resource_socket_dir;
         let inbound_peer_rx = self.inbound_peer_rx;
 
         // Aborting the runtime must also stop connection loops and the outbound
@@ -375,7 +334,6 @@ impl PeerRuntime {
                     let initial_connection = initial_connections.remove(&target.label);
                     let peer_connected_tx_clone = peer_connected_tx_for_ssh.clone();
                     let target_label = target.label.clone();
-                    let resource_socket_dir = resource_socket_dir.clone();
 
                     connections.spawn(async move {
                         let mut current_peer: Option<NodeInfo> = None;
@@ -390,7 +348,6 @@ impl PeerRuntime {
                             let _ = peer_connected_tx_clone.send(PeerConnectionEvent::Connected(PeerConnectedNotice {
                                 peer: peer_name.clone(),
                                 generation,
-                                resource_socket_path: resource_socket_path_for(resource_socket_dir.as_deref(), &target_label),
                             }));
                             last_known_session_id = {
                                 let pm_lock = pm.lock().await;
@@ -406,11 +363,7 @@ impl PeerRuntime {
                                 ForwardResult::Disconnected
                             };
                             match forward_result {
-                                ForwardResult::Shutdown => {
-                                    let _ = peer_connected_tx_clone
-                                        .send(PeerConnectionEvent::Disconnected { peer: peer_name.clone(), generation });
-                                    return;
-                                }
+                                ForwardResult::Shutdown => return,
                                 ForwardResult::Disconnected => {
                                     info!(target = %target_label.0, peer = %peer_name, "SSH connection dropped, will reconnect");
                                 }
@@ -504,7 +457,6 @@ impl PeerRuntime {
                             let _ = peer_connected_tx_clone.send(PeerConnectionEvent::Connected(PeerConnectedNotice {
                                 peer: peer_name.clone(),
                                 generation,
-                                resource_socket_path: resource_socket_path_for(resource_socket_dir.as_deref(), &target_label),
                             }));
                             let sender = {
                                 let pm_lock = pm.lock().await;
@@ -516,11 +468,7 @@ impl PeerRuntime {
                                 ForwardResult::Disconnected
                             };
                             match forward_result {
-                                ForwardResult::Shutdown => {
-                                    let _ = peer_connected_tx_clone
-                                        .send(PeerConnectionEvent::Disconnected { peer: peer_name.clone(), generation });
-                                    return;
-                                }
+                                ForwardResult::Shutdown => return,
                                 ForwardResult::Disconnected => {
                                     info!(target = %target_label.0, peer = %peer_name, "SSH connection dropped, will reconnect");
                                 }
@@ -560,51 +508,12 @@ impl PeerRuntime {
             }
         });
 
-        let replication_metrics = self.replication_metrics;
-        let stream_holds = self.stream_holds;
         let outbound_daemon = Arc::clone(&self.daemon);
-        let outbound_remote_command_router = self.remote_command_router.clone();
         let mut peer_connected_rx = peer_connected_rx;
         tasks.spawn(async move {
-            let mut decided_followers: HashMap<NodeId, (u64, tokio_util::task::AbortOnDropHandle<()>)> = HashMap::new();
-            // The engine path's replica misses read at the home that holds the record.
-            let decided_peers = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
-            let reads = super::change_stream::DecidedHomeReads {
-                service: outbound_daemon.decided_store(),
-                peers: Arc::clone(&decided_peers),
-                clients: Default::default(),
-                clock: outbound_daemon.clock_for_scenarios(),
-            };
-            if let Err(error) = outbound_daemon.message_primitives().install_home_reads(Arc::new(reads)) {
-                debug!(%error, "engine home reads already installed");
-            }
             while let Some(event) = peer_connected_rx.recv().await {
-                match event {
-                    PeerConnectionEvent::Connected(notice) => {
-                        debug!(peer = %notice.peer, generation = notice.generation, "following peer change stream");
-                        if decided_followers.get(&notice.peer).is_none_or(|(generation, _)| *generation < notice.generation) {
-                            let home = notice.peer.as_str().to_owned();
-                            decided_peers.lock().expect("decided peers").insert(home.clone(), notice.resource_socket_path.clone());
-                            let task = super::change_stream::follow(
-                                Arc::clone(&outbound_daemon),
-                                home,
-                                notice.resource_socket_path.clone(),
-                                outbound_remote_command_router.clone(),
-                                stream_holds.clone(),
-                                Arc::clone(&replication_metrics),
-                            );
-                            decided_followers
-                                .insert(notice.peer.clone(), (notice.generation, tokio_util::task::AbortOnDropHandle::new(task)));
-                        }
-                        send_link_state(&outbound_daemon, &outbound_peer_manager, &notice.peer, notice.generation).await;
-                    }
-                    PeerConnectionEvent::Disconnected { peer, generation } => {
-                        if decided_followers.get(&peer).is_some_and(|(current, _)| *current == generation) {
-                            decided_followers.remove(&peer);
-                            decided_peers.lock().expect("decided peers").remove(peer.as_str());
-                        }
-                    }
-                }
+                let PeerConnectionEvent::Connected(notice) = event;
+                send_link_state(&outbound_daemon, &outbound_peer_manager, &notice.peer, notice.generation).await;
             }
         });
 

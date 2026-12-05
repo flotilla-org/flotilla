@@ -8,7 +8,6 @@ pub use manager::{
     dispatch_pending_sends, ActivationResult, ConnectionDirection, ConnectionMeta, DisconnectPlan, HandleResult, InboundPeerEnvelope,
     PeerManager, PendingPeerSend, ReversePathHop, RouteHop, RouteState,
 };
-pub(crate) use ssh_transport::{peer_resource_socket_path, reverse_peer_resource_socket_path};
 pub use ssh_transport::{SshTransport, SshTransportPaths};
 pub use transport::{PeerConnectionStatus, PeerSender, PeerTransport};
 

@@ -15,7 +15,9 @@ from conftest import (
     daemon_log,
     docker_exec,
     flotilla_json,
+    pair_tender,
     start_daemon,
+    start_tender,
     stop_daemon,
     wait_for,
 )
@@ -182,6 +184,12 @@ def hub_spoke_topology():
             assert result.returncode == 0, (
                 f"daemon.toml write failed on {follower}: {result.stderr}"
             )
+
+        # The followers pair with the hub's Tender only; it relays each one's front door to the other.
+        for node in NODES:
+            start_tender(node, compose_file=HUB_SPOKE_COMPOSE)
+        for follower in FOLLOWERS:
+            pair_tender("workstation", follower, compose_file=HUB_SPOKE_COMPOSE)
 
         for node in NODES:
             hub_start_daemon(node)

@@ -19,8 +19,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/cargo-target,sharing=locked \
     cargo build --release --locked --bin flotilla --bin flotillad \
+    && cargo build --release --locked -p tender --bin tender \
     && mkdir -p /out \
-    && cp /cargo-target/release/flotilla /cargo-target/release/flotillad /out/
+    && cp /cargo-target/release/flotilla /cargo-target/release/flotillad /cargo-target/release/tender /out/
 
 # === Shared runtime base (used by both full and dev) ===
 FROM debian:trixie-slim AS runtime-base
@@ -58,6 +59,7 @@ CMD ["sleep", "infinity"]
 FROM runtime-base AS full
 COPY --from=builder /out/flotilla /usr/local/bin/flotilla
 COPY --from=builder /out/flotillad /usr/local/bin/flotillad
+COPY --from=builder /out/tender /usr/local/bin/tender
 
 # --- Dev target: pre-built binaries from host ---
 # FLOTILLA_BIN_DIR is relative to the build context (e.g. target/debug).
@@ -65,3 +67,4 @@ FROM runtime-base AS dev
 ARG FLOTILLA_BIN_DIR=target/release
 COPY ${FLOTILLA_BIN_DIR}/flotilla /usr/local/bin/flotilla
 COPY ${FLOTILLA_BIN_DIR}/flotillad /usr/local/bin/flotillad
+COPY ${FLOTILLA_BIN_DIR}/tender /usr/local/bin/tender

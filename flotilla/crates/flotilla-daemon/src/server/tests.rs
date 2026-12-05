@@ -42,7 +42,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::cleanup_reverse_peer_resource_sockets;
 use super::client_connection::QuerySubscriptions;
 use super::handle_client;
 use super::handle_client_session;
@@ -103,7 +102,7 @@ async fn aborting_peer_runtime_releases_connection_and_replication_owners() {
     let router = build_remote_command_router(&daemon, &manager);
     let (inbound_tx, inbound_rx) = mpsc::channel(256);
     let (runtime, _connected_tx) =
-        PeerRuntime::new(Arc::clone(&daemon), Arc::clone(&manager), Some(inbound_rx), inbound_tx, router, None).spawn();
+        PeerRuntime::new(Arc::clone(&daemon), Arc::clone(&manager), Some(inbound_rx), inbound_tx, router).spawn();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !daemon.get_topology().await.expect("topology").routes.iter().any(|route| route.connected) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -868,30 +867,6 @@ async fn daemon_server_keeps_resources_across_restart() {
         .expect("credential declaration should survive restart");
 
     assert_eq!(fetched.spec.source, CredentialSource::Env { name: "PERSISTED_TOKEN".into() });
-}
-
-#[test]
-fn daemon_startup_cleanup_removes_only_reverse_peer_socket_files() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let stale_a = tmp.path().join(".peer-0123456789abcdef");
-    let stale_b = tmp.path().join(".peer-fedcba9876543210");
-    let daemon_socket = tmp.path().join("flotilla.sock");
-    let similarly_named_file = tmp.path().join(".peer-not-a-node-hash");
-    let peer_directory = tmp.path().join(".peer-preserve-directory");
-    std::fs::write(&stale_a, []).expect("create first stale socket stand-in");
-    std::fs::write(&stale_b, []).expect("create second stale socket stand-in");
-    std::fs::write(&daemon_socket, []).expect("create unrelated daemon socket stand-in");
-    std::fs::write(&similarly_named_file, []).expect("create similarly named file");
-    std::fs::create_dir(&peer_directory).expect("create similarly named directory");
-
-    let removed = cleanup_reverse_peer_resource_sockets(tmp.path());
-
-    assert_eq!(removed, 2);
-    assert!(!stale_a.exists());
-    assert!(!stale_b.exists());
-    assert!(daemon_socket.exists());
-    assert!(similarly_named_file.exists());
-    assert!(peer_directory.exists());
 }
 
 #[tokio::test]
@@ -3378,8 +3353,6 @@ fn host_seq_for(events: &[DaemonEvent], host_name: &NodeId) -> Option<u64> {
 #[tokio::test(start_paused = true)]
 async fn handle_client_forwards_peer_link_state_and_registers_peer() {
     let (_tmp, daemon) = empty_daemon().await;
-    let daemon_socket_path = PathBuf::from("/tmp/flotilla-follower.sock");
-    daemon.set_daemon_socket_path(daemon_socket_path.clone()).await;
     let expected_local_host = daemon.node_id().clone();
     let (peer_data_tx, mut peer_data_rx) = mpsc::channel(16);
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -3440,16 +3413,8 @@ async fn handle_client_forwards_peer_link_state_and_registers_peer() {
         other => panic!("expected hello response, got {other:?}"),
     }
     let connected = peer_connected_rx.recv().await.expect("peer connected notice");
-    let PeerConnectionEvent::Connected(notice) = connected else {
-        panic!("expected peer connected notice");
-    };
-    assert_eq!(
-        notice.resource_socket_path,
-        Some(
-            crate::peer::reverse_peer_resource_socket_path(&daemon_socket_path, &NodeId::new("remote-host")).expect("reverse socket path")
-        ),
-        "an inbound peer connection must expose the reverse-forwarded resource socket so follower replication can bootstrap",
-    );
+    let PeerConnectionEvent::Connected(notice) = connected;
+    assert_eq!(notice.peer, NodeId::new("remote-host"));
 
     // Send a peer message from the client side
     let peer_msg = test_peer_msg("remote-host");
@@ -6303,44 +6268,45 @@ async fn tcp_http_requests_reset_daemon_idle_timeout() {
 }
 
 #[derive(flotilla_schema::Stored)]
-#[store(kind = "RoutedStreamSample", code = "rs")]
-struct RoutedStreamSample {
+#[store(kind = "DoorStreamSample", code = "rs")]
+struct DoorStreamSample {
     value: String,
     #[store(child)]
     tags: Vec<String>,
 }
 
-// This fake replaces only the peer wire. Commands still pass through the router and the
-// remote daemon dispatcher; neither home has a forwarded resource socket.
-struct StreamCommandWire(mpsc::Sender<PeerWireMessage>);
-#[async_trait::async_trait]
-impl PeerSender for StreamCommandWire {
-    async fn send(&self, message: PeerWireMessage) -> Result<(), String> {
-        self.0.send(message).await.map_err(|e| e.to_string())
-    }
-    async fn retire(&self, _: flotilla_protocol::GoodbyeReason) -> Result<(), String> {
-        Ok(())
-    }
+/// Serves `home`'s HTTP front door at `door` on `runtime` to `caller`'s flotillad, as a Tender
+/// Binding of it relays each connection, once the socket is bound.
+async fn serve_front_door(runtime: &tokio::runtime::Runtime, home: Arc<InProcessDaemon>, door: PathBuf, caller: &str) {
+    let caller = flotilla_protocol::CallerHost { name: caller.into(), instance: format!("{caller}-instance") };
+    let (bound, ready) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move {
+        let listener = tokio::net::UnixListener::bind(&door).unwrap();
+        bound.send(()).unwrap();
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(super::serve_local_http(stream, Arc::clone(&home), Some(caller.clone())));
+        }
+    });
+    ready.await.unwrap();
 }
 
-// Socket connect/404 failures fall back to real routed snapshot/tail rounds;
-// a damaged HTTP body and unreachable point-read homes retain explicit failures.
+// A home is followed through its front door: a snapshot, then a tail, each round staged and
+// installed whole. A refused or damaged round installs nothing; a point read reaches the home; a
+// resource the home cannot serve is the follower's failure and the home's, until it goes.
 #[tokio::test]
-async fn routed_only_change_stream_follows_snapshot_and_tail() {
-    use flotilla_schema::{Kind, NewChange, Timestamp};
+async fn a_home_is_followed_through_its_front_door() {
+    use flotilla_schema::{Identity, Kind, NewChange, Timestamp};
     use flotilla_schema_sqlite::stream::Service;
     let dir = tempfile::tempdir().unwrap();
     let mut kinds = decided_kinds();
-    kinds.register::<RoutedStreamSample>().unwrap();
+    kinds.register::<DoorStreamSample>().unwrap();
     let source = Arc::new(Service::open(&dir.path().join("source.db"), "home", kinds.clone()).unwrap());
     let target = Arc::new(Service::open(&dir.path().join("target.db"), "local", kinds.clone()).unwrap());
     let fresh = Arc::new(Service::open(&dir.path().join("fresh.db"), "local", kinds).unwrap());
     let (_local_dir, local) = daemon_with_decided_store("local", Arc::clone(&fresh)).await;
     // Its fleet list reads the engine's records.
     engine(&local);
-    // The home's own tasks poll its decided store, which this test later holds locked from a
-    // writer while the follower waits out its frame deadline: they run on a runtime of their
-    // own, so they wait without stalling the test's current-thread runtime.
+    // The home serves on a runtime of its own, as another process would.
     let home_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (_home_dir, home) = home_runtime.spawn(daemon_with_decided_store("home", Arc::clone(&source))).await.unwrap();
     let seed = |name: &str| {
@@ -6349,7 +6315,7 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
                 let mut write = store.write()?;
                 write.insert(
                     name,
-                    &RoutedStreamSample { value: name.into(), tags: vec!["child".into()] },
+                    &DoorStreamSample { value: name.into(), tags: vec!["child".into()] },
                     &NewChange::new("writer", Timestamp(1)),
                 )?;
                 write.commit()
@@ -6359,54 +6325,22 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     for index in 0..20 {
         seed(&format!("item-{index}"));
     }
-    let pm = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let home_pm = Arc::new(Mutex::new(PeerManager::new(NodeId::new("home"))));
-    let (tx, mut rx) = mpsc::channel(1);
-    pm.lock().await.register_sender(NodeId::new("home"), Arc::new(StreamCommandWire(tx.clone())));
-    home_pm.lock().await.register_sender(NodeId::new("local"), Arc::new(StreamCommandWire(tx)));
-    let router = empty_remote_command_router(&local, &pm);
-    let home_router = empty_remote_command_router(&home, &home_pm);
-    let responses = router.clone();
-    let remote = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            match message {
-                PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest {
-                    request_id,
-                    requester_node_id,
-                    command,
-                    target_node_id,
-                    caller,
-                    session_id,
-                    ..
-                }) => {
-                    assert_eq!(target_node_id, NodeId::new("home"));
-                    assert!(matches!(command.action, CommandAction::QueryChangeStream { .. }));
-                    assert!(caller.is_none() && session_id.is_none(), "replication has no surface origin");
-                    home_router
-                        .spawn_forwarded_command(request_id, requester_node_id, NodeId::new("local"), *command, caller, session_id)
-                        .await;
-                }
-                PeerWireMessage::Routed(RoutedPeerMessage::CommandResponse { request_id, responder_node_id, result, .. }) => {
-                    responses.complete_remote_command(request_id, responder_node_id, *result).await;
-                }
-                _ => panic!("unexpected stream wire message"),
-            }
-        }
-    });
-    // A missing forwarded socket must use the working peer route immediately.
-    let missing = rigging_tls::client_builder().unix_socket(dir.path().join("missing.sock")).build().unwrap();
-    super::change_stream::follow_round(Arc::clone(&target), "home", "home", Some(&missing), &router, &Default::default()).await.unwrap();
+    let sockets = TestSocketDir::new();
+    let door = sockets.socket_path("home.sock");
+    serve_front_door(&home_runtime, Arc::clone(&home), door.clone(), "local").await;
+    let holds = super::change_stream::StreamHolds::default();
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
     // Twenty writes, each a change and its entry (#4024).
     assert_eq!(target.watermark("home").unwrap().home_seq, 40);
-    // The stand-in replaces only HTTP: one unavailable route, then a damaged
-    // response body. The existing peer wire continues to dispatch real rounds.
-    let sockets = TestSocketDir::new();
-    let path = sockets.socket_path("fallback.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let http = rigging_tls::client_builder().unix_socket(path).build().unwrap();
+
+    // A refusal is the door's message; a damaged body is a truncated round.
+    let damaged = sockets.socket_path("damaged.sock");
+    let listener = tokio::net::UnixListener::bind(&damaged).unwrap();
     let serving = tokio::spawn(async move {
         for response in [
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice(),
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"message\":\"no\"}".as_slice(),
+            b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"message\":\"busy\"}"
+                .as_slice(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnot".as_slice(),
         ] {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -6417,88 +6351,48 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
                 request.push(byte[0]);
             }
             let request = String::from_utf8(request).unwrap();
-            assert_eq!(request.lines().next(), Some("GET /apis/flotilla.work/v1/change-stream HTTP/1.1"));
-            assert!(request.contains(super::change_stream::SESSION_HEADER));
+            assert_eq!(request.lines().next(), Some("GET /apis/flotilla.work/v1/change-stream?after=40 HTTP/1.1"));
             socket.write_all(response).await.unwrap();
         }
     });
-    seed("tail");
-    super::change_stream::follow_round(Arc::clone(&target), "home", "home", Some(&http), &router, &Default::default()).await.unwrap();
-    assert_eq!(target.watermark("home").unwrap().home_seq, 42);
-    seed("partial");
-    let error = super::change_stream::follow_round(Arc::clone(&target), "home", "home", Some(&http), &router, &Default::default())
-        .await
-        .unwrap_err();
-    assert_eq!(error, "truncated home stream", "a mid-body failure must not fall back");
-    assert_eq!(target.watermark("home").unwrap().home_seq, 42);
+    let refused = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    assert_eq!(refused.message, "its front door answered 403 Forbidden: no");
+    assert_eq!(refused.retry_after, None);
+    let busy = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    assert_eq!(busy.message, "its front door answered 503 Service Unavailable: busy");
+    assert_eq!(busy.retry_after, Some(Duration::from_secs(7)), "the wait the home asked for");
+    let truncated = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    assert_eq!(truncated.message, "truncated home stream");
     serving.await.unwrap();
-    super::change_stream::follow_round(Arc::clone(&target), "home", "home", None, &router, &Default::default()).await.unwrap();
-    assert_eq!(target.watermark("home").unwrap().home_seq, 44);
-    for index in 0..=21 {
-        let name = match index {
-            20 => "tail".into(),
-            21 => "partial".into(),
-            _ => format!("item-{index}"),
-        };
+    assert_eq!(target.watermark("home").unwrap().home_seq, 40);
+
+    seed("tail");
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
+    assert_eq!(target.watermark("home").unwrap().home_seq, 42);
+    for index in 0..=20 {
+        let name = if index == 20 { "tail".into() } else { format!("item-{index}") };
         let snapshot = |service: &Service| {
             service
                 .with_store(|store| {
                     let mut read = store.read()?;
-                    let id = read.resolve(RoutedStreamSample::CODE, &name, "home")?.unwrap();
+                    let id = read.resolve(DoorStreamSample::CODE, &name, "home")?.unwrap();
                     read.load_snapshot(id)
                 })
                 .unwrap()
         };
         assert_eq!(snapshot(&source), snapshot(&target));
     }
-    // Neither a routed-only home nor a broken socket proves a record absent.
-    use flotilla_engine_messages::ports::HomeReads;
-    let peers = Arc::new(StdMutex::new(std::collections::BTreeMap::from([("home".to_owned(), None)])));
-    let reads = super::change_stream::DecidedHomeReads {
-        service: Arc::clone(&target),
-        peers: Arc::clone(&peers),
-        clients: Default::default(),
-        clock: local.clock_for_scenarios(),
-    };
-    assert!(reads.find(RoutedStreamSample::CODE, "unseen").await.unwrap_err().contains("home unreachable: home"));
-    peers.lock().unwrap().insert("home".into(), Some(dir.path().join("missing-read.sock")));
-    assert!(reads.find(RoutedStreamSample::CODE, "unseen").await.unwrap_err().contains("home unreachable: home"));
-    peers.lock().unwrap().clear();
-    assert!(reads.find(RoutedStreamSample::CODE, "unseen").await.unwrap().is_none());
-    // A home waiting behind its writer reports its own frame deadline to the
-    // follower before the follower's network deadline expires.
-    let store = source.store();
-    let (entered, ready) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    let writer = tokio::task::spawn_blocking(move || {
-        let _held = store.lock().unwrap();
-        entered.send(()).unwrap();
-        wait.recv().unwrap();
-    });
-    ready.await.unwrap();
-    // Paused time stands in for the 15s frame deadline. The blocked producer inhibits
-    // auto-advance, so step the clock while the round settles on its frame wait; the
-    // follower's 20s pull deadline would report "routed stream timed out" instead. Only this
-    // round runs on paused time; `pause` needs the current-thread runtime `#[tokio::test]` gives.
-    tokio::time::pause();
-    let round = tokio::spawn({
-        let (target, router) = (Arc::clone(&target), router.clone());
-        async move { super::change_stream::follow_round(target, "home", "home", None, &router, &Default::default()).await }
-    });
-    let error = loop {
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
-        }
-        if round.is_finished() {
-            break round.await.unwrap().unwrap_err();
-        }
-        tokio::time::advance(Duration::from_secs(1)).await;
-    };
-    tokio::time::resume();
-    release.send(()).unwrap();
-    writer.await.unwrap();
-    assert_eq!(error, "routed frame timed out");
-    assert_eq!(target.watermark("home").unwrap().home_seq, 44);
+
+    // A record missing here is read at its home, and absent there is absent; a door that does not
+    // answer proves nothing absent.
+    let identity = |name: &str| Identity { kind: DoorStreamSample::CODE, name: name.into(), home: "home".into() };
+    let read = super::change_stream::read_record(Arc::clone(&fresh), identity("item-0"), &door, || Timestamp(1)).await.unwrap();
+    assert!(read.remote && read.value.is_some_and(|value| value.name == "item-0"));
+    let absent = super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &door, || Timestamp(1)).await.unwrap();
+    assert!(absent.remote && absent.value.is_none());
+    let missing = sockets.socket_path("missing.sock");
+    assert!(super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &missing, || Timestamp(1)).await.is_err());
+
     // A growing resource can exceed snapshot assembly while each update and tail
     // remains bounded. A fresh follower exposes the identity and committed zero,
     // while the home latches the same failure even after serving a healthy tail.
@@ -6507,16 +6401,16 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
             let mut write = store.write()?;
             let stamp = write.insert(
                 "large",
-                &RoutedStreamSample { value: "large".into(), tags: Vec::new() },
+                &DoorStreamSample { value: "large".into(), tags: Vec::new() },
                 &NewChange::new("writer", Timestamp(2)),
             )?;
             write.commit()?;
             Ok(stamp.id)
         })
         .unwrap();
-    let mut current = source.with_store(|store| store.read()?.load::<RoutedStreamSample>(resource)).unwrap().unwrap();
+    let mut current = source.with_store(|store| store.read()?.load::<DoorStreamSample>(resource)).unwrap().unwrap();
     for _ in 0..65 {
-        let mut next = RoutedStreamSample { value: "large".into(), tags: current.value.tags.clone() };
+        let mut next = DoorStreamSample { value: "large".into(), tags: current.value.tags.clone() };
         next.tags.push("x".repeat(1024 * 1024));
         let stamp = source
             .with_store(|store| {
@@ -6530,14 +6424,8 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
         current.value = next;
     }
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
-    let following = tokio_util::task::AbortOnDropHandle::new(super::change_stream::follow(
-        Arc::clone(&local),
-        "home".into(),
-        None,
-        router.clone(),
-        Default::default(),
-        Arc::clone(&metrics),
-    ));
+    let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
+    replication.follow("home", door.clone());
     let failure = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(replica) = local
@@ -6555,11 +6443,10 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     })
     .await
     .unwrap();
-    following.abort();
+    drop(replication);
     let state = failure.change_stream.unwrap();
     assert!(!failure.reachable);
     assert_eq!(state.watermark, 0);
-    assert_eq!(state.consecutive_failures, 1);
     assert!(state.last_error.unwrap().contains("home/rs/large"));
     assert!(failure.message.unwrap().contains("home/rs/large"));
     assert!(!fresh.has_watermark("home"));
@@ -6567,50 +6454,28 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     assert!(metrics.stream_failures.get() >= 1);
     assert_eq!(metrics.snapshots.get(), 0);
 
-    super::change_stream::follow_round(Arc::clone(&target), "home", "home", None, &router, &Default::default()).await.unwrap();
-    assert_eq!(target.watermark("home").unwrap().home_seq, 176);
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
+    assert_eq!(target.watermark("home").unwrap().home_seq, 174);
     let hosts = home.list_hosts_internal().await.unwrap();
     let environment = &hosts.hosts.iter().find(|host| host.is_local).unwrap().environment_id.clone().unwrap();
     let status = home.get_host_status_internal(environment).await.unwrap();
     let state = status.change_stream.unwrap();
-    assert_eq!(state.watermark, 176);
+    assert_eq!(state.watermark, 174);
     assert!(state.last_error.unwrap().contains("home/rs/large"), "tail success cannot clear a snapshot refusal");
-
-    // HTTP must carry the producer's reason as a frame, rather than replacing it
-    // with a generic truncated-body error; the receiver rolls back that failure.
-    let first = home.next_change_stream_frame("http-health", None, None, None).await.unwrap();
-    let CommandValue::ChangeStreamFrame { session, .. } = first else { panic!("first frame") };
-    let frames = super::change_stream::body(Arc::clone(&home), "http-health".into(), session);
-    tokio::pin!(frames);
-    let mut error = None;
-    while let Some(bytes) = futures::StreamExt::next(&mut frames).await {
-        if let flotilla_schema_sqlite::stream::Frame::Failure { message } =
-            flotilla_schema_sqlite::stream::Frame::decode(&bytes.unwrap()).unwrap()
-        {
-            error = Some(message);
-        }
-    }
-    assert!(error.unwrap().contains("home/rs/large"));
 
     // Removing the unservable resource allows a full round to commit and clears
     // both source and follower errors rather than leaving a permanent alarm.
     source
         .with_store(|store| {
             let mut write = store.write()?;
-            let current = write.load::<RoutedStreamSample>(resource)?.unwrap();
-            write.delete::<RoutedStreamSample>(current.stamp(), &NewChange::new("writer", Timestamp(3)))?;
+            let current = write.load::<DoorStreamSample>(resource)?.unwrap();
+            write.delete::<DoorStreamSample>(current.stamp(), &NewChange::new("writer", Timestamp(3)))?;
             write.commit()
         })
         .unwrap();
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
-    let following = tokio_util::task::AbortOnDropHandle::new(super::change_stream::follow(
-        Arc::clone(&local),
-        "home".into(),
-        None,
-        router.clone(),
-        Default::default(),
-        Arc::clone(&metrics),
-    ));
+    let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
+    replication.follow("home", door.clone());
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if fresh.has_watermark("home")
@@ -6629,94 +6494,13 @@ async fn routed_only_change_stream_follows_snapshot_and_tail() {
     })
     .await
     .unwrap();
-    following.abort();
-    assert_eq!(fresh.watermark("home").unwrap().home_seq, 178);
+    drop(replication);
+    assert_eq!(fresh.watermark("home").unwrap().home_seq, 176);
     // The recovering follower's snapshot counts into the replication load metrics.
     assert!(metrics.snapshots.get() >= 1);
     let state = home.get_host_status_internal(environment).await.unwrap().change_stream.unwrap();
-    assert_eq!(state.watermark, 178);
+    assert_eq!(state.watermark, 176);
     assert_eq!(state.consecutive_failures, 0);
     assert!(state.last_error.is_none());
-    remote.abort();
     home_runtime.shutdown_background();
-}
-
-// Forwarded surface context must not acquire a whole-home replication cursor. Only the
-// peer-owned path (no caller or surface session) is admitted by the destination router.
-#[tokio::test(start_paused = true)]
-async fn routed_change_stream_origin_admission_rows() {
-    // The home serves the decided store it composed with.
-    let (_dir, home) = empty_daemon_named("home").await;
-    let pm = Arc::new(Mutex::new(PeerManager::new(NodeId::new("home"))));
-    let (tx, mut rx) = mpsc::channel(1);
-    pm.lock().await.register_sender(NodeId::new("local"), Arc::new(StreamCommandWire(tx)));
-    let router = empty_remote_command_router(&home, &pm);
-    let caller = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-    };
-    for (name, caller, session, allowed) in [
-        ("surface-session", None, Some(uuid::Uuid::new_v4()), false),
-        ("delegated-caller", Some(Box::new(caller)), None, false),
-        ("peer-replication", None, None, true),
-    ] {
-        router
-            .spawn_forwarded_command(
-                1,
-                NodeId::new("local"),
-                NodeId::new("local"),
-                Command::builder().action(CommandAction::QueryChangeStream { home: None, after: None, session: None }).build(),
-                caller,
-                session,
-            )
-            .await;
-        let response = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        let PeerWireMessage::Routed(RoutedPeerMessage::CommandResponse { result, .. }) = response else {
-            panic!("{name}: expected response");
-        };
-        match *result {
-            CommandValue::ChangeStreamFrame { .. } => assert!(allowed, "{name}"),
-            CommandValue::Error { message } => {
-                assert!(!allowed, "{name}: {message}");
-                assert!(message.contains("peer replication transport"), "{name}: {message}");
-            }
-            other => panic!("{name}: {other:?}"),
-        }
-    }
-}
-
-// Cancelling a replication query releases its pending acknowledgement even if the
-// peer never responds. The fake replaces only the peer-wire boundary.
-#[tokio::test]
-async fn dropped_replication_dispatch_releases_pending_entry() {
-    let (_dir, daemon) = empty_daemon().await;
-    let pm = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending = Arc::new(Mutex::new(HashMap::new()));
-    let router = make_remote_command_router(
-        &daemon,
-        &pm,
-        &pending,
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(AtomicU64::new(1 << 62)),
-    );
-    let (tx, mut rx) = mpsc::channel(1);
-    pm.lock().await.register_sender(NodeId::new("home"), Arc::new(StreamCommandWire(tx)));
-    let task = tokio::spawn(async move {
-        router
-            .dispatch_replication_query(
-                Command::builder()
-                    .node_id(NodeId::new("home"))
-                    .action(CommandAction::QueryChangeStream { home: None, after: None, session: None })
-                    .build(),
-            )
-            .await
-    });
-    rx.recv().await.unwrap();
-    assert_eq!(pending.lock().await.len(), 1);
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert!(pending.lock().await.is_empty());
 }

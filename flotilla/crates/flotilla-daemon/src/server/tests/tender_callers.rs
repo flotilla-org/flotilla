@@ -108,3 +108,22 @@ async fn a_caller_tender_does_not_name_is_refused() {
     assert_eq!(message, format!("the caller at {} is refused: this host's Tender instance names no caller there", named.display()));
     assert!(session.read().await.map_or(true, |next| next.is_none()), "nothing more is served");
 }
+
+// An HTTP request from a client socket Tender does not name is answered 403 with why, its request
+// read first, so the caller sees the refusal rather than a reset connection.
+#[tokio::test(start_paused = true)]
+async fn an_http_caller_tender_does_not_name_is_answered_403_with_why() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fixture = Fixture::start().await;
+    let client = tokio::net::UnixSocket::new_stream().expect("client socket");
+    let named = fixture.sockets.socket_path("http-caller.sock");
+    client.bind(&named).expect("bind the client socket");
+    let mut stream = client.connect(&fixture.socket).await.expect("connect");
+    stream.write_all(b"GET /v1/hello HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n\r\n").await.expect("request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("the refusal, not a reset");
+    let response = String::from_utf8(response).expect("UTF-8");
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    let reason = format!("the caller at {} is refused: this host's Tender instance names no caller there", named.display());
+    assert!(response.ends_with(&serde_json::json!({ "message": reason }).to_string()), "{response}");
+}

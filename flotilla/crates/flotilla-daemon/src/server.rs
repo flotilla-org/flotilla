@@ -96,53 +96,6 @@ impl Drop for BoundSocketGuard {
     }
 }
 
-fn is_reverse_peer_resource_socket_name(name: &str) -> bool {
-    name.strip_prefix(".peer-").is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
-fn cleanup_reverse_peer_resource_sockets(socket_dir: &Path) -> usize {
-    let entries = match std::fs::read_dir(socket_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return 0,
-        Err(error) => {
-            warn!(socket_dir = %socket_dir.display(), %error, "failed to inspect daemon socket directory for stale reverse peer sockets");
-            return 0;
-        }
-    };
-
-    let mut removed = 0;
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                warn!(socket_dir = %socket_dir.display(), %error, "failed to inspect daemon socket directory entry during stale reverse peer socket cleanup");
-                continue;
-            }
-        };
-        if !is_reverse_peer_resource_socket_name(&entry.file_name().to_string_lossy()) {
-            continue;
-        }
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(error) => {
-                warn!(path = %entry.path().display(), %error, "failed to inspect stale reverse peer socket during startup cleanup");
-                continue;
-            }
-        };
-        if file_type.is_dir() {
-            continue;
-        }
-        match std::fs::remove_file(entry.path()) {
-            Ok(()) => removed += 1,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                warn!(path = %entry.path().display(), %error, "failed to remove stale reverse peer socket during startup cleanup");
-            }
-        }
-    }
-    removed
-}
-
 #[derive(Debug)]
 struct AcceptErrorBackoff {
     next: Duration,
@@ -176,24 +129,14 @@ impl AcceptErrorBackoff {
 pub(crate) struct PeerConnectedNotice {
     pub peer: NodeId,
     pub generation: u64,
-    pub resource_socket_path: Option<PathBuf>,
 }
 
 /// Lifecycle event sent from connection sites to the outbound task.
 ///
-/// `Connected` drives outbound state sync and starts following the peer's
-/// change stream for its generation. `Disconnected` is sent only from a
-/// connection-owning task that has no retry loop of its own (inbound
-/// `PeerConnection::run`, or the outbound per-target task's terminal
-/// shutdown branch) — never from a transient, still-retrying disconnect —
-/// so the outbound task can cancel and drop that peer's change-stream
-/// follower. The generation is checked against the currently tracked
-/// generation before acting, so a stale/displaced connection's belated
-/// teardown can't cancel a newer, already-reconnected generation.
+/// `Connected` drives outbound state sync for the connection's generation.
 #[visibility::make(pub)]
 pub(crate) enum PeerConnectionEvent {
     Connected(PeerConnectedNotice),
-    Disconnected { peer: NodeId, generation: u64 },
 }
 
 pub fn build_remote_command_router(daemon: &Arc<InProcessDaemon>, peer_manager: &Arc<Mutex<PeerManager>>) -> RemoteCommandRouter {
@@ -264,14 +207,8 @@ pub fn spawn_embedded_peer_networking(daemon: Arc<InProcessDaemon>, config: &Con
     }
     let (inbound_peer_tx, inbound_peer_rx) = mpsc::channel(256);
     let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
-    let (handle, _peer_connected_tx) = spawn_peer_networking_runtime(
-        daemon,
-        peer_manager,
-        Some(inbound_peer_rx),
-        inbound_peer_tx,
-        remote_command_router,
-        Some(config.state_dir().as_path().join("peers")),
-    );
+    let (handle, _peer_connected_tx) =
+        spawn_peer_networking_runtime(daemon, peer_manager, Some(inbound_peer_rx), inbound_peer_tx, remote_command_router);
     Ok(handle)
 }
 
@@ -326,7 +263,6 @@ pub struct DaemonServer {
     /// Manages live connections and routing between remote peer hosts.
     peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
-    peer_resource_socket_dir: PathBuf,
     agent_state_store: SharedAgentStateStore,
     /// Registry of per-environment sockets, populated by provisioning/adoption
     /// and retired by teardown through EnvironmentSocketService.
@@ -492,6 +428,11 @@ impl DaemonServer {
 
     /// Attach the runtime registry before serving; controller families are absent until installed.
     /// Installing a second registry is a composition error, diagnosed in debug builds.
+    /// Where following other homes' logs is counted, for the runtime that follows them.
+    pub fn replication_metrics(&self) -> Arc<flotilla_store::load_metrics::ReplicationLoadMetrics> {
+        Arc::clone(&self.load_metrics.replication)
+    }
+
     pub fn install_controller_metrics(&self, metrics: Arc<flotilla_store::load_metrics::ControllerMetricsRegistry>) {
         let installed = self.load_metrics.controllers.set(metrics).is_ok();
         debug_assert!(installed, "controller metrics registry already installed");
@@ -566,7 +507,6 @@ impl DaemonServer {
 
         let agent_state_store = Arc::clone(daemon.agent_state_store());
         let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
-        let peer_resource_socket_dir = config.state_dir().as_path().join("peers");
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
         let tcp_origin = http::ListenerOrigin::default();
         let state_dir = config.state_dir().as_path().to_path_buf();
@@ -594,7 +534,6 @@ impl DaemonServer {
             inbound_peer_rx: Some(inbound_peer_rx),
             peer_manager,
             remote_command_router,
-            peer_resource_socket_dir,
             agent_state_store,
             environment_sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
             http_router,
@@ -655,10 +594,6 @@ impl DaemonServer {
         // Ensure parent directory exists
         if let Some(parent) = self.socket_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("failed to create socket directory: {e}"))?;
-            let removed = cleanup_reverse_peer_resource_sockets(parent);
-            if removed > 0 {
-                info!(socket_dir = %parent.display(), removed, "removed stale reverse peer sockets");
-            }
         }
 
         let listener = UnixListener::bind(&self.socket_path).map_err(|e| format!("failed to bind socket: {e}"))?;
@@ -726,7 +661,6 @@ impl DaemonServer {
         let inbound_peer_tx = self.inbound_peer_tx;
         let agent_state_store = self.agent_state_store;
         let remote_command_router = self.remote_command_router;
-        let peer_resource_socket_dir = self.peer_resource_socket_dir;
         let http_router = self.http_router;
         let tender_runtime = self.tender_runtime;
 
@@ -759,9 +693,7 @@ impl DaemonServer {
             inbound_peer_rx,
             inbound_peer_tx.clone(),
             remote_command_router.clone(),
-            Some(peer_resource_socket_dir),
         )
-        .with_replication_metrics(Arc::clone(&self.load_metrics.replication))
         .spawn();
 
         // SIGTERM handler
@@ -957,9 +889,8 @@ fn spawn_peer_networking_runtime(
     inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
     inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
     remote_command_router: RemoteCommandRouter,
-    resource_socket_dir: Option<PathBuf>,
 ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) {
-    PeerRuntime::new(daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router, resource_socket_dir).spawn()
+    PeerRuntime::new(daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router).spawn()
 }
 
 /// Handle a single client connection.
@@ -1068,16 +999,14 @@ async fn handle_client_with_caller(
 
 /// Refuses a connection to the main socket whose caller is not known, saying why: an HTTP
 /// request is answered 403, and a framed client's Hello with the reason.
-async fn refuse_main_socket(mut stream: tokio::net::UnixStream, reason: String) {
+pub async fn refuse_main_socket(mut stream: tokio::net::UnixStream, reason: String) {
     warn!(%reason, "main socket caller refused");
     let Some(first_byte) = read_preface(&mut stream).await else { return };
     if http::is_http_preface(first_byte) {
-        let body = serde_json::json!({ "message": reason }).to_string();
-        let response = format!(
-            "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+        // Served, so the request is read before it is refused: a connection closed with its
+        // request unread is reset, and the caller never sees why.
+        let _ =
+            http::serve_sniffed(stream, first_byte, http::refusing(reason), |_| http::CallerAuth::Anonymous, std::future::pending()).await;
         return;
     }
     refuse_client_session(unix_message_session_with_prefix(stream, vec![first_byte]), reason).await;
@@ -1125,14 +1054,43 @@ async fn handle_client_session(
     .await;
 }
 
-/// Serve one HTTP connection on `stream` as the main socket serves the operator's own process
-/// (`curl --unix-socket`): the same router, the caller trusted as the user. For harnesses that
-/// read the daemon's tables as an operator does.
-pub async fn serve_local_http(mut stream: tokio::net::UnixStream, daemon: Arc<InProcessDaemon>) -> std::io::Result<()> {
+/// Serve one HTTP connection on `stream` as the main socket serves it: the same router, the caller
+/// `host`'s flotillad when Tender names one behind the connection, else this machine's user, as
+/// the operator's own process (`curl --unix-socket`) is. For harnesses that serve the main socket.
+pub async fn serve_local_http(
+    mut stream: tokio::net::UnixStream,
+    daemon: Arc<InProcessDaemon>,
+    host: Option<flotilla_protocol::CallerHost>,
+) -> std::io::Result<()> {
     let Some(first_byte) = read_preface(&mut stream).await else { return Ok(()) };
+    serve_main_http(stream, first_byte, daemon, host).await
+}
+
+/// A connection to the main socket's first byte, which chooses HTTP or the framed protocol; none
+/// when the caller sends nothing. For harnesses that serve both on one socket.
+pub async fn connection_preface(stream: &mut tokio::net::UnixStream) -> Option<u8> {
+    read_preface(stream).await
+}
+
+/// Whether a connection opening with `first_byte` speaks HTTP rather than the framed protocol.
+pub fn speaks_http(first_byte: u8) -> bool {
+    http::is_http_preface(first_byte)
+}
+
+/// [`serve_local_http`] for a connection whose first byte, `first_byte`, has been read.
+pub async fn serve_main_http(
+    stream: tokio::net::UnixStream,
+    first_byte: u8,
+    daemon: Arc<InProcessDaemon>,
+    host: Option<flotilla_protocol::CallerHost>,
+) -> std::io::Result<()> {
     let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
     let router = http::HttpRouter::for_daemon(daemon, logins, http::ListenerOrigin::default()).into_router();
-    http::serve_sniffed(stream, first_byte, router, |peer| http::CallerAuth::Socket(Some(peer)), std::future::pending()).await
+    let caller = move |peer| match host {
+        Some(host) => http::CallerAuth::Host(host),
+        None => http::CallerAuth::Socket(Some(peer)),
+    };
+    http::serve_sniffed(stream, first_byte, router, caller, std::future::pending()).await
 }
 
 #[allow(clippy::too_many_arguments)]

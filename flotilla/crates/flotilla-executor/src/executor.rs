@@ -135,8 +135,7 @@ pub async fn build_plan(
     let target_display_host = provisioning_target.as_ref().map(|target| target.host().clone());
 
     match action {
-        CommandAction::QueryChangeStream { .. }
-        | CommandAction::QueryResourceList { .. }
+        CommandAction::QueryResourceList { .. }
         | CommandAction::QueryManifestRoots { .. }
         | CommandAction::QueryResourceGet { .. }
         | CommandAction::QueryExplainConvoy { .. }

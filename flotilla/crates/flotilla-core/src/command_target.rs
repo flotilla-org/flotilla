@@ -136,7 +136,6 @@ impl InProcessDaemon {
             | A::PersonInbox { .. }
             | A::QueryDaemonLogs { .. }
             | A::QueryExplainConvoy { .. }
-            | A::QueryChangeStream { .. }
             | A::QueryResourceList { .. }
             | A::QueryManifestRoots { .. }
             | A::QueryResourceGet { .. }

@@ -219,8 +219,9 @@ def test_01_one_sided_daemon_restart_recovers(topology):
     ) == stale_warning_count
 
 
-def test_02_transport_death_re_resolves_forwarded_socket(topology):
-    """#1008/#2667: SSH death reconverges within four attempts and 30 seconds."""
+def test_02_transport_death_reconverges(topology):
+    """#1008/#2667: SSH death reconverges within four attempts and 30 seconds, and
+    node-b's writes still reach node-a, through its front door."""
     max_attempts = 4
     recovery_timeout = 30
     initial_generation = max(peer_generations())
@@ -315,7 +316,7 @@ def test_02_transport_death_re_resolves_forwarded_socket(topology):
 
     wait_for_recovery(
         template_replicated,
-        "replicators re-resolve the replacement forwarded socket",
+        "node-b's write replicates to node-a through its front door",
         interval=0.5,
     )
     assert time.monotonic() <= deadline, (

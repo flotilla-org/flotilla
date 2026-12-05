@@ -698,7 +698,7 @@ impl object_store::ObjectStore for Outage {
 /// The rows of `table`, read as an operator reads them over the daemon's main socket.
 async fn table_rows(daemon: &Arc<InProcessDaemon>, table: &str) -> Vec<flotilla_protocol::table::Row> {
     let (mut client, server) = tokio::net::UnixStream::pair().expect("socket pair");
-    let serving = tokio::spawn(crate::server::serve_local_http(server, Arc::clone(daemon)));
+    let serving = tokio::spawn(crate::server::serve_local_http(server, Arc::clone(daemon), None));
     // HTTP/1.0: the body ends with the connection, unchunked.
     let request = format!("GET /tables/{table}/rows?limit=1000 HTTP/1.0\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n");
     client.write_all(request.as_bytes()).await.expect("send request");

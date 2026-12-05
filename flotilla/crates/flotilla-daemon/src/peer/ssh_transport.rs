@@ -43,7 +43,7 @@ const REMOTE_DAEMON_NOT_LISTENING: &str = "FLOTILLA_DAEMON_NOT_LISTENING";
 /// Channel buffer size for inbound and outbound peer wire messages.
 const CHANNEL_BUFFER: usize = 256;
 
-pub(crate) fn peer_resource_socket_path(peer_resource_socket_dir: &Path, config_label: &ConfigLabel) -> Result<PathBuf, String> {
+fn peer_resource_socket_path(peer_resource_socket_dir: &Path, config_label: &ConfigLabel) -> Result<PathBuf, String> {
     // Sanitise: reject labels containing path separators to prevent path
     // traversal (e.g. `../` in hosts.toml).
     let name_str = config_label.0.as_str();
@@ -51,21 +51,6 @@ pub(crate) fn peer_resource_socket_path(peer_resource_socket_dir: &Path, config_
         return Err(format!("peer host name must not contain path separators: {name_str:?}"));
     }
     Ok(peer_resource_socket_dir.join(format!("{}.sock", config_label.0)))
-}
-
-/// Path bound on the accepting peer by the reverse half of an SSH resource
-/// tunnel. Both ends derive it from the accepting daemon socket and the
-/// dialing node identity, so no follower-side peer configuration is needed.
-pub(crate) fn reverse_peer_resource_socket_path(daemon_socket: &Path, dialing_node: &NodeId) -> Result<PathBuf, String> {
-    let parent = daemon_socket
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| format!("daemon socket has no parent directory: {}", daemon_socket.display()))?;
-    let node_hash = dialing_node
-        .as_str()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
-    Ok(parent.join(format!(".peer-{node_hash:016x}")))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,9 +82,7 @@ impl PeerSender for ChannelPeerSender {
 /// SSH-based transport that forwards both daemons' Unix sockets over one SSH
 /// connection and exchanges peer wire messages over the local forward.
 ///
-/// The transport spawns
-/// `ssh -N -L <local-resource>:<remote-daemon>
-///          -R <remote-resource>:<local-daemon> [user@]host`
+/// The transport spawns `ssh -N -L <local-socket>:<remote-daemon> [user@]host`
 /// as a child process, then connects to the locally-forwarded socket to
 /// read/write JSON-line `Message` values. Only `Message::Peer` payloads are
 /// forwarded; other message types on the wire are silently discarded.
@@ -111,9 +94,7 @@ pub struct SshTransport {
     expected_host_name: HostName,
     expected_node_id: Option<NodeId>,
     local_socket_path: PathBuf,
-    local_daemon_socket_path: PathBuf,
     remote_daemon_socket_path: Option<PathBuf>,
-    remote_resource_socket_path: Option<PathBuf>,
     ssh_binary: PathBuf,
     command_runner: Arc<dyn CommandRunner>,
     ssh_process: Option<Box<dyn CommandProcess>>,
@@ -160,9 +141,7 @@ impl SshTransport {
             expected_host_name,
             expected_node_id,
             local_socket_path,
-            local_daemon_socket_path: paths.daemon_socket.to_path_buf(),
             remote_daemon_socket_path: None,
-            remote_resource_socket_path: None,
             ssh_binary: PathBuf::from("ssh"),
             command_runner,
             ssh_process: None,
@@ -181,23 +160,14 @@ impl SshTransport {
         // Clean up any stale local socket before spawning
         self.cleanup_socket();
 
-        let remote_daemon_socket = self.resolve_remote_daemon_socket().await?;
-        self.remote_resource_socket_path = Some(reverse_peer_resource_socket_path(&remote_daemon_socket, &self.local_node_id)?);
-        self.remote_daemon_socket_path = Some(remote_daemon_socket);
-
-        // OpenSSH's client-side StreamLocalBindUnlink option only applies to
-        // the local (-L) socket. The reverse (-R) socket is bound by sshd and
-        // survives a dead tunnel unless the server is configured to unlink
-        // it. Remove our deterministic reverse socket explicitly so a stale
-        // file cannot make every subsequent tunnel attempt fail.
-        self.cleanup_remote_socket().await?;
+        self.remote_daemon_socket_path = Some(self.resolve_remote_daemon_socket().await?);
 
         // Ensure peers directory exists
         if let Some(parent) = self.local_socket_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("failed to create peers directory: {e}"))?;
         }
 
-        let (forward_spec, reverse_forward_spec) = self.resource_forward_specs();
+        let forward_spec = args::forward_spec(&self.local_socket_path, self.remote_daemon_socket_path()?);
 
         let destination = self.destination();
 
@@ -206,7 +176,6 @@ impl SshTransport {
             label = %self.config_label.0,
             %destination,
             local_forward = %forward_spec,
-            reverse_forward = %reverse_forward_spec,
             "spawning SSH tunnel"
         );
 
@@ -214,7 +183,7 @@ impl SshTransport {
             &destination,
             &self.local_socket_path,
             self.remote_daemon_socket_path()?,
-            Some((self.remote_resource_socket_path()?, &self.local_daemon_socket_path)),
+            None,
             args::ExistingSocket::Unlink,
         );
         let binary = self.ssh_binary.to_string_lossy();
@@ -255,27 +224,6 @@ impl SshTransport {
             .map_err(|error| format!("invalid remote daemon socket path from {destination}: {error}"))
     }
 
-    async fn cleanup_remote_socket(&self) -> Result<(), String> {
-        let destination = self.destination();
-        let path = self.remote_resource_socket_path()?.to_string_lossy();
-        let command = self.remote_cleanup_command();
-        debug!(%destination, remote_socket = %path, "removing stale reverse peer socket before SSH tunnel dial");
-
-        let output = tokio::time::timeout(REMOTE_COMMAND_TIMEOUT, self.run_ssh_output(&destination, command))
-            .await
-            .map_err(|_| format!("timed out removing stale reverse peer socket at {path} on {destination}"))?
-            .map_err(|e| format!("failed to run remote stale peer socket cleanup at {path} on {destination}: {e}"))?;
-
-        if output.success() {
-            return Ok(());
-        }
-
-        Err(format!(
-            "failed to remove stale reverse peer socket at {path} on {destination}: ssh exited unsuccessfully{}",
-            if output.stderr.trim().is_empty() { String::new() } else { format!(": {}", output.stderr.trim()) }
-        ))
-    }
-
     async fn run_ssh_output(&self, destination: &str, command: String) -> Result<CommandOutput, String> {
         let binary = self.ssh_binary.to_string_lossy();
         // ssh hands the command line to the remote user's login shell, which
@@ -287,27 +235,8 @@ impl SshTransport {
             .await
     }
 
-    fn remote_cleanup_command(&self) -> String {
-        self.remote_resource_socket_path()
-            .map(|path| format!("rm -f -- {}", shell_quote(&path.to_string_lossy())))
-            .expect("remote resource socket path is resolved before cleanup")
-    }
-
-    fn resource_forward_specs(&self) -> (String, String) {
-        let remote_daemon_socket = self.remote_daemon_socket_path().expect("remote daemon socket path is resolved before forwarding");
-        let remote_resource_socket = self.remote_resource_socket_path().expect("remote resource socket path is resolved before forwarding");
-        (
-            args::forward_spec(&self.local_socket_path, remote_daemon_socket),
-            args::forward_spec(remote_resource_socket, &self.local_daemon_socket_path),
-        )
-    }
-
     fn remote_daemon_socket_path(&self) -> Result<&Path, String> {
         self.remote_daemon_socket_path.as_deref().ok_or_else(|| "remote daemon socket path has not been resolved".to_string())
-    }
-
-    fn remote_resource_socket_path(&self) -> Result<&Path, String> {
-        self.remote_resource_socket_path.as_deref().ok_or_else(|| "remote resource socket path has not been resolved".to_string())
     }
 
     /// Wait for the forwarded local socket file to appear on disk.
@@ -898,104 +827,8 @@ mod tests {
         assert!(transport.local_socket_path.to_string_lossy().ends_with("peers/my-server.sock"));
     }
 
-    #[test]
-    fn resource_socket_forward_specs_are_bidirectional() {
-        let config = RemoteHostConfig {
-            hostname: "peer-a.example.invalid".to_string(),
-            expected_host_name: "peer-a".to_string(),
-            expected_node_id: None,
-            user: Some("test-user".to_string()),
-            ssh_multiplex: None,
-            ssh_host: false,
-            supplies: Vec::new(),
-            max_vessels: None,
-            single_tenant: false,
-            vessel_agent: None,
-        };
-        let local_node = NodeId::new("local-node");
-        let mut transport = SshTransport::new(
-            local_node.clone(),
-            "local-host".into(),
-            ConfigLabel("peer-a".to_string()),
-            config,
-            None,
-            uuid::Uuid::nil(),
-            Arc::new(flotilla_provider_runtime::ProcessCommandRunner),
-            SshTransportPaths {
-                state_dir: Path::new("/home/test-local/.local/state/flotilla"),
-                daemon_socket: Path::new("/home/test-local/.config/flotilla/flotilla.sock"),
-            },
-        )
-        .expect("valid transport");
-        transport.remote_daemon_socket_path = Some(PathBuf::from("/home/test-remote/.config/flotilla/run/flotilla.sock"));
-        transport.remote_resource_socket_path = Some(
-            reverse_peer_resource_socket_path(transport.remote_daemon_socket_path.as_deref().expect("remote daemon socket"), &local_node)
-                .expect("reverse path"),
-        );
-
-        let (local_forward, reverse_forward) = transport.resource_forward_specs();
-
-        assert_eq!(
-            local_forward,
-            "/home/test-local/.local/state/flotilla/peers/peer-a.sock:/home/test-remote/.config/flotilla/run/flotilla.sock"
-        );
-        assert_eq!(
-            reverse_forward,
-            format!(
-                "{}:/home/test-local/.config/flotilla/flotilla.sock",
-                reverse_peer_resource_socket_path(Path::new("/home/test-remote/.config/flotilla/run/flotilla.sock"), &local_node)
-                    .expect("reverse path")
-                    .display()
-            )
-        );
-    }
-
-    #[test]
-    fn remote_socket_cleanup_command_quotes_the_derived_path() {
-        let config = RemoteHostConfig {
-            hostname: "peer-a.example.invalid".to_string(),
-            expected_host_name: "peer-a".to_string(),
-            expected_node_id: None,
-            user: Some("test-user".to_string()),
-            ssh_multiplex: None,
-            ssh_host: false,
-            supplies: Vec::new(),
-            max_vessels: None,
-            single_tenant: false,
-            vessel_agent: None,
-        };
-        let mut transport = SshTransport::new(
-            NodeId::new("local-node"),
-            "local-host".into(),
-            ConfigLabel("peer-a".into()),
-            config,
-            None,
-            uuid::Uuid::nil(),
-            Arc::new(flotilla_provider_runtime::ProcessCommandRunner),
-            SshTransportPaths { state_dir: Path::new("/tmp/flotilla-test"), daemon_socket: Path::new("/tmp/flotilla.sock") },
-        )
-        .expect("valid transport");
-        transport.remote_resource_socket_path = Some(
-            reverse_peer_resource_socket_path(Path::new("/home/O'Brien/.config/flotilla/run/flotilla.sock"), &NodeId::new("local-node"))
-                .expect("reverse path"),
-        );
-
-        assert_eq!(
-            transport.remote_cleanup_command(),
-            format!(
-                "rm -f -- '/home/O'\"'\"'Brien/.config/flotilla/run/{}'",
-                transport
-                    .remote_resource_socket_path()
-                    .expect("remote resource socket")
-                    .file_name()
-                    .expect("socket file name")
-                    .to_string_lossy()
-            )
-        );
-    }
-
     #[tokio::test]
-    async fn spawning_tunnel_removes_stale_reverse_socket_first() {
+    async fn a_tunnel_forwards_only_the_peer_socket() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let daemon_socket = tmp.path().join("flotilla.sock");
         let config = RemoteHostConfig {
@@ -1012,7 +845,7 @@ mod tests {
         };
         let events = Arc::new(StdMutex::new(Vec::new()));
         let runner = Arc::new(FakeCommandRunner::new(
-            vec![successful_output(format!("{REMOTE_SOCKET_PATH_PREFIX}{}\n", daemon_socket.display())), successful_output("")],
+            vec![successful_output(format!("{REMOTE_SOCKET_PATH_PREFIX}{}\n", daemon_socket.display()))],
             events.clone(),
         ));
         let mut transport = SshTransport::new(
@@ -1027,15 +860,12 @@ mod tests {
         )
         .expect("valid transport");
 
-        transport.spawn_ssh().await.expect("stale cleanup and tunnel spawn should succeed");
+        transport.spawn_ssh().await.expect("tunnel spawn should succeed");
         transport.wait_for_socket().await.expect("fake tunnel creates forwarded socket");
 
-        assert_eq!(*events.lock().expect("event lock"), ["command", "command", "spawn"]);
-        let commands = runner.commands();
-        assert_eq!(commands.len(), 2);
-        assert_eq!(commands[1].args[4], format!("sh -c {}", shell_quote(&transport.remote_cleanup_command())));
+        assert_eq!(*events.lock().expect("event lock"), ["command", "spawn"]);
         let tunnel = runner.spawns().pop().expect("tunnel invocation");
-        let (forward, reverse) = transport.resource_forward_specs();
+        let forward = args::forward_spec(&transport.local_socket_path, &daemon_socket);
         assert_eq!(
             tunnel,
             RecordedCommand {
@@ -1044,8 +874,6 @@ mod tests {
                     "-N".into(),
                     "-L".into(),
                     forward,
-                    "-R".into(),
-                    reverse,
                     "-o".into(),
                     "ExitOnForwardFailure=yes".into(),
                     "-o".into(),
@@ -1058,52 +886,6 @@ mod tests {
                 ],
             }
         );
-    }
-
-    #[tokio::test]
-    async fn remote_socket_cleanup_failure_names_the_stale_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let daemon_socket = tmp.path().join("flotilla.sock");
-        let config = RemoteHostConfig {
-            hostname: "peer-a.example.invalid".to_string(),
-            expected_host_name: "peer-a".to_string(),
-            expected_node_id: None,
-            user: None,
-            ssh_multiplex: None,
-            ssh_host: false,
-            supplies: Vec::new(),
-            max_vessels: None,
-            single_tenant: false,
-            vessel_agent: None,
-        };
-        let events = Arc::new(StdMutex::new(Vec::new()));
-        let runner = Arc::new(FakeCommandRunner::new(
-            vec![
-                successful_output(format!("{REMOTE_SOCKET_PATH_PREFIX}{}\n", daemon_socket.display())),
-                Ok(CommandOutput { stdout: String::new(), stderr: "cleanup-denied".into(), exit_code: Some(1) }),
-            ],
-            events.clone(),
-        ));
-        let mut transport = SshTransport::new(
-            NodeId::new("local-node"),
-            "local-host".into(),
-            ConfigLabel("peer-a".into()),
-            config,
-            None,
-            uuid::Uuid::nil(),
-            runner.clone(),
-            SshTransportPaths { state_dir: tmp.path(), daemon_socket: &daemon_socket },
-        )
-        .expect("valid transport");
-
-        let error = transport.spawn_ssh().await.expect_err("cleanup failure must stop the tunnel dial");
-
-        assert!(error.contains("failed to remove stale reverse peer socket"), "unexpected error: {error}");
-        assert!(error.contains(&transport.remote_resource_socket_path().expect("resolved reverse socket").to_string_lossy().into_owned()));
-        assert!(error.contains("cleanup-denied"), "unexpected error: {error}");
-        assert!(transport.ssh_process.is_none(), "tunnel must not spawn after cleanup failure");
-        assert!(runner.spawns().is_empty(), "tunnel must not be invoked after cleanup failure");
-        assert_eq!(*events.lock().expect("event lock"), ["command", "command"]);
     }
 
     #[test]

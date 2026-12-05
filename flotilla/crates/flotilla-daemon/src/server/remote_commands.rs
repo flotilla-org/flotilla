@@ -412,25 +412,11 @@ impl RemoteCommandRouter {
         self.dispatch_and_wait(command, session_id).await
     }
 
-    /// Internal stream pulls have no surface session or delegated caller.
-    pub(super) async fn dispatch_replication_query(&self, command: Command) -> Result<CommandValue, String> {
-        if !matches!(command.action, CommandAction::QueryChangeStream { .. }) {
-            return Err("replication query requires a change-stream action".into());
-        }
-        match self.dispatch_with_query_origin(command, None).await? {
-            CommandValue::Error { message } => Err(message),
-            value => Ok(value),
-        }
-    }
-
     /// Return the destination's acknowledgement for a remote command or query.
     /// Local queries retain surface projection; resource mutations await the same
     /// acknowledgement at both local and remote receiver homes.
     #[tracing::instrument(skip_all)]
     async fn dispatch_and_wait(&self, command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
-        if matches!(command.action, CommandAction::QueryChangeStream { .. }) {
-            return Err("change-stream queries require peer replication transport".into());
-        }
         off_frame(|| self.dispatch_with_query_origin(command, Some(session_id))).await
     }
 
@@ -467,9 +453,6 @@ impl RemoteCommandRouter {
     /// Answers a query here, or awaits this daemon's acknowledgement of a mutation.
     async fn answer_query_locally(&self, command: Command, session_id: Option<uuid::Uuid>) -> Result<CommandValue, String> {
         if command.action.is_query() {
-            if let CommandAction::QueryChangeStream { home, after, session } = &command.action {
-                return self.daemon.next_change_stream_frame(self.daemon.node_id().as_str(), home.clone(), *after, session.clone()).await;
-            }
             return self.execute_projected_query(command, session_id.unwrap_or(uuid::Uuid::nil())).await;
         }
         let mut events = self.daemon.subscribe();
@@ -895,15 +878,7 @@ impl RemoteCommandRouter {
         // result back directly without subscribing to the event stream.
         if command.action.is_query() {
             let query_session = origin.session_id.unwrap_or(uuid::Uuid::nil());
-            let query = if let CommandAction::QueryChangeStream { home, after, session } = &command.action {
-                if origin.caller.is_some() || origin.session_id.is_some() {
-                    Err("change-stream queries require peer replication transport".into())
-                } else {
-                    self.daemon.next_change_stream_frame(requester_node_id.as_str(), home.clone(), *after, session.clone()).await
-                }
-            } else {
-                self.execute_projected_query(command, query_session).await
-            };
+            let query = self.execute_projected_query(command, query_session).await;
             let result = match query {
                 Ok(value) => value,
                 Err(message) => CommandValue::Error { message },

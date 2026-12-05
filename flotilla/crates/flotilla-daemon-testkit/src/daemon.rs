@@ -118,6 +118,8 @@ pub struct TestDaemon {
     runtime: Option<DaemonRuntime>,
     /// Ends the environment sockets' connections, as the daemon process's end does.
     front_door: watch::Sender<bool>,
+    /// Closes the main socket's connections unanswered while set.
+    unanswering: watch::Sender<bool>,
     operator: Operator,
     composition: Composition,
     dispatched: AtomicU64,
@@ -197,9 +199,19 @@ impl TestDaemon {
             .expect("dummy fleet configured");
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
         let operator = Operator::connect(&daemon).await;
-        let started = Self { daemon, fleet, runtime: Some(runtime), front_door, operator, composition, dispatched: AtomicU64::new(0), dir };
+        let started = Self {
+            daemon,
+            fleet,
+            runtime: Some(runtime),
+            front_door,
+            unanswering,
+            operator,
+            composition,
+            dispatched: AtomicU64::new(0),
+            dir,
+        };
         started.seed().await;
         started
     }
@@ -304,7 +316,7 @@ async fn compose(
     config: Arc<ConfigStore>,
     discovery: flotilla_discovery::DiscoveryRuntime,
     dir: &HostDir,
-) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>) {
+) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>) {
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
     let daemon = InProcessDaemon::new_composed(
@@ -320,6 +332,7 @@ async fn compose(
     .expect("compose the daemon");
     let hooks = HookEndpoint::load(state_dir.as_path()).expect("hook key");
     let (shutdown, shutdown_rx) = watch::channel(false);
+    let (unanswering, unanswering_rx) = watch::channel(false);
     let directory = flotilla_protocol::DaemonHostPath::new(dir.path().join("env"));
     let front_door = EnvironmentFrontDoor::for_daemon(&daemon, hooks.clone(), directory, shutdown_rx);
     let options = RuntimeOptions {
@@ -339,7 +352,7 @@ async fn compose(
         let runtime = Ok(tender.runtime.clone());
         tokio::spawn(async move {
             tokio::select! {
-                () = super::front_door::serve_socket(listener, serving, runtime) => {}
+                () = super::front_door::serve_socket(listener, serving, runtime, unanswering_rx) => {}
                 _ = ended.changed() => {}
             }
         });
@@ -349,7 +362,7 @@ async fn compose(
         .await
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
-    (daemon, runtime, shutdown)
+    (daemon, runtime, shutdown, unanswering)
 }
 
 impl TestDaemon {
@@ -399,7 +412,7 @@ impl TestDaemon {
     /// Stop the daemon, as a process restart's first half does, leaving its store in the
     /// directory for an operator's command to read while no daemon holds it.
     pub async fn stop(self) -> StoppedDaemon {
-        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir } = self;
+        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
         drop(operator);
         let _ = front_door.send(true);
         let node = daemon.node_id().clone();
@@ -409,6 +422,20 @@ impl TestDaemon {
         drop(daemon);
         tokio::task::yield_now().await;
         StoppedDaemon { fleet, composition, dispatched, dir, node }
+    }
+
+    /// Close every new connection to this daemon's main socket unanswered until
+    /// [`answer_again`](Self::answer_again), as an unhealthy flotillad looks to its callers: its
+    /// front door stays published, and what the daemon does on its own carries on. A caller left
+    /// waiting instead would hold paused time still, since a request relayed through Tender holds
+    /// the runtime busy until it is answered.
+    pub fn stop_answering(&self) {
+        self.unanswering.send_replace(true);
+    }
+
+    /// Answer the main socket's connections again.
+    pub fn answer_again(&self) {
+        self.unanswering.send_replace(false);
     }
 
     /// Serve this daemon's main socket at `socket`, as `flotillad` serves the operator's process,
@@ -440,7 +467,7 @@ impl TestDaemon {
     /// the new process opens restores, from its state file, what outlives a real process: the
     /// vendors' backings, the sessions with their crews, the checkouts and the forge.
     pub async fn restart_process(self) -> Self {
-        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir } = self;
+        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
         drop(operator);
         let node = daemon.node_id().clone();
         // The fleet stops with the runtime, as flotillad's graceful stop stops it.
@@ -464,10 +491,10 @@ impl TestDaemon {
         assert_eq!(fleet.snapshot(), ended, "a graceful stop leaves every change the fleet recorded in its state file");
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        Self { daemon, fleet, runtime: Some(runtime), front_door, operator, composition, dispatched, dir }
+        Self { daemon, fleet, runtime: Some(runtime), front_door, unanswering, operator, composition, dispatched, dir }
     }
 
     /// Execute `action` as an operator: through the request dispatcher, as the
@@ -714,7 +741,7 @@ impl TestDaemon {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
-        let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon)));
+        let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
         let request = format!(
             "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
         );
@@ -894,10 +921,10 @@ impl StoppedDaemon {
         let mut discovery = discovery(&dir, &composition);
         fleet.install(&mut discovery);
         prefer_fleet_pool(&mut discovery, &composition);
-        let (daemon, runtime, front_door) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        TestDaemon { daemon, fleet, runtime: Some(runtime), front_door, operator, composition, dispatched, dir }
+        TestDaemon { daemon, fleet, runtime: Some(runtime), front_door, unanswering, operator, composition, dispatched, dir }
     }
 }
 
@@ -1162,7 +1189,7 @@ async fn local_get_as(daemon: &Arc<InProcessDaemon>, target: &str, accept: &str)
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
     let mut client = Tracked::new(client);
-    let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(daemon)));
+    let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(daemon), None));
     let request = format!("GET {target} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: {accept}\r\nConnection: close\r\n\r\n");
     client.write_all(request.as_bytes()).await.expect("send request");
     let mut response = Vec::new();

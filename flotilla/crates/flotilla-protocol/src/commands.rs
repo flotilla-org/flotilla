@@ -1304,16 +1304,6 @@ pub enum CommandAction {
         namespace: Option<String>,
         name: String,
     },
-    /// Peer-only pull of a whole-home stream frame; interactive query dispatch refuses it.
-    /// `home` names the log: the target's own when absent, or another home the target holds
-    /// and passes on (relay). `after` selects a new round's cut. With `session`, the saved cut
-    /// takes precedence and `after` is ignored. Idle consumers lose the session.
-    QueryChangeStream {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        home: Option<String>,
-        after: Option<u64>,
-        session: Option<String>,
-    },
     QueryResourceList {
         namespace: String,
         kind: String,
@@ -1420,7 +1410,6 @@ impl CommandAction {
                 | CommandAction::QueryCrewList { .. }
                 | CommandAction::QueryDaemonLogs { .. }
                 | CommandAction::QueryExplainConvoy { .. }
-                | CommandAction::QueryChangeStream { .. }
                 | CommandAction::QueryResourceList { .. }
                 | CommandAction::QueryManifestRoots { .. }
                 | CommandAction::QueryResourceGet { .. }
@@ -1527,7 +1516,6 @@ impl Command {
             CommandAction::QueryCrewList { .. } => "query crew list",
             CommandAction::QueryDaemonLogs { .. } => "query daemon logs",
             CommandAction::QueryExplainConvoy { .. } => "explain convoy",
-            CommandAction::QueryChangeStream { .. } => "read change stream",
             CommandAction::QueryResourceList { .. } => "query resource list",
             CommandAction::QueryManifestRoots { .. } => "query manifest roots",
             CommandAction::QueryResourceGet { .. } => "query resource get",
@@ -1593,28 +1581,10 @@ impl AttachBinding {
     }
 }
 
-// Peer commands use JSON; base64 avoids expanding every CBOR byte to an integer.
-mod frame_bytes {
-    use super::URL_SAFE_NO_PAD;
-    use base64::Engine as _;
-    use serde::{Deserialize, Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        URL_SAFE_NO_PAD.decode(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
 /// Result returned from command execution, or inter-step data passed between steps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandValue {
-    ChangeStreamFrame {
-        session: String,
-        #[serde(with = "frame_bytes")]
-        frame: Vec<u8>,
-    },
     Ok,
     CrewFollowUpDelivered,
     /// The named receiver admitted the next supervision obligation.
@@ -1912,10 +1882,6 @@ mod tests {
     #[test]
     fn command_roundtrip_covers_all_variants() {
         let cases = vec![
-            Command::builder().action(CommandAction::QueryChangeStream { home: None, after: None, session: None }).build(),
-            Command::builder()
-                .action(CommandAction::QueryChangeStream { home: Some("relayed".into()), after: Some(7), session: Some("round".into()) })
-                .build(),
             Command::builder()
                 .action(CommandAction::Refresh { repo: Some(RepoSelector::Query("flotilla".into())) })
                 .node_id(NodeId::new("feta"))
@@ -2154,7 +2120,6 @@ mod tests {
     #[test]
     fn command_value_roundtrip_covers_all_variants() {
         let cases = vec![
-            CommandValue::ChangeStreamFrame { session: "round".into(), frame: vec![0, 127, 128, 255] },
             CommandValue::Ok,
             CommandValue::CrewFollowUpDelivered,
             CommandValue::ConvoyBriefDelivered { displaced: Some("older instruction".into()) },
