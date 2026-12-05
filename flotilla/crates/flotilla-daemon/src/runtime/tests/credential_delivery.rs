@@ -63,7 +63,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[transient],
@@ -83,7 +83,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 120 seconds", true)],
@@ -97,7 +97,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 60 seconds", true)],
@@ -107,7 +107,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "an acknowledged attention is not raised again while the same credentials fail");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -119,7 +119,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 90 seconds", true)],
@@ -129,7 +129,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1, "a failure after recovery is told again");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expired 5 seconds ago", false)],
@@ -139,7 +139,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1);
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -158,7 +158,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     {
         reconcile_credential_refresh_attention_in(
             &*daemon.attentions(),
-            &*surface.listed::<Vessel>(),
+            &*surface.queried::<Vessel>(),
             &*surface.keyed::<Convoy>(),
             NAMESPACE,
             &failing,
@@ -173,7 +173,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     let forgejo = CredentialRefreshError { credential_name: Some("forgejo".to_string()), ..failure("token refused", true) };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true), forgejo],
@@ -183,7 +183,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -193,7 +193,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "a partial fix leaves the acknowledgement standing");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -205,7 +205,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -219,7 +219,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -233,7 +233,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     tokio::time::advance(Duration::from_secs(1)).await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -246,7 +246,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        &*surface.queried::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -278,6 +278,70 @@ fn docker_environment_metadata_decodes_non_empty_credential_scopes() {
 // declarations and config corrections clear them. The diagnosis is advisory: the heartbeat
 // makes it, but the engine Host keeps only conditions that block readiness or forge
 // observation (`host_import.rs`), so it is read where the heartbeat reads it.
+// A host-direct vessel stands on its host's shared environment, which no one vessel holds: a
+// credential failing there is told to that vessel's person.
+#[tokio::test(start_paused = true)]
+async fn credential_refresh_attention_reaches_a_vessel_on_a_shared_environment() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-shared-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    designate_fleet(&daemon).await;
+    let surface = daemon.resource_reads();
+    let engine = engine(&daemon);
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .credential_refs(BTreeSet::from(["github-app".to_string()]))
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+        }),
+        ..ConvoyStatus::default()
+    };
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
+    let convoy = flotilla_engine_convoys_testkit::launch(
+        &daemon.convoy_engine_path(),
+        flotilla_engine_convoys_testkit::convoy(NAMESPACE, "shared-convoy", spec, status),
+    )
+    .await;
+    let launch = engine.vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
+    // As the host's seeding requests it: held for no vessel.
+    engine_environments(&daemon).request(
+        "host-direct-local",
+        &EnvironmentSpec {
+            host_direct: Some(HostDirectEnvironmentSpec { host_ref: "local".into(), repo_default_dir: "/tmp".into() }),
+            ..Default::default()
+        },
+        None,
+    );
+    engine.vessels.ready(&launch, "host-direct-local");
+    let failure = CredentialRefreshError {
+        environment_ref: "host-direct-local".to_string(),
+        credential_name: Some("github-app".to_string()),
+        message: "credential `github-app`: revoked".to_string(),
+        should_surface: true,
+        first_failure_at: Some(flotilla_resources::clock::now()),
+    };
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        &*surface.queried::<Vessel>(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure],
+    )
+    .await
+    .expect("raise attention");
+    let told = daemon.attentions().open(NAMESPACE, None, None).await.expect("open attentions");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].subject, Subject::Vessel { convoy, vessel: "work".into() });
+}
+
 #[tokio::test(start_paused = true)]
 async fn daemon_forgejo_credential_mapping_heartbeat_lifecycle() {
     let temp = TempDir::new().expect("tempdir");
@@ -1118,7 +1182,7 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         Arc::clone(&reads),
         super::super::credentials::reconcile_credential_refresh_attention_in(
             home.messages.primitives().as_ref(),
-            &*surface.listed::<Vessel>(),
+            &*surface.queried::<Vessel>(),
             &*surface.keyed::<Convoy>(),
             "flotilla",
             &[failure],

@@ -36,7 +36,7 @@ use flotilla_resources::{
 };
 use flotilla_store::{
     apply_status_patch as apply_resource_status_patch, ensure_repository,
-    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    kind_ports::{ApplyMeta, KindKeyed, KindQueried},
 };
 use tracing::debug;
 
@@ -1462,8 +1462,8 @@ pub async fn repository_transport_url(
 
 pub async fn snapshot_named_project_repositories(
     projects: &dyn KindKeyed<Project>,
-    repositories: &dyn KindListed<Repository>,
-    forges: &dyn KindListed<Forge>,
+    repositories: &dyn KindQueried<Repository>,
+    forges: &dyn KindQueried<Forge>,
     namespace: &str,
     project_ref: &str,
     selected: Option<&[RepositoryKey]>,
@@ -1477,8 +1477,8 @@ pub async fn snapshot_named_project_repositories(
 }
 
 pub async fn snapshot_project_repositories_from_project(
-    repository_records: &dyn KindListed<Repository>,
-    forge_records: &dyn KindListed<Forge>,
+    repository_records: &dyn KindQueried<Repository>,
+    forge_records: &dyn KindQueried<Forge>,
     namespace: &str,
     project: &ResourceObject<Project>,
     selected: Option<&[RepositoryKey]>,
@@ -1510,12 +1510,10 @@ pub async fn snapshot_project_repositories_from_project(
             _ => None,
         })
         .collect::<BTreeSet<_>>();
-    let forges = forge_records
-        .definitions(namespace)
+    let forges = selected_definitions(forge_records, namespace, flotilla_store::StoreQuery::names(forge_names, true))
         .await
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|forge| forge_names.contains(&forge.metadata.name))
         .map(|forge| (forge.metadata.name, forge.spec))
         .collect::<BTreeMap<_, _>>();
     let mut unresolved = Vec::new();

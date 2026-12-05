@@ -46,7 +46,7 @@ pub fn ended_convoys_query() -> crate::StoreQuery {
 /// the convoy was ensured from. A role with no live generation is absent. Every host reads the same
 /// generations, so the answer needs no status of the ensure's own (#3108).
 pub async fn current_generations(
-    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+    convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
     namespace: &str,
     ensures: impl IntoIterator<Item = String>,
 ) -> Result<BTreeMap<String, flotilla_resources::ResourceObject<flotilla_resources::Convoy>>, flotilla_resources::ResourceError> {
@@ -154,7 +154,7 @@ impl<'a> ConvoyName<'a> {
     /// [`Self::query`]'s, the ended holders included.
     pub async fn candidates(
         &self,
-        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
         let live = convoys.query(namespace, &self.live_query()).await.map_err(|error| error.to_string())?;
@@ -217,7 +217,7 @@ impl<'a> ConvoyName<'a> {
     /// [`Self::newest_launch`], so a name whose launches have all retired still names its last.
     pub async fn lookup(
         &self,
-        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
         let project = self.placed(convoys, namespace).await?;
@@ -234,7 +234,7 @@ impl<'a> ConvoyName<'a> {
     /// It reads every launch (no index names a launch by its role): plain names are typed reads.
     pub async fn placed(
         &self,
-        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<String>, String> {
         if let Some(project) = self.project {
@@ -280,7 +280,7 @@ impl<'a> ConvoyName<'a> {
     /// plain name names once no live or unretired launch answers for it.
     pub async fn newest_launch(
         &self,
-        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
         if !self.may_name_role() {
@@ -298,7 +298,7 @@ impl<'a> ConvoyName<'a> {
     /// the name read by name, which gives a retired one too.
     pub async fn lookup_address(
         &self,
-        convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
         namespace: &str,
     ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
         let rows = self.candidates(convoys, namespace).await?;
@@ -373,7 +373,7 @@ impl std::fmt::Display for ConvoyName<'_> {
 /// The record name of the convoy `<name>[@<project>]` names in `namespace`, by [`ConvoyName`]:
 /// exact, so a crew command's client completes the name from its context first (#4272).
 pub async fn resolve_convoy_record(
-    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+    convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
     namespace: &str,
     name: &str,
 ) -> Result<String, String> {
@@ -418,7 +418,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
 /// subject: [`flotilla_address::record_name`], except for a convoy, whose address names its role
 /// and is looked up by [`ConvoyName`] until #3108.
 pub async fn subject_record_name(
-    convoys: &dyn crate::kind_ports::KindListed<flotilla_resources::Convoy>,
+    convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
     namespace: &str,
     address: &flotilla_address::Address,
 ) -> Result<Option<String>, String> {

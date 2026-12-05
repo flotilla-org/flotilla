@@ -694,10 +694,12 @@ async fn a_replicated_tool_session_keeps_its_vessel_live() {
         source: TerminalLaunchSource::Tool { command: "sh".into() },
     });
     flotilla_provisioning_testkit::replicate_home(&home.service, home.home(), &actuator.service);
-    let (vessels, sessions) = (actuator.listed::<Vessel>(), actuator.listed::<TerminalSession>());
-    let live = live_vessels(&*vessels, &*sessions, "flotilla", ENVIRONMENT).await.expect("live vessels");
-    assert_eq!(live, BTreeSet::from(["convoy-9-work".to_string()]));
-    assert!(live_vessels(&*vessels, &*sessions, "flotilla", "host-direct-b2").await.expect("live vessels").is_empty());
+    let (vessels, sessions) = (actuator.keyed::<Vessel>(), actuator.queried::<TerminalSession>());
+    let weighed = BTreeSet::from(["convoy-9-work".to_string()]);
+    let here = VesselLiveness::read(&*vessels, &*sessions, "flotilla", ENVIRONMENT).await.expect("liveness");
+    assert_eq!(here.live(&weighed).await.expect("live vessels"), weighed);
+    let elsewhere = VesselLiveness::read(&*vessels, &*sessions, "flotilla", "host-direct-b2").await.expect("liveness");
+    assert!(elsewhere.live(&weighed).await.expect("live vessels").is_empty());
 }
 
 /// A generation layer whose sources are missing.

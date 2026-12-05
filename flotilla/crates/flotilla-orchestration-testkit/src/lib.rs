@@ -86,14 +86,15 @@ pub trait EnsureScenarioController: Send + Sync {
 pub fn ensure_reads(daemon: &InProcessDaemon) -> EnsureReads {
     let reads = daemon.resource_reads();
     EnsureReads {
-        ensures: reads.listed(),
+        ensures: reads.queried(),
+        declared: flotilla_store::Followed::new(reads.listed()),
         projects: reads.keyed(),
         repositories: reads.keyed(),
         workflows: reads.keyed(),
         fulfilment_kinds: reads.keyed(),
-        hosts: reads.listed(),
-        convoys: reads.listed(),
-        cascade: flotilla_store::CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+        hosts: reads.queried(),
+        convoys: reads.queried(),
+        cascade: flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
     }
 }
 

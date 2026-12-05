@@ -26,7 +26,7 @@ pub(super) async fn crew_message_views(
     reads: &ResourceReads,
     namespace: &str,
 ) -> Result<Vec<flotilla_protocol::query::CrewMessageView>, String> {
-    let receiver_reads = flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() };
+    let receiver_reads = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() };
     let receivers =
         flotilla_messaging::MessageReceiverSnapshot::load(&receiver_reads, namespace).await.map_err(|error| error.to_string())?;
     message_views(
@@ -548,16 +548,16 @@ mod tests {
             let subscriptions = super::super::projection_ports::LeafSubscriptionDiagnostics(LeafSubscriptionTable::new(
                 flotilla_crew::leaf_engine::LeafReads {
                     home: node_id.clone(),
-                    convoys: resources.listed(),
-                    vessels: resources.listed(),
-                    terminals: resources.listed(),
-                    change_requests: resources.listed(),
-                    issues: resources.listed(),
-                    artifacts: resources.listed(),
-                    forges: resources.listed(),
-                    projects: resources.listed(),
-                    designations: resources.listed(),
-                    crew_defaults: resources.listed(),
+                    convoys: resources.queried(),
+                    vessels: resources.queried(),
+                    terminals: resources.queried(),
+                    change_requests: resources.queried(),
+                    issues: resources.queried(),
+                    artifacts: resources.queried(),
+                    projects: resources.keyed(),
+                    designations: resources.keyed(),
+                    crew_defaults: resources.queried(),
+                    followed: super::super::leaf_followed(&resources),
                     attentions: home.messages.attentions(),
                 },
                 flotilla_observation::issue_observer::IssueObserverReads {

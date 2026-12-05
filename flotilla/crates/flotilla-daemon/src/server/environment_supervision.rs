@@ -21,9 +21,9 @@ async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&st
     let projects = reads.listed::<Project>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let convoys = reads.listed::<Convoy>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let declarations =
-        CascadeDeclarations::load(&crate::kind_reads::cascade_sources(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
+        CascadeDeclarations::load(&crate::kind_reads::cascade_catalog(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
     let receivers =
-        MessageReceiverSnapshot::load(&crate::kind_reads::receiver_reads(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
+        MessageReceiverSnapshot::load(&crate::kind_reads::receiver_catalog(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
     let target = target.and_then(|name| convoys.iter().map(|source| &source.object).find(|convoy| convoy.metadata.name == name));
     if flotilla_crew::leaf_engine::supervises(&receivers, &declarations, &project, &projects, &convoys, target, &seat)? {
         return Ok(project);

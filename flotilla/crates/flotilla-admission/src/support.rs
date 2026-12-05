@@ -26,7 +26,8 @@ use flotilla_resources::ResourceObject;
 use flotilla_resources::ResourceProvenance;
 use flotilla_resources::WorkflowTemplate;
 use flotilla_resources::WorkflowTemplateSpec;
-use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed};
+use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed, KindQueried};
+use flotilla_store::StoreQuery;
 
 pub fn parse_and_validate_workflow_template_yaml(yaml: &str) -> Result<WorkflowTemplateSpec, String> {
     let spec: WorkflowTemplateSpec = serde_yml::from_str(yaml).map_err(|err| format!("invalid workflow template YAML: {err}"))?;
@@ -142,6 +143,16 @@ pub async fn placement_target_host(
         };
         return canonical_placement_host_ref(hosts, namespace, controller).await?.ok_or("cloud controller host is missing".into());
     }
+    named_placement_host(hosts, namespace, policy).await
+}
+
+/// The host a placement other than a cloud sandbox names, resolved as
+/// [`canonical_placement_host_ref`] resolves it.
+pub async fn named_placement_host(
+    hosts: &dyn KindQueried<ResourceHost>,
+    namespace: &str,
+    policy: &ResourceObject<FulfilmentKind>,
+) -> Result<PlacementTargetHost, String> {
     let host_ref = placement_host_ref(policy).ok_or_else(|| format!("placement `{}` has no target host", policy.metadata.name))?;
     canonical_placement_host_ref(hosts, namespace, host_ref)
         .await
@@ -149,13 +160,23 @@ pub async fn placement_target_host(
         .map_err(|error| format!("placement `{}` {error}", policy.metadata.name))
 }
 
+/// The Host `host_ref` names: the Host of that name, else the one Host whose display name it is.
 pub async fn canonical_placement_host_ref(
-    hosts: &dyn KindListed<ResourceHost>,
+    hosts: &dyn KindQueried<ResourceHost>,
     namespace: &str,
     host_ref: &str,
 ) -> Result<Option<PlacementTargetHost>, String> {
-    let hosts = hosts.listed(namespace).await.map_err(|error| error.to_string())?;
-    canonical_placement_host_ref_from_sources(&hosts, host_ref)
+    let named = hosts.get_all(namespace, host_ref).await.map_err(|error| error.to_string())?;
+    if !named.is_empty() {
+        return canonical_placement_host_ref_from_sources(&named, host_ref);
+    }
+    let displayed = StoreQuery {
+        fields: std::collections::BTreeMap::from([("spec.display_name".to_owned(), host_ref.to_owned())]),
+        include_replicas: true,
+        ..Default::default()
+    };
+    let displayed = hosts.query(namespace, &displayed).await.map_err(|error| error.to_string())?;
+    canonical_placement_host_ref_from_sources(&displayed, host_ref)
 }
 
 pub async fn authoritative_placement_host(

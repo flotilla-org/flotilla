@@ -415,7 +415,7 @@ impl CredentialDelivery {
         let reads = self.state.daemon.resource_reads();
         match reconcile_credential_refresh_attention_in(
             &*self.state.daemon.attentions(),
-            &*reads.listed::<flotilla_resources::Vessel>(),
+            &*reads.queried::<flotilla_resources::Vessel>(),
             &*reads.keyed::<flotilla_resources::Convoy>(),
             &self.namespace,
             &failing,

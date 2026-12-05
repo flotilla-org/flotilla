@@ -126,6 +126,7 @@ use crate::repo_state::RepoRootState;
 use crate::repo_state::RepoState;
 use crate::repository_inspection::GitRepositoryInspector;
 use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler, StandingConvoyBackingInspector};
+use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_admission::repository_inspection::RepositoryContinuity;
 use flotilla_admission::repository_inspection::RepositoryInspection;
 use flotilla_admission::repository_inspection::RepositoryInspector;
@@ -1463,16 +1464,16 @@ impl InProcessDaemon {
         let leaf_subscriptions = LeafSubscriptionTable::with_issues(
             flotilla_crew::leaf_engine::LeafReads {
                 home: local_node_id.clone(),
-                convoys: resource_reads.listed(),
-                vessels: resource_reads.listed(),
-                terminals: resource_reads.listed(),
-                change_requests: resource_reads.listed(),
-                issues: resource_reads.listed(),
-                artifacts: resource_reads.listed(),
-                forges: resource_reads.listed(),
-                projects: resource_reads.listed(),
-                designations: resource_reads.listed(),
-                crew_defaults: resource_reads.listed(),
+                convoys: resource_reads.queried(),
+                vessels: resource_reads.queried(),
+                terminals: resource_reads.queried(),
+                change_requests: resource_reads.queried(),
+                issues: resource_reads.queried(),
+                artifacts: resource_reads.queried(),
+                projects: resource_reads.keyed(),
+                designations: resource_reads.keyed(),
+                crew_defaults: resource_reads.queried(),
+                followed: leaf_followed(&resource_reads),
                 attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
             },
             event_sink.clone(),
@@ -1483,8 +1484,8 @@ impl InProcessDaemon {
         )
         .with_clock(Arc::clone(&clock))
         .with_charter_brief_renderer(Arc::new(flotilla_crew::charter_notifications::LiveCharterBriefRenderer::new(
-            receiver_reads(&resource_reads),
-            cascade_sources(&resource_reads),
+            receiver_catalog(&resource_reads),
+            cascade_catalog(&resource_reads),
             Arc::clone(&config),
         )));
         let admission_free_space_path = config.state_dir().as_path().to_path_buf();
@@ -1515,15 +1516,15 @@ impl InProcessDaemon {
                     &crew_message_path,
                 )))
                 .reads(flotilla_crew::crew_ops::CrewReads {
-                    convoys: resource_reads.listed(),
-                    terminals: resource_reads.listed(),
+                    convoys: resource_reads.queried(),
+                    terminals: resource_reads.queried(),
                     vessels: resource_reads.keyed(),
-                    projects: resource_reads.listed(),
+                    projects: resource_reads.keyed(),
                     designations: resource_reads.keyed(),
-                    crew_defaults: resource_reads.listed(),
+                    crew_defaults: resource_reads.queried(),
                     repositories: resource_reads.keyed(),
-                    forges: resource_reads.listed(),
-                    change_requests: resource_reads.listed(),
+                    forges: resource_reads.queried(),
+                    change_requests: resource_reads.queried(),
                     fulfilment_kinds: resource_reads.keyed(),
                     attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
                 })
@@ -3786,14 +3787,28 @@ impl InProcessDaemon {
         namespace: &str,
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String> {
-        self.convoy_ensure_reconciler()
-            .await?
-            .reconcile_convoy_ensures_once_with_backing_inspector(self, namespace, backing_inspector)
-            .await
+        self.reconcile_convoy_ensures(namespace, EnsureSelection::Every, backing_inspector).await
     }
-    /// The earliest time the last ensure pass deferred work to; nothing else wakes the pass then.
+    /// One ensure pass over the ensures `selection` names.
+    pub async fn reconcile_convoy_ensures(
+        &self,
+        namespace: &str,
+        selection: EnsureSelection,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
+    ) -> Result<Vec<String>, String> {
+        self.convoy_ensure_reconciler().await?.reconcile_convoy_ensures(self, namespace, selection, backing_inspector).await
+    }
+    /// The earliest time an ensure pass deferred work to; nothing else wakes the pass then.
     pub async fn convoy_ensure_next_due(&self, namespace: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
         Ok(self.convoy_ensure_reconciler().await?.next_due(namespace))
+    }
+    /// The ensures deferred to `at` or earlier.
+    pub async fn convoy_ensures_due_by(
+        &self,
+        namespace: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(self.convoy_ensure_reconciler().await?.due_by(namespace, at))
     }
     pub async fn reconcile_convoy_ensure_now(
         &self,
@@ -5153,7 +5168,7 @@ impl InProcessDaemon {
     }
 
     pub async fn crew_handoff_internal(&self, requested: &CrewCommandContext, target: &str, message: &str) -> Result<(), String> {
-        self.crew.handoff(requested, target, message).await
+        self.crew.handoff(requested, target, message, &crew_catalog(&self.resource_reads)).await
     }
 
     pub async fn convoy_resume_internal(
@@ -5867,7 +5882,8 @@ impl InProcessDaemon {
         let crew = crew_actions::CrewActions {
             crew: &self.crew,
             port: self,
-            convoys: &*self.listed::<ResourceConvoy>(),
+            convoys: &*self.resource_reads.queried::<ResourceConvoy>(),
+            catalog: &crew_catalog(&self.resource_reads),
             clock: &self.clock,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         };
@@ -6412,7 +6428,7 @@ impl projections_actions::ProjectionsActionPort for InProcessDaemon {
         &self,
         context: &flotilla_protocol::CrewCommandContext,
     ) -> Result<(String, serde_json::Value), String> {
-        let book = self.crew.message_contacts_internal(context).await?;
+        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads)).await?;
         Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?))
     }
     async fn crew_list_internal(
@@ -6781,11 +6797,39 @@ fn source_ownership(
 }
 
 fn receiver_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverReads {
-    flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() }
+    flotilla_messaging::ReceiverReads { convoys: reads.queried(), terminals: reads.queried() }
 }
 
 fn cascade_sources(reads: &flotilla_read_surface::ResourceReads) -> flotilla_store::CascadeSources {
-    flotilla_store::CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() }
+    flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() }
+}
+
+fn receiver_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverCatalog {
+    flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() }
+}
+
+fn cascade_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_store::CascadeCatalog {
+    flotilla_store::CascadeCatalog { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() }
+}
+
+/// What the crew commands that resolve every receiver and cascade read.
+fn crew_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::crew_ops::CrewCatalog {
+    flotilla_crew::crew_ops::CrewCatalog { receivers: receiver_catalog(reads), cascade: cascade_catalog(reads) }
+}
+
+/// The kinds the leaf engine's views follow.
+fn leaf_followed(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::leaf_engine::LeafFollowed {
+    use flotilla_store::Followed;
+    flotilla_crew::leaf_engine::LeafFollowed {
+        crew_defaults: Followed::new(reads.listed()),
+        designations: Followed::new(reads.listed()),
+        projects: Followed::new(reads.listed()),
+        convoys: Followed::new(reads.listed()),
+        terminals: Followed::new(reads.listed()),
+        change_requests: Followed::new(reads.listed()),
+        vessels: Followed::new(reads.listed()),
+        forges: Followed::new(reads.listed()),
+    }
 }
 
 fn card_records(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::crew_capabilities::CardRecords {

@@ -23,6 +23,7 @@ use flotilla_resources::{
     Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, ResourceObject,
 };
 use flotilla_schema_sqlite::stream::Service;
+use flotilla_store::Followed;
 
 use crate::{crew_capabilities::CardRecords, crew_ops::CrewReads, leaf_engine::LeafReads};
 
@@ -80,15 +81,15 @@ impl EngineHome {
     pub fn crew_reads(&self) -> CrewReads {
         let reads = self.surface();
         CrewReads {
-            convoys: reads.listed(),
-            terminals: reads.listed(),
+            convoys: reads.queried(),
+            terminals: reads.queried(),
             vessels: reads.keyed(),
-            projects: reads.listed(),
+            projects: reads.keyed(),
             designations: reads.keyed(),
-            crew_defaults: reads.listed(),
+            crew_defaults: reads.queried(),
             repositories: reads.keyed(),
-            forges: reads.listed(),
-            change_requests: reads.listed(),
+            forges: reads.queried(),
+            change_requests: reads.queried(),
             fulfilment_kinds: reads.keyed(),
             attentions: self.attentions(),
         }
@@ -99,16 +100,25 @@ impl EngineHome {
         let reads = self.surface();
         LeafReads {
             home: flotilla_protocol::NodeId::new(&self.host),
-            convoys: reads.listed(),
-            vessels: reads.listed(),
-            terminals: reads.listed(),
-            change_requests: reads.listed(),
-            issues: reads.listed(),
-            artifacts: reads.listed(),
-            forges: reads.listed(),
-            projects: reads.listed(),
-            designations: reads.listed(),
-            crew_defaults: reads.listed(),
+            convoys: reads.queried(),
+            vessels: reads.queried(),
+            terminals: reads.queried(),
+            change_requests: reads.queried(),
+            issues: reads.queried(),
+            artifacts: reads.queried(),
+            projects: reads.keyed(),
+            designations: reads.keyed(),
+            crew_defaults: reads.queried(),
+            followed: crate::leaf_engine::LeafFollowed {
+                crew_defaults: Followed::new(reads.listed()),
+                designations: Followed::new(reads.listed()),
+                projects: Followed::new(reads.listed()),
+                convoys: Followed::new(reads.listed()),
+                terminals: Followed::new(reads.listed()),
+                change_requests: Followed::new(reads.listed()),
+                vessels: Followed::new(reads.listed()),
+                forges: Followed::new(reads.listed()),
+            },
             attentions: self.attentions(),
         }
     }

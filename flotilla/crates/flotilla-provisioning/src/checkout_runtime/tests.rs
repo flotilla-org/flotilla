@@ -1599,7 +1599,7 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
         let runtime = CheckoutControllerRuntime::new(
             Arc::new(NoCommands),
             None,
-            Some(ChangeRequestObservations::new(home.listed(), home.listed(), NAMESPACE)),
+            Some(ChangeRequestObservations::new(home.queried(), home.queried(), NAMESPACE)),
         );
         let observed = runtime.observed_change_request_of("https://github.com/flotilla-org/flotilla", "3556").await.unwrap();
         assert_eq!(observed.and_then(|status| status.state.value), Some(ObservedChangeRequestState::Merged));
@@ -1658,7 +1658,7 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
     let runtime = CheckoutControllerRuntime::new(
         Arc::new(ProcessCommandRunner),
         None,
-        Some(ChangeRequestObservations::new(home.listed(), home.listed(), NAMESPACE)),
+        Some(ChangeRequestObservations::new(home.queried(), home.queried(), NAMESPACE)),
     );
     let state = |url: &'static str| {
         let runtime = &runtime;

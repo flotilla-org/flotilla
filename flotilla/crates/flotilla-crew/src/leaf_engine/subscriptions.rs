@@ -148,10 +148,11 @@ impl LeafSubscriptionTable {
         Ok(())
     }
 
-    /// The namespace's declared Forges, which resolve a leaf's host-spelled
-    /// service to its address.
+    /// The namespace's declared Forges, as its view holds them, which resolve a leaf's
+    /// host-spelled service to its address.
     pub(super) async fn namespace_forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
-        let forges = self.inner.reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let cell = self.views(namespace).await?;
+        let forges = cell.get().expect("initialized views").forges.definitions().await.map_err(|error| error.to_string())?;
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 

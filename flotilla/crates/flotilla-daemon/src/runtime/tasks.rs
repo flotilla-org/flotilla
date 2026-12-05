@@ -12,8 +12,10 @@ use std::{
 };
 
 use chrono::Utc;
+use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_provisioning::engine::controller::Runner;
+use flotilla_resources::convoy_records::ConvoyChange;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 
 use super::vessel_requests_controller::VesselRequestsPolicy;
@@ -26,7 +28,7 @@ use flotilla_discovery::registry::{command_provider_registry, ProviderRegistry};
 use flotilla_environment::environment::EnvironmentInput;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    attentions::Attentions, Artifact, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host,
+    attentions::Attentions, Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host,
     HostStatusPatch, ModelProbeState, Project, Repository, Resource, ResourceError, RetryBackoff, TerminalSession, Vessel,
     WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
@@ -1140,17 +1142,25 @@ async fn wakes<R: Resource, T: Clone + Send + 'static>(surface: &ResourceReads, 
     Ok(changes.map(move |()| value.clone()).boxed())
 }
 
+/// What woke an ensure pass: a change any ensure may depend on, or a change to a generation of
+/// the standing role `(project, role)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EnsureWake {
+    Every,
+    Standing(String, String),
+}
+
 pub(super) async fn convoy_ensure_dependency_watches(
     surface: &ResourceReads,
     attentions: &dyn Attentions,
     reads: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
-) -> SelectAll<BoxStream<'static, ()>> {
+) -> SelectAll<BoxStream<'static, EnsureWake>> {
     let mut watches = Vec::new();
     match reads.clones() {
         Ok(clones) => {
             let changed = futures::stream::unfold(clones.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(((), changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((EnsureWake::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
@@ -1163,7 +1173,7 @@ pub(super) async fn convoy_ensure_dependency_watches(
         Ok(environments) => {
             let changed = futures::stream::unfold(environments.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(((), changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((EnsureWake::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
@@ -1171,19 +1181,39 @@ pub(super) async fn convoy_ensure_dependency_watches(
         }
         Err(error) => error!(kind = "Environment", %error, "could not watch standing convoy backing evidence"),
     }
+    // A launch's change concerns only the role it is a generation of; a finite convoy's concerns
+    // none.
+    match reads.convoys() {
+        Ok(convoys) => {
+            let changed = futures::stream::unfold(convoys.changes(), |mut changes| async move {
+                loop {
+                    let wake = match changes.recv().await {
+                        Ok(ConvoyChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
+                            Some((project, role)) => EnsureWake::Standing(project, role),
+                            None => continue,
+                        },
+                        Ok(ConvoyChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    };
+                    return Some((wake, changes));
+                }
+            });
+            watches.push(changed.boxed());
+        }
+        Err(error) => error!(kind = "Convoy", %error, "could not watch standing convoy generations"),
+    }
     // Clone and ConvoyEnsure lifecycle changes are trigger dependencies:
     // renewed clone demand and ensure readmission can unblock work even
     // though their payloads are not part of the admission hash.
     for dependency in [
-        wakes::<Convoy, _>(surface, ()).await,
-        wakes::<ConvoyEnsure, _>(surface, ()).await,
-        wakes::<Project, _>(surface, ()).await,
-        wakes::<Repository, _>(surface, ()).await,
-        wakes::<WorkflowTemplate, _>(surface, ()).await,
-        wakes::<FulfilmentKind, _>(surface, ()).await,
-        wakes::<CredentialGrant, _>(surface, ()).await,
-        wakes::<CredentialSpec, _>(surface, ()).await,
-        wakes::<Host, _>(surface, ()).await,
+        wakes::<ConvoyEnsure, _>(surface, EnsureWake::Every).await,
+        wakes::<Project, _>(surface, EnsureWake::Every).await,
+        wakes::<Repository, _>(surface, EnsureWake::Every).await,
+        wakes::<WorkflowTemplate, _>(surface, EnsureWake::Every).await,
+        wakes::<FulfilmentKind, _>(surface, EnsureWake::Every).await,
+        wakes::<CredentialGrant, _>(surface, EnsureWake::Every).await,
+        wakes::<CredentialSpec, _>(surface, EnsureWake::Every).await,
+        wakes::<Host, _>(surface, EnsureWake::Every).await,
     ] {
         match dependency {
             Ok(wakes) => watches.push(wakes),
@@ -1196,7 +1226,7 @@ pub(super) async fn convoy_ensure_dependency_watches(
         let acknowledged = futures::stream::unfold(changes, |mut changes| async move {
             loop {
                 match changes.recv().await {
-                    Ok(()) => return Some(((), changes)),
+                    Ok(()) => return Some((EnsureWake::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
@@ -1205,6 +1235,35 @@ pub(super) async fn convoy_ensure_dependency_watches(
         watches.push(acknowledged.boxed());
     }
     futures::stream::select_all(watches)
+}
+
+/// The ensures `wakes` call for: every one, or those declaring the standing roles they name.
+async fn woken_ensures(surface: &ResourceReads, namespace: &str, wakes: Vec<EnsureWake>) -> EnsureSelection {
+    let mut roles = BTreeSet::new();
+    for wake in wakes {
+        match wake {
+            EnsureWake::Every => return EnsureSelection::Every,
+            EnsureWake::Standing(project, role) => {
+                roles.insert((project, role));
+            }
+        }
+    }
+    let ensures = surface.queried::<ConvoyEnsure>();
+    let mut named = BTreeSet::new();
+    for (project, role) in roles {
+        let declaring = flotilla_store::StoreQuery {
+            fields: BTreeMap::from([("spec.project_ref".into(), project), ("spec.role".into(), role)]),
+            ..Default::default()
+        };
+        match flotilla_store::selected_definitions(&*ensures, namespace, declaring).await {
+            Ok(declared) => named.extend(declared.into_iter().map(|ensure| ensure.metadata.name)),
+            Err(error) => {
+                warn!(%error, "the ensures a generation's change concerns could not be read; every ensure is reconciled");
+                return EnsureSelection::Every;
+            }
+        }
+    }
+    EnsureSelection::Named(named)
 }
 
 /// A failed ensure pass retries from one second to a minute, and after this many failures waits
@@ -1226,21 +1285,25 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
         let mut dependency_events = convoy_ensure_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
         // The local backing inventory latching is backing evidence too.
         let observed = futures::stream::unfold(state.local_backing_observed.subscribe(), |mut observed| async move {
-            observed.changed().await.ok().map(|()| ((), observed))
+            observed.changed().await.ok().map(|()| (EnsureWake::Every, observed))
         });
         dependency_events.push(observed.boxed());
         let clock = state.daemon.clock_for_scenarios();
         let mut failures = 0_u32;
+        let mut selection = EnsureSelection::Every;
+        // What a failed pass left owed: its ensures are visited again with the next pass.
+        let mut owed: Option<EnsureSelection> = None;
         loop {
-            let result = run_watched_operation(
-                overrun_after,
-                state.daemon.reconcile_convoy_ensures_once_with_backing_inspector(&namespace, &*state),
-                || {
+            let visiting = match owed.take() {
+                Some(owed) => owed.merge(selection),
+                None => selection,
+            };
+            let result =
+                run_watched_operation(overrun_after, state.daemon.reconcile_convoy_ensures(&namespace, visiting.clone(), &*state), || {
                     runtime_health.report_convoy_ensure_timeout(overrun_after);
                     warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
-                },
-            )
-            .await;
+                })
+                .await;
             runtime_health.clear_convoy_ensure_timeout();
             // The pass is judged with the time it deferred to: one that cannot be read fails it.
             let due = state.daemon.convoy_ensure_next_due(&namespace).await;
@@ -1256,6 +1319,7 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                     None
                 }
                 Err(error) => {
+                    owed = Some(visiting);
                     failures = failures.saturating_add(1);
                     if failures >= CONVOY_ENSURE_RETRY_LIMIT {
                         error!(%error, failures, "standing convoy ensure reconciliation keeps failing; waiting for the next change");
@@ -1268,22 +1332,33 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
             };
             // Measured on the daemon's clock.
             let due_wait = due.map(|due| (due - clock.now()).to_std().unwrap_or_default());
-            tokio::select! {
-                _ = tokio::time::sleep_until(retry.unwrap_or_else(tokio::time::Instant::now)), if retry.is_some() => {}
-                _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {}
-                Some(()) = dependency_events.next() => {
+            selection = tokio::select! {
+                _ = tokio::time::sleep_until(retry.unwrap_or_else(tokio::time::Instant::now)), if retry.is_some() => {
+                    EnsureSelection::Named(BTreeSet::new())
+                }
+                _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {
+                    match state.daemon.convoy_ensures_due_by(&namespace, clock.now()).await {
+                        Ok(due) => EnsureSelection::Named(due),
+                        Err(_) => EnsureSelection::Every,
+                    }
+                }
+                Some(wake) = dependency_events.next() => {
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    while let Some(Some(())) = dependency_events.next().now_or_never() {}
+                    let mut wakes = vec![wake];
+                    while let Some(Some(wake)) = dependency_events.next().now_or_never() {
+                        wakes.push(wake);
+                    }
                     // A change revives a pass that gave up.
                     if failures >= CONVOY_ENSURE_RETRY_LIMIT {
                         failures = 0;
                     }
+                    woken_ensures(&surface, &namespace, wakes).await
                 }
                 else => {
                     error!("standing convoy ensure has no dependency, due time or retry left to wake it; it stops until the daemon restarts");
                     return;
                 }
-            }
+            };
         }
     }))
 }

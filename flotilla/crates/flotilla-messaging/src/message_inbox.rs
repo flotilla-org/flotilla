@@ -2,15 +2,34 @@ use flotilla_resources::*;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use flotilla_store::kind_ports::{KindKeyed, KindListed, KindQueried};
 
 use crate::{ResourceError, ResourceObject};
 
-/// What receiver resolution reads: the convoys and the terminal sessions holding their roles.
+/// What receiver resolution reads: the convoys and the terminal sessions holding their roles,
+/// each selected by the addresses resolved.
 #[derive(Clone)]
 pub struct ReceiverReads {
+    pub convoys: Arc<dyn KindQueried<Convoy>>,
+    pub terminals: Arc<dyn KindQueried<TerminalSession>>,
+}
+
+/// Every convoy and terminal session, for the readers that resolve every receiver at once: the
+/// operator's address book and a brief's, never a controller's wake.
+#[derive(Clone)]
+pub struct ReceiverCatalog {
     pub convoys: Arc<dyn KindListed<Convoy>>,
     pub terminals: Arc<dyn KindListed<TerminalSession>>,
+}
+
+impl ReceiverCatalog {
+    /// Its reads of the receivers a request names.
+    pub fn reads(&self) -> ReceiverReads {
+        ReceiverReads {
+            convoys: Arc::clone(&self.convoys) as Arc<dyn KindQueried<Convoy>>,
+            terminals: Arc::clone(&self.terminals) as Arc<dyn KindQueried<TerminalSession>>,
+        }
+    }
 }
 
 /// Each standing role's current generations among `convoys`, by project and role: the newest live
@@ -111,10 +130,10 @@ impl MessageReceiverSnapshot {
         Ok(Self::from_observations(convoys, terminals))
     }
 
-    pub async fn load(reads: &ReceiverReads, namespace: &str) -> Result<Self, ResourceError> {
+    pub async fn load(catalog: &ReceiverCatalog, namespace: &str) -> Result<Self, ResourceError> {
         // Batch reconciliation needs every receiver holder in the namespace.
-        let convoys = reads.convoys.listed(namespace).await?;
-        let terminals = reads.terminals.listed(namespace).await?;
+        let convoys = catalog.convoys.listed(namespace).await?;
+        let terminals = catalog.terminals.listed(namespace).await?;
         Ok(Self::from_observations(convoys, terminals))
     }
 

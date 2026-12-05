@@ -49,7 +49,7 @@ use flotilla_resources::{
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
     occupancy::OccupancyReads,
-    CascadeSources, StoreQuery, ViewSnapshot,
+    CascadeCatalog, StoreQuery, ViewSnapshot,
 };
 use tracing::warn;
 
@@ -175,8 +175,8 @@ impl ProjectionReads {
         OccupancyReads { convoys: Arc::clone(&self.convoys), vessels: Arc::clone(&self.vessels), templates: Arc::clone(&self.templates) }
     }
 
-    fn cascade(&self) -> CascadeSources {
-        CascadeSources {
+    fn cascade(&self) -> CascadeCatalog {
+        CascadeCatalog {
             projects: Arc::clone(&self.projects),
             designations: Arc::clone(&self.fleet_designations) as Arc<dyn KindKeyed<_>>,
             crew_defaults: Arc::clone(&self.crew_defaults),
@@ -813,7 +813,7 @@ impl ReadProjections<'_> {
         // This listing displays every Project; reuse its complete inventory for
         // hierarchy inspection instead of reading the definitions a second time.
         let projects = project_ops::read_definition_catalog::<Project>(&*reads.projects, namespace).await?;
-        let fleet = reads.cascade().fleet(namespace).await.map_err(|error| error.to_string())?;
+        let fleet = reads.cascade().sources().fleet(namespace).await.map_err(|error| error.to_string())?;
         let hierarchy = flotilla_resources::ProjectHierarchy::from_declared(
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
             fleet,

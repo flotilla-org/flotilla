@@ -15,7 +15,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::reads::{self, ReadShape};
 use flotilla_store::{
-    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    kind_ports::{ApplyMeta, KindKeyed, KindListed, KindQueried},
     MessageQuery, QueryIndex, StoreQuery,
 };
 
@@ -744,23 +744,7 @@ impl<R: Resource> KindKeyed<R> for KindReads<R> {
 }
 
 #[async_trait::async_trait]
-impl<R: Resource> KindListed<R> for KindReads<R> {
-    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
-        KindReads::local(self, namespace).await
-    }
-
-    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        KindReads::listed(self, namespace).await
-    }
-
-    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        KindReads::resolved(self, namespace).await
-    }
-
-    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        KindReads::sources(self, namespace).await
-    }
-
+impl<R: Resource> KindQueried<R> for KindReads<R> {
     async fn watch(
         &self,
         namespace: &str,
@@ -795,5 +779,24 @@ impl<R: Resource> KindListed<R> for KindReads<R> {
         labels: &BTreeMap<String, String>,
     ) -> Result<Option<ReadResourceObject<R>>, ResourceError> {
         KindReads::newest_labelled(self, namespace, labels).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindListed<R> for KindReads<R> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
+        KindReads::local(self, namespace).await
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::listed(self, namespace).await
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::resolved(self, namespace).await
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        KindReads::sources(self, namespace).await
     }
 }

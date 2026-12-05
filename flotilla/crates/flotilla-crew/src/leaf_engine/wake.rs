@@ -110,14 +110,14 @@ impl LeafViews {
     async fn start(reads: &super::LeafReads, namespace: &str) -> Result<Self, ResourceError> {
         let home = &reads.home;
         Ok(Self {
-            defaults: WatchView::start(Arc::clone(&reads.crew_defaults), namespace, home.clone()).await?,
-            fleet: WatchView::start(Arc::clone(&reads.designations), namespace, home.clone()).await?,
-            projects: WatchView::start(Arc::clone(&reads.projects), namespace, home.clone()).await?,
-            convoys: WatchView::start(Arc::clone(&reads.convoys), namespace, home.clone()).await?,
-            sessions: WatchView::start(Arc::clone(&reads.terminals), namespace, home.clone()).await?,
-            change_requests: WatchView::start(Arc::clone(&reads.change_requests), namespace, home.clone()).await?,
-            vessels: WatchView::start(Arc::clone(&reads.vessels), namespace, home.clone()).await?,
-            forges: WatchView::start(Arc::clone(&reads.forges), namespace, home.clone()).await?,
+            defaults: reads.followed.crew_defaults.view(namespace, home.clone()).await?,
+            fleet: reads.followed.designations.view(namespace, home.clone()).await?,
+            projects: reads.followed.projects.view(namespace, home.clone()).await?,
+            convoys: reads.followed.convoys.view(namespace, home.clone()).await?,
+            sessions: reads.followed.terminals.view(namespace, home.clone()).await?,
+            change_requests: reads.followed.change_requests.view(namespace, home.clone()).await?,
+            vessels: reads.followed.vessels.view(namespace, home.clone()).await?,
+            forges: reads.followed.forges.view(namespace, home.clone()).await?,
             local_convoys: Default::default(),
             row_dependencies: Default::default(),
             standing_rows: Default::default(),
@@ -140,15 +140,22 @@ impl LeafViews {
     }
 }
 
+impl super::LeafSubscriptionTable {
+    /// The views of `namespace`, started at their first use.
+    pub(super) async fn views(&self, namespace: &str) -> Result<Arc<OnceCell<LeafViews>>, String> {
+        let cell = self.inner.watch_views.lock().await.entry(namespace.into()).or_default().clone();
+        cell.get_or_try_init(|| LeafViews::start(&self.inner.reads, namespace)).await.map_err(|error| error.to_string())?;
+        Ok(cell)
+    }
+}
+
 impl ReconcilerWake {
     pub(super) fn new(subscriptions: LeafSubscriptionTable) -> Self {
         Self { subscriptions, _marker: PhantomData }
     }
 
     pub(super) async fn views(&self, namespace: &str) -> Result<Arc<OnceCell<LeafViews>>, String> {
-        let cell = self.subscriptions.inner.watch_views.lock().await.entry(namespace.into()).or_default().clone();
-        cell.get_or_try_init(|| LeafViews::start(&self.subscriptions.inner.reads, namespace)).await.map_err(|error| error.to_string())?;
-        Ok(cell)
+        self.subscriptions.views(namespace).await
     }
 
     pub(super) async fn local_convoys(&self, namespace: &str) -> Result<Arc<HashMap<String, SharedConvoy>>, String> {

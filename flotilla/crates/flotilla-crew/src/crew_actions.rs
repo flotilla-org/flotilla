@@ -16,7 +16,7 @@ use flotilla_resources::Convoy as ResourceConvoy;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use flotilla_resources::WorkPhase;
-use flotilla_store::kind_ports::KindListed;
+use flotilla_store::kind_ports::KindQueried;
 
 use crate::crew_ops;
 use crate::crew_ops::resolve_convoy_record;
@@ -36,8 +36,10 @@ pub trait CrewActionPort: Send + Sync {
 pub struct CrewActions<'a> {
     pub port: &'a dyn CrewActionPort,
     pub crew: &'a crew_ops::CrewService,
-    /// Convoys, listed to resolve the convoy an operator names.
-    pub convoys: &'a dyn KindListed<ResourceConvoy>,
+    /// Convoys, selected to resolve the convoy an operator names.
+    pub convoys: &'a dyn KindQueried<ResourceConvoy>,
+    /// Every receiver and cascade declaration, for the commands that resolve them all.
+    pub catalog: &'a crew_ops::CrewCatalog,
     pub clock: &'a Arc<dyn Clock>,
     pub events: ActionEvents<'a>,
 }
@@ -59,7 +61,7 @@ impl CrewActions<'_> {
     pub async fn execute_action_crew_handoff(&self, id: u64, command: &Command) -> Result<u64, String> {
         if let CommandAction::CrewHandoff { context, target, message, carries, reassign } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
-            let result = match Box::pin(self.crew.handoff_with(context, target, message, carries.clone(), reassign)).await {
+            let result = match Box::pin(self.crew.handoff_with(context, target, message, carries.clone(), reassign, self.catalog)).await {
                 Ok(()) => CommandValue::Ok,
                 Err(message) => CommandValue::Error { message },
             };
@@ -217,6 +219,7 @@ impl CrewActions<'_> {
                             .maybe_actor_crew_id(actor_crew_id.as_deref())
                             .maybe_principal(dispatching_principal_ref.as_ref())
                             .build(),
+                        self.catalog,
                     )
                     .await
                 {

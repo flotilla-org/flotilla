@@ -1,7 +1,7 @@
 //! Immutable request snapshot composed from watch views and reads, served through the same
 //! keyed and listed ports as the engine's records, so a reader runs unchanged over either.
 use crate::{
-    kind_ports::{ApplyMeta, KindKeyed, KindListed},
+    kind_ports::{ApplyMeta, KindKeyed, KindListed, KindQueried},
     ResourceKind, SerializedResource, StoreQuery,
 };
 use flotilla_protocol::NodeId;
@@ -32,6 +32,10 @@ impl ViewSnapshot {
     }
     /// What the snapshot holds of `T`, read by name; every write is refused.
     pub fn keyed<T: Resource>(&self) -> Arc<dyn KindKeyed<T>> {
+        Arc::new(SnapshotKind::<T> { snapshot: self.clone(), _kind: PhantomData })
+    }
+    /// What the snapshot holds of `T`, selected by a declared query.
+    pub fn queried<T: Resource>(&self) -> Arc<dyn KindQueried<T>> {
         Arc::new(SnapshotKind::<T> { snapshot: self.clone(), _kind: PhantomData })
     }
     /// What the snapshot holds of `T`, read whole.
@@ -310,26 +314,7 @@ impl<T: Resource> KindKeyed<T> for SnapshotKind<T> {
 }
 
 #[async_trait::async_trait]
-impl<T: Resource> KindListed<T> for SnapshotKind<T> {
-    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
-        SnapshotKind::local(self, namespace)
-    }
-
-    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
-        self.reads(self.snapshot.items(self.kind(), namespace)?)
-    }
-
-    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
-        let mut held = SnapshotKind::local(self, namespace)?;
-        let builtins = self.builtins(namespace, &held, None)?;
-        held.extend(builtins);
-        Ok(held.into_iter().map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local }).collect())
-    }
-
-    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
-        self.reads(self.snapshot.items(self.kind(), namespace)?)
-    }
-
+impl<T: Resource> KindQueried<T> for SnapshotKind<T> {
     async fn watch(&self, _namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<T>, ResourceError>>, ResourceError> {
         read_only(T::API_PATHS.kind)
     }
@@ -355,6 +340,28 @@ impl<T: Resource> KindListed<T> for SnapshotKind<T> {
         _labels: &BTreeMap<String, String>,
     ) -> Result<Option<ReadResourceObject<T>>, ResourceError> {
         Ok(None)
+    }
+}
+
+#[async_trait::async_trait]
+impl<T: Resource> KindListed<T> for SnapshotKind<T> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<T>>, ResourceError> {
+        SnapshotKind::local(self, namespace)
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.items(self.kind(), namespace)?)
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        let mut held = SnapshotKind::local(self, namespace)?;
+        let builtins = self.builtins(namespace, &held, None)?;
+        held.extend(builtins);
+        Ok(held.into_iter().map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local }).collect())
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
+        self.reads(self.snapshot.items(self.kind(), namespace)?)
     }
 }
 

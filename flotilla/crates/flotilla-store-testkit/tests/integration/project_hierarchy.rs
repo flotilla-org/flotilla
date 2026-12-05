@@ -5,7 +5,7 @@ use flotilla_resources::{
     engine_records::KindRecords, FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectHierarchy, ProjectSpec, ResourceError,
     FLEET_DESIGNATION_NAME,
 };
-use flotilla_store::{kind_ports::ApplyMeta, CascadeSources};
+use flotilla_store::{kind_ports::ApplyMeta, CascadeCatalog};
 use hegel::generators as gs;
 use serde_json::json;
 
@@ -21,8 +21,8 @@ fn designation(project: &str) -> FleetDesignationSpec {
     FleetDesignationSpec { fleet: None, project: project.into(), image_cache: None }
 }
 
-fn sources(engine: &EngineReads) -> CascadeSources {
-    CascadeSources { projects: engine.listed(), designations: engine.keyed(), crew_defaults: engine.listed() }
+fn sources(engine: &EngineReads) -> CascadeCatalog {
+    CascadeCatalog { projects: engine.listed(), designations: engine.keyed(), crew_defaults: engine.listed() }
 }
 
 /// The hierarchy as a strict reader loads it: refused while it holds a cycle or a dangling edge.

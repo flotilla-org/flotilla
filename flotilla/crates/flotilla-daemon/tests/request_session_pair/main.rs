@@ -202,17 +202,18 @@ async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Opti
             EnsureReconciler::builder()
                 .teardown(daemon.convoy_teardown())
                 .reads(flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
-                    ensures: daemon.resource_reads().listed(),
+                    ensures: daemon.resource_reads().queried(),
+                    declared: flotilla_store::Followed::new(daemon.resource_reads().listed()),
                     projects: daemon.resource_reads().keyed(),
                     repositories: daemon.resource_reads().keyed(),
                     workflows: daemon.resource_reads().keyed(),
                     fulfilment_kinds: daemon.resource_reads().keyed(),
-                    hosts: daemon.resource_reads().listed(),
-                    convoys: daemon.resource_reads().listed(),
+                    hosts: daemon.resource_reads().queried(),
+                    convoys: daemon.resource_reads().queried(),
                     cascade: flotilla_store::CascadeSources {
-                        projects: daemon.resource_reads().listed(),
+                        projects: daemon.resource_reads().keyed(),
                         designations: daemon.resource_reads().keyed(),
-                        crew_defaults: daemon.resource_reads().listed(),
+                        crew_defaults: daemon.resource_reads().queried(),
                     },
                 })
                 .attentions(daemon.attentions())

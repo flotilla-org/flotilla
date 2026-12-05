@@ -7,6 +7,7 @@ use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{Convoy as ResourceConvoy, ConvoyEnsure, ConvoyProvisioningState, ReadResourceObject, ResourceObject};
 
 use crate::convoy_admission::PreparedConvoyAdmission;
+use crate::reconcilers::convoy_ensure::EnsureSelection;
 
 /// Controller entry points injected by the runtime; core only delegates.
 #[async_trait]
@@ -17,10 +18,12 @@ pub trait ConvoyEnsureReconciler: Send + Sync {
         namespace: &str,
         name: &str,
     ) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String>;
-    async fn reconcile_convoy_ensures_once_with_backing_inspector(
+    /// One pass over the ensures `selection` names.
+    async fn reconcile_convoy_ensures(
         &self,
         admission: &dyn ConvoyEnsureAdmission,
         namespace: &str,
+        selection: EnsureSelection,
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String>;
     async fn reconcile_convoy_ensure_now(
@@ -39,9 +42,11 @@ pub trait ConvoyEnsureReconciler: Send + Sync {
         convoy_name: &str,
         force: bool,
     ) -> Result<(), String>;
-    /// The earliest time the last full pass deferred an ensure to (a strike's backoff or an
-    /// admission refusal's retry): nothing else wakes the pass then.
+    /// The earliest time a pass deferred an ensure to (a strike's backoff or an admission
+    /// refusal's retry): nothing else wakes the pass then.
     fn next_due(&self, namespace: &str) -> Option<chrono::DateTime<chrono::Utc>>;
+    /// The ensures deferred to `at` or earlier.
+    fn due_by(&self, namespace: &str, at: chrono::DateTime<chrono::Utc>) -> std::collections::BTreeSet<String>;
     /// Role `role` of project `project`, as derived from its generations (#3108); `None` when
     /// no ensure declares it.
     async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<crate::standing::StandingRole>, String>;

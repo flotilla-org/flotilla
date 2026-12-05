@@ -5,22 +5,22 @@ use async_trait::async_trait;
 use flotilla_agent::adapter::{
     append_convoy_work_context, build_convoy_crew_brief_with_options, CrewAssignment, CrewBriefMember, CrewBriefTemplateResolver,
 };
-use flotilla_messaging::ReceiverReads;
+use flotilla_messaging::ReceiverCatalog;
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_resources::{CrewSource, ResourceError, TerminalSessionSource, VESSEL_LABEL};
-use flotilla_store::CascadeSources;
+use flotilla_store::CascadeCatalog;
 
 use flotilla_config::ConfigStore;
 
 /// Renders a changed charter with the crew's address book, read from `receivers` and `cascades`.
 pub struct LiveCharterBriefRenderer {
-    receivers: ReceiverReads,
-    cascades: CascadeSources,
+    receivers: ReceiverCatalog,
+    cascades: CascadeCatalog,
     config: Arc<ConfigStore>,
 }
 
 impl LiveCharterBriefRenderer {
-    pub fn new(receivers: ReceiverReads, cascades: CascadeSources, config: Arc<ConfigStore>) -> Self {
+    pub fn new(receivers: ReceiverCatalog, cascades: CascadeCatalog, config: Arc<ConfigStore>) -> Self {
         Self { receivers, cascades, config }
     }
 }
@@ -119,8 +119,8 @@ mod tests {
         let primitives = home.messages().primitives();
         let config_dir = tempfile::tempdir().expect("config");
         let renderer = LiveCharterBriefRenderer::new(
-            ReceiverReads { convoys: home.listed(), terminals: home.listed() },
-            CascadeSources { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
+            ReceiverCatalog { convoys: home.listed(), terminals: home.listed() },
+            CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
             Arc::new(ConfigStore::with_base(config_dir.path())),
         );
         let projects = home.keyed::<Project>();
@@ -176,7 +176,7 @@ mod tests {
             projects.apply("flotilla", ApplyMeta::of(&meta), spec).await.expect("applied revision");
             let receivers = MessageReceiverSnapshot::load(&renderer.receivers, "flotilla").await.expect("receivers");
             let listed = ReadResourceList { items: home.listed::<Project>().listed("flotilla").await.expect("projects") };
-            reconcile_charter_notifications_with_receivers(&notices, &renderer, &renderer.cascades, &receivers, &listed)
+            reconcile_charter_notifications_with_receivers(&notices, &renderer, &renderer.cascades.sources(), &receivers, &listed)
                 .await
                 .expect("render notification");
         }

@@ -11,7 +11,7 @@ use flotilla_resources::{
     address::{leaf_address, record_name},
     ForgeSpec, ReadWatchEvent, Resource, ResourceError,
 };
-use flotilla_store::kind_ports::KindListed;
+use flotilla_store::kind_ports::KindQueried;
 use futures::{
     stream::{BoxStream, SelectAll},
     StreamExt,
@@ -148,7 +148,7 @@ impl SubscriptionRouting {
 type ObjectEvents = SelectAll<BoxStream<'static, Result<ObjectAddress, ResourceError>>>;
 
 async fn object_watch<T: Resource>(
-    records: &dyn KindListed<T>,
+    records: &dyn KindQueried<T>,
     namespace: &str,
     kind: ObjectKind,
 ) -> Result<BoxStream<'static, Result<ObjectAddress, ResourceError>>, ResourceError> {

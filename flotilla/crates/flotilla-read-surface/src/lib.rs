@@ -29,7 +29,7 @@ use flotilla_resources::{
     ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     RegisteredKindVisitor, StoreQuery, REGISTERED_RESOURCE_KINDS,
 };
 use serde_json::Value;
@@ -168,6 +168,12 @@ impl ResourceReads {
     /// taken serves it, and a kind with no port is refused by name. The handle holds the surface
     /// weakly, as its kinds' reads do, so a port holding one keeps no surface alive.
     pub fn keyed<R: Resource>(&self) -> Arc<dyn KindKeyed<R>> {
+        Arc::new(Late::<R> { serving: Arc::downgrade(&self.serving), _kind: std::marker::PhantomData })
+    }
+
+    /// `R`'s declared queries and watches, resolved at each call as [`Self::keyed`]'s are: what a
+    /// controller selects or follows beyond a name, without listing the kind.
+    pub fn queried<R: Resource>(&self) -> Arc<dyn KindQueried<R>> {
         Arc::new(Late::<R> { serving: Arc::downgrade(&self.serving), _kind: std::marker::PhantomData })
     }
 
@@ -376,23 +382,7 @@ impl<R: Resource> KindKeyed<R> for Late<R> {
 }
 
 #[async_trait::async_trait]
-impl<R: Resource> KindListed<R> for Late<R> {
-    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
-        self.kind()?.local(namespace).await
-    }
-
-    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        self.kind()?.listed(namespace).await
-    }
-
-    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        self.kind()?.resolved(namespace).await
-    }
-
-    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        self.kind()?.sources(namespace).await
-    }
-
+impl<R: Resource> KindQueried<R> for Late<R> {
     async fn watch(
         &self,
         namespace: &str,
@@ -427,6 +417,25 @@ impl<R: Resource> KindListed<R> for Late<R> {
         labels: &BTreeMap<String, String>,
     ) -> Result<Option<ReadResourceObject<R>>, ResourceError> {
         self.kind()?.newest_labelled(namespace, labels).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Resource> KindListed<R> for Late<R> {
+    async fn local(&self, namespace: &str) -> Result<Vec<ResourceObject<R>>, ResourceError> {
+        self.kind()?.local(namespace).await
+    }
+
+    async fn listed(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.listed(namespace).await
+    }
+
+    async fn resolved(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.resolved(namespace).await
+    }
+
+    async fn sources(&self, namespace: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
+        self.kind()?.sources(namespace).await
     }
 }
 

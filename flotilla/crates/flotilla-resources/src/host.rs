@@ -22,7 +22,8 @@ define_resource!(
     HostStatus,
     HostStatusPatch,
     replication = ReplicationClass::HomeBoundRuntime,
-    event_history = EventHistory::LatestOnly
+    event_history = EventHistory::LatestOnly,
+    queryable = &["metadata.name", "spec.display_name"]
 );
 
 /// Kind-neutral provider instance advertisements in the existing capability map.

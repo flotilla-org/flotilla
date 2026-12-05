@@ -922,7 +922,7 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(report.window.delivered >= 3, "{:?}", report.window);
     // The receiver reads count under their own caller, apart from controller traffic.
     let reads = fleet.homes[0].daemon.resource_reads();
-    let receivers = flotilla_messaging::ReceiverReads { convoys: reads.listed(), terminals: reads.listed() };
+    let receivers = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() };
     let terminal = reads
         .listed::<TerminalSession>()
         .listed(NAMESPACE)
@@ -937,7 +937,7 @@ async fn receiver_snapshot_decode_measurement() {
     let full = Arc::new(CallerReads::default());
     attributed(Arc::clone(&full), MessageReceiverSnapshot::load(&receivers, NAMESPACE)).await.expect("full snapshot");
     let targeted = Arc::new(CallerReads::default());
-    attributed(Arc::clone(&targeted), MessageReceiverSnapshot::load_for_addresses(&receivers, NAMESPACE, &[address]))
+    attributed(Arc::clone(&targeted), MessageReceiverSnapshot::load_for_addresses(&receivers.reads(), NAMESPACE, &[address]))
         .await
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {

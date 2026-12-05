@@ -43,6 +43,8 @@ pub use registry::*;
 pub mod replica;
 mod repository;
 pub use repository::*;
+mod forges;
+pub use forges::*;
 mod role_cascade;
 pub use role_cascade::*;
 mod status_patch;

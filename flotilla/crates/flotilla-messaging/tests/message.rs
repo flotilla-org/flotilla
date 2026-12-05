@@ -10,7 +10,7 @@ use flotilla_resources::{
     StatusPatch, TerminalSession, TerminalSessionPhase, TerminalSessionStatus, CONVOY_LABEL, ENSURED_FROM_ANNOTATION, ROLE_LABEL,
     VESSEL_LABEL, VESSEL_REF_LABEL,
 };
-use flotilla_store::{CascadeDeclarations, CascadeSources, ViewSnapshot};
+use flotilla_store::{CascadeCatalog, CascadeDeclarations, ViewSnapshot};
 use hegel::generators as gs;
 
 fn at(seconds: i64) -> chrono::DateTime<Utc> {
@@ -208,12 +208,12 @@ impl Holders {
     }
 }
 
-fn receivers(view: &ViewSnapshot) -> ReceiverReads {
-    ReceiverReads { convoys: view.listed(), terminals: view.listed() }
+fn receivers(view: &ViewSnapshot) -> ReceiverCatalog {
+    ReceiverCatalog { convoys: view.listed(), terminals: view.listed() }
 }
 
-fn cascade(view: &ViewSnapshot) -> CascadeSources {
-    CascadeSources { projects: view.listed(), designations: view.keyed(), crew_defaults: view.listed() }
+fn cascade(view: &ViewSnapshot) -> CascadeCatalog {
+    CascadeCatalog { projects: view.listed(), designations: view.keyed(), crew_defaults: view.listed() }
 }
 
 fn terminal_phase(session: &mut ReadResourceObject<TerminalSession>, phase: TerminalSessionPhase) {
@@ -228,7 +228,7 @@ async fn addresses_resolve_current_holders_after_replication() {
     let mut holders = Holders::default();
     let resolve = |holders: &Holders, address: &'static str| {
         let view = holders.view(Vec::new());
-        async move { resolve_message_receiver(&receivers(&view), "flotilla", address).await.expect("resolve") }
+        async move { resolve_message_receiver(&receivers(&view).reads(), "flotilla", address).await.expect("resolve") }
     };
     assert!(resolve(&holders, "flotilla/convoy/work/coder").await.is_none());
     holders.standing("convoy", "flotilla", "governor", "governor-holder", 1);

@@ -16,6 +16,7 @@ impl Resource for CrewDefaults {
     type StatusPatch = NoStatusPatch;
     const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "crewdefaults", kind: "CrewDefaults" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
+    const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.project_ref"];
     fn validate_spec(_meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
         crate::role_cascade::validate_role_definitions(&spec.roles)?;
         for value in [&spec.project_ref, &spec.default_workflow_ref].into_iter().flatten() {

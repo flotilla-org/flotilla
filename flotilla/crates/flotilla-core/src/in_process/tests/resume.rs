@@ -277,6 +277,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
                 // The governor's crew id is its launch's name.
                 .actor_crew_id(&governor_launch)
                 .build(),
+            &super::super::crew_catalog(&daemon.resource_reads),
         )
         .await
         .expect("governor resume");
