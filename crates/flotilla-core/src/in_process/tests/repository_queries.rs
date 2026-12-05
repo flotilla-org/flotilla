@@ -71,6 +71,7 @@ async fn cli_lists_include_observed_checkouts_and_only_open_change_requests() {
                 name,
                 &created.metadata.resource_version,
                 &flotilla_resources::ChangeRequestStatus {
+                    failing_checks: Vec::new(),
                     web_url: Default::default(),
                     title: flotilla_resources::Observation::known(format!("PR {number}"), observed_at),
                     author: Default::default(),

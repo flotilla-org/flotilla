@@ -1502,6 +1502,7 @@ mod tests {
                 .observing_authority("test".into())
                 .build(),
             status: Some(crate::ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 state: crate::Observation::known(state, now - chrono::Duration::seconds(181)),
                 head_sha: Default::default(),

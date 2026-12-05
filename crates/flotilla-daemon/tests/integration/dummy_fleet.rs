@@ -1800,18 +1800,25 @@ async fn two_daemons_replicate_every_kind() {
 // its stall, so no nudge will wake it: the fleet's coders waited twenty minutes on their checks,
 // past the default ladder's two nudges. The stock `checks-settled` rule still hands the coder a
 // turn about that head, whether the checks pass or fail, and the coder, acting on it, finishes its
-// work. The PR is not merged meanwhile, so no other rule fires.
+// work. A failure's turn names each failing check with the link to its run. The PR is not merged
+// meanwhile, so no other rule fires.
 #[tokio::test(start_paused = true)]
 async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_pass() {
     a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(0.0, "pass").await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_fail() {
-    a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(1.0, "fail").await;
+async fn a_coder_waiting_on_its_checks_gets_a_turn_naming_the_check_that_failed() {
+    let fleet = a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(1.0, "fail:").await;
+    let turns = fleet.rows("message", "").await;
+    let named = |row: &flotilla_protocol::table::Row| {
+        let body = row.get("body").map(serde_json::Value::to_string).unwrap_or_default();
+        body.contains("Failing checks") && body.contains("`dummy-ci`: http") && body.contains("/checks/")
+    };
+    assert!(turns.iter().any(named), "a turn names the failing check and its run: {turns:?}");
 }
 
-async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f64, settled: &str) {
+async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f64, settled: &str) -> TestDaemon {
     const CHECKS_RULE: &str = "checks-settled";
     let fleet = TestDaemon::builder()
         .change_request(&format!("merge_after_ms = 86400000\nchecks_after_ms = 300000\nchecks_fail_rate = {fail_rate}\n"))
@@ -1843,7 +1850,7 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     let delivered = |status: &ConvoyStatus| {
         status.turn_deliveries.get(CHECKS_RULE).is_some_and(|delivery| {
             delivery.episodes.iter().any(|episode| {
-                episode.subject_revision.ends_with(&suffix)
+                episode.subject_revision.contains(&suffix)
                     && matches!(episode.outcome, flotilla_resources::TurnDeliveryOutcome::MessageAccepted { new_turn: true, .. })
             })
         })
@@ -1851,4 +1858,5 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     fleet.wait("the checks turn", convoy(&name, delivered)).await;
     let answered = |_: &ResourceObject<Convoy>| fleet.counts().crews_completed == 1;
     fleet.wait("the coder acting on its checks turn", answered).await;
+    fleet
 }

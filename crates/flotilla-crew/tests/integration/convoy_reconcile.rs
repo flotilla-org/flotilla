@@ -58,6 +58,7 @@ fn held_checkouts(checkouts: &CheckoutFixture) -> BTreeMap<String, CheckoutRecor
 
 fn merged_change_request_status(observed_at: chrono::DateTime<chrono::Utc>) -> ChangeRequestStatus {
     ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),

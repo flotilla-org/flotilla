@@ -19,7 +19,9 @@ use flotilla_environment::environment::dummy::dummy_draw;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ChangeRequest, ChangeRequestStatus as ProtocolStatus};
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
-use flotilla_resources::{ChangeRequestReviewObservation, ChangeRequestStatus, Observation, ObservedChangeRequestState, ObservedChecks};
+use flotilla_resources::{
+    ChangeRequestReviewObservation, ChangeRequestStatus, FailingCheck, Observation, ObservedChangeRequestState, ObservedChecks,
+};
 
 use crate::{state::Event, DummyFleet};
 
@@ -147,6 +149,15 @@ impl DummyForge {
         })
     }
 
+    /// The one check the dummy forge runs, when it failed: its run is at the head.
+    fn failing_checks(&self, repository: &str, request: &DummyChangeRequest, number: u64) -> Vec<FailingCheck> {
+        if self.checks(repository, request, number) != Some(ObservedChecks::Fail) {
+            return Vec::new();
+        }
+        let url = format!("{}/{repository}/pulls/{number}/checks/{}", self.service_url, request.head_sha);
+        vec![FailingCheck { name: "dummy-ci".into(), url: Some(url) }]
+    }
+
     fn protocol_request(&self, repository: &str, number: u64, request: &DummyChangeRequest) -> ChangeRequest {
         ChangeRequest {
             title: request.title.clone(),
@@ -206,6 +217,7 @@ impl ChangeRequestTracker for DummyChangeRequestTracker {
                         checks: forge
                             .checks(&self.repository, request, *number)
                             .map_or_else(|| Observation::unknown(observed_at), |checks| Observation::known(checks, observed_at)),
+                        failing_checks: forge.failing_checks(&self.repository, request, *number),
                         review: ChangeRequestReviewObservation { actionable_at_head: Observation::known(false, observed_at) },
                         mergeable: Observation::unknown(observed_at),
                     })

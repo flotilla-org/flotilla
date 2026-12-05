@@ -308,6 +308,7 @@ fn change_request_readiness_precedence_and_unknown_evidence() {
     ];
     for case in cases {
         let status = ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: Observation::default(),
             author: Observation::default(),
@@ -1881,6 +1882,7 @@ fn subject_window_and_successive_role_attempts_exclude_unlinked_records() {
     );
     let now = "2026-10-02T12:00:00Z".parse().expect("time");
     record.status = Some(ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Observation::known("ship it".into(), now),
         author: Observation::default(),
@@ -2076,6 +2078,7 @@ fn declared_and_discovered_subjects_publish_one_multi_repo_graph() {
                 .build(),
         );
         let status = ChangeRequestStatus {
+            failing_checks: Vec::new(),
             // Only the first change request has had a URL reported by its forge.
             web_url: if name == "first" {
                 Observation::known("https://github.com/org/flotilla/pull/42".into(), now)
@@ -2356,6 +2359,7 @@ fn duplicate_request_subjects_have_one_observation(tc: hegel::TestCase) {
         );
         let at = now + std::time::Duration::from_secs(stamp as u64);
         record.status = Some(ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: if known { Observation::known(name.clone(), at) } else { Observation::unknown(at) },
             author: Observation::default(),

@@ -58,6 +58,18 @@ pub struct FailingCheck {
     pub url: Option<String>,
 }
 
+impl From<flotilla_resources::FailingCheck> for FailingCheck {
+    fn from(check: flotilla_resources::FailingCheck) -> Self {
+        Self { name: check.name, url: check.url }
+    }
+}
+
+impl From<FailingCheck> for flotilla_resources::FailingCheck {
+    fn from(check: FailingCheck) -> Self {
+        Self { name: check.name, url: check.url }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum Mergeability {
     #[store(code = "me")]
@@ -232,7 +244,7 @@ impl ChangeRequestRecord {
             head_sha: status.head_sha.value.clone(),
             head_branch: None,
             checks: status.checks.value.map(Into::into),
-            failing_checks: Vec::new(),
+            failing_checks: status.failing_checks.iter().cloned().map(Into::into).collect(),
             actionable_at_head: status.review.actionable_at_head.value,
             mergeable: status.mergeable.value.map(Into::into),
             failing_since: None,
@@ -283,6 +295,7 @@ impl ChangeRequestRecord {
             state: at(self.state.map(Into::into), observed_at),
             head_sha: at(self.head_sha.clone(), observed_at),
             checks: at(self.checks.map(Into::into), observed_at),
+            failing_checks: self.failing_checks.iter().cloned().map(Into::into).collect(),
             review: ChangeRequestReviewObservation { actionable_at_head: at(self.actionable_at_head, observed_at) },
             mergeable: at(self.mergeable.map(Into::into), observed_at),
         }

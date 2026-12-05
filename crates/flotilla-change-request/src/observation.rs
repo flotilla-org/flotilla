@@ -12,8 +12,8 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
     address::{record_name, stored_service_scope, Address, AddressKind, GITHUB_FORGE_ID},
-    ChangeRequestReviewObservation, ChangeRequestStatus, Observation, ObservedChangeRequestState, ObservedChecks, ObservedMergeability,
-    ObservedReviewDecision,
+    ChangeRequestReviewObservation, ChangeRequestStatus, FailingCheck, Observation, ObservedChangeRequestState, ObservedChecks,
+    ObservedMergeability, ObservedReviewDecision,
 };
 
 pub const DEFAULT_REVIEW_BOT_LOGIN: &str = "claude";
@@ -212,6 +212,8 @@ pub fn parse_gh_observation_value_with_crew_identity(
             ObservedChecks::Pass
         }
     });
+    let failing_checks =
+        value["statusCheckRollup"].as_array().into_iter().flatten().filter(|check| check_failed(check)).filter_map(failing_check).collect();
     let comments = value["comments"]["nodes"]
         .as_array()
         .into_iter()
@@ -332,6 +334,7 @@ pub fn parse_gh_observation_value_with_crew_identity(
         state: Observation { value: state, observed_at },
         head_sha: Observation { value: head_sha, observed_at },
         checks: Observation { value: checks, observed_at },
+        failing_checks,
         review: ChangeRequestReviewObservation { actionable_at_head: Observation { value: actionable_at_head, observed_at } },
         mergeable: Observation { value: mergeable, observed_at },
     }
@@ -373,6 +376,15 @@ fn check_failed(check: &serde_json::Value) -> bool {
         || matches!(check["state"].as_str(), Some("FAILURE" | "ERROR"))
 }
 
+/// A check run's `name` and `url`, or a commit status's `context` and `targetUrl`.
+fn failing_check(check: &serde_json::Value) -> Option<FailingCheck> {
+    let (name, url) = match check["name"].as_str() {
+        Some(name) => (name, &check["url"]),
+        None => (check["context"].as_str()?, &check["targetUrl"]),
+    };
+    Some(FailingCheck { name: name.to_string(), url: url.as_str().map(str::to_string) })
+}
+
 fn check_pending(check: &serde_json::Value) -> bool {
     check.get("conclusion").is_some_and(serde_json::Value::is_null)
         || matches!(check["status"].as_str(), Some("QUEUED" | "IN_PROGRESS" | "WAITING" | "PENDING"))
@@ -381,7 +393,7 @@ fn check_pending(check: &serde_json::Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use flotilla_resources::{ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision};
+    use flotilla_resources::{FailingCheck, ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision};
 
     use super::{
         github_repository, parse_gh_observation, parse_gh_observation_with_crew_identity, parse_gh_observation_with_identity,
@@ -656,6 +668,30 @@ mod tests {
         )
         .expect("parse draft");
         assert_eq!(status.state.value, Some(ObservedChangeRequestState::Draft));
+    }
+
+    // A failed check run is named with its run's URL, and a failed commit status by its context
+    // and target URL; passing checks are not listed.
+    #[test]
+    fn failing_checks_are_named_with_their_links() {
+        let status = parse_gh_observation(
+            &serde_json::json!({"state": "OPEN", "headRefOid": "abc", "statusCheckRollup": [
+                {"name": "test", "url": "https://github.com/o/r/runs/7", "conclusion": "FAILURE", "status": "COMPLETED"},
+                {"name": "lint", "url": "https://github.com/o/r/runs/8", "conclusion": "SUCCESS", "status": "COMPLETED"},
+                {"context": "ci/deploy", "targetUrl": null, "state": "ERROR"},
+            ]})
+            .to_string(),
+            "2026-08-03T20:00:00Z".parse().expect("time"),
+        )
+        .expect("parse");
+        assert_eq!(status.checks.value, Some(ObservedChecks::Fail));
+        assert_eq!(
+            status.failing_checks,
+            [
+                FailingCheck { name: "test".into(), url: Some("https://github.com/o/r/runs/7".into()) },
+                FailingCheck { name: "ci/deploy".into(), url: None },
+            ]
+        );
     }
 
     #[test]
