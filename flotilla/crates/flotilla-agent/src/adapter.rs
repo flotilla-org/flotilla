@@ -1618,6 +1618,7 @@ mod tests {
         assert!(brief.content.contains("the issue source may be a different forge"));
         assert!(brief.content.contains("Inspect the existing remotes and push to the one whose URL matches that destination"));
         assert!(brief.content.contains("never add or repoint a remote"));
+        assert!(brief.content.contains("already tracks the same branch on `origin`; push it with plain `git push`"));
         assert!(brief.content.contains("For a Forgejo destination, use the injected `FORGEJO_SERVER_URL`"));
         assert!(brief.content.contains("Do not use `gh`, a GitHub-only shepherding helper, or ambient human credentials"));
         assert!(brief.content.contains("only when it explicitly supports the destination forge"));
